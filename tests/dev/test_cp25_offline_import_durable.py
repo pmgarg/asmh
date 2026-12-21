@@ -86,6 +86,10 @@ def _world(base: Path) -> dict:
     register.write_text(json.dumps({"format": REGISTER_FORMAT, "entries": [entry]}))
     pf = state / "stakeholder-map-packet.json"
     pf.write_text(json.dumps(_map_packet()))
+    # checkpoint 27 / CP26-01: the channel's consumer creates its acknowledgement store with the packet it writes
+    # (asmh.evals.requirement_review); without it an ambiguous delivery is escalated, never repeated
+    from asmh.evals.decision_acks import ensure_store
+    ensure_store(state)
     req = state / "stakeholder-map-packet.owner-request.json"
     cli = _cli()
     assert cli.main(["export-request", "--kind", "stakeholder-map", "--packet", str(pf), "--runner", RUNNER,

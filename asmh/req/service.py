@@ -21,6 +21,9 @@ USES = ("HUMAN", "DEVELOPMENT")              # DEVELOPMENT: a scripted developme
 MAP_WAIT = "stakeholder-map"                  # P2-RV-01: WaitBounds key of a submitted set waiting for its stakeholder map
 MAX_REVIEW_REASKS = 3                         # TBC (owner-tunable): re-asks of a decided review's lapsed REVIEW approval
 SETTLEMENT_RECORD = "requirement_review_settlement"   # CP23-04: one row per (review, ask): RECORDED -> SETTLED | VOID
+# checkpoint 27 / CP26-01: the consumer's durable acknowledgement of a signed decision it applied, one per signed digest
+# (record_digest of the signed map / review decision as delivered), created only in the application's own transaction
+DECISION_ACK_RECORD = "owner_decision_ack"
 
 
 def settlement_id(review_id: str, ask: str) -> str:
@@ -44,6 +47,22 @@ class ReviewRevoked(ValidationError):
 
 class ReviewEscalated(ValidationError):
     """Fcold-03: a decided requirement review whose REVIEW approval lapsed past the bound was escalated to the owner."""
+
+
+class DecisionAlreadyApplied(PolicyDenied):
+    """Checkpoint 27 / CP26-01: this exact signed decision (its signed digest) was applied before; a second delivery
+    of it is a duplicate and is never applied again (nothing is recorded)."""
+
+
+def decision_ack_id(digest: str) -> str:
+    """The acknowledgement's deterministic entity id, derived from the signed digest (``sha256:<hex>``): every process
+    and restart finds the same one, and a second acknowledgement of the same digest is the same entity (create-only
+    conflicts). The record itself carries the full digest, checked on read."""
+    import hashlib
+    if not isinstance(digest, str) or not digest.startswith("sha256:") or len(digest) != 71:
+        raise ValidationError(f"not a signed decision digest: {digest!r}")
+    h = hashlib.sha256(f"owner-decision-ack\x00{digest}".encode()).digest()
+    return new_id("art", ms=0, rand=h[:10])
 
 
 class ApprovalPort(Protocol):
@@ -352,13 +371,51 @@ class RequirementsService:
         of the trusted directory), the label HUMAN, and the signed confirmation is kept for qualified re-verification."""
         from asmh.req import signed_review as SR
         body = SR.verify_map(signed, self.reviewer_trust, project_id=project_id)
+        ack = self._unapplied(signed)
         who = self._authenticated_human({"id": body["confirmed_by"]["identity"], "kind": "human"},
                                         frozenset({"owner"}), "the stakeholder map (owner confirms it)")
-        return self._store_map(project_id, body["map"], who, SR.HUMAN,
-                               {"path": SR.SIGNED, "signed": thaw(dict(signed))}, idempotency_key)
+        try:
+            return self._store_map(project_id, body["map"], who, SR.HUMAN,
+                                   {"path": SR.SIGNED, "signed": thaw(dict(signed))}, idempotency_key,
+                                   ack=(ack, "stakeholder-map", {"type": "stakeholder_map", "id": project_id}, who))
+        except Conflict:
+            self._unapplied(signed)                 # applied meanwhile (a concurrent delivery): a duplicate
+            raise
+
+    # ------------------------------------------------------------------ consumer acknowledgement (checkpoint 27)
+    def decision_ack(self, digest: str) -> dict | None:
+        """The durable acknowledgement of the signed decision ``digest`` (its record), or None: never applied here."""
+        with self.engine.store.read() as u:
+            a = u.projections.get(f"record:{DECISION_ACK_RECORD}", decision_ack_id(digest))
+        if a is None:
+            return None
+        if a.data.get("decision_digest") != digest:      # an id collision of 80 bits: never another decision's
+            raise Conflict(f"acknowledgement {a.entity_id} is not the one of {digest} (fail closed)")
+        return thaw(a.data)
+
+    def _unapplied(self, signed: Any) -> str:
+        """The signed digest of ``signed`` when it was never applied; DecisionAlreadyApplied when it was (CP26-01: a
+        second delivery of the same decision is refused, never applied twice)."""
+        if not isinstance(signed, Mapping):
+            raise ValidationError("not a signed decision")
+        digest = record_digest(thaw(dict(signed)))
+        prior = self.decision_ack(digest)
+        if prior is not None:
+            raise DecisionAlreadyApplied(f"signed decision {digest} was applied already ({prior.get('kind')} "
+                                         f"{(prior.get('applied_to') or {}).get('id')} at {prior.get('applied_at')}): "
+                                         "a duplicate delivery is never applied again", digest=digest)
+        return digest
+
+    def _put_ack(self, ctx: Any, project_id: str, ack: tuple) -> None:
+        """In the application's own transaction: the acknowledgement of the signed decision, create-only (a second
+        one for the same digest conflicts and aborts the whole transaction: nothing is applied twice)."""
+        digest, kind, applied_to, who = ack
+        ctx.put_entity(f"record:{DECISION_ACK_RECORD}", decision_ack_id(digest), "RECORDED",
+                       {"decision_digest": digest, "kind": kind, "applied_to": dict(applied_to),
+                        "signer": dict(who), "applied_at": self.now(), "project_id": project_id}, 0)
 
     def _store_map(self, project_id: str, smap: Any, who: Mapping[str, str], use: str,
-                   authentication: Mapping[str, Any], idempotency_key: str) -> int:
+                   authentication: Mapping[str, Any], idempotency_key: str, ack: tuple | None = None) -> int:
         from asmh.req import review as RV
         pj = self.get("project", project_id)
         if pj.state not in ("DISCOVERY", "REQUIREMENTS"):
@@ -375,7 +432,9 @@ class RequirementsService:
                 "authentication": thaw(dict(authentication)), "recorded_at": self.now()}
         version = self.engine.put_record(RV.MAP_RECORD, project_id, data, project_id=project_id, actor=ACTOR,
                                          idempotency_key=idempotency_key,
-                                         expected_version=prior.version if prior is not None else 0).version
+                                         expected_version=prior.version if prior is not None else 0,
+                                         then=(lambda ctx: self._put_ack(ctx, project_id, ack)) if ack else None
+                                         ).version
         self.ensure_quality_review(project_id)
         return version
 
@@ -640,15 +699,23 @@ class RequirementsService:
                                   set_digest=digest, binding=RV.review_binding(rec), items=list(rec["items"]),
                                   ask=ask[-1][1] if ask else None)
         who = {"id": str(body["reviewer"]["identity"]), "kind": "human"}
-        return self._decide_quality_review(project_id, who, body["verdicts"], idempotency_key=idempotency_key,
-                                           review_id=rid, use=SR.HUMAN,
-                                           authentication={"path": SR.SIGNED, "signed": thaw(dict(signed))},
-                                           notes=str(body.get("notes") or ""))
+        ack = self._unapplied(signed)               # checkpoint 27 / CP26-01: after verification, before any effect
+        try:
+            return self._decide_quality_review(project_id, who, body["verdicts"], idempotency_key=idempotency_key,
+                                               review_id=rid, use=SR.HUMAN,
+                                               authentication={"path": SR.SIGNED, "signed": thaw(dict(signed))},
+                                               notes=str(body.get("notes") or ""),
+                                               ack=(ack, "requirement-review",
+                                                    {"type": RV.QUALITY_RECORD, "id": rid, "ask": body.get("ask")},
+                                                    who))
+        except Conflict:
+            self._unapplied(signed)                 # applied meanwhile (a concurrent delivery): a duplicate
+            raise
 
     def _decide_quality_review(self, project_id: str, reviewer: Mapping[str, str], verdicts: Mapping[str, Any], *,
                                idempotency_key: str, review_id: str | None, use: str,
                                authentication: Mapping[str, Any], notes: str,
-                               grant: bool = True) -> tuple[str, str]:
+                               grant: bool = True, ack: tuple | None = None) -> tuple[str, str]:
         from asmh.req import review as RV
         who = self._authenticated_human(reviewer, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
         if use not in USES:
@@ -690,6 +757,14 @@ class RequirementsService:
                 raise PolicyDenied(f"requirement review {rid} is decided already by {d.get('reviewer')}: it is never "
                                    "decided again or otherwise")
             stored = p
+            if ack is not None:
+                # the same decision signed again (another signed digest: e.g. a re-signature with an ACTIVE key after a
+                # VOID row): its acknowledgement commits with the row it may create, or alone when nothing changes
+                self._ensure_settlement_row(project_id, rid, apr, who=who, use=use, grant=grant,
+                                            authentication=authentication, outcome=thaw(stored.data).get("outcome"),
+                                            ack=ack)
+                self._quality_pointers(project_id, rid)
+                return rid, apr
         else:
             defects = RV.verdict_defects(items, got)
             # CP23-04: the decision and its settlement row ('recorded, not yet settled') commit together, so a crash
@@ -702,7 +777,8 @@ class RequirementsService:
                 "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "notes": str(notes)[:2000],
                 "decided_at": self.now()},
                 project_id=project_id, actor=ACTOR, idempotency_key=idempotency_key, expected_version=p.version,
-                then=lambda ctx: self._settlement_row(ctx, project_id, row))
+                then=lambda ctx: (self._settlement_row(ctx, project_id, row),
+                                  self._put_ack(ctx, project_id, ack) if ack is not None else None))
         self._ensure_settlement_row(project_id, rid, apr, who=who, use=use, grant=grant,
                                     authentication=authentication, outcome=thaw(stored.data).get("outcome"))
         self._quality_pointers(project_id, rid)
@@ -726,24 +802,37 @@ class RequirementsService:
                 "reviewer": dict(who), "use": use, "grant": bool(grant), "outcome": outcome,
                 "authentication": thaw(dict(authentication)), "status": "RECORDED", "recorded_at": self.now()}
 
-    def _ensure_settlement_row(self, project_id: str, rid: str, apr: str, **kw: Any) -> None:
-        """The same decision recorded again for ``apr`` (a re-delivery, a re-ask answered by the same reviewer, a
-        re-signature with an ACTIVE key after a VOID row): its row is created when absent, and a VOID row of an ask
-        that is still REQUESTED is replaced by this freshly verified decision. A RECORDED or SETTLED row is kept."""
+    def _ensure_settlement_row(self, project_id: str, rid: str, apr: str, ack: tuple | None = None,
+                               **kw: Any) -> None:
+        """The same decision recorded again for ``apr`` (a re-ask answered by the same reviewer, a re-signature with an
+        ACTIVE key after a VOID row; checkpoint 27: never the same signed decision twice, see ``ack``): its row is
+        created when absent, and a VOID row of an ask that is still REQUESTED is replaced by this freshly verified
+        decision. A RECORDED or SETTLED row is kept. ``ack`` (a signed decision's acknowledgement) commits in the
+        row's transaction, or alone (create-only) when no row is written."""
         sid = settlement_id(rid, apr)
         for _ in range(3):
             with self.engine.store.read() as u:
                 cur = u.projections.get(f"record:{SETTLEMENT_RECORD}", sid)
                 a = u.projections.get("approval", apr)
             if cur is not None and (cur.data.get("status") != "VOID" or a is None or a.state != "REQUESTED"):
+                if ack is not None:
+                    self.engine.put_record(DECISION_ACK_RECORD, decision_ack_id(ack[0]),
+                                           {"decision_digest": ack[0], "kind": ack[1], "applied_to": dict(ack[2]),
+                                            "signer": dict(ack[3]), "applied_at": self.now(),
+                                            "note": "the decision it carries was recorded before: nothing changed"},
+                                           project_id=project_id, actor=ACTOR,
+                                           idempotency_key=f"decision-ack:{ack[0]}", expected_version=0)
                 return
             data = self._row_data(rid, apr, **kw)
             try:
                 self.engine.put_record(SETTLEMENT_RECORD, sid, data, project_id=project_id, actor=ACTOR,
                                        idempotency_key=f"settlement:{record_digest(data)}",
-                                       expected_version=cur.version if cur is not None else 0)
+                                       expected_version=cur.version if cur is not None else 0,
+                                       then=(lambda ctx: self._put_ack(ctx, project_id, ack)) if ack else None)
                 return
             except Conflict:
+                if ack is not None and self.decision_ack(ack[0]) is not None:
+                    raise
                 continue
 
     def _quality_pointers(self, project_id: str, rid: str) -> None:

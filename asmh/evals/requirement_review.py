@@ -21,6 +21,12 @@ test review:
   moved aside with the reason; nothing is recorded. A recorded decision file is consumed once (moved aside as
   ``ingested``): it answers exactly the ask named in its packet, never a later one (checkpoint 23 pass 2 P2-RV-03). A
   missing file leaves the review open (the trial waits for the person: AWAITING_HUMAN).
+* Checkpoint 27 / CP26-01: every signed decision is applied at most once. C commits the decision with its
+  acknowledgement (``record:owner_decision_ack``, keyed by the signed digest, create-only) in one transaction and
+  refuses an acknowledged decision (DecisionAlreadyApplied): a second delivery is moved aside as ``duplicate``, never
+  applied again. The job keeps the channel directory's ack store (asmh.evals.decision_acks): created with the packet,
+  a CLAIM before applying, the OUTCOME after, completed from the state store after an interrupted round; the offline
+  importer (asmh.evals.owner_decision) reads it to tell a consumed decision from one never applied.
 * Without a recorded map, the map packet is proposed from the project's discovery report (P2-RV-01) for the owner to
   review and sign. On a K4 deployment this step is the ``signed_requirement_review`` maintenance job
   (ControlPlane.requirement_review_dir).
@@ -55,7 +61,77 @@ class SignedRequirementReview:
         self._proposed[project_id] = thaw(list(smap))
         f = self.dir / project_id / MAP_PACKET_FILE
         write_json_atomic(f, stakeholder_map_packet(project_id, smap))
+        self._acks_ready(f.parent)
         return f
+
+    # --- checkpoint 27 / CP26-01: the consumer's acknowledgement (asmh.evals.decision_acks)
+    def _acks_ready(self, d: Path) -> bool:
+        """The channel directory's ack store exists (created before any decision can arrive there: with the packet the
+        decision answers), and every claim an interrupted round left without an outcome is completed from the state
+        store (APPLIED when its acknowledgement committed). False (logged) when the store is not usable."""
+        from asmh.evals import decision_acks as DA
+        try:
+            DA.ensure_store(d)
+            for digest, name in DA.pending_claims(d):
+                if self.cp.requirements.decision_ack(digest) is not None:
+                    DA.record_outcome(d, digest, name, DA.APPLIED, "completed from the state store")
+        except OSError as e:
+            self.log(f"OWNER DECISION ACK STORE NOT USABLE in {d}: {e}: no decision is applied there")
+            return False
+        return True
+
+    def _ingest(self, f: Path, got: tuple[Any, bytes], apply: Callable[[Any], Any] | None, refusal_file: Path,
+                what: str, noted: str | None = None) -> tuple[str | None, str | None]:
+        """One signed decision file, consumed at most once and applied at most once (checkpoint 27 / CP26-01):
+        (1) a decision whose signed digest is already acknowledged in the state store is a DUPLICATE: never applied
+        again, moved aside as ``duplicate``; (2) otherwise it is CLAIMED durably in the directory's ack store BEFORE it
+        is applied; (3) it is applied by ``apply`` (C commits the decision and its acknowledgement in ONE transaction,
+        create-only per signed digest); (4) the outcome (APPLIED / DUPLICATE / REFUSED) is written to the ack store,
+        then the file is moved aside. The publisher (asmh.evals.owner_decision) reads the ack store to tell a consumed
+        decision from one that was never applied. ``apply`` None: only a duplicate is consumed (the file is otherwise
+        left as it is). Returns (APPLIED | DUPLICATE | REFUSED, or None when nothing was done; what to report)."""
+        from asmh.evals import decision_acks as DA
+        from asmh.req.api import DecisionAlreadyApplied
+        signed, raw = got
+        digest = DA.digest_of(signed)
+        if digest is None or not self._acks_ready(f.parent):
+            return None, None
+        try:
+            st = os.lstat(f)
+        except FileNotFoundError:
+            return None, None
+        inode = [st.st_dev, st.st_ino]
+        dup = f"{what} refused as a duplicate: signed decision {digest} was applied before; not applied again"
+        if self.cp.requirements.decision_ack(digest) is not None:
+            mine = DA.claim_of(f.parent, digest)
+            if mine is not None and mine.get("inode") == inode:
+                # this very file was applied (its acknowledgement committed) and the round was interrupted before
+                # its consumption: completed now, never applied again
+                DA.record_outcome(f.parent, digest, f.name, DA.APPLIED, "completed after an interrupted round")
+                return DA.APPLIED, None
+            if apply is None:
+                DA.record_outcome(f.parent, digest, f.name, DA.DUPLICATE, "acknowledged before: not applied again")
+                move_aside(f, raw, "duplicate")
+                return DA.DUPLICATE, dup
+        if apply is None:
+            return None, None
+        try:
+            DA.claim(f.parent, digest, f.name, inode)
+        except OSError as e:
+            self.log(f"OWNER DECISION ACK STORE NOT USABLE in {f.parent}: {e}: {what} not applied")
+            return None, None
+        try:
+            apply(signed)                 # C verifies, then refuses a decision it acknowledged before (duplicate)
+        except DecisionAlreadyApplied as exc:
+            DA.record_outcome(f.parent, digest, f.name, DA.DUPLICATE, str(exc))
+            move_aside(f, raw, "duplicate")
+            return DA.DUPLICATE, dup
+        except AsmhError as exc:
+            DA.record_outcome(f.parent, digest, f.name, DA.REFUSED, str(exc))
+            refuse_aside(f, raw, f"{what} refused: {exc}", refusal_file)
+            return DA.REFUSED, f"{noted or what} refused: {exc}"[:500]
+        DA.record_outcome(f.parent, digest, f.name, DA.APPLIED)
+        return DA.APPLIED, None
 
     def _read(self, f: Path) -> tuple[Any, bytes] | None:
         try:
@@ -74,6 +150,8 @@ class SignedRequirementReview:
             prj = u.projections.get("project", project_id)
             signed_map = m is not None and (m.data.get("authentication") or {}).get("path") == "SIGNED_REVIEWER_KEY"
         mf = self.dir / project_id / MAP_FILE
+        if mf.parent.is_dir():
+            self._acks_ready(mf.parent)         # CP26-01: the store exists; interrupted claims are completed
         if m is None and not (self.dir / project_id / MAP_PACKET_FILE).exists() and prj is not None:
             # checkpoint 23 pass 2 P2-RV-01: production stages the map the owner is asked to confirm, proposed from the
             # project's discovery report (the owner reviews, edits if needed, and signs it); before, nothing called
@@ -84,50 +162,56 @@ class SignedRequirementReview:
                 f = self.propose_map(project_id, proposed_stakeholder_map(report, owner=prj.data.get("owner")))
                 self.log(f"STAKEHOLDER MAP NEEDED: {f} (tools/reviewer_cli.py stakeholder-map --packet {f})")
                 out.append(f"stakeholder map packet written {f}")
-        if not signed_map and mf.exists():          # absent, or only a DEVELOPMENT stand-in's: the owner's map wins
+        if mf.exists():
+            # absent, or only a DEVELOPMENT stand-in's: the owner's map wins; once a signed map is recorded only a
+            # duplicate of an applied decision is consumed (CP26-01), anything else is left as it was
             got = self._read(mf)
             if got is not None:
-                signed, raw = got
-                try:
-                    self.cp.requirements.record_signed_stakeholder_map(project_id, signed,
-                                                                       idempotency_key=f"signed-map:{project_id}")
+                done, note = self._ingest(
+                    mf, got, None if signed_map else (lambda signed: self.cp.requirements.record_signed_stakeholder_map(
+                        project_id, signed, idempotency_key=f"signed-map:{project_id}")),
+                    mf.with_name(REFUSAL_FILE), "stakeholder map", "stakeholder map file")
+                if done == "APPLIED":
                     out.append(f"stakeholder map of {project_id} confirmed (signed, HUMAN)")
-                    move_aside(mf, raw, "ingested")       # used once
-                except AsmhError as exc:
-                    refuse_aside(mf, raw, f"stakeholder map refused: {exc}", mf.with_name(REFUSAL_FILE))
-                    out.append(f"stakeholder map file refused: {exc}"[:500])
+                    move_aside(mf, got[1], "ingested")       # used once
+                elif note is not None:
+                    out.append(note)
         try:
             packet = self.cp.requirements.quality_review_packet(project_id)
         except AsmhError:
             # no review due (no map, no submitted set; or a DEFECTS settlement part-way, a member back in DRAFT)
             return out + self._settle(project_id)
         d = self.dir / project_id / packet["review_id"]
+        if d.is_dir():
+            self._acks_ready(d)
         pf = d / PACKET_FILE
         old = self._read(pf) if pf.exists() else None
         if old is None or old[0] != json.loads(json.dumps(packet)):
             # P2-RV-03: the packet names the ask now open; a re-ask (expiry, the owner's re-open) gets a new packet
             write_json_atomic(pf, packet)
+            self._acks_ready(d)
             if packet.get("ask"):
                 self.log(f"REQUIREMENT REVIEW NEEDED: {pf} (tools/reviewer_cli.py requirement-review --packet {pf})")
             out.append(f"requirement review packet written {pf}")
         df = d / DECISION_FILE
         got = self._read(df) if df.exists() else None
         if got is not None:
-            signed, raw = got
-            try:
-                self.cp.requirements.record_signed_quality_review(
+            # nothing recorded on a refusal: the file is refused (moved aside with the reason); a duplicate of an
+            # applied decision is moved aside as such and never applied again (CP26-01)
+            done, note = self._ingest(
+                df, got, lambda signed: self.cp.requirements.record_signed_quality_review(
                     project_id, signed, idempotency_key=f"requirement-review-signed:{packet['review_id']}:"
-                                                        f"{packet.get('ask')}")
-            except AsmhError as exc:
-                # nothing was recorded: the file is refused (moved aside with the reason)
-                refuse_aside(df, raw, f"requirement review decision refused: {exc}", d / REFUSAL_FILE)
-                out.append(f"requirement review decision refused: {exc}"[:500])
+                                                        f"{packet.get('ask')}"),
+                d / REFUSAL_FILE, "requirement review decision")
+            if done != "APPLIED":
+                if note is not None:
+                    out.append(note)
                 return out + self._settle(project_id, d)
-            # P2-RV-02/03: recorded (or the same decision re-recorded); the file is consumed ONCE (moved to
-            # `ingested`), never left to answer a later ask, and never reported as refused. CP23-04: the decision and
-            # its settlement row are committed in C's store first, so the file is no longer needed to settle it: a
-            # crash after this move is completed from the store by the next round (here, or the requirement_review job)
-            move_aside(df, raw, "ingested")
+            # P2-RV-02/03: recorded; the file is consumed ONCE (moved to `ingested`), never left to answer a later
+            # ask, and never reported as refused. CP23-04: the decision and its settlement row are committed in C's
+            # store first, so the file is no longer needed to settle it: a crash after this move is completed from the
+            # store by the next round (here, or the requirement_review job)
+            move_aside(df, got[1], "ingested")
         return out + self._settle(project_id, d)
 
     def _settle(self, project_id: str, d: Path | None = None) -> list[str]:
@@ -189,6 +273,9 @@ class RequirementReviewChannel:
     def owner_steps(self, project_id: str | None) -> list[dict]:
         return owner_steps(self.review_dir, project_id)
 
+    def owner_escalations(self, project_id: str | None) -> list[dict]:
+        return owner_escalations(self.review_dir, project_id)
+
 
 LEDGER_DIR = "owner-decisions-used"            # CP23-05/CP24-03: <review dir>/<this>: one delivery journal per request id
 REQUEST_SUFFIX, SIGNED_SUFFIX = ".owner-request.json", ".owner-decision.json"
@@ -249,6 +336,16 @@ def owner_steps(review_dir: Any, project_id: str | None, *, cli: str = REVIEWER_
     return out
 
 
+def owner_escalations(review_dir: Any, project_id: str | None) -> list[dict]:
+    """Checkpoint 27 / CP26-01: the owner-decision deliveries of this project that were ESCALATED (an ambiguous
+    delivery is never repeated by itself: the owner checks it by hand), each with what is known and what to do next.
+    Read from the delivery ledger ``<review dir>/owner-decisions-used``."""
+    if not project_id:
+        return []
+    from asmh.evals.owner_decision import delivery_escalations
+    return delivery_escalations(Path(review_dir) / LEDGER_DIR, Path(review_dir) / str(project_id))
+
+
 def _answered_asks(d: Path) -> set:
     """The asks named by the decisions the job recorded and moved aside as ``ingested`` (a refused file is moved
     aside as ``refused`` and answers nothing)."""
@@ -264,4 +361,4 @@ def _answered_asks(d: Path) -> set:
 
 
 __all__ = ["LEDGER_DIR", "DECISION_FILE", "MAP_FILE", "MAP_PACKET_FILE", "PACKET_FILE", "RequirementReviewChannel",
-           "SignedRequirementReview", "owner_steps"]
+           "SignedRequirementReview", "owner_escalations", "owner_steps"]

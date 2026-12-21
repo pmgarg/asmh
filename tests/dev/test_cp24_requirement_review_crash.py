@@ -431,8 +431,21 @@ def test_settlement_row_probes(tmp_path, keys, monkeypatch):
     p.req.ensure_quality_review(p.prj)
     assert p.state("approval", s.ra.entity_id) == "REQUESTED"
     assert thaw(p.proj(SETTLEMENT, row.entity_id).data)["status"] == "VOID"
-    # a genuine re-delivery of the reviewer's own decision for the same open ask restores the row (no new ask)
+    # checkpoint 27 / CP26-01 (changed): a re-delivery of the SAME signed decision is a duplicate of an applied
+    # decision and is never applied again (before: it restored the VOID row and granted the ask a second time round);
+    # the reviewer's NEW signature for the same open ask restores the row (no new ask)
     (s.d / "decision.json").write_text(json.dumps(signed))
+    out = SignedRequirementReview(p.cp, tmp_path / "rv", log=lambda m: None).step(p.prj)
+    assert any("duplicate" in x for x in out), out
+    assert p.state("approval", s.ra.entity_id) == "REQUESTED"
+    assert thaw(p.proj(SETTLEMENT, row.entity_id).data)["status"] == "VOID"
+    from asmh.req.api import review_decision_body, sign_review_decision
+    from tests.dev.test_cp23_fix_review import _confirm
+    packet = p.req.quality_review_packet(p.prj)
+    cred = keys.cred["olivia"]
+    body = review_decision_body(packet, {i: {"verdict": "PASS", "evidence": f"read {i}"} for i in packet["items"]},
+                                identity=cred.identity, role=cred.role, key_id=cred.key_id, notes="signed again")
+    (s.d / "decision.json").write_text(json.dumps(sign_review_decision(body, cred, _confirm)))
     SignedRequirementReview(p.cp, tmp_path / "rv", log=lambda m: None).step(p.prj)
     _assert_pass_settled(p, s, escalations=1)          # the owner was told once (the VOID row), never silently
 
