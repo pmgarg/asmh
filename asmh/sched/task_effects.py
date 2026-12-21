@@ -105,6 +105,8 @@ def _start_after_regression(view, task) -> tuple[str, int] | None:
     from asmh.core.api import LAST_GOOD, checkpoint_id
     d = thaw(task.data)
     base = (d.get("last_failure") or {}).get("regression_baseline") or {}
+    if base.get("kind") == "INTEGRATION":
+        return _integration_start_after_regression(view, task, d, base)
     if base.get("kind") != "START":
         return None
     run_id = d.get("current_run_id")
@@ -126,6 +128,39 @@ def _start_after_regression(view, task) -> tuple[str, int] | None:
             or not isinstance(cp.get("seq"), int) or isinstance(cp.get("seq"), bool) or cp["seq"] <= 0:
         raise Conflict(f"task {task.entity_id}: its start checkpoint no longer names {dep}'s last-good tree "
                        "(fail closed)")
+    return run_id, cp["seq"]
+
+
+def _integration_start_after_regression(view, task, d: Mapping, base: Mapping) -> tuple[str, int]:
+    """CR-0030 (FR-VR-09 integration baseline): a REGRESSION observed against the verified integration baseline the task
+    was leased on (``regression_baseline.kind`` INTEGRATION, asmh.verify.regression integration_history) restarts from
+    the START checkpoint C02 recorded from the task's start tree (Checkpoints.tag_start(verified_baseline=...)). The
+    checkpoint must still name that baseline and hold the task's recorded start tree (commit and digest of its
+    record:start_tree, which names the same baseline, commit and tree as the baseline record); otherwise the lease is
+    refused (fail closed: never a restart from the regressed work)."""
+    from asmh.core.api import START_TREE, VERIFIED_BASELINE
+    run_id, bid = d.get("current_run_id"), base.get("verified_baseline")
+    starts = [thaw(c.data) for c in view.projections("record:checkpoint")
+              if c.data.get("key") == run_id and c.data.get("task_id") == task.entity_id
+              and c.data.get("scope") == "RUN" and isinstance(c.data.get("start_of"), Mapping)
+              and c.data["start_of"].get("verified_baseline") == bid]
+    if not isinstance(bid, str) or not starts:
+        raise Conflict(f"task {task.entity_id}: a REGRESSION against its verified integration baseline has no start "
+                       f"checkpoint of its run {run_id} (fail closed)")
+    cp = max(starts, key=lambda c: c["seq"])
+    stp = view.projection(f"record:{START_TREE}", task.entity_id)
+    st = thaw(stp.data) if stp is not None else {}
+    bp = view.projection(f"record:{VERIFIED_BASELINE}", bid)
+    bd = thaw(bp.data) if bp is not None else {}
+    vb = st.get("verified_baseline") if isinstance(st.get("verified_baseline"), Mapping) else {}
+    if vb.get("id") != bid or st.get("task_id") != task.entity_id \
+            or cp.get("workspace_commit") != st.get("workspace_commit") \
+            or cp.get("workspace_snapshot_digest") != st.get("workspace_snapshot_digest") \
+            or (cp["start_of"].get("commit"), cp["start_of"].get("tree")) != (bd.get("commit"), bd.get("tree")) \
+            or (st.get("head"), st.get("tree")) != (bd.get("commit"), bd.get("tree")) \
+            or not isinstance(cp.get("seq"), int) or isinstance(cp.get("seq"), bool) or cp["seq"] <= 0:
+        raise Conflict(f"task {task.entity_id}: its start checkpoint no longer names the verified merge tree it was "
+                       "leased on (fail closed)")
     return run_id, cp["seq"]
 
 

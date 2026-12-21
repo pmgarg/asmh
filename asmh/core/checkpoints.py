@@ -30,7 +30,12 @@ A checkpoint captures a run (or a verifying task's verification job) at one poin
   snapshot (shadow ref `refs/asmh/start/<task>`) of the work tree of the run its FIRST T03 created, taken in the
   scheduler's lease step while the task is still LEASED (before the run starts: nothing of the builder is in it),
   written once by C02.checkpoints. The start baseline of a regression (asmh.verify.regression start_history) is used
-  only when that tree is the dependency's verified tree.
+  only when that tree is the dependency's verified tree. CR-0030: the record also names the Git `tree` of the snapshot
+  and, when the work tree is a clean checkout of a `record:verified_baseline` merge commit of the project (HEAD is the
+  baseline's commit, the snapshot's tree is its tree; the record written once by the integration controller, sequence
+  >= 1), that `verified_baseline` {id, commit, tree, sequence}: the verified integration baseline the task was checked
+  out from (asmh.verify.regression integration_history). `tag_start(task, verified_baseline=<id>)` records the
+  START checkpoint of a regression against it from the start tree itself.
 """
 from __future__ import annotations
 
@@ -51,6 +56,10 @@ CHECKPOINT, LAST_GOOD = "checkpoint", "last_good"
 START_TREE = "start_tree"                          # checkpoint 27 (CP26-05): the tree a task was leased on (id = task)
 BUILD_KINDS = ("IMPLEMENTATION", "REPAIR")         # verified on a candidate commit (C13.2): always a tree to tag
 CONTROLLER = {"id": "asmh-checkpoints", "kind": "service"}
+# CR-0030: the only writer of record:verified_baseline (D's integration controller; the identity asmh.security.api
+# INTEGRATION_CONTROLLER names, the actor of asmh.sched.integration.controller's records)
+BASELINE_WRITER = {"id": "asmh-integration-controller", "kind": "service"}
+VERIFIED_BASELINE = "verified_baseline"
 # checkpoint 23 pass 3 note n-3: the only writer of a non-build task's empty settlement (asmh.verify.flow settle)
 SETTLED_BY = "asmh-verification-controller"
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -105,6 +114,31 @@ def first_lease(engine: Any, project_id: str, task_id: str) -> tuple[int, str] |
         if isinstance(rid, str):
             run_id = rid
     return None if lease is None or run_id is None else (lease[0], run_id)
+
+
+def verified_baseline_at(engine: Any, project_id: str, commit: str | None, tree: str | None) -> dict | None:
+    """CR-0030: the project's record:verified_baseline of merge commit ``commit`` with Git tree ``tree`` that the
+    integration controller wrote ONCE (one logged version, actor BASELINE_WRITER, projection equal to it) with sequence
+    >= 1 (an integrated increment, not the owner-accepted intake), as {id, commit, tree, sequence}; None: there is none
+    (several such records: the latest sequence)."""
+    if not commit or not tree:
+        return None
+    found = None
+    with engine.store.read() as u:
+        for p in u.projections.list(f"record:{VERIFIED_BASELINE}"):
+            d = thaw(p.data)
+            seq = d.get("sequence")
+            if d.get("project_id") != project_id or d.get("commit") != commit or d.get("tree") != tree \
+                    or not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+                continue
+            versions = [ev for ev in u.events.of_subject(f"record:{VERIFIED_BASELINE}", p.entity_id)
+                        if isinstance((ev.payload or {}).get("projection"), Mapping)]
+            if len(versions) != 1 or p.version != 1 or thaw(versions[0].envelope.get("actor")) != BASELINE_WRITER \
+                    or thaw(versions[0].payload["projection"].get("data")) != d:
+                continue
+            if found is None or seq > found["sequence"]:
+                found = {"id": p.entity_id, "commit": commit, "tree": tree, "sequence": seq}
+    return found
 
 
 def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> str:
@@ -432,7 +466,7 @@ class Checkpoints:
         with self.engine.store.read() as u:
             return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
 
-    def tag_start(self, task_id: str, dependency_id: str) -> dict:
+    def tag_start(self, task_id: str, dependency_id: str | None = None, *, verified_baseline: str | None = None) -> dict:
         """CR-0026 addendum (FR-VR-09 start baseline): the START checkpoint of a task that regressed against the
         verified tree it started from (asmh.verify.regression start_history), recorded before the verification
         controller's T13 so that the repair restarts from it (asmh.sched.task_effects). It is a RUN checkpoint of the
@@ -444,7 +478,14 @@ class Checkpoints:
         ONLY dependency, of the same project and SUCCEEDED; the dependency's record:last_good is a tagged tree whose
         RUN checkpoint record names the same commit and digest; that commit's tree digest in its workspace equals the
         recorded digest; and the run has a context bundle (its latest RUN checkpoint's, else its recorded start
-        context)."""
+        context).
+
+        CR-0030: with ``verified_baseline`` (a record:verified_baseline id) the START checkpoint of a regression against
+        the verified integration baseline the task was checked out from (``_tag_integration_start``)."""
+        if verified_baseline is not None:
+            return self._tag_integration_start(task_id, verified_baseline)
+        if not isinstance(dependency_id, str):
+            raise Conflict(f"task {task_id}: no dependency or verified baseline named: no start checkpoint")
         with self.engine.store.read() as u:
             view = ReadView(u)
             task = view.projection("task", task_id)
@@ -508,6 +549,68 @@ class Checkpoints:
         with self.engine.store.read() as u:
             return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
 
+    def _tag_integration_start(self, task_id: str, baseline_id: str) -> dict:
+        """CR-0030: the START checkpoint of a task that regressed against the verified integration baseline it was
+        leased on: a RUN checkpoint of its CURRENT (regressing) run whose tree is the task's recorded start tree
+        (record:start_tree: the snapshot commit in its work tree), ``start_of`` naming the baseline. Refused (Conflict,
+        nothing recorded) unless: the task is VERIFYING (or a held INTEGRATION regression of that baseline); its start
+        tree record is the task's and names ``baseline_id`` with the same commit and tree as the baseline record (of
+        the project, sequence >= 1); the start tree's commit still holds its recorded digest in its work tree; the run
+        has a context bundle. Idempotent per run and baseline."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            task = view.projection("task", task_id)
+            if task is None or not (task.state == "VERIFYING" or (task.state in ("READY", "FAILED_TERMINAL")
+                                                                    and _held_integration_regression(task, baseline_id))):
+                raise Conflict(f"task {task_id} is not VERIFYING (nor a held integration-baseline regression): no "
+                               "start checkpoint")
+            pid = task.data.get("project_id")
+            stp = view.projection(f"record:{START_TREE}", task_id)
+            st = thaw(stp.data) if stp is not None else {}
+            vb = st.get("verified_baseline") if isinstance(st.get("verified_baseline"), Mapping) else {}
+            bp = view.projection(f"record:{VERIFIED_BASELINE}", baseline_id)
+            bd = thaw(bp.data) if bp is not None else {}
+            if st.get("task_id") != task_id or st.get("project_id") != pid or vb.get("id") != baseline_id \
+                    or not st.get("workspace_commit") or not st.get("workspace") \
+                    or not str(st.get("workspace_snapshot_digest") or "").startswith("sha256:"):
+                raise Conflict(f"task {task_id} was not leased on verified baseline {baseline_id}: no start checkpoint")
+            if bd.get("project_id") != pid or not isinstance(bd.get("sequence"), int) or bd["sequence"] < 1 \
+                    or (bd.get("commit"), bd.get("tree")) != (vb.get("commit"), vb.get("tree")) \
+                    or (st.get("head"), st.get("tree")) != (bd.get("commit"), bd.get("tree")):
+                raise Conflict(f"task {task_id}: verified baseline {baseline_id} is not the merge tree it was leased "
+                               "on: no start checkpoint")
+            run_id = task.data.get("current_run_id")
+            run = view.projection("execution_run", run_id) if isinstance(run_id, str) else None
+            if run is None or run.data.get("task_id") != task_id:
+                raise Conflict(f"task {task_id} has no current run: no start checkpoint")
+            mine = [thaw(p.data) for p in view.projections(f"record:{CHECKPOINT}")
+                    if p.data.get("key") == run_id and p.data.get("scope") == "RUN"]
+            rc = view.projection("record:run_context", run_id)
+            context = ((thaw(rc.data) if rc is not None else {}).get("context_bundle") or {}).get("digest")
+        start_of = {"verified_baseline": baseline_id, "commit": bd["commit"], "tree": bd["tree"],
+                    "start_tree": st["workspace_commit"]}
+        for c in mine:
+            if c.get("start_of") == start_of:
+                return c                                              # idempotent
+        if tree_digest(Path(st["workspace"]), st["workspace_commit"]) != st["workspace_snapshot_digest"]:
+            raise Conflict(f"task {task_id}: its start tree commit no longer holds its recorded tree")
+        trees = [c for c in mine if not c.get("bundle_only") and c.get("workspace_commit")]
+        bundle = max(trees, key=lambda c: c["seq"])["context_bundle_digest"] if trees else context
+        if not isinstance(bundle, str) or not bundle.startswith("sha256:"):
+            raise Conflict(f"task {task_id}: run {run_id} has no context bundle for its start checkpoint (fail closed)")
+        seq = 1 + max((c["seq"] for c in mine), default=0)
+        _git(Path(st["workspace"]), "update-ref", shadow_ref(run_id, seq), st["workspace_commit"])
+        rec = {"scope": "RUN", "key": run_id, "run_id": run_id, "task_id": task_id, "seq": seq, "project_id": pid,
+               "written_at": float(self._clock()), "context_bundle_digest": bundle, "budget_snapshot": None,
+               "workspace_commit": st["workspace_commit"], "workspace_snapshot_digest": st["workspace_snapshot_digest"],
+               "workspace": st["workspace"], "start_of": start_of, "task_version": task.version,
+               "run_version": run.version}
+        cid = checkpoint_id(run_id, seq)
+        self.engine.put_record(CHECKPOINT, cid, rec, project_id=pid, actor=self.actor,
+                               idempotency_key=f"checkpoint:{run_id}:{seq}:start")
+        with self.engine.store.read() as u:
+            return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
+
     def record_start_tree(self, task_id: str) -> dict:
         """Checkpoint 27 (CP26-05, FR-VR-09 start baseline): ``record:start_tree <task>``, the tree the task was LEASED
         on, recorded in the scheduler's lease step. Only while the task is LEASED on the run its FIRST T03 created
@@ -542,9 +645,13 @@ class Checkpoints:
         commit = snapshot(Path(repo), start_tree_ref(task_id), None, f"asmh start tree {task_id}")
         head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True,
                               text=True)
+        tree = _git(Path(repo), "rev-parse", f"{commit}^{{tree}}").strip()
+        # CR-0030: the verified integration baseline the work tree is a clean checkout of (None: none)
+        vb = verified_baseline_at(self.engine, pid, head.stdout.strip() or None, tree)
         data = {"task_id": task_id, "run_id": run_id, "lease_seq": first[0], "workspace_commit": commit,
-                "workspace_snapshot_digest": tree_digest(Path(repo), commit),
-                "head": head.stdout.strip() or None, "workspace": str(repo), "project_id": pid}
+                "workspace_snapshot_digest": tree_digest(Path(repo), commit), "tree": tree,
+                "head": head.stdout.strip() or None, "workspace": str(repo), "project_id": pid,
+                **({"verified_baseline": vb} if vb is not None else {})}
         version = task.version
 
         def unchanged(ctx):
@@ -596,5 +703,16 @@ def _held_start_regression(task: Any, dependency_id: str) -> bool:
         and base.get("task_id") == dependency_id and not base.get("restore") and bool(base.get("unrestorable"))
 
 
-__all__ = ["CHECKPOINT", "LAST_GOOD", "START_TREE", "Checkpoints", "checkpoint_id", "dir_digest", "first_lease",
-           "last_good_ref", "shadow_ref", "snapshot", "start_tree_ref", "tree_digest"]
+def _held_integration_regression(task: Any, baseline_id: str) -> bool:
+    """CR-0030: the task's REGRESSION against the verified integration baseline ``baseline_id`` was held because no
+    restore could be recorded (asmh.verify.failure_route: regression_baseline INTEGRATION with no restore)."""
+    d = thaw(task.data)
+    base = (d.get("last_failure") or {}).get("regression_baseline") or {}
+    diag = (d.get("current_diagnosis") or {}).get("result") or {}
+    return diag.get("recovery_class") == "REGRESSION" and base.get("kind") == "INTEGRATION" \
+        and base.get("verified_baseline") == baseline_id and not base.get("restore") and bool(base.get("unrestorable"))
+
+
+__all__ = ["BASELINE_WRITER", "CHECKPOINT", "LAST_GOOD", "START_TREE", "VERIFIED_BASELINE", "Checkpoints",
+           "checkpoint_id", "dir_digest", "first_lease", "last_good_ref", "shadow_ref", "snapshot", "start_tree_ref",
+           "tree_digest", "verified_baseline_at"]

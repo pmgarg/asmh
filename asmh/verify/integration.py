@@ -6,6 +6,17 @@ dangling prospective merge commit (parents: target revision, candidate; no branc
 candidate (asmh.verify.service): clean rebuild, the full suite of the merged tree, and level 2 protected tests of the
 task's criteria. The K5 `integration-verification` record binds target revision, candidate and tree.
 
+CR-0030 (FR-VR-09 integration baseline): with the controller's evidence publisher (``publisher``, composed by the
+verification plane) the run on the prospective merge commit is a verification ATTEMPT like a task's (asmh.verify.attempts,
+subject {kind merge_request, id}, candidate = the prospective merge commit, STARTED before the verifier is called): its
+signed evidence is published bound to that attempt and its terminal EXECUTED version records per obligation the
+protected tests the run executed (handle, body digest, outcome; CP20-04). The IntegrationVerification carries the
+attempt id and the prospective commit; the integration controller writes them on the merge request and, once merged and
+reconciled, on the verified baseline, so a task leased on that merge tree regresses against it (asmh.verify.regression
+integration_history). Without a publisher nothing is recorded per test (no integration baseline: fail closed). A
+publication the controller itself refuses ends the attempt ABORTED and the merge-tree record stands without per-test
+evidence (``attempt_problem``): the merge decision never depends on it.
+
 `integration_current` is what authorise_merge and the I01 recheck read: the record still names the live head, the
 candidate, and the tree Git computes now. `reconcile` compares the merged result with the tested tree after the MERGE
 (MATCH, or MISMATCH which blocks promotion and opens an incident).
@@ -13,9 +24,9 @@ candidate, and the tree Git computes now. `reconcile` compares the merged result
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import record_digest
+from asmh.core.api import AsmhError, record_digest
 from asmh.schemas import k5
 from asmh.verify.obligations import derive_obligations
 # Reason: a refusal reason's text plus a stable ``code`` that decisions read (cold review 4 N4-03); shared with the
@@ -29,6 +40,11 @@ class IntegrationVerification:
     record: dict              # K5 integration-verification
     run_outcome: str | None   # VerifierService run outcome (None on conflict)
     results: tuple = ()
+    # CR-0030: the verification attempt of the merge tree (per-test identities, signed evidence) and the prospective
+    # merge commit it ran on; None when none was recorded (no publisher composed, a conflict, or ``attempt_problem``)
+    attempt_id: str | None = None
+    commit: str | None = None
+    attempt_problem: str | None = None
 
     @property
     def outcome(self) -> str:
@@ -42,7 +58,13 @@ class IntegrationVerification:
 def verify_merge_tree(host, service: VerifierService, *, project_id: str, version: int, created_at: str,
                       merge_request: str, task_id: str, candidate: str, target_branch: str, plan: VerificationPlan,
                       builder: Mapping, candidate_run: str | None, verifying_run: str,
-                      expected: Iterable[Mapping] | None = None) -> IntegrationVerification:
+                      expected: Iterable[Mapping] | None = None, engine: Any = None, publisher: Any = None,
+                      clock: Callable[[], str] | None = None, requirement_versions: Mapping[str, int] | None = None,
+                      suite: Mapping[str, str] | None = None,
+                      obligation_criteria: Mapping[str, Iterable[str]] | None = None) -> IntegrationVerification:
+    """CR-0030: with ``engine``, ``publisher`` (the verification controller's EvidencePublisher of the project), ``clock``,
+    ``requirement_versions`` and ``suite`` (the task's verification job inputs) the run is a recorded attempt with
+    signed, per-test evidence (module docstring)."""
     head = host.head(target_branch)
     if head is None:
         raise ValueError(f"target branch {target_branch!r} does not exist on the host")
@@ -58,11 +80,51 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
     prospective = host.commit_tree(mt.tree, [head, candidate], f"prospective merge of {candidate[:12]} into "
                                    f"{target_branch} at {head[:12]} (integration verification)\n")
     full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION"})
-    run = service.verify(repo=host.repo, commit=prospective, plan=full, builder=builder, candidate_run=candidate_run,
-                         verifying_run=verifying_run, impact_report=None)       # no impact report: FULL_SUITE
+    attest = None not in (engine, publisher, clock, requirement_versions, suite)
+    aid = None
+    if attest:
+        from asmh.verify.attempts import start_attempt
+        aid = start_attempt(engine, project_id, subject={"kind": "merge_request", "id": merge_request},
+                            run_id=verifying_run, candidate=prospective, clock=clock)
+    try:
+        run = service.verify(repo=host.repo, commit=prospective, plan=full, builder=builder,
+                             candidate_run=candidate_run, verifying_run=verifying_run,
+                             impact_report=None)                             # no impact report: FULL_SUITE
+    except BaseException as e:
+        if aid is not None:
+            _end_attempt(engine, project_id, aid, clock, None, None, f"{type(e).__name__}: {e}")
+        raise
     rec = dict(base, tree=mt.tree, outcome="PASS" if merge_tree_passes(run, expected) else "FAIL")
     k5().validate("artifacts/integration-verification.schema.json", rec)
-    return IntegrationVerification(rec, run.outcome, run.results)
+    if aid is None:
+        return IntegrationVerification(rec, run.outcome, run.results)
+    ids = None
+    try:
+        ids = publisher.publish(run, requirement_versions=requirement_versions, suite=suite, attempt_id=aid,
+                                obligation_criteria=obligation_criteria)
+    except AsmhError as e:
+        # the controller refused to publish (e.g. no policy bundle in force): the attempt is ABORTED and the merge-tree
+        # record carries no per-test evidence (no integration baseline; the merge decision does not read it)
+        why = f"integration evidence not published: {type(e).__name__}: {e}"[:500]
+        _end_attempt(engine, project_id, aid, clock, run, None, why)
+        return IntegrationVerification(rec, run.outcome, run.results, attempt_problem=why)
+    except BaseException as e:
+        _end_attempt(engine, project_id, aid, clock, run, ids, f"{type(e).__name__}: {e}")
+        raise
+    from asmh.verify.attempts import attempt_tests, finish_attempt
+    from asmh.verify.environments import record_environment
+    record_environment(engine, project_id, dict(run.executor))
+    finish_attempt(engine, project_id, aid, "EXECUTED", clock=clock, executor=dict(run.executor), evidence_ids=ids,
+                   outcome=run.outcome, tests=attempt_tests(run))
+    return IntegrationVerification(rec, run.outcome, run.results, attempt_id=aid, commit=prospective)
+
+
+def _end_attempt(engine: Any, project_id: str, aid: str, clock: Callable[[], str], run: Any, ids: Any,
+                 reason: str) -> None:
+    """ABORTED terminal version of an integration attempt (the verifier was called; no per-test history recorded)."""
+    from asmh.verify.attempts import executor_of, finish_attempt
+    finish_attempt(engine, project_id, aid, "ABORTED", clock=clock, reason=reason,
+                   executor=executor_of(run) if run is not None else None, evidence_ids=ids)
 
 
 def merge_tree_passes(run, expected: Iterable[Mapping] | None) -> bool:
