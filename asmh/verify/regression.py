@@ -24,7 +24,7 @@ Trust anchor (what is trusted, and who can write it):
    (DSSE, controller signing identity), is not revoked, is bound to the attempt (``evidence_attempt_problems``: derived
    id, candidate, environment) and its outcome is PASS.
 
-START BASELINE (CR-0026 addendum; the integration owner's recommended reading, owner decision pending): on the frozen K2
+START BASELINE (CR-0026 addendum, approved 2026-12-21: option A, the base the task builds on): on the frozen K2
 lifecycle a task records last-good only when it SUCCEEDS and a SUCCEEDED task only moves to INVALIDATED (T20), so a
 running task never regresses against its OWN last-good. When the task has NO ``record:last_good`` at all, the baseline
 is the verified tree the task STARTED from: the tree it was leased on, built from its dependency's verified state.
@@ -43,6 +43,16 @@ is the verified tree the task STARTED from: the tree it was leased on, built fro
    C02.checkpoints records from D's last-good tree (``Checkpoints.tag_start``; the failure route calls it before T13
    and reports no start-baseline regression when it cannot be recorded), restored by the scheduler's RESTART
    (asmh.sched.task_effects).
+9. Checkpoint 27 (CP26-05): the task ACTUALLY started on that tree. ``record:start_tree`` of the task (id = task id) is
+   written only by C02.checkpoints (``Checkpoints.record_start_tree``, actor ``asmh-checkpoints``) in the scheduler's
+   lease step: exactly one logged version, the projection equal to it, of this task and project, naming the run its
+   FIRST T03 created and that lease's event seq, its event AFTER that lease and BEFORE the task's first T04 (no
+   builder work in it), and a tree (commit, sha256 digest). Its digest must EQUAL the dependency's last-good tree
+   digest (the tree of the verified candidate the signed passing tests ran on, anchor 6). Absent (a plane that records
+   no start tree), empty, rewritten, another run or task, recorded after the run started, or another tree (an
+   intervening sibling merge, any divergent start): no start baseline (UNBOUND START / DIVERGENT START ...): no
+   confirmed regression is claimed and nothing is restored to a tree the task did not start from; the failure route
+   records the refusal on the failure (``regression_unconfirmed``) and the failure is an ordinary one.
 
 A test counts as passed on the baseline only as the triple (obligation, handle, test_digest) with outcome PASS in 3 and
 evidence passing 4. A task that HAS a last-good record never falls back to the start baseline (a broken own record
@@ -57,7 +67,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import AsmhError, LAST_GOOD, checkpoint_id, thaw
+from asmh.core.api import START_TREE, AsmhError, LAST_GOOD, checkpoint_id, first_lease, thaw
 from asmh.verify.attempts import COMMIT, attempts_of, evidence_attempt_problems
 from asmh.verify.jobs import CONTROLLER
 
@@ -66,6 +76,7 @@ NO_LAST_GOOD = "ABSENT: the task has no last-good checkpoint"
 LAST_GOOD_BASELINE, START_BASELINE = "LAST_GOOD", "START"
 CHECKPOINTS_WRITER = {"id": "asmh-checkpoints", "kind": "service"}     # C02.checkpoints (asmh.core.checkpoints)
 _LG_TYPE = f"record:{LAST_GOOD}"
+_ST_TYPE = f"record:{START_TREE}"
 
 Test = tuple[str, str]                    # (handle, test_digest)
 
@@ -249,7 +260,7 @@ def start_history(engine: Any, project_id: str, task_id: str, evidence_store: An
             or not isinstance(lgd.get("seq"), int) or not lgd.get("workspace_commit") \
             or not str(lgd.get("workspace_snapshot_digest") or "").startswith("sha256:"):
         return None, frozenset(), "EMPTY: the dependency's last-good names no verified tree"
-    log = _log(engine, project_id, {(_LG_TYPE, lid), ("task", d_id), ("task", task_id)})
+    log = _log(engine, project_id, {(_LG_TYPE, lid), ("task", d_id), ("task", task_id), (_ST_TYPE, task_id)})
     versions = log.get((_LG_TYPE, lid), [])
     if not versions or any(v["actor"] != CHECKPOINTS_WRITER for v in versions) or versions[-1]["data"] != lgd:
         return None, frozenset(), "ALTERED: the dependency's last-good is not C02.checkpoints' logged record"
@@ -263,13 +274,54 @@ def start_history(engine: Any, project_id: str, task_id: str, evidence_store: An
     if leased is None or acc[1] >= leased:
         return None, frozenset(), ("OLDER COPY: the task was not leased on the dependency's verified tree (its first "
                                    "lease precedes that T12)")
+    unbound = start_tree_problem(engine, project_id, task_id, leased, lgd["workspace_snapshot_digest"], log)
+    if unbound:
+        return None, frozenset(), unbound
     ref, passed, reason = _verified_tests(engine, project_id, d_id, lgd["run_id"], lgd["candidate"], acc[0],
                                           evidence_store, attempts)
     if ref is None:
         return None, passed, reason
     return dict(ref, kind=START_BASELINE, task_id=d_id, checkpoint=lgd["checkpoint"], seq=lgd["seq"],
-                workspace_commit=lgd["workspace_commit"],
+                workspace_commit=lgd["workspace_commit"], start_tree=lgd["workspace_snapshot_digest"],
                 workspace_snapshot_digest=lgd["workspace_snapshot_digest"]), passed, reason
+
+
+def start_tree_problem(engine: Any, project_id: str, task_id: str, leased: int, verified_digest: str,
+                       log: Mapping | None = None) -> str | None:
+    """Trust anchor 9: why the task's recorded start tree does not bind the start baseline (None: it does, the task
+    was leased on the verified tree ``verified_digest``). ``leased``: the event seq of the task's first T03."""
+    with engine.store.read() as u:
+        sp = u.projections.get(_ST_TYPE, task_id)
+    if sp is None:
+        return ("UNBOUND START: no start tree of the task was recorded at its lease (C02.checkpoints "
+                "record:start_tree): the tree it started on is unknown")
+    spd = {k: v for k, v in thaw(sp.data).items() if k != "project_id"}
+    if log is None or (_ST_TYPE, task_id) not in log:
+        log = dict(log or {}, **_log(engine, project_id, {(_ST_TYPE, task_id), ("task", task_id)}))
+    versions = log.get((_ST_TYPE, task_id), [])
+    if not versions or any(v["actor"] != CHECKPOINTS_WRITER for v in versions) or versions[-1]["data"] != spd:
+        return "ALTERED: the task's start tree is not C02.checkpoints' logged record"
+    if len(versions) != 1:
+        return (f"OLDER COPY: the task's start tree was written {len(versions)} times (recorded once at the lease: a "
+                "rewritten or rolled-back copy)")
+    if not spd.get("workspace_commit") or not str(spd.get("workspace_snapshot_digest") or "").startswith("sha256:") \
+            or not isinstance(spd.get("run_id"), str) or not isinstance(spd.get("lease_seq"), int):
+        return "EMPTY: the task's start tree record names no tree"
+    task_versions = log.get(("task", task_id), [])
+    first = first_lease(engine, project_id, task_id)            # (seq, the run that lease created), from the log
+    if sp.data.get("project_id") != project_id or spd.get("task_id") != task_id or first is None \
+            or (spd["lease_seq"], spd["run_id"]) != first or first[0] != leased:
+        return ("ALTERNATE ROOT: the start tree names another task, run or lease than the run the task's first lease "
+                "created")
+    at = versions[0]["seq"]
+    started = [v["seq"] for v in task_versions if v["transition"] == "T04" and isinstance(v["seq"], int)]
+    if not isinstance(at, int) or at <= leased or (started and at >= min(started)):
+        return ("UNBOUND START: the start tree was recorded after the task's run started (or before its lease): it "
+                "is not the tree the task was leased on")
+    if spd["workspace_snapshot_digest"] != verified_digest:
+        return (f"DIVERGENT START: the task was leased on tree {spd['workspace_snapshot_digest']}, not its "
+                f"dependency's verified tree {verified_digest} (an intervening merge or another start)")
+    return None
 
 
 def failing_tests(attempt_tests: Mapping[str, Iterable[Mapping]] | None) -> dict[str, tuple[Test, ...]]:
@@ -341,4 +393,4 @@ def with_pass_to_pass(failed: list[dict], obs: Mapping, p2p: PassToPass) -> list
 
 __all__ = ["CHECKPOINTS_WRITER", "LAST_GOOD_BASELINE", "NO_LAST_GOOD", "PASS_TO_PASS_FAILED", "PassToPass",
            "START_BASELINE", "accepted_attempt_id", "failing_tests", "first_lease_seq", "last_good_history",
-           "observe_pass_to_pass", "pass_to_pass_tests", "start_history", "with_pass_to_pass"]
+           "observe_pass_to_pass", "pass_to_pass_tests", "start_history", "start_tree_problem", "with_pass_to_pass"]

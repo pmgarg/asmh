@@ -7902,10 +7902,10 @@
        "reason": "probes: a foreign project's evidence store or none, another project's id (ALTERNATE ROOT), an accepted attempt without executed tests (EMPTY), the same handle with another test body digest give no pass-to-pass history"
       },
       {
-       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_without_a_start_checkpoint_port_no_regression_is_reported_with_nothing_to_restore",
+       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_without_a_start_checkpoint_port_the_confirmed_regression_is_held_not_repaired",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "negative: without C02's start checkpoint port no START regression is reported (nothing to restore): TEST_FAILED, no start checkpoint recorded"
+       "reason": "checkpoint 27 (CP26-05; was LOCAL_DEFECT): without C02's start checkpoint port the verified regression stays confirmed (PASS_TO_PASS_FAILED, REGRESSION), is never repaired from the regressed work: T10 holds it (FAILED_TERMINAL, dependant BLOCKED), no start checkpoint recorded"
       },
       {
        "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_tampered_start_checkpoint_is_never_restarted_from",
@@ -7924,6 +7924,78 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "equivalent defect (run 35 disputes): a second regressing candidate is still REGRESSION, never TESTS_DISPUTED"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05 composed: no start-checkpoint port -> REGRESSION kept (CONFIRMED_REGRESSION), T10 hold, no defect report, dependant BLOCKED over ticks; the owner grants the escalation and reopens (T17): the scheduler's lease step records the start checkpoint (C02 tag_start) and the repair RESTARTs from it; restored digest equals the dependency's verified tree"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_failing_start_checkpoint_port_holds_the_confirmed_regression",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05: the start-checkpoint port refuses (Conflict) -> REGRESSION kept, T10 hold, dependant BLOCKED"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_crash_while_recording_the_start_checkpoint_never_downgrades_and_converges",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05 crash: the process dies after the shadow ref, before the start checkpoint record: no diagnosis, no defect report, task VERIFYING; the next controller turn records it once and routes REGRESSION/T13 with that restore"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_missing_git_object_of_the_verified_tree_holds_the_regression_and_never_leases_it",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05 missing Git ref: the dependency's verified commit pruned from the repository -> REGRESSION kept, T10 hold; reopened by the owner the task is never leased (no verified restore), dependant BLOCKED"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_tampered_restore_source_holds_the_regression",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05 tampered restore source: the dependency's last-good RUN checkpoint record rewritten -> C02 refuses the start checkpoint -> REGRESSION kept, T10 hold"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_tree_is_recorded_at_lease_and_binds_the_start_baseline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05 start binding: C02 records record:start_tree in the scheduler's lease step (the run of the first T03, its event seq); its digest equals the dependency's verified tree and the START baseline names it; REGRESSION"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_an_intervening_sibling_merge_is_no_start_baseline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05: a sibling verified and integrated on the shared tree before the other branch's lease: that branch started on A+sibling -> DIVERGENT START, no confirmed regression, nothing restored, refusal recorded on the failure"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_divergent_start_is_no_start_baseline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CP26-05: the work tree moved past the dependency's verified tree before the lease -> DIVERGENT START, no confirmed regression, nothing restored"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust-anchor probes of record:start_tree: control (VERIFIED -> REGRESSION); ABSENT (no lease step), EMPTY, OLDER COPY (a divergent record re-put naming the verified tree), ALTERED (self-consistent record by another writer), ALTERNATE ROOT (names another task's run) -> no start baseline"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_start_tree_written_after_the_run_started_is_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "ALTERNATE PATH: C02 refuses to record a start tree once the run is RUNNING; a record put by the checkpoints identity after T04 is refused (UNBOUND START)"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_task_with_several_dependencies_stays_without_a_start_baseline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "named residual (addendum; integration-baseline CR draft, checkpoint 27): a task with two dependencies has no start baseline (ABSENT: 2 dependencies)"
+      },
+      {
+       "id": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_regression_whose_last_good_names_another_task_is_never_repaired_from_the_regressed_work",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP26-05 equivalent defect (own last-good restart path): a REGRESSION whose last-good record names another task refuses the lease (fail closed) instead of restarting from the regressed work"
       }
      ],
      "positive": [
@@ -7991,6 +8063,36 @@
        "node": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_a_seeded_regression_restores_the_last_good_checkpoint",
        "scenario": "seeded-regression-restores-last-good-tree",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore",
+       "scenario": "unrestorable-regression-keeps-its-diagnosis",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore",
+       "scenario": "held-regression-restarts-from-verified-start-checkpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_failing_start_checkpoint_port_holds_the_confirmed_regression",
+       "scenario": "unrestorable-regression-keeps-its-diagnosis",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_crash_while_recording_the_start_checkpoint_never_downgrades_and_converges",
+       "scenario": "crash-mid-start-checkpoint-converges-to-regression",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_tree_is_recorded_at_lease_and_binds_the_start_baseline",
+       "scenario": "start-tree-recorded-at-lease-equals-verified-tree",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+       "scenario": "start-probe-control-verified",
+       "case": "control"
       }
      ],
      "negative": [
@@ -8050,8 +8152,8 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_without_a_start_checkpoint_port_no_regression_is_reported_with_nothing_to_restore",
-       "scenario": "unrestorable-start-baseline-is-no-regression",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_without_a_start_checkpoint_port_the_confirmed_regression_is_held_not_repaired",
+       "scenario": "unrestorable-start-baseline-held-not-repaired",
        "case": null
       },
       {
@@ -8073,6 +8175,76 @@
        "node": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succeeds",
        "scenario": "dependant-unleased-while-regressed-task-repairs",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore",
+       "scenario": "unrestorable-regression-held-not-repaired",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_failing_start_checkpoint_port_holds_the_confirmed_regression",
+       "scenario": "unrestorable-regression-held-not-repaired",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_missing_git_object_of_the_verified_tree_holds_the_regression_and_never_leases_it",
+       "scenario": "unrestorable-regression-held-not-repaired",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_missing_git_object_of_the_verified_tree_holds_the_regression_and_never_leases_it",
+       "scenario": "no-lease-without-verified-restore",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_tampered_restore_source_holds_the_regression",
+       "scenario": "unrestorable-regression-held-not-repaired",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_an_intervening_sibling_merge_is_no_start_baseline",
+       "scenario": "intervening-sibling-merge-no-start-baseline",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_divergent_start_is_no_start_baseline",
+       "scenario": "divergent-start-no-start-baseline",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+       "scenario": "untrusted-start-tree-no-start-baseline",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+       "scenario": "untrusted-start-tree-no-start-baseline",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+       "scenario": "untrusted-start-tree-no-start-baseline",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+       "scenario": "untrusted-start-tree-no-start-baseline",
+       "case": "altered"
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+       "scenario": "untrusted-start-tree-no-start-baseline",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_start_tree_written_after_the_run_started_is_refused",
+       "scenario": "start-tree-recorded-after-run-start-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_regression_whose_last_good_names_another_task_is_never_repaired_from_the_regressed_work",
+       "scenario": "foreign-last-good-no-repair-from-regressed-work",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
@@ -8080,6 +8252,7 @@
       "asmh/core/checkpoints.py",
       "asmh/evals/conductor.py",
       "asmh/sched/composition.py",
+      "asmh/sched/scheduler.py",
       "asmh/sched/task_effects.py",
       "asmh/verify/diagnosis.py",
       "asmh/verify/failure_route.py",
@@ -8088,15 +8261,17 @@
       "asmh/verify/registers.py",
       "asmh/verify/regression.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0026 addendum approved by the owner 2026-12-21 01:25 UTC (decision card: 'Base the task builds on', the implemented option). CR-0026 (owner decision, Option A) with its addendum (the start baseline; addendum text by the integration owner): the verification controller observes PASS_TO_PASS_FAILED from its own verified history and reports it instead of TEST_FAILED; it maps to PASS_TO_PASS_BROKEN and a confirmed regression precedes row 0 in map_diagnosis. The baseline is the task's own last-good when it has one, else the verified tree it STARTED from: its only dependency's last-good (written once by C02.checkpoints) whose T12 by the controller precedes the task's first lease, the attempt that T12 accepted and B's signed, unrevoked PASS evidence bound to it, for the same obligation, handle and body digest. C02.checkpoints records the task's start checkpoint on that tree before T13 and the scheduler RESTARTs the repair from it. The composed test shows the whole pass condition on the production K2 lifecycle with no fixture write of task state: a dependant's work breaks its predecessor's verified test -> controller-only REGRESSION -> RESTART from the start checkpoint with the restored tree digest equal to the verified tree -> its own dependant unleased until the repair's T12, then leased; plus concurrent-failure, trust-anchor (ABSENT, EMPTY, OLDER COPY, ALTERED, ALTERNATE ROOT), no-port and tampered-restore negatives. Builder verdict only: CR approval is not requirement acceptance (independent re-review required).",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "Checkpoint 27 (independent review CP26-05; FR-VR-09 held by the reviewer): builder verdict lowered to PARTIAL. Fixed in this checkpoint, for the approved scope (CR-0026 + addendum: own last-good, else the ONE dependency's verified start tree): (1) a regression confirmed from the controller's verified history keeps its diagnosis when its restore cannot be recorded (no port, a refusing port, a pruned Git object, a tampered restore source): no ordinary repair from the regressed work; T10 holds it (escalation, dependants blocked); reopened by the owner it is leased only once C02 has recorded the verified start checkpoint (scheduler lease step) and RESTARTs from it; a crash mid-record converges on the next controller turn. (2) the start baseline is bound to the tree the task ACTUALLY started on: C02 records record:start_tree (snapshot of the first lease's run work tree) in the scheduler's lease step, and the start baseline requires it to equal the dependency's verified tree (the signed tests' candidate tree); an intervening sibling merge or any divergent start, and an absent/empty/rewritten/foreign/late record, give no confirmed regression (ordinary failure, refusal recorded as last_failure.regression_unconfirmed) and nothing is restored. Still PARTIAL: (a) multi-dependency tasks have no start baseline (addendum residual; integration-baseline CR draft cp27-CR-DRAFT-FR-VR-09-integration-baseline.md, not effective); (b) with C's increment workspaces a task starts on the verified baseline's merge tree, so after any intervening merge its start is DIVERGENT and its regressions are not confirmed (fail-safe, but the clause is not met for that case); (c) the production increment-workspace lease step is exercised only in the composed Docker plane with a shared work tree; (d) independent re-review required. Builder verdict only; CR approval is not requirement acceptance.",
      "independent_verdict": null,
      "limitations": [
       "start baseline only for a task with exactly ONE dependency: with several, the start tree is their integration and no single verified checkpoint holds it, so such a failure stays TEST_FAILED (named residual of the addendum)",
-      "the start tree restored is the dependency's last-good tree; with C's increment workspaces a task starts from the verified baseline's merge tree, which equals it only when the target did not move between the dependency's start and its merge (the composed plane has no integration merge: B is leased on A's verified candidate in the shared work tree)",
+      "the start baseline is used only when the task's recorded start tree (record:start_tree, C02 in the scheduler's lease step) equals the dependency's verified tree; with C's increment workspaces the start tree is the verified baseline's merge tree, so after an intervening sibling merge the start is DIVERGENT and no regression is confirmed (ordinary repair; the verifier still requires the test to pass). Confirming it needs an integration baseline rule (CR draft, checkpoint 27)",
       "the task's OWN last-good baseline is kept but unreachable on the frozen lifecycle (one T12 per task, SUCCEEDED -> INVALIDATED only); it is no longer exercised by a fixture write",
       "only protected (level 2) tests with a body digest are classified; the builder's own level 1 tests have no stable identity and stay TEST_FAILED",
-      "the trust anchor is the controller and checkpoints identities in the hash-chained event log plus the controller's evidence signing key: a self-consistent forgery under those identities is not detectable here; the scheduler's restore reads the start checkpoint projection cross-checked against the dependency's last-good projection (no event-log writer check inside the lease transaction)"
+      "the trust anchor is the controller and checkpoints identities in the hash-chained event log plus the controller's evidence signing key: a self-consistent forgery under those identities is not detectable here; the scheduler's restore reads the start checkpoint projection cross-checked against the dependency's last-good projection (no event-log writer check inside the lease transaction)",
+      "a held unrestorable regression (T10) needs the owner's reopen (T17) and a recordable start checkpoint; until then the task and its dependants stay blocked (fail-safe, no automatic retry)",
+      "the start tree is recorded only by a plane whose scheduler is ControlPlane.scheduler (the lease-step port); a bare Scheduler records none (UNBOUND START: no start baseline, fail closed)"
      ],
      "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",

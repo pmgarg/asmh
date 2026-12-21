@@ -25,6 +25,7 @@ chooses when to ask.
 from __future__ import annotations
 
 import random
+import subprocess
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
@@ -32,7 +33,7 @@ from typing import Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import (RUNTIME_PHASE, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
+from asmh.core.api import (RUNTIME_PHASE, AsmhError, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
                            TransitionEngine, refusal, thaw)
 from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
 
@@ -269,11 +270,28 @@ def backoff_cap(attempt: int, base: float = BACKOFF_BASE_S, cap: float = BACKOFF
 
 
 class Scheduler:
+    """``before_lease(task_id)`` / ``on_leased(task_id)`` (optional ports, composed by the control plane; checkpoint 27,
+    CP26-05, FR-VR-09): called for a READY task right before its T03 is tried, and right after a T03 committed. The
+    plane composes C02.checkpoints there: the verified restore target of a held regression (``tag_start``) and the
+    tree the task was leased on (``record_start_tree``). A port's refusal never breaks the tick and leases nothing by
+    itself: what it could not record stays absent, and the readers of those records fail closed on an absence."""
+
     def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float] | None = None,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None, before_lease: Callable[[str], object] | None = None,
+                 on_leased: Callable[[str], object] | None = None):
         self.engine, self.project_id = engine, project_id
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         self._rng = rng or random.SystemRandom()
+        self.before_lease, self.on_leased = before_lease, on_leased
+
+    @staticmethod
+    def _port(port: Callable[[str], object] | None, task_id: str) -> None:
+        if port is None:
+            return
+        try:
+            port(task_id)
+        except (AsmhError, OSError, subprocess.SubprocessError):
+            pass                                           # absent record: its readers fail closed
 
     def _cmd(self, p, tid: str, key: str) -> Command:
         return Command("task", p.entity_id, tid, p.version, SCHEDULER, key, self.project_id)
@@ -318,9 +336,17 @@ class Scheduler:
                 t = u.projections.get("task", t.entity_id)
             if t.state != "READY" or t.data.get("cancel_requested"):
                 continue
+            if self.before_lease is not None:
+                self._port(self.before_lease, t.entity_id)
+                with self.engine.store.read() as u:
+                    t = u.projections.get("task", t.entity_id)
+                if t.state != "READY":
+                    continue
             lease = self._cmd(t, "T03", f"T03:{t.entity_id}:{t.version}")
             if not self.engine.check(lease):
                 self._fire(lease, moved)
+                if t.entity_id in moved["T03"]:
+                    self._port(self.on_leased, t.entity_id)
         return moved
 
     def _recover(self, t, moved: dict[str, list[str]]) -> None:

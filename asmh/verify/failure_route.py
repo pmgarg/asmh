@@ -39,7 +39,7 @@ from asmh.verify.enforcement import DEFECTS, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
-from asmh.verify.regression import START_BASELINE, PassToPass, observe_pass_to_pass, with_pass_to_pass
+from asmh.verify.regression import START_BASELINE, observe_pass_to_pass, with_pass_to_pass
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
 from asmh.verify.service import LEVEL4_AWAITING_PREFIX
 
@@ -262,10 +262,14 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
                               start_checkpoint: Callable[[str, str], Mapping] | None = None) -> dict:
     """``evidence_store``: B's signed evidence store of the task's project (CR-0026: the controller's verified history
     PASS_TO_PASS_FAILED is computed from; None: no history is confirmed and a failing test stays TEST_FAILED).
-    ``start_checkpoint(task_id, dependency_id)``: A's C02.checkpoints ``tag_start`` (CR-0026 addendum): a regression
-    against the verified tree the task STARTED from is reported only once its start checkpoint is recorded (the
-    restore target of the repair); no port, or a refusal, leaves those tests TEST_FAILED (never a REGRESSION with
-    nothing to restore)."""
+    ``start_checkpoint(task_id, dependency_id)``: A's C02.checkpoints ``tag_start`` (CR-0026 addendum): the restore
+    target of a regression against the verified tree the task STARTED from, recorded before the repair (T13).
+    Checkpoint 27 (CP26-05): when it cannot be recorded (no port, a refusal: a missing Git object, a tampered restore
+    source, a tree the task was not leased on) the CONFIRMED regression stays confirmed (PASS_TO_PASS_FAILED,
+    diagnosis REGRESSION) and is never repaired as an ordinary failure from the regressed work: the task is held by
+    T10 (escalated, dependants blocked) with the reason on ``last_failure.regression_baseline.unrestorable``; reopened
+    by the owner, it is leased only once C02 has recorded the start checkpoint (asmh.sched.task_effects).
+    A non-AsmhError from the port (a crash) propagates: nothing is decided, the next controller turn routes again."""
     p = _task(engine, task_id)
     d = thaw(p.data)
     run_id = d.get("current_run_id")
@@ -304,18 +308,26 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
                                                    "seq", "workspace_snapshot_digest") if k in p2p.last_good}
         baseline.setdefault("kind", p2p.baseline)
         if p2p.baseline == START_BASELINE:
-            # CR-0026 addendum: the restore target (C02's start checkpoint on the dependency's verified tree) exists
-            # before the regression is reported; otherwise the failure stays an ordinary one (pre-CR behaviour)
+            # CR-0026 addendum: the restore target (C02's start checkpoint on the dependency's verified tree) is
+            # recorded before the repair. Checkpoint 27 (CP26-05): when it cannot be, the verified regression is
+            # KEPT and held (T10 in _repair), never downgraded to an ordinary failure repaired from the regressed work
             try:
                 if start_checkpoint is None:
                     raise Conflict("no start checkpoint port composed")
                 cp = start_checkpoint(task_id, p2p.last_good["task_id"])
+                if cp.get("workspace_snapshot_digest") != baseline.get("workspace_snapshot_digest"):
+                    raise Conflict("the start checkpoint does not hold the verified start tree")
                 baseline["restore"] = {"run_id": cp["run_id"], "seq": cp["seq"],
                                        "workspace_snapshot_digest": cp["workspace_snapshot_digest"]}
             except AsmhError as e:
-                p2p = PassToPass(last_good=p2p.last_good, reason=f"UNRESTORABLE: {type(e).__name__}: {e}"[:300],
-                                 failing=p2p.failing, baseline=p2p.baseline)
-                baseline = None
+                baseline["restore"] = None
+                baseline["unrestorable"] = f"{type(e).__name__}: {e}"[:300]
+    unconfirmed = None
+    if not p2p.tests and p2p.failing and p2p.baseline == START_BASELINE \
+            and not p2p.reason.startswith("ABSENT: the task has no dependency"):
+        # checkpoint 27 (CP26-05): a start baseline refused (several dependencies, a start tree that is not the
+        # dependency's verified tree, an untrusted record ...) is recorded on the failure: visible, not silent
+        unconfirmed = p2p.reason[:300]
     failed = with_pass_to_pass(failed, obs, p2p)
     p, _ = _dispute_tests(engine, p, failed, obs, store, clock)
     # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records)
@@ -324,8 +336,9 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     if disputed and all(f["obligation_id"] in disputed for f in failed):
         return _set_aside(engine, p, obs, disputed, clock)
     failed = [f for f in failed if f["obligation_id"] not in disputed]
-    return _repair(engine, p, obs, failed, [], desk=desk, clock=clock,
-                   baseline=baseline if any(f.get("pass_to_pass") for f in failed) else None)
+    regressed = any(f.get("pass_to_pass") for f in failed)
+    return _repair(engine, p, obs, failed, [], desk=desk, clock=clock, baseline=baseline if regressed else None,
+                   unconfirmed=None if regressed else unconfirmed)
 
 
 def own_tests_failed(obs: Mapping) -> list[dict]:
@@ -342,9 +355,10 @@ def _own_criterion(d: Mapping) -> str | None:
 
 
 def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dict], *, desk: DefectReportDesk,
-            clock: Callable[[], str], baseline: Mapping | None = None) -> dict:
+            clock: Callable[[], str], baseline: Mapping | None = None, unconfirmed: str | None = None) -> dict:
     """Diagnose the candidate's failure (failing obligations, else failing level 1 checks), record ``last_failure``
-    and, for a repairable diagnosis, deliver ONE sanitized defect report and fire T13; anything else T10."""
+    and, for a repairable diagnosis, deliver ONE sanitized defect report and fire T13; anything else T10.
+    A confirmed regression whose restore could not be recorded (``baseline.unrestorable``) is held: T10, never T13."""
     task_id = p.entity_id
     d = thaw(p.data)
     run_id = d.get("current_run_id")
@@ -368,12 +382,22 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
                              # CR-0026 addendum: which verified baseline they passed on (LAST_GOOD or START) and, for
                              # START, the start checkpoint the scheduler restores (asmh.sched.task_effects)
                              **({"regression_baseline": dict(baseline)} if baseline else {}),
+                             # checkpoint 27 (CP26-05): why no start baseline confirmed a regression (kept visible)
+                             **({"regression_unconfirmed": unconfirmed} if unconfirmed else {}),
                              **({} if failed else {"own_tests": sorted({f["check"] for f in own})})},
             "last_failure_class": rclass if rclass != "UNKNOWN" else "UNKNOWN"},
             expected_version=p.version, project_id=d["project_id"], actor=dict(CONTROLLER),
             note=(f"verification controller: candidate failed {len(failed)} obligation(s), {rclass}" if failed else
                   f"verification controller: candidate failed {len(own)} of its own level 1 check(s), {rclass}"))
         p = _task(engine, task_id)
+    if baseline and baseline.get("unrestorable"):
+        # checkpoint 27 (CP26-05): the verified regression keeps its diagnosis; repairing it from the regressed work
+        # (T13 without a restore) is refused: held for the owner (T10: escalation, dependants blocked) until a
+        # verified restore can be recorded (reopened: the scheduler's lease step records it, the lease waits for it)
+        return _t10(engine, p, "UNRECOVERABLE", f"REGRESSION_UNRESTORABLE: diagnosis {rclass}: the confirmed "
+                    f"regression against the verified {baseline.get('kind')} tree of {baseline.get('task_id')} has no "
+                    f"restorable checkpoint ({baseline['unrestorable']}); not repaired from the regressed work",
+                    clock)
     if rclass not in REPAIRABLE_CLASSES or diag.action not in ("REPAIR", "RETRY"):
         fc = "POLICY" if rclass == "POLICY" else "INFRA_LIMIT" if rclass in INFRA_CLASSES else "UNRECOVERABLE"
         return _t10(engine, p, fc, f"candidate failed verification; diagnosis {rclass}/{diag.action} is not "
