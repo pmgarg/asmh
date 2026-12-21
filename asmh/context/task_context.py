@@ -130,7 +130,8 @@ def _reservation_view(u: Any, pid: str, profile: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"by_task_kind": dict(sorted(by_kind.items())), "largest": largest,
                            "how_the_gateway_reserves": (
                                "per call: tokens = request size + 4096 + max_tokens; cost_usd = (request size + 4096) "
-                               "x input price x 1.25 + max_tokens x output price (per million tokens); a run's request "
+                               "x input price x 1.25 (x 2.0 when any cache_control asks a TTL other than 5m) + "
+                               "max_tokens x output price (per million tokens); a run's request "
                                "grows with its context, so later calls reserve more")}
     if isinstance(prof.get("max_output_tokens"), int) and price.get("input_per_mtok") is not None:
         mo, pin, pout = prof["max_output_tokens"], float(price["input_per_mtok"]), float(price["output_per_mtok"])

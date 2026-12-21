@@ -75,7 +75,10 @@ def gateway_pricing(price: Any) -> dict[str, float]:
     """K5 profile pricing equal to what B's model gateway charges for a model (its `Price`: base input/output rates;
     cache reads at the Price's own cache_read_factor when it has one, else 0.1; writes at 1.25), so usage-record cost and the budget ledger's settled spend are
     computed the same way. A long-prompt tier has no place in K5 pricing: calls above it are charged more by the
-    gateway and show as a reconciliation difference (never hidden)."""
+    gateway and show as a reconciliation difference (never hidden). Checkpoint 27 CP26-04: neither has the gateway's
+    1h cache-write tier (2.0x; this one write rate is the 5m tier's 1.25x), a maximum-basis charge or an overrun:
+    the K5 figure is never the authoritative cost; asmh.api.usage reconciles every call EXACTLY with the gateway's
+    settled amount and fails (and blocks paid-run authorization) on any call the K5 record cannot represent."""
     i, o = float(price.input_per_mtok), float(price.output_per_mtok)
     read = getattr(price, "cache_read_factor", None)          # B's per-model factor (e.g. 0.05); else the default
     read = CACHE_READ_FACTOR if read is None else float(read)
