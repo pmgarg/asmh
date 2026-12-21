@@ -156,6 +156,10 @@ def k5_entity(machine: str, data: Any, state: str | None = None) -> dict[str, An
 
 SYNTHETIC_DATASET = {"description": "harness test fixture (synthetic)", "source": "tests/dev"}
 _SYNTHETIC_OWNER_KEYS: dict[str, Any] = {}
+# the reviewer register a test plane composed for its synthetic owner keys, by state store (its file, or the store
+# object): a later plane on the same store (a "new process" of the test) composes the same register, as a production
+# plane composes the governance register at every start
+_SYNTHETIC_TRUST_BY_STORE: dict[Any, Any] = {}
 _SYNTHETIC_KEY_DIR: list[Any] = []
 
 
@@ -179,6 +183,31 @@ def synthetic_owner_key(identity: str) -> tuple[dict, Any]:
     return _SYNTHETIC_OWNER_KEYS[identity]
 
 
+def synthetic_owner_credential_file(identity: str) -> Any:
+    """The credential file of the synthetic owner key of `identity` (made by synthetic_owner_key)."""
+    synthetic_owner_key(identity)
+    return _SYNTHETIC_KEY_DIR[0] / f"{identity}.json"
+
+
+def _remember_trust(store: Any, trust: Any) -> None:
+    path = getattr(store, "path", None)
+    if path is not None:
+        _SYNTHETIC_TRUST_BY_STORE[str(path)] = trust
+    else:
+        try:
+            setattr(store, "_synthetic_owner_trust", trust)      # an in-memory store: on the object itself
+        except AttributeError:
+            pass
+
+
+def composed_synthetic_trust(store: Any) -> Any:
+    """The register an earlier test plane on `store` composed for its synthetic owner keys (None: none)."""
+    path = getattr(store, "path", None)
+    if path is not None:
+        return _SYNTHETIC_TRUST_BY_STORE.get(str(path))
+    return getattr(store, "_synthetic_owner_trust", None)
+
+
 def trust_synthetic_owner(cp: Any, identity: str) -> Any:
     """The plane's reviewer register with the synthetic owner key of `identity` added (a new ReviewerTrust over the
     plane's register plus that public entry; the plane's other entries and held keys are kept)."""
@@ -188,7 +217,13 @@ def trust_synthetic_owner(cp: Any, identity: str) -> Any:
     if t is None:
         cp.reviewer_trust = ReviewerTrust(ReviewerRegister([entry]))
     elif t.register.find(identity, OWNER_APPROVER, entry["key_id"]) is None:
+        other = t.register.active(identity, OWNER_APPROVER)
+        if other is not None:
+            raise AssertionError(f"test setup: the plane's register already holds another ACTIVE OWNER_APPROVER key of "
+                                 f"{identity} ({other['key_id']}); use k5_fixtures.synthetic_owner_key({identity!r}) "
+                                 f"as that identity's owner key")
         cp.reviewer_trust = ReviewerTrust(t.register.add(entry), list(t._keys.values()))
+    _remember_trust(cp.store, cp.reviewer_trust)
     return cred
 
 
