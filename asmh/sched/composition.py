@@ -2117,7 +2117,8 @@ class ControlPlane:
         a current passing $0 replay gate bound to `ledger_run` (B's require_paid_composition -> the evals replay
         gate), here, before any run starts; every gateway it builds re-checks it (RoutedGateway)."""
         routes = tuple(routes)
-        if any(transport_paid(transports.get(r.name)) for r in routes):
+        paid_route = any(transport_paid(transports.get(r.name)) for r in routes)
+        if paid_route:
             require_paid_composition(ledger_run, "the control plane's paid model gateway builder (model_gateway_for)")
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
@@ -2145,6 +2146,10 @@ class ControlPlane:
              "observed": callable(observed_version)})
 
         def build(start_request: Mapping) -> RoutedGateway:
+            # checkpoint 27 CP26-04: no PAID run is authorized while the plane's model spend does not reconcile
+            # exactly with what its K5 usage records can represent (before any gateway, ledger or credential)
+            if paid_route:
+                self.require_paid_accounting(start_request.get("run_id"))
             # cp22 Fpolicy-07: the run's committed terms are a floor under the caller's: the project's risk class
             # (the stricter one wins) and the task's recorded data classes (added to the run's requirements)
             req, risk = self._run_model_terms(start_request.get("run_id"), requirements_of(start_request), risk_class)
@@ -2162,6 +2167,20 @@ class ControlPlane:
                 g.gateway.budget = cap
             return g
         return build
+
+    def require_paid_accounting(self, run_id: Any = None) -> None:
+        """Checkpoint 27 CP26-04 (fail-closed interim until the K5 usage-record CR): the gateway's settled amount is
+        the authoritative cost and the K5 usage record cannot represent every settlement (a 1h cache-write tier, a
+        maximum-basis charge and its uncertainty, an overrun). A PAID run's gateway is composed only while every
+        settlement on this plane is representable and every ended run reconciles exactly with its ledger
+        reservations (asmh.api.usage.paid_accounting_problems); PolicyDenied `[ACCOUNTING]` otherwise."""
+        from asmh.api.api import paid_accounting_problems
+        with self.store.read() as u:
+            problems = paid_accounting_problems(ReadView(u))
+        if problems:
+            raise PolicyDenied(f"[ACCOUNTING] no paid run is authorized (run {run_id!r}): the plane's model spend does "
+                               f"not reconcile exactly with its K5 usage records ({len(problems)} problem(s)): "
+                               + "; ".join(problems[:5])[:2000])
 
     def model_inventory(self, project_id: str) -> Any:
         """S1.17.3 (FR-POL-12) + S1.17.5 (FR-POL-13): B's ModelInventory over this plane's engine under the plane's AI
