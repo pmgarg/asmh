@@ -36,11 +36,12 @@ import pytest
 from asmh.api import usage as U
 from asmh.api.api import RunUsageRecorder, cost_report, reconcile_run, usage_records_of
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, thaw
-from asmh.router.api import ModelProfiles
+from asmh.router.api import ModelProfiles, validate_profile
 from asmh.security.api import ModelRoute, RoutedGateway, RunRequirements
 from asmh.security.gateway import GatewayConfig, Price, actual_usd
 from tests.dev.test_cp27_k5_settlement_reconciliation import (MODEL, PROFILE_REF, ROUTE, Up, _paid_build,
-                                                              _plane_world, body, profile_doc, usage, world)
+                                                              _plane_world, body, plane_profiles, profile_doc, usage,
+                                                              world)
 from tests.dev.test_model_routes import LEDGER, RUN as LEDGER_RUN
 from tests.dev.test_task_run_machines import PRJ, store  # noqa: F401 (fixture)
 
@@ -85,12 +86,12 @@ def reservations(w, run):
 
 def reconcile(w, run):
     with w.store.read() as u:
-        return reconcile_run(ReadView(u), run)
+        return reconcile_run(ReadView(u), run, profiles=plane_profiles())
 
 
 def paid_problems(w):
     with w.store.read() as u:
-        return U.paid_accounting_problems(ReadView(u))
+        return U.paid_accounting_problems(ReadView(u), profiles=plane_profiles())
 
 
 def ledger_spend(w, run):
@@ -198,7 +199,7 @@ def test_a_legacy_record_without_a_settlement_is_unrecorded_and_never_reconciles
     assert len(recs) == 1 and recs[0]["settlement"]["basis"] == "UNRECORDED"
     assert recs[0]["settlement"]["ledger_reservation_ref"] == rid and recs[0]["schema_version"] == "1.0.0-draft.4"
     assert U.k5_usage_schemas().is_valid(U.SCHEMA, recs[0])
-    rep = cost_report(recs)
+    rep = cost_report(recs, profiles=plane_profiles())
     assert rep["ok"] is False and any("UNRECORDED" in p for p in rep["problems"])
     assert any("UNRECORDED" in p for p in paid_problems(w))
 
@@ -247,7 +248,7 @@ def _good():
          "settlement": {"basis": "MEASURED", "usage_status": "COMPLETE", "usage_protocol": U._protocol_version(),
                         "reserved_usd": 0.4, "charged_usd": 0.00208, "uncertain_usd": 0.0, "over_reservation": False,
                         "aggregate_settlement_recorded": True,
-                        "pricing": {"profile_ref": PROFILE_REF, "profile_digest": "sha256:" + "a" * 64,
+                        "pricing": {"profile_ref": PROFILE_REF, "profile_digest": validate_profile(profile_doc()),
                                     "price_table_digest": "sha256:" + "b" * 64},
                         "ledger_reservation_ref": "art_01JF0000000000000000000RES"}}
     return w
@@ -335,12 +336,13 @@ def test_a_record_whose_cost_is_not_its_settlement_is_refused_and_reported():
     bad_cost = _with(_good(), "cost_usd", 0.00133)                  # the profile figure in the cost field
     assert U.k5_usage_schemas().is_valid(U.SCHEMA, bad_cost)        # JSON Schema cannot compare fields ...
     # AT-FR-EV-11: NEGATIVE ... the record rule can: a cost that is not the settled amount
-    assert any("settled" in p for p in U.record_problems(bad_cost)), U.record_problems(bad_cost)
+    assert any("settled" in p for p in U.record_problems(bad_cost, profiles=plane_profiles()))
     bad_split = _with(_good(), "tokens/input_cache_write_5m", 1)
-    assert any("tier" in p for p in U.record_problems(bad_split))
-    assert U.record_problems(_good()) == []
+    assert any("tier" in p for p in U.record_problems(bad_split, profiles=plane_profiles()))
+    assert U.record_problems(_good(), profiles=plane_profiles()) == []
     prof = profile_doc()
     st = _good()["settlement"]
+    st = {**st, "pricing": {**st["pricing"], "profile_digest": "sha256:" + "a" * 64}}   # not this profile's digest
     tokens = {"input_uncached": 20, "input_cache_read": 0, "input_cache_write": 1000, "output": 12, "reasoning": 0,
               "input_cache_write_5m": 0, "input_cache_write_1h": 1000, "input_cache_write_unsplit": 0}
     kw = dict(project_id=PRJ, call_id="run_01JF0000000000000000000001/1", component="C11", role="builder",
@@ -387,14 +389,15 @@ def test_reports_and_the_suite_audit_read_the_settled_cost(store):  # noqa: F811
     settled = ledger_spend(w, run)
     with w.store.read() as u:
         v = ReadView(u)
-        rep, sec = U.run_cost_report(v, [run]), ledger_section(v, PRJ, [run])
+        rep = U.run_cost_report(v, [run], profiles=plane_profiles())
+        sec = ledger_section(v, PRJ, [run], profiles=plane_profiles())
         sets = U.settlements_of(v, run)
     recs = records(w, run)
     assert rep["ok"] and rep["cost_basis"] == "GATEWAY_SETTLEMENT", rep["problems"]
     assert rep["total_cost_usd"] == pytest.approx(settled, abs=1e-12)
     assert rep["estimated_total_cost_usd"] == pytest.approx(sum(r["estimated_cost_usd"] for r in recs))
     assert rep["total_cost_usd"] - rep["estimated_total_cost_usd"] == pytest.approx(1000 * 0.75 / 1e6, abs=1e-12)
-    alone = cost_report(recs)                                       # the records alone are authoritative now
+    alone = cost_report(recs, profiles=plane_profiles())            # the records alone are authoritative now
     assert alone["ok"] and alone["total_cost_usd"] == rep["total_cost_usd"]
     assert sec["ok"] and sec["usage_usd"] == pytest.approx(settled, abs=1e-12), sec
     assert [s["call_id"] for s in sets] == [r["call_id"] for r in recs] and all(
@@ -465,7 +468,7 @@ def test_probe_altered_together_with_its_own_metadata(store):  # noqa: F811
     forged["tokens"].update(input_cache_write_5m=1000, input_cache_write_1h=0)
     forged["settlement"].update(charged_usd=k5_cost, reserved_usd=res["maximum"]["cost_usd"],
                                 ledger_reservation_ref=rid)
-    assert U.record_problems(forged) == []                         # consistent with itself
+    assert U.record_problems(forged, profiles=plane_profiles()) == []  # consistent with itself
     w.eng.put_record(U.USAGE_RECORD, "art_01JF00000000000000000000F1", forged, project_id=PRJ, actor=U.USAGE_ACTOR,
                      idempotency_key="probe-forge")
     rc = reconcile(w, run)

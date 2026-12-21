@@ -65,9 +65,11 @@ baseline) and whose recorded start tree names the ``record:verified_baseline`` m
 that merge tree as its baseline (``integration_history``, trust anchors I1-I5 there): a protected test passed on it
 only with the integration verification's signed, unrevoked PASS evidence for the same obligation, handle and body
 digest bound to that merge. Restore target: the RUN checkpoint C02 records from the start tree
-(``Checkpoints.tag_start(verified_baseline=...)``). Applies only when the project had a trusted verified baseline
-before the task's first lease (``NO_INTEGRATION`` otherwise: the START result stands). A broken anchor whose merge
-tree's integration verification shows the failing tests passed leaves the start UNPROVEN (held, ``unproven``); a
+(``Checkpoints.tag_start(verified_baseline=...)``). Applies when the project had a verified baseline of an
+increment before the task's first lease (checkpoint 27 cold review 2: read from the RAW records, any writer, rewritten
+or not, or a start tree naming one; ``NO_INTEGRATION`` otherwise: the START result stands). A broken anchor (an
+untrusted record included) whose merge tree's integration verification shows the failing tests passed leaves the start
+UNPROVEN (held, ``unproven``); a
 proven start on a tree that is no verified baseline is no baseline (an ordinary failure, the refusal recorded).
 
 A test counts as passed on the baseline only as the triple (obligation, handle, test_digest) with outcome PASS in 3 and
@@ -394,6 +396,39 @@ def _trusted_baselines(engine: Any, project_id: str, before: int) -> list[dict]:
     return out
 
 
+def _raw_baselines(engine: Any, project_id: str, before: int) -> list[dict]:
+    """CR-0030 applicability (cold review 2 of checkpoint 27): EVERY record:verified_baseline of the project with a
+    logged version (this project's event log, any writer, any later rewrite) whose event precedes the event seq
+    ``before`` (the task's first lease), as {id, versions: [its logged versions]}; a record every version of
+    which is the owner-accepted intake (sequence exactly 0) is not an integrated increment and is left out. Trust is
+    decided elsewhere (``_trusted_baselines``): an untrusted record still makes the rule apply, so a rewritten,
+    rolled-back or forged baseline leads to the unproven (hold) path, never to NO_INTEGRATION."""
+    with engine.store.read() as u:
+        ids = [p.entity_id for p in u.projections.list(_VB_TYPE)]   # every project: data.project_id may be altered
+    if not ids:
+        return []
+    log = _log(engine, project_id, {(_VB_TYPE, rid) for rid in ids})
+    out = []
+    for rid in ids:
+        vs = log.get((_VB_TYPE, rid), [])
+        if not any(isinstance(v["seq"], int) and v["seq"] < before for v in vs):
+            continue
+        seqs = [v["data"].get("sequence") for v in vs]
+        if all(type(x) is int and x == 0 for x in seqs):
+            continue
+        out.append({"id": rid, "versions": vs})
+    return out
+
+
+def _untrusted_named(raw: list[dict], prior: list[dict], before: int, spd: Mapping) -> list[str]:
+    """The untrusted baselines (raw, not in ``prior``) one of whose versions logged before the lease names exactly the
+    start tree's merge commit and Git tree: the task was checked out from a verified baseline that no longer proves."""
+    trusted = {b["id"] for b in prior}
+    return sorted(r["id"] for r in raw if r["id"] not in trusted and any(
+        isinstance(v["seq"], int) and v["seq"] < before and v["data"].get("commit") == spd.get("head")
+        and v["data"].get("tree") == spd.get("tree") for v in r["versions"]))
+
+
 def _merge_request_problem(engine: Any, project_id: str, mr_id: Any, commit: str, tree: str) -> tuple[dict | None, str]:
     """Anchor I3: the merge request a verified baseline names is the integration controller's record (every logged
     version by it, the projection equal to the latest), MERGED and reconciled MATCH with exactly that merge commit and
@@ -451,10 +486,14 @@ def integration_history(engine: Any, project_id: str, task_id: str, evidence_sto
     """CR-0030 (owner decision 2026-12-21, "Verified integration baseline"): the INTEGRATION baseline of a task with no
     own last-good: (ref {kind INTEGRATION, verified_baseline, merge_request, commit, tree, sequence, run_id, candidate
     (the prospective merge commit), attempt_id, workspace_snapshot_digest, start_tree} | None, the (obligation, handle,
-    digest) the integration verification of that merge tree PASSED, reason). NO_INTEGRATION when the project had no
-    trusted verified baseline before the task's first lease (the rule does not apply). ``unproven``: when the anchors
-    are broken but the start tree (or, unproven, the latest verified baseline before the lease) is a merge tree whose
-    integration verification passed tests, those are put under "passed" (a hold, never a confirmed regression).
+    digest) the integration verification of that merge tree PASSED, reason). NO_INTEGRATION (the rule does not apply)
+    only when NO record:verified_baseline of an increment of the project was logged before the task's first lease (any
+    writer, trusted or not: the RAW records, ``_raw_baselines``) and the task's start tree names none; applicability
+    never depends on trust (checkpoint 27 cold review 2: rewriting every earlier baseline must not switch the rule
+    off). ``unproven``: when the anchors are broken (an untrusted record included) but the start tree (or, unproven,
+    the latest trusted verified baseline before the lease, or with none every merge tree an untrusted one named) is a
+    merge tree whose integration verification passed tests, those are put under "passed" (a hold, never a confirmed
+    regression).
 
     Trust anchors (what is trusted, and who can write it):
 
@@ -483,19 +522,39 @@ def integration_history(engine: Any, project_id: str, task_id: str, evidence_sto
         return None, frozenset(), "ABSENT: no task of this project"
     log = _log(engine, project_id, {("task", task_id), (_ST_TYPE, task_id)})
     leased = first_lease_seq(engine, project_id, task_id, log)
-    prior = _trusted_baselines(engine, project_id, leased) if leased is not None else []
-    if not prior:
+    if leased is None:
+        return None, frozenset(), NO_INTEGRATION
+    prior = _trusted_baselines(engine, project_id, leased)
+    # applicability is decided from the RAW records (cold review 2): any verified baseline of the project logged before
+    # the lease, trusted or not, or a start tree naming one; only the TRUSTED ones (``prior``) can prove a regression
+    raw = _raw_baselines(engine, project_id, leased)
+    spd, why = start_tree_record(engine, project_id, task_id, leased, log)
+    if not prior and not raw and (why or not isinstance(spd.get("verified_baseline"), Mapping)):
         return None, frozenset(), NO_INTEGRATION
     if attempts is None:
         attempts = {a["id"]: a for a in attempts_of(engine, project_id)}
-    spd, why = start_tree_record(engine, project_id, task_id, leased, log)
     if why:
         if unproven is not None:          # the tree the increment workspace port would have checked out
-            latest = max(prior, key=lambda b: b["data"]["sequence"])
-            unproven["passed"] = _merge_tree_passed(engine, project_id, latest["data"].get("tree"), evidence_store,
-                                                    attempts)
+            if prior:
+                latest = max(prior, key=lambda b: b["data"]["sequence"])
+                trees = {latest["data"].get("tree")}
+            else:                         # no trusted baseline: every merge tree an untrusted one named before the lease
+                trees = {v["data"].get("tree") for r in raw for v in r["versions"]
+                         if isinstance(v["seq"], int) and v["seq"] < leased}
+            unproven["passed"] = frozenset().union(*(_merge_tree_passed(engine, project_id, t, evidence_store,
+                                                                         attempts) for t in sorted(trees, key=str)))
         return None, frozenset(), why
     if "verified_baseline" not in spd:
+        untrusted = _untrusted_named(raw, prior, leased, spd)
+        if untrusted:
+            # C02 found no trusted baseline at the lease because the one the task was checked out from was already
+            # rewritten, rolled back or forged: an UNPROVEN start (held when the merge tree's verification passed
+            # the failing tests), never a proven divergent start
+            if unproven is not None:
+                unproven["passed"] = _merge_tree_passed(engine, project_id, spd.get("tree"), evidence_store, attempts)
+            return None, frozenset(), (f"UNPROVEN START: the task was leased on merge tree {spd.get('tree')} of "
+                                       f"verified baseline {untrusted[0]}, which is not the integration controller's "
+                                       "once-written record (rewritten, rolled back or written by another writer)")
         return None, frozenset(), (f"{DIVERGENT_START}: the task was leased on tree {spd.get('tree')} (commit "
                                    f"{spd.get('head')}), which is no verified integration baseline's merge tree")
     b, why = _baseline_of_start(engine, project_id, spd, prior)

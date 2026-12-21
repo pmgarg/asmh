@@ -110,7 +110,7 @@ def test_usage_settlement_is_written_on_a_data_protected_plane(dp_plane):  # noq
     from asmh.api.api import reconcile_run
     from asmh.core.api import ReadView
     from asmh.api import usage as U
-    from tests.dev.test_cp27_k5_settlement_reconciliation import BIG, PRJ, World, body, forward, usage
+    from tests.dev.test_cp27_k5_settlement_reconciliation import BIG, PRJ, World, body, forward, plane_profiles, usage
     p = dp_plane
     w = World.__new__(World)
     w.store, w.eng = p.store, p.eng
@@ -122,7 +122,7 @@ def test_usage_settlement_is_written_on_a_data_protected_plane(dp_plane):  # noq
     with p.store.read() as u:
         v = ReadView(u)
         sets = U.settlements_of(v, run)
-        rc = reconcile_run(v, run)
+        rc = reconcile_run(v, run, profiles=plane_profiles())
     assert len(sets) == 2 and rc.ok, rc.problems
     import dataclasses
     forward(w, p.cp.budget, run, [(body(), usage())],

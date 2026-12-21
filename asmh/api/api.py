@@ -13,6 +13,8 @@ from asmh.api.usage import (ACCOUNTS, POSITIONS, RECONCILE_TOLERANCE, TOKEN_KEYS
 from asmh.api.usage import (EXACT_USD, GAP_RECORD, SETTLEMENT_RECORD, UNRECORDED, k5_usage_schemas,  # noqa: F401
                             migrate_usage_record, paid_accounting_problems, record_problems, run_cost_report,
                             settlement_problems, settlements_of, structural_problems)
+# CR-0028 rule 2 for readers (checkpoint 27 cold review 2): the pinned profile resolved from the plane's store
+from asmh.api.usage import pricing_problems, resolve_profile  # noqa: F401
 from asmh.api.server import (ApiApp, IdempotencyCache, Request, Response, Unauthenticated,  # noqa: F401
                              human_operations, operation_key, phase_refusal)
 from asmh.api.http import make_server, serve_in_thread  # noqa: F401
@@ -28,4 +30,4 @@ __all__ = ["RunUsageRecorder", "USAGE_RECORD", "ledger_model_spend", "reconcile_
            "REQUIRED", "RUNTIME_SPANS", "Collector", "Redactor", "Span", "completeness", "overhead", "root_span_id",
            "trace_id_for", "EXACT_USD", "GAP_RECORD", "SETTLEMENT_RECORD", "UNRECORDED", "k5_usage_schemas",
            "migrate_usage_record", "paid_accounting_problems", "record_problems", "run_cost_report",
-           "settlement_problems", "settlements_of", "structural_problems"]
+           "settlement_problems", "settlements_of", "structural_problems", "pricing_problems", "resolve_profile"]

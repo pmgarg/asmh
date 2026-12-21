@@ -39,25 +39,30 @@ def _runs(view: Any, project_id: str) -> dict[str, str]:
     return out
 
 
-def ledger_section(view: Any, project_id: str, runs: Iterable[str]) -> dict[str, Any]:
+def ledger_section(view: Any, project_id: str, runs: Iterable[str], *, profiles: Any = None) -> dict[str, Any]:
     """CR-0028: the usage figure is each call's K5 usage record `cost_usd`, which IS the model gateway's settled
     amount (the record carries the settlement); the profile figure is kept as `estimated_usage_usd` and never summed
     as cost. Each run is reconciled exactly by reconcile_run (every record against its own ledger reservation), so an
     uncertain, overrun, unrecorded (draft.3) or missing record fails the section even when the aggregate difference is
-    under 1%."""
+    under 1%. Checkpoint 27 cold review 2: EVERY run is reconciled (before, only a run with usage records or settled
+    ledger spend was, so a run whose only reserved call became a record:usage_gap passed) and its usage gaps are
+    counted; each record's pinned profile is checked against the plane's model-profile store ``profiles``."""
     problems, rows, usage_total, ledger_total = [], {}, 0.0, 0.0
+    gaps: dict[str, int] = {}
+    for g in view.projections("record:usage_gap"):
+        if isinstance(g.data.get("run_id"), str):
+            gaps[g.data["run_id"]] = gaps.get(g.data["run_id"], 0) + 1
     for run in sorted(runs):
         recs = usage_records_of(view, run)
         led = ledger_model_spend(view, run)
         used = sum(float(r["cost_usd"]) for r in recs if isinstance(r.get("cost_usd"), (int, float))
                    and not isinstance(r.get("cost_usd"), bool) and math.isfinite(r["cost_usd"]))
         usage_total, ledger_total = usage_total + used, ledger_total + led
-        has_records = recs or any(p.data.get("run_id") == run for p in view.projections("record:usage_record"))
-        rc = reconcile_run(view, run, tolerance=RECONCILE_TOLERANCE) if (has_records or led) else None
+        rc = reconcile_run(view, run, tolerance=RECONCILE_TOLERANCE, profiles=profiles)
         rows[run] = {"usage_usd": used, "estimated_usage_usd": sum(float(r.get("estimated_cost_usd") or 0)
                                                                    for r in recs),
-                     "ledger_usd": led, "calls": len(recs), "ok": rc is None or rc.ok}
-        if rc is not None and not rc.ok:
+                     "ledger_usd": led, "calls": len(recs), "gaps": gaps.get(run, 0), "ok": rc.ok}
+        if not rc.ok:
             problems += [f"run {run}: {p}" for p in rc.problems]
     open_res = [p.entity_id for p in view.projections("record:budget_reservation")
                 if p.data.get("project_id") == project_id and p.data.get("state") == "RESERVED"
@@ -137,7 +142,7 @@ def project_audit(cp: Any, project_id: str, *, spans: Iterable[Any]) -> dict[str
         view = ReadView(u)
         runs = _runs(view, project_id)
         out = {"project_id": project_id,
-               "ledger": ledger_section(view, project_id, runs),
+               "ledger": ledger_section(view, project_id, runs, profiles=getattr(cp, "model_profiles", None)),
                "trace": trace_section(spans, runs),
                "overhead": overhead_section(spans, runs),
                "thread": thread_section(view, project_id, graph)}

@@ -71,6 +71,11 @@ PROFILE_REF = "art_01JF0000000000000000000027"
 BIG = {"tokens": 10 ** 9, "cost_usd": 50.0, "wall_seconds": 36000}
 
 
+def plane_profiles():
+    """The plane's model-profile store (C05.2): CR-0028 rule 2 readers resolve each record's pinned profile in it."""
+    return ModelProfiles({PROFILE_REF: profile_doc()})
+
+
 def profile_doc(pricing=None):
     d = json.loads((ROOT / "asmh/schemas/examples/artifacts/model-profile/valid-min.json").read_text())
     d.update(provider="anthropic", model_id=MODEL, model_version="synthetic-1",
@@ -144,7 +149,7 @@ def view_of(w):
 
 def reconcile(w, run):
     with w.store.read() as u:
-        return reconcile_run(ReadView(u), run)
+        return reconcile_run(ReadView(u), run, profiles=plane_profiles())
 
 
 def records_of(w, run):
@@ -185,7 +190,7 @@ def test_reviewer_probe_end_to_end_report_uses_the_settled_amount(store):  # noq
     settled = ledger_spend(w, run)
     assert settled == pytest.approx(2.0 + 5e-6, abs=1e-12)          # the gateway's settlement, on A's ledger
     with w.store.read() as u:
-        sec = ledger_section(ReadView(u), PRJ, [run])
+        sec = ledger_section(ReadView(u), PRJ, [run], profiles=plane_profiles())
     assert sec["usage_usd"] == pytest.approx(settled, abs=1e-9), sec    # REPORT 1.25 -> settled 2.0
     assert sec["runs"][run]["estimated_usage_usd"] == pytest.approx(1.25 + 5e-6, abs=1e-9), sec
     rec, = records_of(w, run)
@@ -232,13 +237,15 @@ def test_a_clean_run_reconciles_exactly_and_reports_the_settled_amount(store):  
     assert rc.ok, rc.problems
     with w.store.read() as u:
         v = ReadView(u)
-        rep = U.run_cost_report(v, [run])
+        rep = U.run_cost_report(v, [run], profiles=plane_profiles())
         recs, sets = usage_records_of(v, run), U.settlements_of(v, run)
-        assert U.settlement_problems(v, run) == [] and U.paid_accounting_problems(v) == []
+        assert U.settlement_problems(v, run, profiles=plane_profiles()) == []
+        assert U.paid_accounting_problems(v, profiles=plane_profiles()) == []
     assert len(recs) == len(sets) == 3 and rep["ok"] and rep["problems"] == []
     assert rep["total_cost_usd"] == pytest.approx(ledger_spend(w, run), abs=1e-12)
     assert rep["total_cost_usd"] == pytest.approx(sum(s["charged_usd"] for s in sets), abs=1e-12)
-    assert all(s["basis"] == "MEASURED" for s in sets) and all(U.record_problems(r) == [] for r in recs)
+    assert all(s["basis"] == "MEASURED" for s in sets) and all(U.record_problems(r, profiles=plane_profiles()) == []
+                                                           for r in recs)
     res = reservations_of(w, run)
     assert {s["ledger_reservation_ref"] for s in sets} == set(res)    # one record per reservation, by id
 
@@ -253,7 +260,7 @@ def test_a_report_from_records_without_a_settlement_is_not_authoritative(store):
     with w.store.read() as u:
         v = ReadView(u)
         recs, sets = usage_records_of(v, run), U.settlements_of(v, run)
-    settled = cost_report(recs)
+    settled = cost_report(recs, profiles=plane_profiles())
     assert settled["cost_basis"] == "GATEWAY_SETTLEMENT" and settled["ok"] is True, settled["problems"]
     assert settled["total_cost_usd"] == pytest.approx(sets[0]["charged_usd"], abs=1e-12)
     assert settled["total_cost_usd"] - settled["estimated_total_cost_usd"] == pytest.approx(1000 * 0.75 / 1e6,
@@ -261,7 +268,7 @@ def test_a_report_from_records_without_a_settlement_is_not_authoritative(store):
     legacy = {k: v for k, v in recs[0].items() if k not in ("settlement", "estimated_cost_usd")}
     legacy.update(schema_version="1.0.0-draft.3", cost_usd=recs[0]["estimated_cost_usd"],
                   tokens={k: recs[0]["tokens"][k] for k in U.TOKEN_KEYS})
-    alone = cost_report([legacy])
+    alone = cost_report([legacy], profiles=plane_profiles())
     assert alone["ok"] is False and any("no gateway settlement" in p for p in alone["problems"]), alone
 
 
@@ -381,7 +388,7 @@ def test_probe_altered_together_with_its_own_metadata(store):  # noqa: F811
     forged = {**k5, "cost_usd": k5_cost, "estimated_cost_usd": k5_cost,
               "tokens": {**k5["tokens"], "input_cache_write_5m": 1000, "input_cache_write_1h": 0},
               "settlement": {**k5["settlement"], "charged_usd": k5_cost}}
-    assert U.record_problems(forged) == []                            # consistent with its own metadata
+    assert U.record_problems(forged, profiles=plane_profiles()) == []  # consistent with its own metadata
     w.eng.put_record(U.USAGE_RECORD, "art_01JF00000000000000000000F1", forged, project_id=PRJ,
                      actor=U.USAGE_ACTOR, idempotency_key="probe-forge")
     rc = reconcile(w, run)
@@ -418,7 +425,7 @@ def test_probe_alternate_root_settlement_of_another_run(store):  # noqa: F811
     rc = reconcile(w, run)
     assert not rc.ok and any("has no usage record" in x for x in rc.problems), rc.problems
     with w.store.read() as u:
-        probs = U.paid_accounting_problems(ReadView(u))
+        probs = U.paid_accounting_problems(ReadView(u), profiles=plane_profiles())
     assert any("call id" in x for x in probs), probs
 
 
@@ -427,6 +434,7 @@ def _plane_world():
     from asmh.core.api import InMemoryStateStore
     from tests.dev.test_integration_flow import Platform
     p = Platform(InMemoryStateStore())
+    p.cp.model_profiles = plane_profiles()          # the store A's runtime path composes (PiTrial.bind(profiles=))
     w = World.__new__(World)
     w.store, w.eng = p.store, p.eng
     w.put("project", PRJ, "IMPLEMENTATION", {"budget": dict(BIG)})

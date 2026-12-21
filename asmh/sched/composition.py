@@ -696,6 +696,10 @@ class ControlPlane:
     # project -> active profiles (threat model rule, K6 project.profile). None (default): the project's committed
     # profile_ids, read from the same view as the decision (cp22 Fe2e-05: never "no profile" by default)
     profiles_of: Callable[[str], Any] | None = None
+    # CR-0028 rule 2 (checkpoint 27 cold review 2): the model-profile store (LLD C05.2, asmh.router.api.ModelProfiles:
+    # profile ref -> digest-pinned K5 profile) the plane's usage-record readers resolve each record's pinned profile
+    # from (require_paid_accounting). Set by runtime_path(profiles=). None: every usage record is reported (fail closed)
+    model_profiles: Any = None
     trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
@@ -2203,11 +2207,13 @@ class ControlPlane:
         record carries the gateway's settlement and its cost IS the settled amount. A PAID run's gateway is composed
         only while every usage record on this plane is a clean settlement (not UNRECORDED, uncertain, overrun, with
         its aggregate settlement recorded, under the pinned protocol, write-once and bound to its run), no reserved
-        call went unrecorded (record:usage_gap) and every ended run reconciles exactly with its ledger reservations
-        (asmh.api.usage.paid_accounting_problems); PolicyDenied `[ACCOUNTING]` otherwise, until the owner resolves it."""
+        call went unrecorded (record:usage_gap), every ended run reconciles exactly with its ledger reservations and
+        every record was priced by the profile it pins in the plane's model-profile store (`model_profiles`, CR-0028
+        rule 2; none composed while a record exists: refused) (asmh.api.usage.paid_accounting_problems);
+        PolicyDenied `[ACCOUNTING]` otherwise, until the owner resolves it."""
         from asmh.api.api import paid_accounting_problems
         with self.store.read() as u:
-            problems = paid_accounting_problems(ReadView(u))
+            problems = paid_accounting_problems(ReadView(u), profiles=self.model_profiles)
         if problems:
             raise PolicyDenied(f"[ACCOUNTING] no paid run is authorized (run {run_id!r}): the plane's model spend does "
                                f"not reconcile exactly with its K5 usage records (CR-0028) ({len(problems)} problem(s)): "
@@ -3051,6 +3057,9 @@ class ControlPlane:
                                  sandbox=sandbox, probes=probes, qualification_of=qualification_of,
                                  profiles=profiles, admission_of=self._run_admission_problem)
         register_runtime_effects(self.dispatcher, manager, self.store)
+        if profiles is not None:
+            # the store negotiation and the usage producer price with is the one the plane's readers check against
+            self.model_profiles = profiles
         return manager
 
     def _run_admission_problem(self, run_id: str) -> str | None:

@@ -179,7 +179,7 @@ def _usage(p, run_ids) -> dict:
         view = ReadViewOf(u)
         for rid in run_ids:
             out["records"] += len(usage_records_of(view, rid))
-            rec = reconcile_run(view, rid)
+            rec = reconcile_run(view, rid, profiles=getattr(getattr(p, "cp", None), "model_profiles", None))
             out["problems"] += [f"{rid}: {x}" for x in rec.problems]
     return out
 

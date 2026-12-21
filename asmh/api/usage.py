@@ -18,7 +18,11 @@ Reconciliation is exact per call (`settlement_problems`): each record against it
 record, an open or recovered reservation, an uncertain (MAXIMUM-basis) or overrun charge, an aggregate settlement not
 recorded, a superseded protocol, a draft.3 record (migrated as settlement.basis UNRECORDED, never qualified) or a call
 the producer could not record (`record:usage_gap`) is reported (`ok` False) and blocks paid-run authorization
-(`paid_accounting_problems`, checked by ControlPlane.model_gateway_for) until resolved by the owner.
+(`paid_accounting_problems`, checked by ControlPlane.model_gateway_for) until resolved by the owner. Every reader
+also checks CR-0028 rule 2 (checkpoint 27 cold review 2): the record's pinned `settlement.pricing.profile_ref` resolves
+in the plane's model-profile store (C05.2, the `profiles=` argument; ControlPlane.model_profiles) to the profile whose
+digest is `profile_digest` and whose pricing of the tokens is `estimated_cost_usd`; a record whose profile cannot be
+resolved (no store, unknown ref) is reported (fail closed).
 
 The checkpoint 27 interim (a separate `record:usage_settlement` beside a K5 record that could not carry it) is no
 longer written: its exact per-call rule is this CR's acceptance check, applied to the one artifact.
@@ -146,16 +150,69 @@ def usage_record(*, project_id: str, call_id: str, component: str, role: str, pu
     issues = k5_usage_schemas().issues(SCHEMA, rec)
     if issues:
         raise ValidationError(f"usage record invalid: {[i.as_dict() for i in issues[:3]]}")
-    bad = structural_problems(rec)
+    ref = (st.get("pricing") or {}).get("profile_ref")
+    bad = structural_problems(rec, profiles=lambda r: profile if r == ref else None)
     if bad:
         raise ValidationError(f"usage record invalid: {'; '.join(bad)}")
     return rec
 
 
-def structural_problems(rec: Mapping[str, Any]) -> list[str]:
+def resolve_profile(profiles: Any, ref: Any) -> Mapping[str, Any] | None:
+    """The model profile ``ref`` names in the plane's model-profile store (LLD C05.2: asmh.router.api.ModelProfiles,
+    or any port ref -> K5 profile; a Mapping ref -> profile is accepted too); None when there is no store, the ref is
+    not text or the store does not hold it."""
+    if profiles is None or not isinstance(ref, str) or not ref:
+        return None
+    try:
+        doc = profiles.get(ref) if isinstance(profiles, Mapping) else profiles(ref) if callable(profiles) else None
+    except (ValidationError, KeyError, LookupError):
+        return None
+    return doc if isinstance(doc, Mapping) else None
+
+
+def pricing_problems(rec: Mapping[str, Any], profiles: Any) -> list[str]:
+    """CR-0028 rule 2 for a reader (checkpoint 27 cold review 2): ``settlement.pricing.profile_ref`` resolves in the
+    plane's model-profile store ``profiles`` (fail closed when it does not: no store, an unknown ref, a document that
+    is no valid K5 profile) and that profile is the one that priced the record: its digest is
+    ``pricing.profile_digest``, its (provider, model id, version) is the record's model and its pricing of the record's
+    tokens is ``estimated_cost_usd`` (to 1e-9 USD). A migrated draft.3 record (basis UNRECORDED, digests read
+    UNRECORDED by the CR's migration rule) is reported as UNRECORDED instead.
+
+    Trust anchor: the store the PLANE composes (C05.2, profile ref -> digest-pinned K5 profile; written by whoever
+    composes the plane, never by the record's writer); the record's own digest is never trusted for itself."""
+    st = rec["settlement"]
+    if st["basis"] == UNRECORDED:
+        return []
+    ref, pin = st["pricing"]["profile_ref"], st["pricing"]["profile_digest"]
+    doc = resolve_profile(profiles, ref)
+    if doc is None:
+        return [f"settlement.pricing.profile_ref {str(ref)[:80]!r} does not resolve in the plane's model-profile store"
+                + (" (none composed)" if profiles is None else "") + ": the profile that priced the record cannot "
+                "be checked (CR-0028 rule 2, fail closed)"]
+    try:
+        digest = validate_profile(doc)
+        est = round(call_cost_usd(doc, rec["tokens"]), 9)
+    except (ValidationError, KeyError, TypeError) as e:
+        return [f"model profile {ref} of the plane's store cannot price the record: {str(e)[:160]}"]
+    out = []
+    if pin != digest:
+        out.append(f"settlement.pricing.profile_digest {str(pin)[:80]} is not the digest {digest} of the plane's "
+                   f"profile {ref} (the record was priced by another profile)")
+    model = {k: doc.get(k) for k in ("provider", "model_id", "model_version")}
+    if {k: (rec.get("model") or {}).get(k) for k in model} != model:
+        out.append(f"model {dict(rec.get('model') or {})} is not the model of the pinned profile {ref} {model}")
+    if abs(float(rec["estimated_cost_usd"]) - est) > EXACT_USD:
+        out.append(f"estimated_cost_usd {rec['estimated_cost_usd']} USD is not the pinned profile {ref}'s pricing of "
+                   f"the record's tokens ({est} USD)")
+    return out
+
+
+def structural_problems(rec: Mapping[str, Any], *, profiles: Any = None) -> list[str]:
     """The CR-0028 record rules JSON Schema cannot state, on a schema-valid draft.4 record: cost_usd IS
     settlement.charged_usd; the cache-write tiers sum to input_cache_write; a MEASURED settlement is COMPLETE usage
-    with no uncertainty."""
+    with no uncertainty; settlement.pricing.profile_digest is the digest of the profile that priced
+    estimated_cost_usd, resolved from the plane's model-profile store ``profiles`` (pricing_problems; no store or an
+    unknown ref: reported, fail closed)."""
     out: list[str] = []
     st, t = rec["settlement"], rec["tokens"]
     if abs(rec["cost_usd"] - st["charged_usd"]) > EXACT_USD:
@@ -168,7 +225,7 @@ def structural_problems(rec: Mapping[str, Any]) -> list[str]:
     if st["basis"] == "MEASURED" and (st["usage_status"] != "COMPLETE" or st["uncertain_usd"] != 0):
         out.append(f"a MEASURED settlement with usage {st['usage_status']!r} and uncertain {st['uncertain_usd']} USD "
                    f"(measured means complete usage, nothing uncertain)")
-    return out
+    return out + pricing_problems(rec, profiles)
 
 
 def _protocol_version() -> str:
@@ -176,16 +233,17 @@ def _protocol_version() -> str:
     return USAGE_PROTOCOL_VERSION
 
 
-def record_problems(rec: Mapping[str, Any]) -> list[str]:
+def record_problems(rec: Mapping[str, Any], *, profiles: Any = None) -> list[str]:
     """Why one usage record is not a clean, reconcilable settlement on its own (before its ledger reservation is
-    read); [] when it is. Schema issues first; then the record rules (structural_problems); then what C17.4 (CR-0028)
+    read); [] when it is. Schema issues first; then the record rules (structural_problems, the pinned profile resolved
+    from the plane's model-profile store ``profiles``: none or unknown is a problem); then what C17.4 (CR-0028)
     reports and blocks paid runs on: a record without a gateway settlement (UNRECORDED), a superseded or unknown
     protocol, an uncertain (MAXIMUM-basis) charge, an overrun, an aggregate settlement not recorded."""
     issues = k5_usage_schemas().issues(SCHEMA, rec)
     if issues:
         return [f"not a valid {SCHEMA_VERSION} usage record: " + "; ".join(f"{i.pointer or '/'} {i.message[:120]}"
                                                                          for i in issues[:3])]
-    out = structural_problems(rec)
+    out = structural_problems(rec, profiles=profiles)
     st = rec["settlement"]
     if st["basis"] == UNRECORDED:
         out.append("settlement basis UNRECORDED: a record migrated from schema 1.0.0-draft.3 without a gateway "
@@ -217,6 +275,9 @@ def migrate_usage_record(old: Mapping[str, Any], *, profile_ref: str, ledger_res
     usage_status COMPLETE (the draft.3 producer recorded only answers with complete usage); the aggregate settlement
     is not known to be recorded. `profile_ref` is the profile the old producer priced it with, `ledger_reservation_ref`
     the run's ledger reservation that settled the same amount (the caller binds it; never invented)."""
+    if not isinstance(profile_ref, str) or not profile_ref:
+        raise ValidationError(f"no pinned profile_ref ({str(profile_ref)[:40]!r}): a draft.3 record that names no "
+                              "profile it was priced with is not migratable (CR-0028 item 5)")
     body = {k: v for k, v in dict(old).items() if k != "profile_ref"}
     if body.get("schema_version") != LEGACY_SCHEMA_VERSION:
         raise ValidationError(f"only a {LEGACY_SCHEMA_VERSION} usage record is migrated")
@@ -304,12 +365,13 @@ def reconcile(records: Iterable[Mapping[str, Any]], ledger_spent_usd: Mapping[st
     return Reconciliation(not problems, rows, tuple(problems))
 
 
-def cost_report(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+def cost_report(records: Iterable[Mapping[str, Any]], *, profiles: Any = None) -> dict[str, Any]:
     """Per-component cost report (FR-EV-11): cost and tokens by component, role, purpose and account, and the share
     of input tokens per prompt position (where the repeated-context cost of a long run shows up). CR-0028: every cost
     figure is the record's settled `cost_usd` (`cost_basis` GATEWAY_SETTLEMENT); the profile estimate is kept apart
     (`estimated_*`). Every record that is not a clean settlement (record_problems: UNRECORDED, uncertain, overrun,
-    aggregate not recorded, superseded protocol) is a problem and the report is not `ok`."""
+    aggregate not recorded, superseded protocol, a pinned profile the plane's store ``profiles`` does not price it
+    with or cannot resolve) is a problem and the report is not `ok`."""
     recs, problems = _records(records)
     dims = ("component", "role", "purpose", "account")
     rep: dict[str, Any] = {d: {} for d in dims}
@@ -318,7 +380,7 @@ def cost_report(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     for r in recs:
         est = r.get("estimated_cost_usd", r["cost_usd"])
         if r.get("schema_version") == SCHEMA_VERSION:
-            problems += [f"call {r['call_id']}: {x}" for x in record_problems(r)]
+            problems += [f"call {r['call_id']}: {x}" for x in record_problems(r, profiles=profiles)]
         for d in dims:
             row = rep[d].setdefault(r[d], {"calls": 0, "cost_usd": 0.0, "estimated_cost_usd": 0.0, "input_tokens": 0,
                                            "output_tokens": 0})
@@ -544,7 +606,7 @@ def _binding_problems(d: Mapping[str, Any]) -> list[str]:
     return []
 
 
-def _load(p: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[str]]:
+def _load(p: Any, profiles: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[str]]:
     """(draft.4 record | None, draft.3 body to migrate | None, problems) of one stored usage record."""
     from asmh.core.api import thaw
     d = thaw(p.data)
@@ -560,13 +622,14 @@ def _load(p: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[st
         probs.append("settlement basis UNRECORDED: a record written under schema 1.0.0-draft.3 carries no gateway "
                      "settlement (migrated, never qualified; its cost is the old profile figure)")
         return None, d, probs
-    rp = record_problems(d)
+    rp = record_problems(d, profiles=profiles)
     if rp and rp[0].startswith("not a valid"):
         return None, None, probs + rp[:1]
     return d, None, probs + rp
 
 
-def _run_state(view: Any, run_id: str) -> tuple[list[tuple[Any, dict[str, Any] | None, list[str]]], dict[str, Any]]:
+def _run_state(view: Any, run_id: str, profiles: Any = None
+               ) -> tuple[list[tuple[Any, dict[str, Any] | None, list[str]]], dict[str, Any]]:
     """Every stored usage record of the run (in call order) with its draft.4 form (a draft.3 record migrated as
     UNRECORDED, bound to the unclaimed SETTLED ledger reservation of the run that settled the same amount) and its
     problems; and the plane's model ledger reservations by id."""
@@ -574,7 +637,7 @@ def _run_state(view: Any, run_id: str) -> tuple[list[tuple[Any, dict[str, Any] |
                    key=lambda p: (_call_number(p.data.get("call_id"), run_id), p.entity_id))
     ledger = {r.entity_id: r for r in view.projections(f"record:{RESERVATION_RECORD}")
               if r.data.get("purpose") == "model"}
-    loaded = [(p, *_load(p)) for p in projs]
+    loaded = [(p, *_load(p, profiles)) for p in projs]
     claimed = {rec["settlement"]["ledger_reservation_ref"] for _, rec, _, _ in loaded if rec is not None}
 
     def actual(r: Any) -> float | None:
@@ -590,7 +653,7 @@ def _run_state(view: Any, run_id: str) -> tuple[list[tuple[Any, dict[str, Any] |
             try:
                 if hit is None:
                     raise ValidationError("no SETTLED ledger reservation of the run settled its cost")
-                rec = migrate_usage_record(legacy, profile_ref=str(legacy.get("profile_ref")),
+                rec = migrate_usage_record(legacy, profile_ref=legacy.get("profile_ref"),
                                            ledger_reservation_ref=hit,
                                            reserved_usd=_finite((ledger[hit].data.get("maximum") or {}).get("cost_usd")))
                 claimed.add(hit)
@@ -650,13 +713,14 @@ def _ledger_problems(rec: Mapping[str, Any], res: Any, run_id: str) -> list[str]
     return out
 
 
-def settlement_problems(view: Any, run_id: str) -> list[str]:
+def settlement_problems(view: Any, run_id: str, *, profiles: Any = None) -> list[str]:
     """CR-0028 acceptance check (the checkpoint 27 interim's exact rule on the one artifact): the run's calls
     reconciled EXACTLY end to end. Each stored usage record (write-once, bound to this run, a valid draft.4 record)
     with its record problems, against the ledger reservation it names (same run, SETTLED, not recovered, maximum and
     actual within EXACT_USD, the token count); one record per call and per reservation; every model reservation of
-    the run settled and named by a record; every usage gap of the run. [] only when every call reconciles exactly."""
-    entries, ledger = _run_state(view, run_id)
+    the run settled and named by a record; every usage gap of the run; each record's pinned profile resolved from the
+    plane's model-profile store ``profiles`` (CR-0028 rule 2). [] only when every call reconciles exactly."""
+    entries, ledger = _run_state(view, run_id, profiles)
     out: list[str] = []
     calls: dict[str, str] = {}
     refs: dict[str, str] = {}
@@ -693,7 +757,7 @@ def settlement_problems(view: Any, run_id: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def paid_accounting_problems(view: Any) -> list[str]:
+def paid_accounting_problems(view: Any, *, profiles: Any = None) -> list[str]:
     """What blocks the authorization of a PAID run on this plane (ControlPlane.model_gateway_for refuses to compose a
     paid gateway while this is not empty; CR-0028 C17.4): every usage record on the plane that is rewritten, misbound,
     not a valid draft.4 record or not a clean settlement (UNRECORDED, uncertain, overrun, aggregate not recorded,
@@ -702,7 +766,7 @@ def paid_accounting_problems(view: Any) -> list[str]:
     out: list[str] = []
     runs: set[str] = set()
     for p in view.projections(f"record:{USAGE_RECORD}"):
-        _, _, probs = _load(p)
+        _, _, probs = _load(p, profiles)
         out += [f"usage record {p.entity_id} (call {str(p.data.get('call_id'))[:80]}): {x}" for x in probs]
         if isinstance(p.data.get("run_id"), str):
             runs.add(p.data["run_id"])
@@ -715,17 +779,18 @@ def paid_accounting_problems(view: Any) -> list[str]:
             runs.add(r.data["run_id"])
     ended = {r.entity_id for r in view.projections("execution_run") if r.state in TERMINAL_RUN_STATES}
     for run in sorted(runs & ended):
-        out += [f"run {run}: {x}" for x in settlement_problems(view, run)]
+        out += [f"run {run}: {x}" for x in settlement_problems(view, run, profiles=profiles)]
     return list(dict.fromkeys(out))
 
 
-def run_cost_report(view: Any, run_ids: Iterable[str]) -> dict[str, Any]:
+def run_cost_report(view: Any, run_ids: Iterable[str], *, profiles: Any = None) -> dict[str, Any]:
     """The cost report of runs (their records' settled amounts), failing (`ok` False) with every reconciliation
-    problem of each run (settlement_problems)."""
+    problem of each run (settlement_problems; ``profiles``: the plane's model-profile store)."""
     runs = sorted(set(run_ids))
-    rep = cost_report([r for run in runs for r in usage_records_of(view, run)])
+    rep = cost_report([r for run in runs for r in usage_records_of(view, run)], profiles=profiles)
     rep["problems"] = list(dict.fromkeys(rep["problems"] + [f"run {run}: {x}" for run in runs
-                                                             for x in settlement_problems(view, run)]))
+                                                             for x in settlement_problems(view, run,
+                                                                                          profiles=profiles)]))
     rep["ok"] = not rep["problems"]
     rep["runs"] = runs
     return rep
@@ -740,13 +805,13 @@ def ledger_model_spend(view: Any, run_id: str) -> float:
 
 
 def reconcile_run(view: Any, run_id: str, *, account: str = "PROJECT",
-                  tolerance: float = RECONCILE_TOLERANCE) -> Reconciliation:
+                  tolerance: float = RECONCILE_TOLERANCE, profiles: Any = None) -> Reconciliation:
     """AT-FR-EV-11 / AT-FR-CP-07 on a real run: the run's usage records (their settled amounts) against the ledger's
     settled model spend within 1%, AND every call exactly (settlement_problems), every record on `account`. The
     account row's `settled_usd` is the records' settled total."""
     recs = usage_records_of(view, run_id)
     rc = reconcile(recs, {account: ledger_model_spend(view, run_id)}, tolerance=tolerance)
-    extra = [f"run {run_id} {x}" for x in settlement_problems(view, run_id)]
+    extra = [f"run {run_id} {x}" for x in settlement_problems(view, run_id, profiles=profiles)]
     extra += [f"run {run_id} call {r['call_id']}: account {r['account']!r} is not {account!r}"
               for r in recs if r["account"] != account]
     rows = {k: dict(v) for k, v in rc.by_account.items()}
