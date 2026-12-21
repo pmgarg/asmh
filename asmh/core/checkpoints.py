@@ -82,7 +82,10 @@ def first_lease(engine: Any, project_id: str, task_id: str) -> tuple[int, str] |
     transaction (an effect event whose causation is that T03 event). None: never leased (or no run created)."""
     lease = None
     run_id = None
-    for ev in engine.store.iter_events():
+    # checkpoint 27 cold review (NFR-PF-01): the task's own events (store index events_subject), not the whole log
+    with engine.store.read() as u:
+        events = u.events.of_subject("task", task_id)
+    for ev in events:
         env = ev.envelope
         subj = env.get("subject") or {}
         if env.get("project_id") != project_id or subj.get("type") != "task" or subj.get("id") != task_id:

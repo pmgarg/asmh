@@ -15,7 +15,9 @@ work tree, B's signed evidence store, D's verification controller with the real 
     passing tests ran on). An intervening sibling merge or any divergent start: no confirmed regression (the failure is
     an ordinary one and the unconfirmed baseline is recorded), never a restore of a tree the task did not start from.
     Trust-anchor probes of the start-tree record: ABSENT, EMPTY, OLDER COPY, ALTERED with its own metadata, ALTERNATE
-    ROOT, and a record written by another path after the run started.
+    ROOT, and a record written by another path after the run started. Checkpoint 27 cold review: each of these leaves
+    the start tree UNPROVEN, and a failure whose protected tests passed on the dependency's verified tree is then held
+    (T10, escalated, dependants blocked), never repaired as an ordinary failure (was: LOCAL_DEFECT and T13).
 """
 from __future__ import annotations
 
@@ -235,6 +237,29 @@ def assert_unconfirmed(pl, tid, reason):
     return d
 
 
+def assert_start_unproven_held(pl, tid, reason):
+    """Checkpoint 27 cold review (CP26-05): a start tree that is not PROVEN (absent: the lease step did not or could not
+    record it; or not C02's record) leaves a failure that passed on the dependency's verified tree undecided: no
+    confirmed regression (nothing restored to a tree the task may not have started from) AND no ordinary repair from
+    the possibly regressed work: the task is held (T10, escalated) with its dependants blocked."""
+    seen = pl.observe(tid)
+    assert seen.tests == {} and seen.baseline == "START" and seen.reason.startswith(reason), seen
+    (act,) = pl.work()
+    d = pl.data(tid)
+    assert act["route"]["action"] == "T10" and pl.state(tid) == "FAILED_TERMINAL", act    # was: T13 (ordinary repair)
+    assert "START_TREE_UNPROVEN" in d["verification_refusal"]["reason"], d["verification_refusal"]
+    assert not (d.get("defect_reports") or {}).get("reports")                  # no defect report: no ordinary repair
+    assert escalations(pl, tid)                                                # held for the owner
+    assert d["last_failure"]["observed"] == ["TEST_FAILED"] and "regression_baseline" not in d["last_failure"]
+    assert d["last_failure"]["regression_unconfirmed"].startswith(reason)
+    assert d["last_failure"]["start_tree_unproven"] and seen.unproven, (d["last_failure"], seen)
+    assert start_checkpoints(pl, tid) == []                # never a restore of a tree the task did not start from
+    for _ in range(2):
+        pl.sched.tick()
+        assert pl.state(pl.c) == "BLOCKED" and pl.state(tid) == "FAILED_TERMINAL"
+    return d
+
+
 @needs_grader
 def test_the_start_tree_is_recorded_at_lease_and_binds_the_start_baseline(pl):
     pl.verified(pl.a)
@@ -333,8 +358,9 @@ def test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease(pl, pr
         (act,) = pl.work()
         assert act["route"]["failure_class"] == "REGRESSION"
     else:
-        d = assert_unconfirmed(pl, pl.b, reason)
-        assert d["current_diagnosis"]["result"]["recovery_class"] == "LOCAL_DEFECT" and "regression_baseline" not in d["last_failure"]  # AT-FR-VR-09: NEGATIVE untrusted-start-tree-no-start-baseline
+        # checkpoint 27 cold review: was assert_unconfirmed (LOCAL_DEFECT, ordinary T13 repair from the regressed work)
+        d = assert_start_unproven_held(pl, pl.b, reason)
+        assert pl.state(pl.b) == "FAILED_TERMINAL" and "regression_baseline" not in d["last_failure"]  # AT-FR-VR-09: NEGATIVE untrusted-start-tree-no-start-baseline
 
 
 @needs_grader
@@ -351,8 +377,8 @@ def test_a_start_tree_written_after_the_run_started_is_refused(pl):
                         idempotency_key="late-start")
     (req,) = pl.vc.pending(pl.p.prj)
     pl.vc.verify_task(pl.b, **pl.jobs()(req))
-    d = assert_unconfirmed(pl, pl.b, "UNBOUND START")
-    assert d["current_diagnosis"]["result"]["recovery_class"] == "LOCAL_DEFECT" and "regression_baseline" not in d["last_failure"]  # AT-FR-VR-09: NEGATIVE start-tree-recorded-after-run-start-refused
+    d = assert_start_unproven_held(pl, pl.b, "UNBOUND START")      # checkpoint 27 cold review: was LOCAL_DEFECT, T13
+    assert pl.state(pl.b) == "FAILED_TERMINAL" and "regression_baseline" not in d["last_failure"]  # AT-FR-VR-09: NEGATIVE start-tree-recorded-after-run-start-refused
 
 
 DIAMOND = (("impl-1", ()), ("impl-2", ("impl-1",)), ("impl-3", ("impl-1", "impl-2")))

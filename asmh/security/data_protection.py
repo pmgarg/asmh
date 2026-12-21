@@ -70,6 +70,11 @@ _EVIDENCE_AUDIT += ("rejection_limit", "run_cancel")
 _EVIDENCE_AUDIT += ("data_admission",)
 # checkpoint 27 (CP26-05, FR-VR-09): the tree a task was leased on, recorded by C02.checkpoints (asmh.core.checkpoints)
 _EVIDENCE_AUDIT += ("start_tree",)
+# checkpoint 27 cold review: the run admission barrier's write-once stop record (asmh.sched.run_admission, written with
+# the DENY that reaches a run's limit), C's acknowledgement of an applied signed owner decision (asmh.req.service) and
+# the gateway settlement of a forwarded model call (asmh.api.usage): unclassified, each was refused on a protected
+# plane (the stop record's refusal rolled the limit-reaching DENY back, so the run never reached its limit)
+_EVIDENCE_AUDIT += ("run_admission_stop", "owner_decision_ack", "usage_settlement")
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

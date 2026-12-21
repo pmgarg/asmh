@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, ReadView, thaw
+from asmh.core.api import Conflict, ReadView, Unavailable, thaw
 from asmh.policy.api import RejectionLimitReached
 
 LIMIT_RECORD = "rejection_limit"              # record:rejection_limit, id = run id: the limit bound to the run
@@ -151,9 +151,10 @@ class RunAdmission:
                                         run_id=run_id, suspend_run=True, reason=why)
 
     # ------------------------------------------------------------------ hooks (in the caller's transaction)
-    def in_decision_log(self, uow: Any, run_id: str, *, denials: int) -> str | None:
+    def in_decision_log(self, uow: Any, run_id: str, *, denials: int, write_stop: bool = True) -> str | None:
         """PolicyEngine._log, before the decision is appended: bind an unbound committed run (its first decision; the
-        instance's limit, write-once), then the barrier. A stopped run that has no stop flag yet gets it here."""
+        instance's limit, write-once), then the barrier. A stopped run that has no stop flag yet gets it here
+        (``write_stop=False``: _log's fallback when the stop record cannot be written; the refusal still stands)."""
         view = ReadView(uow)
         run = view.projection("execution_run", run_id)
         if run is not None and view.projection(f"record:{LIMIT_RECORD}", run_id) is None \
@@ -164,7 +165,7 @@ class RunAdmission:
                                       project_id=run.data.get("project_id"), actor=self.actor,
                                       note="the run's rejection limit, bound at its first decision (CR-0027)")
         why = self.refusal(view, run_id, denials=denials)
-        if why is not None and run is not None and self.stop_flag(view, run_id) is None:
+        if why is not None and run is not None and write_stop and self.stop_flag(view, run_id) is None:
             self._stop(uow, view, run, why, denials=denials, decision_id=None)
         return why
 
@@ -180,12 +181,20 @@ class RunAdmission:
             self._stop(uow, view, run, why, denials=denials, decision_id=decision_id)
 
     def _stop(self, uow: Any, view: ReadView, run: Any, why: str, *, denials: int, decision_id: str | None) -> None:
-        self.engine.put_record_in(uow, STOP_RECORD, run.entity_id,
-                                  {"run_id": run.entity_id, "task_id": run.data.get("task_id"), "reason": why,
-                                   "denials": denials, "limit": self.limit_for(view, run.entity_id),
-                                   "decision_id": decision_id},
-                                  project_id=run.data.get("project_id"), actor=self.actor,
-                                  note=f"run admission stopped: {why[:300]}")
+        """The run's write-once stop record, in the caller's transaction. Checkpoint 27 cold review: a failure to write
+        it (an unclassified write on a protected plane was one) is raised as Unavailable marked
+        ``stop_record_unwritten``: the caller's transaction is abandoned and PolicyEngine._log logs the decision again
+        without the record (a DENY still counts toward the limit, so the run stays stopped: fail closed)."""
+        try:
+            self.engine.put_record_in(uow, STOP_RECORD, run.entity_id,
+                                      {"run_id": run.entity_id, "task_id": run.data.get("task_id"), "reason": why,
+                                       "denials": denials, "limit": self.limit_for(view, run.entity_id),
+                                       "decision_id": decision_id},
+                                      project_id=run.data.get("project_id"), actor=self.actor,
+                                      note=f"run admission stopped: {why[:300]}")
+        except Exception as e:  # noqa: BLE001 - any failure: the transaction is abandoned, see the docstring
+            raise Unavailable(f"run admission stop record of {run.entity_id} could not be written: "
+                              f"{type(e).__name__}: {e}"[:500], stop_record_unwritten=run.entity_id) from e
 
     def in_reservation(self, view: ReadView, run_id: str) -> None:
         """BudgetLedger.reserve, inside the reservation's transaction: the stop flag (written with the DENY that

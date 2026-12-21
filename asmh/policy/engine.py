@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, replace
+import logging
 import re
 import threading
 import time
@@ -34,6 +35,7 @@ from asmh.policy.floor import Confinement, deny_floor
 from asmh.policy.pdp import PdpError
 from asmh.security.api import telemetry_redact
 
+_LOG = logging.getLogger(__name__)
 RANK = {"DENY": 0, "ASK": 1, "DEFER": 2, "MODIFY": 3, "ALLOW": 4}
 PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
 NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
@@ -373,35 +375,18 @@ class PolicyEngine:
                            correlation_id=subj.get("run_id"), idempotency_key=out["decision_id"])
         with self._lock:
             try:
-                with self.store.transaction() as uow:
-                    # cp22 Fpolicy-03 (b): a DENY of these exact parameters for this run that another writer logged
-                    # after this decision was evaluated still refuses it (decided again in the log's transaction)
-                    self._catch_up(uow)
-                    run_id = payload["run_id"]
-                    if (run_id and out["decision"] != "DENY"
-                            and self.prior_denials(run_id, payload["action_type"], payload["params_digest"]) > 0):
-                        out = {"decision_id": out["decision_id"], "decision": "DENY", "reasons": ["retry_after_deny"],
-                               "obligations": [], "params_digest": out["params_digest"], "bundle": out["bundle"]}
-                        payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
-                                   "enforcement": enforcement("history")}
-                        draft = replace(draft, payload=payload)
-                    adm = self.run_admission if isinstance(run_id, str) and run_id else None
-                    # checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier, decided in THIS transaction: a
-                    # stopped run (its stop flag, its limit binding refused, its denials at its limit) gets no ALLOW,
-                    # MODIFY, ASK or DEFER logged, so no path that executes only on a logged decision can act for it
-                    stop = adm.in_decision_log(uow, run_id, denials=self.run_denials(run_id)) if adm else None
-                    if stop and out["decision"] != "DENY":
-                        out = {"decision_id": out["decision_id"], "decision": "DENY",
-                               "reasons": ["rejection_limit_reached"], "obligations": [],
-                               "params_digest": out["params_digest"], "bundle": out["bundle"]}
-                        payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
-                                   "enforcement": enforcement("history")}
-                        draft = replace(draft, payload=payload)
-                    ev = uow.events.append(draft)
-                    if adm is not None and payload["decision"] == "DENY":
-                        # the DENY that reaches the run's limit and the run's stop flag commit together or not at all
-                        adm.after_denial(uow, run_id, denials=self.run_denials(run_id) + 1,
-                                         decision_id=out["decision_id"])
+                try:
+                    ev, out, payload = self._log_write(draft, out, payload)
+                except Unavailable as e:
+                    if not e.extensions.get("stop_record_unwritten"):
+                        raise
+                    # checkpoint 27 cold review (fail closed): the run's stop record could not be written. The decision
+                    # is logged WITHOUT it (the whole first transaction rolled back): a DENY still counts, so the run's
+                    # logged denials reach its limit and every later decision of the run is refused by that count (a
+                    # logged DENY, rejection_limit_reached), never an ALLOW because the limit-reaching DENY was lost
+                    _LOG.error("decision %s: %s; logged without the stop record (the run stays stopped by its "
+                               "denial count)", out["decision_id"], e.detail)
+                    ev, out, payload = self._log_write(draft, out, payload, stop_records=False)
             except ValidationError:
                 raise
             except Exception as e:  # noqa: BLE001 - log unavailable: the caller must not execute
@@ -409,3 +394,41 @@ class PolicyEngine:
             self._note(payload, ev.seq)
             self._seq = max(self._seq, ev.seq)
         return out
+
+    def _log_write(self, draft: EventDraft, out: Mapping[str, Any], payload: dict, *,
+                   stop_records: bool = True) -> tuple[Any, Mapping[str, Any], dict]:
+        """One decision-log transaction (under ``self._lock``): (the appended event, the decision, its payload).
+        ``stop_records=False``: the run admission barrier still decides (a stopped run gets a DENY) but writes no stop
+        record (the fallback of ``_log`` when that record cannot be written)."""
+        kw = {} if stop_records else {"write_stop": False}
+        with self.store.transaction() as uow:
+            # cp22 Fpolicy-03 (b): a DENY of these exact parameters for this run that another writer logged
+            # after this decision was evaluated still refuses it (decided again in the log's transaction)
+            self._catch_up(uow)
+            run_id = payload["run_id"]
+            if (run_id and out["decision"] != "DENY"
+                    and self.prior_denials(run_id, payload["action_type"], payload["params_digest"]) > 0):
+                out = {"decision_id": out["decision_id"], "decision": "DENY", "reasons": ["retry_after_deny"],
+                       "obligations": [], "params_digest": out["params_digest"], "bundle": out["bundle"]}
+                payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
+                           "enforcement": enforcement("history")}
+                draft = replace(draft, payload=payload)
+            adm = self.run_admission if isinstance(run_id, str) and run_id else None
+            # checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier, decided in THIS transaction: a
+            # stopped run (its stop flag, its limit binding refused, its denials at its limit) gets no ALLOW,
+            # MODIFY, ASK or DEFER logged, so no path that executes only on a logged decision can act for it
+            stop = adm.in_decision_log(uow, run_id, denials=self.run_denials(run_id), **kw) if adm else None
+            if stop and out["decision"] != "DENY":
+                out = {"decision_id": out["decision_id"], "decision": "DENY",
+                       "reasons": ["rejection_limit_reached"], "obligations": [],
+                       "params_digest": out["params_digest"], "bundle": out["bundle"]}
+                payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
+                           "enforcement": enforcement("history")}
+                draft = replace(draft, payload=payload)
+            ev = uow.events.append(draft)
+            if adm is not None and payload["decision"] == "DENY" and stop_records:
+                # the DENY that reaches the run's limit and the run's stop flag commit together, or (the stop record
+                # unwritable: _log's fallback) the DENY alone, whose count keeps the run stopped
+                adm.after_denial(uow, run_id, denials=self.run_denials(run_id) + 1,
+                                 decision_id=out["decision_id"])
+        return ev, out, payload

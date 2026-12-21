@@ -52,7 +52,11 @@ is the verified tree the task STARTED from: the tree it was leased on, built fro
    no start tree), empty, rewritten, another run or task, recorded after the run started, or another tree (an
    intervening sibling merge, any divergent start): no start baseline (UNBOUND START / DIVERGENT START ...): no
    confirmed regression is claimed and nothing is restored to a tree the task did not start from; the failure route
-   records the refusal on the failure (``regression_unconfirmed``) and the failure is an ordinary one.
+   records the refusal on the failure (``regression_unconfirmed``). A PROVEN divergent start is an ordinary failure.
+   Checkpoint 27 cold review: an UNPROVEN start tree (every other refusal of this anchor: absent, also when the lease
+   step could not record it, empty, altered, an older copy, another root, recorded after the run started) whose
+   failing protected tests passed on the dependency's verified tree (``PassToPass.unproven``) is never repaired as an
+   ordinary failure from possibly regressed work: the failure route holds the task (K2 T10, dependants blocked).
 
 A test counts as passed on the baseline only as the triple (obligation, handle, test_digest) with outcome PASS in 3 and
 evidence passing 4. A task that HAS a last-good record never falls back to the start baseline (a broken own record
@@ -79,6 +83,7 @@ _LG_TYPE = f"record:{LAST_GOOD}"
 _ST_TYPE = f"record:{START_TREE}"
 
 Test = tuple[str, str]                    # (handle, test_digest)
+DIVERGENT_START = "DIVERGENT START"       # a PROVEN start tree that is not the dependency's verified tree
 
 
 @dataclass(frozen=True)
@@ -92,11 +97,20 @@ class PassToPass:
     reason: str = "ABSENT"
     failing: Mapping[str, tuple[Test, ...]] = field(default_factory=dict)   # every FAIL test of the current attempt
     baseline: str = LAST_GOOD_BASELINE     # LAST_GOOD (the task's own) or START (its dependency's verified tree)
+    # checkpoint 27 cold review (CP26-05): the tests that WOULD be PASS_TO_PASS_FAILED against the single dependency's
+    # verified tree (anchors 5-8 hold) while the task's start tree is UNPROVEN (absent, empty, altered, an older copy,
+    # another root, or recorded after the run started; never a proven divergent start): the failure route holds the
+    # task (T10) instead of repairing possibly regressed work as an ordinary failure
+    unproven: Mapping[str, tuple[Test, ...]] = field(default_factory=dict)
 
 
 def _log(engine: Any, project_id: str, subjects: set[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
     out: dict[tuple[str, str], list[dict]] = {}
-    for ev in engine.store.iter_events():
+    # checkpoint 27 cold review (NFR-PF-01): each subject's own events (store index events_subject), oldest first, not
+    # the whole log
+    with engine.store.read() as u:
+        events = [ev for st, sid in sorted(subjects) for ev in u.events.of_subject(st, sid)]
+    for ev in events:
         env = ev.envelope
         key = (env["subject"]["type"], env["subject"]["id"])
         if env["project_id"] != project_id or key not in subjects:
@@ -232,10 +246,13 @@ def _verified_tests(engine: Any, project_id: str, task_id: str, run_id: str, can
 
 
 def start_history(engine: Any, project_id: str, task_id: str, evidence_store: Any,
-                  attempts: Mapping[str, Mapping] | None = None) -> tuple[dict | None, frozenset, str]:
+                  attempts: Mapping[str, Mapping] | None = None, unproven: dict | None = None
+                  ) -> tuple[dict | None, frozenset, str]:
     """The START baseline (trust anchors 5-8): (ref {kind START, task_id of the dependency, run_id, candidate,
     attempt_id, checkpoint, seq, workspace_commit, workspace_snapshot_digest} | None, the (obligation, handle, digest)
-    the dependency's verified tree passed, reason)."""
+    the dependency's verified tree passed, reason). ``unproven`` (checkpoint 27 cold review): when only trust anchor 9
+    fails with an UNPROVEN start tree (not a proven divergent start), what the dependency's verified tree passed is
+    put there under "passed" (the refusal is returned as before)."""
     with engine.store.read() as u:
         t = u.projections.get("task", task_id)
         deps = list((t.data.get("depends_on") or ()) if t is not None else ())
@@ -276,6 +293,10 @@ def start_history(engine: Any, project_id: str, task_id: str, evidence_store: An
                                    "lease precedes that T12)")
     unbound = start_tree_problem(engine, project_id, task_id, leased, lgd["workspace_snapshot_digest"], log)
     if unbound:
+        if unproven is not None and not unbound.startswith(DIVERGENT_START):
+            ref, passed, _ = _verified_tests(engine, project_id, d_id, lgd["run_id"], lgd["candidate"], acc[0],
+                                             evidence_store, attempts)
+            unproven["passed"] = passed if ref is not None else frozenset()
         return None, frozenset(), unbound
     ref, passed, reason = _verified_tests(engine, project_id, d_id, lgd["run_id"], lgd["candidate"], acc[0],
                                           evidence_store, attempts)
@@ -319,7 +340,7 @@ def start_tree_problem(engine: Any, project_id: str, task_id: str, leased: int, 
         return ("UNBOUND START: the start tree was recorded after the task's run started (or before its lease): it "
                 "is not the tree the task was leased on")
     if spd["workspace_snapshot_digest"] != verified_digest:
-        return (f"DIVERGENT START: the task was leased on tree {spd['workspace_snapshot_digest']}, not its "
+        return (f"{DIVERGENT_START}: the task was leased on tree {spd['workspace_snapshot_digest']}, not its "
                 f"dependency's verified tree {verified_digest} (an intervening merge or another start)")
     return None
 
@@ -356,11 +377,13 @@ def observe_pass_to_pass(engine: Any, task_id: str, obs: Mapping, *, evidence_st
     failing = failing_tests(cur["data"].get("tests"))
     lg, passed, reason = last_good_history(engine, pid, task_id, evidence_store, attempts)
     kind = LAST_GOOD_BASELINE
+    unproven: dict = {}
     if lg is None and reason == NO_LAST_GOOD:        # only a task with NO last-good record starts from a start baseline
-        lg, passed, reason = start_history(engine, pid, task_id, evidence_store, attempts)
+        lg, passed, reason = start_history(engine, pid, task_id, evidence_store, attempts, unproven)
         kind = START_BASELINE
     if lg is None or not passed:
-        return PassToPass(last_good=lg, reason=reason, failing=failing, baseline=kind)
+        return PassToPass(last_good=lg, reason=reason, failing=failing, baseline=kind,
+                          unproven=pass_to_pass_tests(unproven.get("passed") or frozenset(), cur["data"].get("tests")))
     if lg["candidate"] == obs.get("candidate"):
         return PassToPass(last_good=lg, reason="SAME_CANDIDATE: the baseline candidate itself", failing=failing,
                           baseline=kind)

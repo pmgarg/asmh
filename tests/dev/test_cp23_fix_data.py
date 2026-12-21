@@ -440,12 +440,16 @@ def test_fcold01_every_record_type_written_in_asmh_has_a_data_class():
     """Static scan (resolves put_record's type through constants, imports, module aliases, class attributes and the
     enclosing function's call sites). Pre-fix: stakeholder_map, requirement_review, persistent_wait,
     verification_environment_pin, defect_report, defect_report_delivery had no class."""
-    from asmh.security.data_protection import RECORD_CLASSES
-    found, unresolved = record_types_written(REPO / "asmh")
+    from asmh.security.data_protection import MACHINE_CLASSES, RECORD_CLASSES
+    machines = {}
+    found, unresolved = record_types_written(REPO / "asmh", machines)
     assert unresolved == []
     assert len(found) > 70
+    # checkpoint 27 cold review: the scan now also covers put_record_in and put_entity / _write_entity
+    assert {"run_admission_stop", "rejection_limit", "owner_decision_ack", "capability_register"} <= set(found)
     missing = {t: sorted(where) for t, where in found.items() if t not in RECORD_CLASSES}
     assert missing == {}
+    assert machines and {t: sorted(w) for t, w in machines.items() if t not in MACHINE_CLASSES} == {}
 
 
 def test_fcold01_every_event_subject_written_directly_has_a_data_class():
@@ -659,10 +663,21 @@ def event_subjects_written(root):
     return found, unresolved
 
 
-def record_types_written(root):
-    """Every entity type passed to `put_record(...)` in the package at `root`, resolved through module constants,
-    tuple assignments, imports (module level and local), module aliases, class attributes, dict class attributes and
-    the call sites of the enclosing function. Returns ({type: {where}}, [unresolved])."""
+# the record/entity writers whose type argument a static scan resolves: (positional index, keyword, kind). "record": a
+# bare record type (written as record:<type>); "entity": a full entity type (record:<type>, else a K2 machine).
+# Checkpoint 27 cold review: put_record_in (the run admission stop and limit records) and the effect context's
+# put_entity (record:owner_decision_ack, record:capability_register, ...) were not scanned, so two unclassified records
+# were missed. asmh.core.transitions' own generic writers take the type from their callers (scanned here).
+RECORD_WRITERS = {"put_record": (0, "record_type", "record"), "put_record_in": (1, "record_type", "record"),
+                  "put_entity": (0, "entity_type", "entity"), "_write_entity": (2, "entity_type", "entity")}
+
+
+def record_types_written(root, machines=None):
+    """Every record type passed to a record writer (RECORD_WRITERS: `put_record(...)`, `put_record_in(...)`, and the
+    `record:<type>` entity types of `put_entity(...)` / `_write_entity(...)`) in the package at `root`, resolved through
+    module constants, tuple assignments, f-strings of constants, imports (module level and local), module aliases,
+    class attributes, dict class attributes and the call sites of the enclosing function. Returns ({type: {where}},
+    [unresolved]); the non-record entity types put directly go to `machines` ({type: {where}}) when it is given."""
     import ast
     root = Path(root)
     mods, imports, consts = {}, {}, {}
@@ -701,6 +716,19 @@ def record_types_written(root):
     def resolve(mod, a):
         if isinstance(a, ast.Constant) and isinstance(a.value, str):
             return {a.value}
+        if isinstance(a, ast.JoinedStr):
+            parts = []
+            for part in a.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    parts.append(part.value)
+                elif isinstance(part, ast.FormattedValue) and part.conversion == -1 and part.format_spec is None:
+                    got = resolve(mod, part.value)
+                    if not got or len(got) != 1:
+                        return None
+                    parts.append(next(iter(got)))
+                else:
+                    return None
+            return {"".join(parts)}
         if isinstance(a, ast.Name):
             v = const(mod, a.id)
             return {v} if v else None
@@ -716,9 +744,17 @@ def record_types_written(root):
         parents = {ch: n for n in ast.walk(tree) for ch in ast.iter_child_nodes(n)}
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "put_record" and node.args):
+                    and node.func.attr in RECORD_WRITERS):
                 continue
-            a, where = node.args[0], f"{mod}:{node.lineno}"
+            pos, kw, kind = RECORD_WRITERS[node.func.attr]
+            if kind == "entity" and mod == "asmh.core.transitions":
+                continue                          # the engine's generic writers: the type is their caller's
+            a = node.args[pos] if len(node.args) > pos else next(
+                (k.value for k in node.keywords if k.arg == kw), None)
+            where = f"{mod}:{node.lineno}"
+            if a is None:
+                unresolved.append((where, None))
+                continue
             v = resolve(mod, a)
             if v is None and isinstance(a, ast.Name):
                 f = node
@@ -752,5 +788,9 @@ def record_types_written(root):
                 unresolved.append((where, ast.unparse(a)))
                 continue
             for x in v:
-                found.setdefault(x, set()).add(where)
+                if kind == "entity" and not x.startswith("record:"):
+                    if machines is not None:
+                        machines.setdefault(x, set()).add(where)
+                    continue
+                found.setdefault(x[7:] if kind == "entity" else x, set()).add(where)
     return found, unresolved

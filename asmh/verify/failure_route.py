@@ -337,8 +337,13 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         return _set_aside(engine, p, obs, disputed, clock)
     failed = [f for f in failed if f["obligation_id"] not in disputed]
     regressed = any(f.get("pass_to_pass") for f in failed)
+    # checkpoint 27 cold review (CP26-05): failing protected tests that passed on the single dependency's verified tree
+    # while the task's start tree is UNPROVEN (not recorded at the lease, or not C02's record) may be a regression the
+    # plane cannot confirm or restore: held (T10), never an ordinary repair from the possibly regressed work
+    live = {f["obligation_id"] for f in failed}
+    hold = {ob: ts for ob, ts in p2p.unproven.items() if ob in live} if not regressed and unconfirmed else {}
     return _repair(engine, p, obs, failed, [], desk=desk, clock=clock, baseline=baseline if regressed else None,
-                   unconfirmed=None if regressed else unconfirmed)
+                   unconfirmed=None if regressed else unconfirmed, unproven=hold)
 
 
 def own_tests_failed(obs: Mapping) -> list[dict]:
@@ -355,7 +360,8 @@ def _own_criterion(d: Mapping) -> str | None:
 
 
 def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dict], *, desk: DefectReportDesk,
-            clock: Callable[[], str], baseline: Mapping | None = None, unconfirmed: str | None = None) -> dict:
+            clock: Callable[[], str], baseline: Mapping | None = None, unconfirmed: str | None = None,
+            unproven: Mapping[str, Any] | None = None) -> dict:
     """Diagnose the candidate's failure (failing obligations, else failing level 1 checks), record ``last_failure``
     and, for a repairable diagnosis, deliver ONE sanitized defect report and fire T13; anything else T10.
     A confirmed regression whose restore could not be recorded (``baseline.unrestorable``) is held: T10, never T13."""
@@ -384,6 +390,10 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
                              **({"regression_baseline": dict(baseline)} if baseline else {}),
                              # checkpoint 27 (CP26-05): why no start baseline confirmed a regression (kept visible)
                              **({"regression_unconfirmed": unconfirmed} if unconfirmed else {}),
+                             # checkpoint 27 cold review: the tests a start tree that is not proven leaves undecided
+                             **({"start_tree_unproven": {ob: [{"handle": h, "test_digest": dg} for h, dg in ts]
+                                                         for ob, ts in sorted(unproven.items())}}
+                                if unproven else {}),
                              **({} if failed else {"own_tests": sorted({f["check"] for f in own})})},
             "last_failure_class": rclass if rclass != "UNKNOWN" else "UNKNOWN"},
             expected_version=p.version, project_id=d["project_id"], actor=dict(CONTROLLER),
@@ -397,6 +407,13 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
         return _t10(engine, p, "UNRECOVERABLE", f"REGRESSION_UNRESTORABLE: diagnosis {rclass}: the confirmed "
                     f"regression against the verified {baseline.get('kind')} tree of {baseline.get('task_id')} has no "
                     f"restorable checkpoint ({baseline['unrestorable']}); not repaired from the regressed work",
+                    clock)
+    if unproven:
+        # checkpoint 27 cold review (CP26-05): held for the owner (T10: escalation, dependants blocked); the tree the
+        # task started on is not proven, so neither a confirmed regression (restore) nor an ordinary repair applies
+        return _t10(engine, p, "UNRECOVERABLE", f"START_TREE_UNPROVEN: diagnosis {rclass}: protected test(s) of "
+                    f"{', '.join(sorted(unproven))} passed on the dependency's verified tree and fail now, but the "
+                    f"task's start tree is not proven ({unconfirmed}); not repaired from possibly regressed work",
                     clock)
     if rclass not in REPAIRABLE_CLASSES or diag.action not in ("REPAIR", "RETRY"):
         fc = "POLICY" if rclass == "POLICY" else "INFRA_LIMIT" if rclass in INFRA_CLASSES else "UNRECOVERABLE"

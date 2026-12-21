@@ -352,12 +352,14 @@ def test_cp27_crash_after_the_denial_before_the_suspension_every_path_still_refu
     assert stop.seq == deny3.seq + 1                      # the stop record committed in the third DENY's transaction
 
 
-def test_cp27_the_denial_and_the_stop_flag_commit_together_or_not_at_all(tmp_path, base_registry, monkeypatch):
-    """AT-FR-POL-08 (CP26-03, atomicity). The process fails while the stop record of the third DENY is written: the
-    whole decision-log transaction is rolled back (no third DENY, no stop record), the caller gets no decision (the
-    PEP's rule: a decision that is not logged is never returned, nothing executes), and the next attempt logs the DENY
-    and the stop record together. There is no committed state with the limit reached and no stop flag."""
-    from asmh.core.api import Unavailable
+def test_cp27_a_stop_flag_write_failure_still_counts_the_denial_and_stops_the_run(tmp_path, base_registry,
+                                                                                  monkeypatch):
+    """AT-FR-POL-08 (CP26-03; checkpoint 27 cold review: fail CLOSED). The stop record of the third DENY cannot be
+    written. Was: the whole decision-log transaction rolled back (no third DENY, no stop record) and the caller got
+    Unavailable, so the run stayed BELOW its limit and its next distinct action was ALLOWED (on a protected plane,
+    where the stop record was unclassified, for ever). Now: the decision log is written again WITHOUT the stop record:
+    the third DENY is logged and counted, so the run is at its limit and every later decision is a logged DENY
+    (rejection_limit_reached); once the record can be written, the next decision of the run writes it."""
     from asmh.core.transitions import TransitionEngine
     w = Run(tmp_path, base_registry)
     w.deny(2)
@@ -365,26 +367,30 @@ def test_cp27_the_denial_and_the_stop_flag_commit_together_or_not_at_all(tmp_pat
 
     def crash(self, u, record_type, *a, **kw):
         if record_type == "run_admission_stop":
-            raise OSError("simulated process failure while the stop flag is written")
+            raise OSError("simulated failure while the stop flag is written")
         return real(self, u, record_type, *a, **kw)
     monkeypatch.setattr(TransitionEngine, "put_record_in", crash)
-    with pytest.raises(Unavailable):
-        w.p.cp.policy_engine.decide({**_deny_input(w), })
-    assert len(denials(w.p, w.run)) == 2 and w.stop_records() == []  # AT-FR-POL-08: NEGATIVE no-denial-without-its-stop-flag
-    monkeypatch.setattr(TransitionEngine, "put_record_in", real)
     d = w.p.cp.policy_engine.decide(_deny_input(w))
-    assert d["decision"] == "DENY" and len(denials(w.p, w.run)) == 3
-    (stop,) = w.stop_records()
-    assert thaw(stop.payload["projection"]["data"])["decision_id"] == d["decision_id"]
+    assert d["decision"] == "DENY" and len(denials(w.p, w.run)) == 3 and w.stop_records() == []  # AT-FR-POL-08: NEGATIVE unwritable-stop-flag-denial-still-counts
+    pe = w.p.cp.policy_engine
+    assert pe.run_admission.refusal_now(w.run) is not None                      # the barrier: the count alone stops
+    a = pe.decide(_deny_input(w, path="README9.md", tool=ALLOWED[0]))              # an ALLOW-worthy action
+    assert a["decision"] == "DENY" and "rejection_limit_reached" in a["reasons"], a       # was: ALLOW
+    assert [x["decision"] for x in denials(w.p, w.run)][-1] == "DENY" and len(denials(w.p, w.run)) == 4
+    monkeypatch.setattr(TransitionEngine, "put_record_in", real)
+    d2 = pe.decide(_deny_input(w, path="src/after.py"))
+    assert d2["decision"] == "DENY"
+    (stop,) = w.stop_records()                                                  # written by the next decision
+    assert thaw(stop.payload["projection"]["data"])["decision_id"] is None
 
 
-def _deny_input(w, path="src/crash.py"):
+def _deny_input(w, path="src/crash.py", tool=DENIED[0]):
     from asmh.policy.run_permissions import permission_input
     run = w.b2.run_view(w.run)
     ctx = w.p.cp._run_permission_context(run)
     params = {"path": path}
     return permission_input(run, {"run_id": w.run, "lease_id": run.lease_id, "fencing_token": run.fencing_token,
-                                  "tool": DENIED[0], "params": params, "params_digest": record_digest(params)}, ctx)
+                                  "tool": tool, "params": params, "params_digest": record_digest(params)}, ctx)
 
 
 def test_cp27_concurrency_at_the_threshold_admits_nothing_after_the_stop(tmp_path, base_registry):

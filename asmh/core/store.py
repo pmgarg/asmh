@@ -606,6 +606,7 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE UNIQUE INDEX IF NOT EXISTS events_idempotency ON events(subject_id, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_project ON events(project_id, seq);
+CREATE INDEX IF NOT EXISTS events_subject ON events(subject_type, subject_id, seq);
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'event log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
@@ -625,6 +626,11 @@ CREATE TRIGGER IF NOT EXISTS idempotency_no_update BEFORE UPDATE ON idempotency
   BEGIN SELECT RAISE(ABORT, 'idempotency records are immutable'); END;
 """
 SCHEMA_VERSION = "1"
+# checkpoint 27 cold review (NFR-PF-01): indexes added after a store's schema was created, ensured idempotently on every
+# open (a store created by an earlier version gets them on its first writable open). An index holds no data of its own
+# (derived from the append-only events table: the hash chain, its triggers and verification are unchanged); without it
+# `of_subject` (every run decision's record provenance reads) scans the whole event log.
+_LATER_INDEXES = (("events_subject", "CREATE INDEX IF NOT EXISTS events_subject ON events(subject_type, subject_id, seq)"),)
 _EVENT_COLS = ("seq", "id", "project_id", "type", "subject_type", "subject_id", "subject_version", "actor",
                "causation_id", "correlation_id", "idempotency_key", "fencing_token", "transition_id", "payload",
                "payload_digest", "prev_hash", "hash", "ts")
@@ -1057,6 +1063,7 @@ class SqliteStateStore(StateStore):
             row = self._exec("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             if row is None or row[0] != SCHEMA_VERSION:
                 raise Unavailable(f"store schema version {row and row[0]} is not {SCHEMA_VERSION}")
+            self._ensure_indexes()
         if self._exec("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise Unavailable("SQLite WAL mode is not available for this path")
         # the file this handle opened: the background checkpoint connection opens only this same file (_WalCheckpointer)
@@ -1123,6 +1130,33 @@ class SqliteStateStore(StateStore):
             except BaseException:
                 self._rollback()
                 raise
+
+    def _ensure_indexes(self) -> None:
+        """Create each of _LATER_INDEXES the store lacks (BEGIN IMMEDIATE; busy: retried). A store that cannot be
+        written (a read-only file or medium) keeps working without them, slower; `index_problem` says why."""
+        self.index_problem: str | None = None
+        have = {r[0] for r in self._exec("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='events'")}
+        for name, ddl in _LATER_INDEXES:
+            if name in have:
+                continue
+            for attempt in range(BUSY_RETRIES + 1):
+                try:
+                    self._conn.executescript(f"BEGIN IMMEDIATE; {ddl}; COMMIT;")
+                    break
+                except sqlite3.OperationalError as exc:
+                    self._rollback()
+                    msg = str(exc).lower()
+                    if ("locked" in msg or "busy" in msg) and attempt < BUSY_RETRIES:
+                        time.sleep(random.uniform(0.01, 0.05) * (attempt + 1))
+                        continue
+                    if "readonly" in msg or "read-only" in msg or "read only" in msg or "locked" in msg \
+                            or "busy" in msg:
+                        self.index_problem = f"index {name} not created: {exc}"    # created at a later open
+                        break
+                    mapped = self._map_error(exc)
+                    if mapped is not None:
+                        raise mapped from None
+                    raise
 
     def _schema_version(self) -> str | None:
         try:

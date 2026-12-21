@@ -24,6 +24,7 @@ chooses when to ask.
 """
 from __future__ import annotations
 
+import logging
 import random
 import subprocess
 from datetime import datetime, timezone
@@ -36,6 +37,8 @@ import yaml
 from asmh.core.api import (RUNTIME_PHASE, AsmhError, Command, Conflict, GuardContext, PolicyDenied, PreconditionFailed,
                            TransitionEngine, refusal, thaw)
 from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-exported by asmh.sched.api)
+
+_LOG = logging.getLogger(__name__)
 
 SCHEDULER = {"id": "scheduler", "kind": "service"}
 LIVE_INTENT = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
@@ -290,8 +293,11 @@ class Scheduler:
             return
         try:
             port(task_id)
-        except (AsmhError, OSError, subprocess.SubprocessError):
-            pass                                           # absent record: its readers fail closed
+        except (AsmhError, OSError, subprocess.SubprocessError) as e:
+            # absent record: its readers fail closed (an unproven start tree holds a failing task, never an ordinary
+            # repair: asmh.verify.failure_route, checkpoint 27 cold review); logged, never silent
+            _LOG.warning("scheduler port %s for task %s failed: %s: %s", getattr(port, "__name__", port), task_id,
+                         type(e).__name__, e)
 
     def _cmd(self, p, tid: str, key: str) -> Command:
         return Command("task", p.entity_id, tid, p.version, SCHEDULER, key, self.project_id)
