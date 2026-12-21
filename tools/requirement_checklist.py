@@ -276,7 +276,8 @@ def _where(r: dict) -> str:
         return (f"KVM {kv.get('workflow_name')} run {kv.get('run_id')} attempt {kv.get('run_attempt')}"
                 + (f" (job {f.get('job_id')} {f.get('conclusion')}, {f.get('stage') or 'TEST_FAILED'}"
                    + (f" at step '{f['failed_step']}'" if f.get("failed_step") else "")
-                   + (f", counted under policy {f['policy']}" if f.get("stage") == "PRECONDITION_FAILED" else "")
+                   + (f", counted under policy {f['policy']}: {f.get('counted_because')}"
+                      if f.get("stage") == "PRECONDITION_FAILED" else "")
                    + ")" if f else ""))
     s = f"CI run {ci.get('run_id')} attempt {ci.get('run_attempt')} shard {ci.get('shard')}"
     if f:
@@ -625,20 +626,29 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
                                    for x in at.get("shards") or [])
                     lines.append(f"* run {run.get('run_id')} attempt {at.get('attempt')}: {at.get('conclusion')}: "
                                  f"{_cell(sh) or 'no shard jobs'}")
+        allow, allow_why = RE.kvm_precondition_allow_list()
+        allow_ok = allow is not None
         lines += ["", "## KVM attempt history", "",
                   "Every run and attempt of each KVM workflow with KVM evidence for the candidate's head SHA, as the "
                   "GitHub API lists it (tools/requirement_execution.py ingest-kvm records it; verify-ci re-fetches it). "
-                  "A failed attempt or run makes every cell of that workflow fail (FLAKY next to a passing run); a "
+                  "A failed attempt or run makes every cell of that workflow fail (FLAKY next to a passing run; "
+                  f"except a {RE.KVM_PRECONDITION_CR} exclusion, below); a "
                   "cancelled or skipped job is listed and is not a failure (nor a pass). Each execution carries its "
                   "stage from the job's GitHub step list: SUCCESS, CANCELLED, PRECONDITION_FAILED (a step before the "
                   "workflow's first test step failed and no test step ran, e.g. the separation canary) or TEST_FAILED "
                   "(any other failure, also when the steps cannot show it was pre-test). KVM precondition policy "
                   f"{RE.KVM_PRECONDITION_POLICY}: "
-                  + ("a PRECONDITION_FAILED execution is listed but does not count against the cells (approved "
-                     "policy A)." if RE.KVM_PRECONDITION_POLICY == "A" else
+                  + (f"({RE.KVM_PRECONDITION_CR}, owner-approved 2026-12-21) a failed execution is EXCLUDED - listed "
+                     "here, not counted against the cells - only when its GitHub step list shows exactly one failed "
+                     f"step, one of the {RE.KVM_PRECONDITION_CR} allow-listed pre-test steps of that workflow "
+                     "(separation canary, provenance, host prerequisites, pinned Firecracker and kernel, rootfs and "
+                     "images), with no test step run; every other failure counts against every cell of the workflow "
+                     f"for that SHA (FLAKY next to a pass). {RE.KVM_PRECONDITION_CR} allow-list "
+                     + ("sha256 " + RE.KVM_PRECONDITION_OVERLAY_SHA256[:16] + "." if allow_ok else
+                        f"REFUSED ({allow_why}): nothing is excluded (fail closed).")
+                     if RE.KVM_PRECONDITION_POLICY == "A" else
                      "every failed execution, PRECONDITION_FAILED included, counts against every cell of the workflow "
-                     "for that SHA; a later green run of the same SHA does not make the history clean (policy B, "
-                     "the current approved semantics; option A needs an approved CR)."), ""]
+                     "for that SHA; a later green run of the same SHA does not make the history clean (policy B)."), ""]
         kinvs = execution.get("kvm_inventories") or []
         if not kinvs:
             lines.append("* no KVM attempt inventory recorded: no KVM record counts")
@@ -656,23 +666,23 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
                         out = RE.kvm_outcome(x.get("conclusion"))
                         stage, step = RE.kvm_stage(wfn, x)
                         what = (f"{stage} at step '{step}'" if step else stage)
-                        kcounts = RE.kvm_counts_against_cells(stage)
+                        excl, why = RE.kvm_precondition_decision(wfn, at, x) if out == "failed" else (None, "")
                         js.append(f"job {x.get('job_name')} {x.get('job_id')} {x.get('conclusion')} [{what}]"
                                   + (f" (carried from attempt {x['carried_from']})" if x.get("carried_from") else
+                                     (" (failed before any test step ran, at an allow-listed pre-test step; listed, "
+                                      f"not counted against the cells: {excl['cr']}, policy {excl['policy']}, "
+                                      f"allow-list {excl['allow_list_sha256'][:23]})") if excl else
                                      (" (failed before any test step ran; counts against the workflow's cells: "
-                                      f"policy {RE.KVM_PRECONDITION_POLICY})" if kcounts else
-                                      " (failed before any test step ran; listed, not counted against the cells: "
-                                      f"policy {RE.KVM_PRECONDITION_POLICY})") if stage == "PRECONDITION_FAILED" else
+                                      f"{why})") if stage == "PRECONDITION_FAILED" else
                                      " (failed: the workflow's cells failed in this attempt)" if out == "failed" else
                                      " (cancelled: not a failure, not a pass)" if out == "cancelled" else ""))
                     if not js:
                         out = RE.kvm_outcome(at.get("conclusion"))
                         stage = RE.kvm_attempt_stage(at.get("conclusion"), [])
+                        why = RE.kvm_precondition_decision(wfn, at, None)[1]
                         js.append(f"no KVM job ran [{stage}]"
                                   + ((" (failed before its KVM job started; counts against the workflow's cells: "
-                                      f"policy {RE.KVM_PRECONDITION_POLICY})" if RE.kvm_counts_against_cells(stage)
-                                      else " (failed before its KVM job started; listed, not counted against the "
-                                      f"cells: policy {RE.KVM_PRECONDITION_POLICY})")
+                                      f"{why})")
                                      if out == "failed" and at.get("conclusion") != "success" else
                                      " (cancelled: not a failure, not a pass)" if out == "cancelled" else ""))
                     lines.append(f"* run {run.get('run_id')} attempt {at.get('attempt')}: {at.get('conclusion')}: "
