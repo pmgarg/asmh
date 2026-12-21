@@ -15,6 +15,13 @@ from tests.dev.test_pi_composed import BUDGET, pi_image  # noqa: F401 (fixture)
 from tests.dev.test_req_proposals import draft_body, report
 
 REQUEST = "Build an expense approval API: employees submit expenses, their manager approves or rejects them."
+# K1 s2 / NFR-PF-01: the two refusals that mean "no decision within the 250 ms window" (nothing was decided against the
+# call): the shim's own (its 3 deliveries got no answer in time) and the control plane's (B2 RunEndpoints._decide: the
+# decision was not ready in 250 ms; a re-send of the same idempotency key replays that stored DENY). A policy DENY is
+# never retried. CI 50762964422: the retry after a shim refusal was itself decided too late on a loaded runner (DENY
+# PDP_TIMEOUT, its first delivery abandoned by the shim) and the scripted model, retrying only the shim's refusal,
+# went on without the listing.
+TRANSIENT_NO_DECISION = ("NO_DECISION_FAIL_CLOSED", "PDP_TIMEOUT")
 
 
 def propose(kind, body):
@@ -43,7 +50,7 @@ def feed(p, kind):
         # K1 s2: a permission the control plane does not answer within 3 x 250 ms is refused (fail closed). On a busy
         # CI runner the in-process plane once stalled past that window (CI 49234285788 attempt 1); a real model would
         # retry such a transient refusal, so the scripted one does too (never on a policy DENY)
-        turns = [{"tools": [shell]}, {"retry": shell, "on": "NO_DECISION_FAIL_CLOSED", "max": 2},
+        turns = [{"tools": [shell]}, {"retry": shell, "on": list(TRANSIENT_NO_DECISION), "max": 2},
                  propose("research_plan.update", plan)]
     elif kind == "DESIGN":
         turns = [propose("design_compilation.submit", design_body(p))]
@@ -98,25 +105,41 @@ def test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_propos
     assert "deliver CAP-1" in json.dumps(firsts[4])                       # this cycle's objective was in its context
 
 
-def test_a_host_stall_past_the_permission_window_is_refused_then_retried_by_the_model(gp, monkeypatch):
-    """The CI flake (49234285788 attempt 1): the plane answered the research shell permission after the shim's whole
-    3 x 250 ms window, the shim refused it (NO_DECISION_FAIL_CLOSED, K1 s2) and the run went on without the listing.
-    The refusal stays; the scripted model retries the transient refusal as a real model would."""
+def stall_first_permission(monkeypatch, delay_s: float = 1.0) -> dict:
+    """Stall EVERY delivery of the run's FIRST permission request (by its idempotency key) for `delay_s` before the
+    control plane handles it, so the shim's whole 3 x 250 ms window passes without an answer. Keyed, not counted: a
+    delivery that never reaches the endpoint, or a retry, cannot shift the stall onto another request. Returns a
+    record of the deliveries ({"first": key, "arrivals": [(key, stalled)], "replies": [(key, reasons)]})."""
     import threading
     import time
     from asmh.adapters import endpoints as E
-    orig, n, lock = E.RunEndpoints._handle, [0], threading.Lock()
+    orig, lock, seen = E.RunEndpoints._handle, threading.Lock(), {"first": None, "arrivals": [], "replies": []}
 
     def stalled(self, endpoint, run_id, token, idem, body):
-        if endpoint == "permission":
-            with lock:
-                n[0] += 1
-                k = n[0]
-            if k <= 3:                                   # every attempt of the first request
-                time.sleep(1.0)
-        return orig(self, endpoint, run_id, token, idem, body)
+        if endpoint != "permission":
+            return orig(self, endpoint, run_id, token, idem, body)
+        with lock:
+            if seen["first"] is None:
+                seen["first"] = idem
+            stall = idem == seen["first"]
+            seen["arrivals"].append((idem, stall))
+        if stall:
+            time.sleep(delay_s)
+        reply = orig(self, endpoint, run_id, token, idem, body)
+        with lock:
+            seen["replies"].append((idem, list((reply.body or {}).get("reasons") or ())))
+        return reply
     monkeypatch.setattr(E.RunEndpoints, "_handle", stalled)
+    return seen
+
+
+def test_a_host_stall_past_the_permission_window_is_refused_then_retried_by_the_model(gp, monkeypatch):
+    """The CI failure (49234285788 attempt 1): the plane answered the research shell permission after the shim's whole
+    3 x 250 ms window, the shim refused it (NO_DECISION_FAIL_CLOSED, K1 s2) and the run went on without the listing.
+    The refusal stays; the scripted model retries the transient refusal as a real model would."""
+    seen = stall_first_permission(monkeypatch)
     rep = G.flow(gp, REQUEST, before=feed, timeout=240, stages=G.STAGES[:3])
     assert "stopped" not in rep, rep
     assert gp.model.retries and "NO_DECISION_FAIL_CLOSED" in gp.model.retries[0]          # refused, fail closed
-    assert any("/task" in r and "context-bundle" in r for r in gp.model.tool_results())    # then listed on retry
+    assert any("/task" in r and "context-bundle" in r for r in gp.model.tool_results()), \
+        (gp.model.retries, gp.model.tool_results()[-3:], seen)                               # then listed on retry
