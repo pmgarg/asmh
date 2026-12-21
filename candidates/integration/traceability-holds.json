@@ -32,14 +32,6 @@
    "reopen": false,
    "item": "Evidence currency from the live, independently measured verification environment (verifier image digest, executor identity, dependency lockfile, verification config; pinned per project) is checked at task, merge and system gates (3b63004, 2d0fa49; tests test_cp22d_env_currency, test_cp23_fix_verify), awaiting independent review. The release-gate check has no phase 1 production trigger (release entities are enabled only in phase 4; release-bound CR draft undecided); automatic task re-verification is left for a later CR (bounded manual path now); the product-validation image is run by tag after its content id is read (small TOCTOU window, P3).",
    "ledger_edit": "S1.10.2: add this open integration item and the decision reference; status unchanged"
-  },
-  {
-   "story": "S1.3.1",
-   "since": "2026-12-20",
-   "source": "checkpoint 24 re-review CP24-04 equivalent-defect search (cp25-validated-row-audit.md, FR-VR-09); CR-0026 approved by the owner 2026-12-20 17:43 UTC; addendum (start baseline) pending the owner's ruling (decision card 2026-12-20 18:43 UTC)",
-   "reopen": false,
-   "item": "AT-FR-VR-09 'seeded regression triggers checkpoint restore and blocks dependants': CR-0026 (Option A) is implemented (asmh/verify/regression.py; controller observation PASS_TO_PASS_FAILED -> PASS_TO_PASS_BROKEN; a confirmed regression is not masked by concurrent ordinary failures) and the composed test tests/dev/test_cp26_at_fr_vr_09_regression.py shows controller-only REGRESSION, restart from the restored verified tree (digest equal) and the dependant unleased until T12. On the frozen K2 lifecycle a VERIFIED task is never re-verified, so the reachable regression is a task's first attempt breaking the verified tree it started from; that baseline is the CR-0026 addendum, PENDING the owner's ruling. Builder verdict PARTIAL until then; DONE needs an independent verdict.",
-   "ledger_edit": "S1.3.1: add this integration item (waits on the owner's CR-0026 addendum ruling); the implementation is in place, so the status stays CANDIDATE_READY with the item open"
   }
  ]
 }
