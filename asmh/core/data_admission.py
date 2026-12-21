@@ -1,37 +1,67 @@
-"""Phase data-admission profile (CR-0025, owner decision 2026-12-20; checkpoint 27 CP26-02; NFR-PR-06).
+"""Phase data-admission profile and the owner-signed data-admission statement (CR-0025; CR-0029; NFR-PR-06).
 
-The owner's restriction: "Maintain the synthetic/public-data-only restriction throughout Phase 1. Do not claim
-protection against arbitrary unclassified production data." It is an OPERATIONAL admission rule of the phase, not a
-consequence of encryption readiness: before checkpoint 27 the plane refused a CUSTOMER_DATA prompt only while its
-composed data protection was unproved (ControlPlane._sensitive_prompt_gate), so a development plane (no data protection
-composed) and a plane whose protection was proved both forwarded production-classified prompts, and no run was bound to
-the provenance of its data.
+CR-0025 (owner decision 2026-12-20): "Maintain the synthetic/public-data-only restriction throughout Phase 1. Do not
+claim protection against arbitrary unclassified production data." CR-0029 (owner decision 2026-12-21 11:07:43 UTC,
+CP26-02 option A + R3-a): "You sign a data statement per project with your owner key; the phase profile moves to a
+governance file. Stores also refuse customer data in phase 1."
 
-The profile in force is the one of `asmh.core.enablement.RUNTIME_PHASE`, which only a reviewed code change raises (no
-plane field, environment variable or caller argument selects another profile; tests/dev/test_enablement.py keeps
-every module under asmh/ at the runtime phase). A phase with no profile here admits NOTHING (fail closed): moving to a
-phase that admits other data needs an owner change request that adds its profile.
+PHASE PROFILE (governance/phase-profile.json, owner-protected). The profile of each runtime phase is the owner's
+governance file, read from THIS code's repository root (`PHASE_PROFILE_PATH`; no plane field, environment variable or
+caller argument names another file) and accepted only when its sha256 equals the digest the code pins
+(`PHASE_PROFILE_DIGEST`): the file is writable only through the owner (governance/, CODEOWNERS), the pin only through
+a reviewed code change, so neither alone changes what a phase admits. It is checked when a plane starts
+(ControlPlane.__post_init__ records `phase_profile_problem()`) and again at every admission and every use; a file that
+is absent, empty, unreadable or of another digest (an altered or an older copy) is a PROFILE PROBLEM: every data
+admission and every use of an admission is refused, and the classes fall back to the code floor below.
 
-* `admitted_provenance`: the provenance a project's data may have to be admitted at all (SYNTHETIC_FIXTURE: data made
-  for the harness's own tests and trials; PUBLIC: data published under a licence that allows this use). Anything else
-  (an unclassified project, production or customer data, a misspelt value) is refused.
-* `refused_classes`: K5 data classes refused on every route of the phase, whatever the route allows and whatever the
-  data protection status (CUSTOMER_DATA: production data, CR-0025). SECRET is refused by the gateway in every phase.
+* `admitted_provenance`: what a project owner's signed statement may attest (phase 1: SYNTHETIC_FIXTURE, data made for
+  the harness's own tests and trials; PUBLIC, data published under a licence that allows this use).
+* `admitted_classes`: the K5 data classes the phase's stores accept and its model gateway may carry. Every other K5
+  class except SECRET (refused everywhere, stored only in the vault) is REFUSED in the phase on every route and by every
+  store, whatever the data protection status (`refused_classes`). The code floor `_FLOOR_REFUSED` (CUSTOMER_DATA) is
+  refused in phase 1 whatever the file says, and in a phase without a profile.
 
-The provenance itself is bound per project by its human owner (ControlPlane.admit_project_data: the write-once
-`record:data_admission`); `data_refusal` is the engine's write-time part of the same rule (asmh.core.enablement.refusal
-calls it for every write): no task records a refused class, and an admission record is written once, with an admitted
-provenance, by a human principal.
+DATA-ADMISSION STATEMENT. A project's data are admitted to the runtime phase only by a statement the OWNER signs with
+their own OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline, on the owner's own
+machine): project id, the digest of the project's committed request_ref, its repository, the provenance, the dataset
+description, the phase and the digest of the phase profile in force. `verify_statement` checks it with the plane's
+reviewer register alone (asmh.evals.reviewers.ReviewerTrust over governance/reviewers/register.json: ACTIVE entry of
+this identity, role and key id; a revoked or unregistered key, another role, an HMAC key, an altered body or a body for
+another project, request, repository, phase or profile is refused). The control plane stores the signed statement in
+the write-once `record:data_admission` and re-verifies it at every use (ControlPlane.data_admission).
+
+`data_refusal` is the engine's write-time part of the same rule (asmh.core.enablement.refusal calls it for every
+write): no task records a refused class, no record carries a refused `data_class`, and an admission record is written
+once, with an admitted provenance and a signed statement, by a human principal. This module holds no key.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
-from types import MappingProxyType
-from typing import Any, Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.frozen import thaw
+from asmh.core.interfaces.digests import record_digest
+from asmh.core.interfaces.errors import PolicyDenied, ValidationError
 
 SYNTHETIC_FIXTURE = "SYNTHETIC_FIXTURE"
 PUBLIC = "PUBLIC"
 ADMISSION_RECORD = "data_admission"            # record:data_admission, id = the project id
+
+# ------------------------------------------------------------------------------------------- the phase profile
+PHASE_PROFILE_FORMAT = "asmh-phase-profile/1"
+PHASE_PROFILE_PATH = Path(__file__).resolve().parents[2] / "governance" / "phase-profile.json"
+# CR-0029: the sha256 of governance/phase-profile.json as the owner approved it. Changed only together with that file
+# (an owner-reviewed governance change) by a reviewed code change.
+PHASE_PROFILE_DIGEST = "sha256:4412030201aef96cf50f0a4196c43496ae4f7b462d174ea50d018919160dd1b2"
+PROFILE_MAX_BYTES = 65536
+# K5 data classes (asmh/schemas/k5 common dataClass); SECRET is refused everywhere by its own rule (vault only)
+K5_DATA_CLASSES = frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET",
+                             "CUSTOMER_DATA", "EVIDENCE_AUDIT"})
+_FLOOR_REFUSED = frozenset({"CUSTOMER_DATA"})  # code floor: refused whatever the profile file says
 
 
 @dataclass(frozen=True)
@@ -39,24 +69,66 @@ class DataProfile:
     phase: int
     admitted_provenance: frozenset[str]
     refused_classes: frozenset[str]
+    admitted_classes: frozenset[str] = frozenset()
+    problem: str | None = None                 # why no admission is possible (profile absent, altered, ...)
 
 
-# phase -> profile. Raised only with RUNTIME_PHASE, by a reviewed code change under an owner change request.
-PHASE_DATA_PROFILES: Mapping[int, DataProfile] = MappingProxyType({
-    1: DataProfile(1, frozenset({SYNTHETIC_FIXTURE, PUBLIC}), frozenset({"CUSTOMER_DATA"})),
-})
-# a phase without a profile: nothing is admitted and the production class stays refused
-_NONE_ADMITTED = frozenset({"CUSTOMER_DATA"})
+def _read_profile() -> tuple[dict | None, str | None]:
+    """(the verified profile document, None) or (None, why it is not usable)."""
+    path = PHASE_PROFILE_PATH
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(PROFILE_MAX_BYTES + 1)
+    except OSError as e:
+        return None, f"the phase profile {path} is not readable ({type(e).__name__}): no data is admitted"
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    if digest != PHASE_PROFILE_DIGEST:
+        return None, (f"the phase profile {path} is not the owner-approved one (sha256 {digest}, pinned "
+                      f"{PHASE_PROFILE_DIGEST}; CR-0029): no data is admitted")
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, f"the phase profile {path} is not JSON: no data is admitted"
+    if not isinstance(doc, dict) or doc.get("format") != PHASE_PROFILE_FORMAT or not isinstance(doc.get("phases"),
+                                                                                               dict):
+        return None, f"the phase profile {path} is not a {PHASE_PROFILE_FORMAT} document: no data is admitted"
+    return doc, None
+
+
+def phase_profile_problem() -> str | None:
+    """Why the governance phase profile cannot be used (absent, empty, altered, older copy, malformed), or None."""
+    return _read_profile()[1]
+
+
+def phase_profile_digest() -> str:
+    """The pinned digest of the profile in force (what a statement binds)."""
+    return PHASE_PROFILE_DIGEST
 
 
 def data_profile(phase: int) -> DataProfile:
-    p = PHASE_DATA_PROFILES.get(phase) if isinstance(phase, int) and not isinstance(phase, bool) else None
-    return p if p is not None else DataProfile(phase if isinstance(phase, int) else -1, frozenset(), _NONE_ADMITTED)
+    """The VERIFIED profile of `phase` from governance/phase-profile.json, read now. A profile problem, a phase without
+    a profile or a malformed phase entry admits nothing and refuses the code floor (`problem` says why)."""
+    ph = phase if isinstance(phase, int) and not isinstance(phase, bool) else -1
+    doc, why = _read_profile()
+    entry = doc["phases"].get(str(ph)) if doc is not None else None
+    if why is None and not isinstance(entry, dict):
+        why = f"the phase profile names no profile for runtime phase {ph}: no data is admitted"
+    if why is None:
+        prov, cls = entry.get("admitted_provenance"), entry.get("admitted_classes")
+        if not (isinstance(prov, list) and all(isinstance(x, str) for x in prov)
+                and isinstance(cls, list) and all(isinstance(x, str) and x in K5_DATA_CLASSES for x in cls)):
+            why = f"the phase profile entry of phase {ph} is malformed: no data is admitted"
+    if why is not None:
+        return DataProfile(ph, frozenset(), _FLOOR_REFUSED, frozenset(), why)
+    admitted = frozenset(entry["admitted_classes"]) - {"SECRET"}
+    refused = (K5_DATA_CLASSES - admitted - {"SECRET"}) | (_FLOOR_REFUSED if ph == 1 else frozenset())
+    return DataProfile(ph, frozenset(entry["admitted_provenance"]), frozenset(refused), admitted - refused, None)
 
 
 def class_refusal(classes: Any, phase: int) -> str | None:
-    """Why data of `classes` may not be used in `phase` on any route, or None. Non-iterable or string input counts as
-    its own (unreadable) class set and is left to the callers' K5 checks; this check names only refused classes."""
+    """Why data of `classes` may not be used or stored in `phase` on any route, or None. Non-iterable or string input
+    counts as its own (unreadable) class set and is left to the callers' K5 checks; this check names only refused
+    classes (the phase profile's non-admitted K5 classes and the code floor)."""
     if isinstance(classes, (str, bytes)) or classes is None:
         items: tuple = (classes,) if isinstance(classes, str) else ()
     else:
@@ -64,35 +136,222 @@ def class_refusal(classes: Any, phase: int) -> str | None:
             items = tuple(classes)
         except TypeError:
             items = ()
+    named = {c for c in items if isinstance(c, str)}
+    if not named:
+        return None
     prof = data_profile(phase)
-    hit = sorted({c for c in items if isinstance(c, str)} & prof.refused_classes)
+    hit = sorted(named & prof.refused_classes)
     if not hit:
         return None
-    return (f"data classified {', '.join(hit)} is production data (CR-0025) and is refused in runtime phase {phase} on "
-            f"every route, whatever the data protection status: phase {phase} admits only "
-            f"{' or '.join(sorted(prof.admitted_provenance)) or 'no'} data")
+    return (f"data classified {', '.join(hit)} is not admitted in runtime phase {phase} (CR-0025; CR-0029 phase "
+            f"profile) and is refused on every route and by every store, whatever the data protection status: phase "
+            f"{phase} admits only {' or '.join(sorted(prof.admitted_provenance)) or 'no'} data"
+            + (f" ({prof.problem})" if prof.problem else ""))
+
+
+def store_class_refusal(tag: Any, phase: int, what: str = "write") -> None:
+    """R3-a: a store write of data class `tag` in `phase`, refused (PolicyDenied) when the phase does not admit it,
+    whatever the store's protection. Only refused classes are named here: tag validity is the store's own check."""
+    why = class_refusal(tag, phase) if isinstance(tag, str) else None
+    if why:
+        raise PolicyDenied(f"{what} refused: {why}")
 
 
 def provenance_refusal(provenance: Any, phase: int) -> str | None:
     """Why data of `provenance` may not be admitted in `phase`, or None (exact names only: never normalised)."""
     prof = data_profile(phase)
+    if prof.problem:
+        return prof.problem
     if isinstance(provenance, str) and provenance in prof.admitted_provenance:
         return None
     return (f"data provenance {provenance!r} is not admitted in runtime phase {phase} (admitted: "
             f"{', '.join(sorted(prof.admitted_provenance)) or 'none'}; CR-0025: synthetic or public data only)")
 
 
+# ------------------------------------------------------------------------------- the signed admission statement
+PACKET_FORMAT = "asmh-data-admission-packet/1"
+STATEMENT_FORMAT = "asmh-data-admission/1"
+OWNER_APPROVER = "OWNER_APPROVER"
+SIGNER_ROLES = (OWNER_APPROVER,)               # only the owner attests what data a project holds
+SSH_ED25519 = "SSH-ED25519"                    # the plane verifies with the public register alone (holds no key)
+STATEMENT_FIELDS = ("project_id", "request_ref_digest", "repository", "provenance", "dataset", "phase",
+                    "phase_profile_digest")
+_TEXT_MAX = 2000
+
+
+def request_ref_digest(request_ref: Any) -> str:
+    """The digest a statement binds for the project's committed K5 request_ref (null when none was accepted)."""
+    return record_digest(thaw(request_ref))
+
+
+def _dataset_problem(dataset: Any) -> str | None:
+    if not isinstance(dataset, Mapping) or not dataset:
+        return "the dataset must be described (a non-empty mapping with a 'description')"
+    if not all(isinstance(k, str) and k and isinstance(v, str) and v.strip() and len(v) <= _TEXT_MAX
+               for k, v in dataset.items()):
+        return "every dataset field is non-empty text"
+    if not str(dataset.get("description") or "").strip():
+        return "the dataset needs a 'description' (what the synthetic fixture or public source is)"
+    return None
+
+
+def statement_of(*, project_id: str, request_ref: Any, repository: Any, provenance: str, dataset: Mapping[str, Any],
+                 phase: int) -> dict:
+    """The unsigned statement for a committed project (its id, request_ref, repository) and the owner's provenance and
+    dataset description. Refused (ValidationError / PolicyDenied) when malformed or outside the phase profile."""
+    if not isinstance(project_id, str) or not project_id:
+        raise ValidationError("a data-admission statement names its project")
+    why = provenance_refusal(provenance, phase)
+    if why:
+        raise PolicyDenied(f"project {project_id}: {why}")
+    why = _dataset_problem(dataset)
+    if why:
+        raise PolicyDenied(f"project {project_id}: {why} (nothing is admitted without a dataset description)")
+    if repository is not None and not isinstance(repository, str):
+        raise ValidationError(f"project {project_id}: its repository is not text")
+    return {"project_id": project_id, "request_ref_digest": request_ref_digest(request_ref),
+            "repository": repository, "provenance": provenance, "dataset": dict(thaw(dataset)), "phase": phase,
+            "phase_profile_digest": phase_profile_digest()}
+
+
+def build_packet(statement: Mapping[str, Any]) -> dict:
+    """What the owner is shown and signs: the statement and its digest (asmh-data-admission-packet/1)."""
+    st = thaw(dict(statement))
+    return {"format": PACKET_FORMAT, "statement": st, "statement_digest": record_digest(st)}
+
+
+def check_packet(packet: Any) -> dict:
+    """The statement of a well-formed packet whose digest matches (ValidationError otherwise). Needs no key, no plane
+    state and no register: the owner's machine runs it before signing."""
+    if not isinstance(packet, Mapping) or packet.get("format") != PACKET_FORMAT:
+        raise ValidationError(f"not a {PACKET_FORMAT} packet")
+    st = thaw(dict(packet.get("statement") or {}))
+    if sorted(st) != sorted(STATEMENT_FIELDS):
+        raise ValidationError(f"the statement must hold exactly {list(STATEMENT_FIELDS)}")
+    if record_digest(st) != packet.get("statement_digest"):
+        raise ValidationError("the packet's statement digest does not match its statement (changed in transit)")
+    why = _dataset_problem(st.get("dataset"))
+    if why or not isinstance(st.get("project_id"), str) or not st["project_id"] \
+            or not isinstance(st.get("phase"), int) or isinstance(st.get("phase"), bool) \
+            or st.get("provenance") not in (SYNTHETIC_FIXTURE, PUBLIC) \
+            or not (st.get("repository") is None or isinstance(st.get("repository"), str)) \
+            or not str(st.get("request_ref_digest") or "").startswith("sha256:") \
+            or not str(st.get("phase_profile_digest") or "").startswith("sha256:"):
+        raise ValidationError(f"malformed data-admission statement ({why or 'project, phase, provenance or digests'})")
+    return st
+
+
+def statement_summary(statement: Mapping[str, Any]) -> str:
+    st = dict(statement)
+    lines = [f"Data admission of project {st['project_id']} (runtime phase {st['phase']})",
+             f"  provenance: {st['provenance']}",
+             f"  repository: {st['repository']}",
+             f"  request_ref digest: {st['request_ref_digest']}",
+             f"  phase profile digest: {st['phase_profile_digest']}"]
+    lines += [f"  dataset {k}: {v}" for k, v in sorted(st["dataset"].items())]
+    return "\n".join(lines)
+
+
+def confirmation_phrase(statement: Mapping[str, Any]) -> str:
+    return f"admit {statement['project_id']} {statement['provenance']} {record_digest(thaw(dict(statement)))[7:19]}"
+
+
+def _ts(now: datetime | None) -> str:
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sign_statement(packet: Mapping[str, Any], credential: Any, confirm: Callable[[str], str], *,
+                   now: datetime | None = None) -> dict:
+    """The owner's signature over the packet's statement, after they type the confirmation phrase (`confirm` returns
+    what they typed). `credential`: any object with identity, role, key_id, algorithm and sign(body) (the owner's
+    OWNER_APPROVER SSH-ED25519 key, asmh.evals.reviewers.LoadedCredential). Nothing is signed otherwise."""
+    st = check_packet(packet)
+    if getattr(credential, "role", None) not in SIGNER_ROLES:
+        raise PolicyDenied(f"{getattr(credential, 'identity', '?')} holds {getattr(credential, 'role', None)}: a data "
+                           f"admission is signed with the owner's {'/'.join(SIGNER_ROLES)} key only")
+    if getattr(credential, "algorithm", None) != SSH_ED25519:
+        raise PolicyDenied("a data admission is signed with an SSH-ED25519 key: the plane verifies it with the public "
+                           "register alone (an HMAC key would have to be on the plane)")
+    phrase = confirmation_phrase(st)
+    typed = confirm(f"{statement_summary(st)}\nSigner {credential.identity} ({credential.role}, {credential.key_id})\n"
+                    f"Type exactly: {phrase}\n")
+    if (typed or "").strip() != phrase:
+        raise PolicyDenied("confirmation phrase not typed: nothing signed")
+    body = {"format": STATEMENT_FORMAT, **st,
+            "attested_by": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id},
+            "attested_at": _ts(now), "confirmation": phrase}
+    return {"body": body, "signature": credential.sign(body)}
+
+
+def verify_statement(signed: Any, trust: Any, *, expect: Mapping[str, Any] | None = None) -> dict:
+    """The verified statement body of `signed` or PolicyDenied. `trust`: the reviewer register (ReviewerTrust: its
+    `register.find` and `verify`). `expect`: the statement fields the verifier derived itself (project id, request_ref
+    digest, repository, phase, phase profile digest); every one must be equal."""
+    if trust is None or not callable(getattr(trust, "verify", None)) \
+            or not callable(getattr(getattr(trust, "register", None), "find", None)):
+        raise PolicyDenied("no reviewer register composed: a data-admission statement cannot be verified (fail closed)")
+    if not isinstance(signed, Mapping) or not isinstance(signed.get("body"), Mapping):
+        raise PolicyDenied("an admission needs the owner's signed data-admission statement (none given)")
+    sig = signed.get("signature")
+    if not isinstance(sig, str) or not sig:
+        raise PolicyDenied("the data-admission statement is not signed")
+    body = thaw(dict(signed["body"]))
+    if body.get("format") != STATEMENT_FORMAT:
+        raise PolicyDenied(f"not a {STATEMENT_FORMAT} statement")
+    who = body.get("attested_by") if isinstance(body.get("attested_by"), Mapping) else {}
+    ident, role, kid = who.get("identity"), who.get("role"), who.get("key_id")
+    if role not in SIGNER_ROLES:
+        raise PolicyDenied(f"a data admission is attested by the owner's {'/'.join(SIGNER_ROLES)} key only (not "
+                           f"{role!r})")
+    entry = trust.register.find(ident, role, kid) if isinstance(ident, str) and isinstance(kid, str) else None
+    if entry is None:
+        raise PolicyDenied(f"signer {ident!r} with key {kid!r} is not registered as {role}")
+    if entry.get("algorithm") != SSH_ED25519:
+        raise PolicyDenied(f"key {kid} is {entry.get('algorithm')}: a data admission is verified with an SSH-ED25519 "
+                           f"public key from the register only")
+    trust.verify(str(ident), str(role), str(kid), body, sig, "data-admission statement")   # ACTIVE, signature
+    if sorted(body) != sorted((*STATEMENT_FIELDS, "format", "attested_by", "attested_at", "confirmation")):
+        raise PolicyDenied("the signed data-admission statement holds other fields than a statement")
+    st = {k: body.get(k) for k in STATEMENT_FIELDS}
+    try:
+        check_packet(build_packet(st))
+    except ValidationError as e:
+        raise PolicyDenied(f"the signed data-admission statement is malformed: {e}") from None
+    if body.get("confirmation") != confirmation_phrase(st):
+        raise PolicyDenied("the signed statement carries no owner confirmation of exactly this statement")
+    off = sorted(k for k, v in (expect or {}).items() if st.get(k) != v)
+    if off:
+        raise PolicyDenied(f"the signed data-admission statement is for another {', '.join(off)} "
+                           f"(statement {[st.get(k) for k in off]}, here {[dict(expect)[k] for k in off]})")
+    why = provenance_refusal(st["provenance"], st["phase"])
+    if why:
+        raise PolicyDenied(why)
+    return body
+
+
+# ------------------------------------------------------------------------------------- the engine's write rule
 def data_refusal(entity_type: str, data: Mapping[str, Any], previous_state: str | None, phase: int,
                  actor: Mapping[str, Any] | None = None) -> str | None:
     """The engine's write-time part of the phase data rule (every write, through asmh.core.enablement.refusal)."""
     if entity_type == "task" and "data_classes" in data:
-        return class_refusal(data.get("data_classes"), phase)
+        why = class_refusal(data.get("data_classes"), phase)
+        if why:
+            return why
+    if isinstance(data, Mapping) and isinstance(data.get("data_class"), str):
+        why = class_refusal(data["data_class"], phase)      # R3-a: the state store, whatever its protection
+        if why:
+            return f"{entity_type} write refused: {why}"
     if entity_type == f"record:{ADMISSION_RECORD}":
         if previous_state is not None:
             return "a project's data admission is written once (record:data_admission): it is never rewritten"
         why = provenance_refusal(data.get("provenance"), phase)
         if why:
             return why
+        st = data.get("statement")
+        if not isinstance(st, Mapping) or not isinstance(st.get("body"), Mapping) \
+                or not isinstance(st.get("signature"), str) or not st.get("signature"):
+            return ("a project's data admission carries the owner's signed data-admission statement (CR-0029): an "
+                    "unsigned record is refused")
         if actor is not None and (not isinstance(actor, Mapping) or actor.get("kind") != "human"):
             return "a project's data admission is attested by a human owner only"
     return None

@@ -56,9 +56,9 @@ def _directory():
     return Directory({**DIRECTORY.principals, "sam-sec": {"kind": "human", "roles": ["security_approver"]}})
 
 
-def _plane(path, clock, registry, *, prj=None):
+def _plane(path, clock, registry, *, prj=None, **kw):
     store = SqliteStateStore(path, clock=clock.dt)
-    p = Platform(store, clock, directory=_directory(), policy_engine=_policy_engine(registry, store))
+    p = Platform(store, clock, directory=_directory(), policy_engine=_policy_engine(registry, store), **kw)
     if prj is not None:
         p.prj = prj
     p.cp.run_checkpoint = lambda r: p.cp.checkpoints.write(run_id=r, context_bundle_digest=BUNDLE_DIGEST,
@@ -330,7 +330,8 @@ def test_cp27_crash_after_the_denial_before_the_suspension_every_path_still_refu
         w.deny(3)
         assert w.p.state("task", w.impl) == "RUNNING"
         backup(tmp_path / "plane.db", tmp_path / "crashed.db")
-    q = _plane(tmp_path / "crashed.db", w.clock, base_registry, prj=w.p.prj)
+    # CR-0029: the new plane composes the same reviewer register (the synthetic owner key of its data admission)
+    q = _plane(tmp_path / "crashed.db", w.clock, base_registry, prj=w.p.prj, reviewer_trust=w.p.cp.reviewer_trust)
     assert q.state("task", w.impl) == "RUNNING"
     qw = type("Q", (), {"p": q, "run": w.run, "impl": w.impl, "tok": w.tok})()
     qw.subject = Run.subject.fget(qw)

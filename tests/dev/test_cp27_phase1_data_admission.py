@@ -42,7 +42,7 @@ from tests.dev.test_cp26_nfr_pr_06_cr0025 import OK_ENC, _protect
 OWNER = IF.OWNER
 SRC = RunRequirements(frozenset({"SOURCE_CODE"}))
 ADMITTED = ("SYNTHETIC_FIXTURE", "PUBLIC")
-FIXTURE = {"name": "expense-approval API synthetic fixture", "source": "tests/dev/test_integration_flow.py"}
+FIXTURE = {"description": "expense-approval API synthetic fixture", "source": "tests/dev/test_integration_flow.py"}
 
 
 def _world(tmp_path, identity_keys, protection):
@@ -81,7 +81,13 @@ def _engine_classes(p, task, classes):
 
 
 def _admit(p, provenance="SYNTHETIC_FIXTURE", by=OWNER, dataset=FIXTURE):
-    return p.cp.admit_project_data(p.prj, provenance=provenance, dataset=dataset, by=by)
+    """CR-0029: the attestation of `by` is a statement signed with a SYNTHETIC OWNER_APPROVER key of `by`'s identity
+    (registered in the plane's reviewer register for the test); the plane decides whether that signer may admit."""
+    from asmh.core.api import sign_data_statement
+    from tests.dev.k5_fixtures import trust_synthetic_owner, typed_phrase
+    cred = trust_synthetic_owner(p.cp, by["id"])
+    packet = p.cp.data_admission_packet(p.prj, provenance=provenance, dataset=dataset)
+    return p.cp.admit_project_data(p.prj, sign_data_statement(packet, cred, typed_phrase))
 
 
 def _call(gw, model="claude-haiku-5-5", **kw):

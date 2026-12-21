@@ -76,12 +76,22 @@ def keys(tmp_path):
     INDEPENDENT_VERIFIER key; mallory with a key that is NOT registered."""
     out = {}
     entries = []
+    files = {}
     for who, role in (("olivia", OWNER_APPROVER), ("rita", INDEPENDENT_VERIFIER), ("mallory", OWNER_APPROVER)):
         f = tmp_path / "keys" / f"{who}.json"
+        if who == "olivia":
+            # CR-0029: olivia's one OWNER_APPROVER key is the synthetic SSH-ED25519 key that also signs her projects'
+            # data admissions (k5_fixtures; a register holds one ACTIVE key per identity and role, and a data admission
+            # is verified with the register alone, so it cannot be an HMAC key)
+            from tests.dev.k5_fixtures import synthetic_owner_credential_file, synthetic_owner_key
+            entry, cred = synthetic_owner_key(who)
+            entries.append(entry)
+            out[who], files[who] = cred, synthetic_owner_credential_file(who)
+            continue
         entries.append(provision(f, who, role))
-        out[who] = load_credential(f)
+        out[who], files[who] = load_credential(f), f
     trust = ReviewerTrust(ReviewerRegister(entries[:2]), [out["olivia"], out["rita"]])
-    return SimpleNamespace(cred=out, trust=trust, files={w: tmp_path / "keys" / f"{w}.json" for w in out})
+    return SimpleNamespace(cred=out, trust=trust, files=files)
 
 
 @pytest.fixture

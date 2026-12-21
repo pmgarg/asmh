@@ -101,6 +101,8 @@ def test_the_artifact_store_refuses_an_untagged_or_secret_write(tmp_path):
     d = s.put(b"source", data_class="SOURCE_CODE")
     assert s.data_class(d) == "SOURCE_CODE"
     with pytest.raises(Exception, match="stored as SOURCE_CODE"):
+        s.put(b"source", data_class="TEST_DATA")              # CR-0029 R3-a: a synthetic class tag
+    with pytest.raises(PolicyDenied, match="phase 1"):         # CR-0029 R3-a: refused whatever the store holds
         s.put(b"source", data_class="CUSTOMER_DATA")
 
 
@@ -270,8 +272,10 @@ def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(p
     from asmh.security.api import restored_sample_problems
     p, pid, signer, tmp = plane
     dp = _compose(plane, kms_backup_window_s=86400.0)
-    with pytest.raises(PolicyDenied, match="not proved"):    # checkpoint 23 fix Fpolicy-08: this plane is unproven
+    with pytest.raises(PolicyDenied, match="phase 1"):       # CR-0029 R3-a: refused in phase 1, proved or not
         dp.store.write(pid, "CUSTOMER_DATA", b"customer: Jane Roe, 1 Main St")
+    with pytest.raises(PolicyDenied, match="not proved"):    # checkpoint 23 fix Fpolicy-08: this plane is unproven
+        dp.cipher.sensitive_gate("CUSTOMER_DATA")
     gone = dp.store.write(pid, "TEST_DATA", b"synthetic customer: Jane Roe, 1 Main St")
     keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
     first = dp.backups.backup()

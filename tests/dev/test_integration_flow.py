@@ -237,6 +237,12 @@ class Platform:
         if evidence is not None:
             cp_kw.setdefault("current_versions_of", evidence.versions)
             cp_kw.update(evidence_store_of=evidence.store, revoked_evidence=evidence.revoked)
+        if "reviewer_trust" not in cp_kw:
+            # CR-0029: a plane started again on the same store composes the reviewer register the earlier plane
+            # composed for the synthetic owner keys that signed its data admissions (k5_fixtures.admit_synthetic)
+            from tests.dev.k5_fixtures import composed_synthetic_trust
+            if composed_synthetic_trust(store) is not None:
+                cp_kw["reviewer_trust"] = composed_synthetic_trust(store)
         self.cp = CheckpointControlPlane(store, directory or DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS     # a runtime's own guards
                                                if n not in (cp_kw.get("runtime_guards") or {})},  # are never stood in

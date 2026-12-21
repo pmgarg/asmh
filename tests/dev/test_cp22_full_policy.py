@@ -251,7 +251,8 @@ def test_crypto_shredded_data_key_leaves_the_kms_file(tmp_path):
     from asmh.security.privacy import Kms, ProtectedStore
     kms = Kms(tmp_path / "kms.sqlite")
     store = ProtectedStore(tmp_path / "data.sqlite", kms)
-    rid = store.write(PRJ0, "CUSTOMER_DATA", b"customer: Jane Roe, card 4111-1111-1111-1111")
+    # CR-0029 R3-a: CUSTOMER_DATA is refused by every store in phase 1; the shredded canary is a synthetic class tag
+    rid = store.write(PRJ0, "TEST_DATA", b"customer: Jane Roe, card 4111-1111-1111-1111")
     store.backup(tmp_path / "data-backup.sqlite")
     assert store.delete(PRJ0, [rid], reason="erasure", signer=_Signer())["proof"]["records"][0]["outcome"] == "DELETED"
     kms._c.close()

@@ -59,7 +59,10 @@ def test_secret_class_never_stored(env):
 
 def test_encrypted_at_rest_with_per_project_keys_and_isolation(env):
     store, kms, *_, tmp = env
-    a = store.write(PA, "CUSTOMER_DATA", CANARY)
+    # CR-0029 R3-a: CUSTOMER_DATA is refused by every store in phase 1; the encryption canary is a synthetic class
+    with pytest.raises(PolicyDenied, match="phase 1"):
+        store.write(PA, "CUSTOMER_DATA", CANARY)
+    a = store.write(PA, "TEST_DATA", CANARY)
     b = store.write(PB, "SPEC", CANARY)
     assert store.read(PA, a) == CANARY and store.read(PB, b) == CANARY
     with pytest.raises(NotFound):
@@ -108,7 +111,7 @@ def test_at_nfr_pr_02_retention_proofs_and_backup_rotation(env):
 
 def test_at_nfr_pr_03_legal_hold_and_crypto_shred(env):
     store, kms, clock, log, signer, tmp = env
-    held = store.write(PA, "CUSTOMER_DATA", b"held")
+    held = store.write(PA, "TEST_DATA", b"held")                 # CR-0029 R3-a: a synthetic class tag
     audit = store.write(PA, "EVIDENCE_AUDIT", b"audit content with PII")
     with pytest.raises(PolicyDenied):
         store.place_hold(PA, held, by={"id": "bot", "kind": "agent_role"}, reason="x")

@@ -60,9 +60,20 @@ from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, Enti
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
 from asmh.core.gittree import GITLINK_PAX, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 __all__ += ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]
-# checkpoint 27 CP26-02 (CR-0025, NFR-PR-06): the phase data-admission profile
-from asmh.core.data_admission import (ADMISSION_RECORD, PHASE_DATA_PROFILES, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
+# checkpoint 27 CP26-02 (CR-0025, NFR-PR-06), CR-0029: the governance phase profile and the owner-signed statement
+from asmh.core.data_admission import (ADMISSION_RECORD, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
                                       SYNTHETIC_FIXTURE, DataProfile, class_refusal, data_profile,
-                                      provenance_refusal)
-__all__ += ["ADMISSION_RECORD", "PHASE_DATA_PROFILES", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataProfile",
-            "class_refusal", "data_profile", "provenance_refusal"]
+                                      provenance_refusal, phase_profile_problem, store_class_refusal)
+from asmh.core.data_admission import (SIGNER_ROLES as DATA_ADMISSION_SIGNER_ROLES,  # noqa: F401,E402
+                                      phase_profile_digest, request_ref_digest)
+from asmh.core.data_admission import (PACKET_FORMAT as DATA_ADMISSION_PACKET_FORMAT,  # noqa: F401,E402
+                                      STATEMENT_FORMAT as DATA_ADMISSION_STATEMENT_FORMAT,
+                                      build_packet as data_admission_packet, check_packet as check_data_packet,
+                                      sign_statement as sign_data_statement, statement_of as data_statement_of,
+                                      statement_summary as data_statement_summary,
+                                      verify_statement as verify_data_statement)
+__all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataProfile",
+            "class_refusal", "data_profile", "provenance_refusal", "phase_profile_problem", "store_class_refusal",
+            "DATA_ADMISSION_PACKET_FORMAT", "DATA_ADMISSION_STATEMENT_FORMAT", "data_admission_packet",
+            "check_data_packet", "sign_data_statement", "data_statement_of", "data_statement_summary",
+            "verify_data_statement", "DATA_ADMISSION_SIGNER_ROLES", "phase_profile_digest", "request_ref_digest"]

@@ -173,6 +173,22 @@ def _args_record(args: Mapping[str, Any] | None) -> tuple[dict[str, Any], str]:
 
 # -------------------------------------------------------------------------------------------------------- store
 
+
+def _phase_class_gate(draft: EventDraft) -> None:
+    """CR-0029 R3-a (owner decision 2026-12-21: "Stores also refuse customer data in phase 1"): a new event whose
+    record carries an explicit `data_class` the runtime phase does not admit (phase 1: CUSTOMER_DATA) is refused by the
+    state store itself, with or without the plane's data protection (the engine refuses it first; this covers every
+    other writer of the store)."""
+    payload = draft.payload if isinstance(draft.payload, Mapping) else {}
+    after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
+    data = (after or {}).get("data") if isinstance((after or {}).get("data"), Mapping) else {}
+    tag = data.get("data_class")
+    if isinstance(tag, str):
+        from asmh.core.data_admission import store_class_refusal
+        from asmh.core.enablement import RUNTIME_PHASE
+        store_class_refusal(tag, RUNTIME_PHASE, f"{draft.subject_type} write")
+
+
 class StateStore(ABC):
     """Common behaviour: id/clock injection, read-only mode, chain verification."""
 
@@ -240,6 +256,7 @@ class StateStore(ABC):
         return None if fn is None else fn(entity_type, data if isinstance(data, Mapping) else {})
 
     def _build(self, draft: EventDraft, seq: int, prev: str | None) -> Event:
+        _phase_class_gate(draft)                    # CR-0029 R3-a: whatever the write classifier / protection
         if self.write_classifier is not None:
             payload = thaw(draft.payload) if draft.payload is not None else {}
             after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None

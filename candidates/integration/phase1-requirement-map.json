@@ -12767,6 +12767,90 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "trust anchor ALTERNATE ROOT: another plane's admission copied in; task-level provenance claim ignored"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_unsigned_attestation_naming_the_owner_admits_nothing",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CR-0029 R1: an admission without the owner's signed statement (in-process caller naming the owner) is refused; no gateway, zero upstream bytes"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_admission_record_written_in_process_without_a_signed_statement_is_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CR-0029: the engine refuses an unsigned record:data_admission written with the owner as actor; no gateway"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_stores_refuse_customer_data_writes_in_phase1_whatever_the_protection",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CR-0029 R3-a: state, artifact and protected stores refuse CUSTOMER_DATA on a development and a proved plane"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_owner_signed_statement_admits_and_its_signature_is_stored",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "positive: the owner-signed statement (synthetic OWNER_APPROVER SSH-ED25519 key) admits; signature stored; run proceeds"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_wrong_role_and_wrong_identity_are_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor: INDEPENDENT_VERIFIER key, non-owner signers, a statement naming the owner signed by another key, an HMAC key: refused"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_revoked_owner_key_admits_nothing_and_stops_every_use",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor: a key revoked after admission stops the next call and every new gateway; a revoked key admits nothing"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_altered_statement_with_recomputed_digests_is_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor ALTERED: altered signed statement, unsigned variants, stored statement rewritten with recomputed digest: refused"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_statement_for_another_project_or_repository_is_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor ALTERNATE ROOT: statement of another project, after a repository change, for another phase or profile: refused"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor: governance/phase-profile.json absent, empty, altered, older copy, alternate: every admission and use refused"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_governance_profile_is_the_pinned_one_and_names_its_cr",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the governance profile in force is the pinned CR-0029 profile"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_class_the_profile_does_not_admit_is_refused_by_the_stores",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "R3-a: a class the profile drops is refused by the stores; CUSTOMER_DATA stays refused (code floor)"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_offline_export_sign_import_procedure_admits",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the owner's offline procedure end to end: export-request, verify-request, sign-offline, import-decision (once), admit"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_cli_refuses_to_sign_without_the_typed_phrase_or_with_an_hmac_key",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "signing needs the typed phrase, an SSH-ED25519 key and an unaltered packet"
+      },
+      {
+       "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_every_use_site_reverifies_the_signature",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "equivalent-defect audit: dependency controller and run admission re-verify the stored signature; no register: refused"
       }
      ],
      "positive": [
@@ -12799,6 +12883,11 @@
        "node": "tests/dev/test_cp27_phase1_data_admission.py::test_admitted_synthetic_or_public_data_runs_on_every_plane",
        "scenario": "admitted-synthetic-or-public-run-proceeds-on-every-plane",
        "case": "PUBLIC-proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_owner_signed_statement_admits_and_its_signature_is_stored",
+       "scenario": "owner-signed-admission-runs",
+       "case": null
       }
      ],
      "negative": [
@@ -12966,6 +13055,81 @@
        "node": "tests/dev/test_cp27_phase1_data_admission.py::test_dependency_controller_refuses_an_unadmitted_project",
        "scenario": "unadmitted-project-gets-no-dependency-path",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_unsigned_attestation_naming_the_owner_admits_nothing",
+       "scenario": "unsigned-owner-attestation-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_admission_record_written_in_process_without_a_signed_statement_is_refused",
+       "scenario": "in-process-admission-record-without-signature-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_stores_refuse_customer_data_writes_in_phase1_whatever_the_protection",
+       "scenario": "store-refuses-customer-data-in-phase1",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_stores_refuse_customer_data_writes_in_phase1_whatever_the_protection",
+       "scenario": "store-refuses-customer-data-in-phase1",
+       "case": "proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_wrong_role_and_wrong_identity_are_refused",
+       "scenario": "wrong-signer-identity-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_wrong_role_and_wrong_identity_are_refused",
+       "scenario": "wrong-signer-role-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_revoked_owner_key_admits_nothing_and_stops_every_use",
+       "scenario": "revoked-owner-key-stops-every-use",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_altered_statement_with_recomputed_digests_is_refused",
+       "scenario": "altered-signed-statement-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_statement_for_another_project_or_repository_is_refused",
+       "scenario": "statement-for-another-project-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_statement_for_another_project_or_repository_is_refused",
+       "scenario": "statement-for-another-repository-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
+       "scenario": "phase-profile-file-absent-or-altered-refuses-use",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
+       "scenario": "phase-profile-file-absent-or-altered-refuses-use",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
+       "scenario": "phase-profile-file-absent-or-altered-refuses-use",
+       "case": "altered"
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
+       "scenario": "phase-profile-file-absent-or-altered-refuses-use",
+       "case": "older"
+      },
+      {
+       "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
+       "scenario": "phase-profile-file-absent-or-altered-refuses-use",
+       "case": "alternate"
       }
      ],
      "artefacts": [],
@@ -12973,26 +13137,33 @@
       "asmh/adapters/manager.py",
       "asmh/core/data_admission.py",
       "asmh/core/enablement.py",
+      "asmh/core/store.py",
       "asmh/core/transitions.py",
       "asmh/evals/arm_runner.py",
+      "asmh/evals/owner_decision.py",
       "asmh/sched/composition.py",
       "asmh/security/data_protection.py",
       "asmh/security/gateway.py",
-      "asmh/security/model_routes.py"
+      "asmh/security/model_routes.py",
+      "asmh/security/privacy.py",
+      "asmh/security/project_crypto.py",
+      "asmh/thread/stores.py",
+      "governance/phase-profile.json",
+      "tools/reviewer_cli.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. Builder verdict only, for independent re-review; CR approval is not requirement acceptance.",
+     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance.",
      "independent_verdict": null,
      "limitations": [
       "CR-0025: no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run of an admitted project reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted); the owner's provenance attestation is the phase 1 control",
       "Option B (gateway-side fingerprint check of CUSTOMER_DATA records held by the plane) is tracked for phase 2; Option C (workspace/tool-output data-class scan in the K1 runtime) is to be evaluated for production-grade data provenance",
-      "interim trust (CR draft cp27 CR-DRAFT-cp27-phase1-data-admission.md, not approved): the attesting owner is the in-process caller's named principal (checked: a human owner of the plane's directory and of the project; not checked: that this person authenticated the attestation); an owner-signed attestation verified against the owner's register is the draft's recommendation",
-      "interim trust: the phase profile is source code keyed by RUNTIME_PHASE (raised only by a reviewed code change), not an owner-protected governance file",
-      "at-rest storage: once the composed encryption check proves protection, the plane's stores still accept CUSTOMER_DATA-tagged records (Fpolicy-08 semantics, used by the data-protection tests' synthetic canaries); no route takes the class into a prompt in phase 1",
+      "CR-0029 trust anchors: the plane's composed reviewer register (on a runner the protected governance ref's copy, $ASMH_REVIEWER_REGISTER; a composition that passes another register, such as the tests/dev trial harness that adds a synthetic owner key for its synthetic TRIAL_REQUEST project, is trusted as composed), governance/phase-profile.json together with the code's pin (a builder change of both needs the owner's governance review), the plane's directory and committed project; the code that reads them is itself trusted",
+      "CR-0029: a statement binds one project id, so a qualified real-model trial that creates its project at run time needs the owner's signed statement for that project (export-request --kind data-admission / sign-offline / import-decision) before any model call; the trial harness's synthetic self-admission is test composition, not owner evidence",
+      "CR-0029 R3-a: the data-protection sensitive gate (Fpolicy-08) is no longer reachable through a store write in phase 1 (the phase refusal comes first); its behaviour is asserted directly on the gate",
       "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models is supporting unit evidence only"
      ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition; checkpoint 27 (CP26-02): test_cp27_phase1_data_admission.py (18 functions) read against the owner's phase 1 restriction; the CUSTOMER_DATA private-route positives of test_cp25/test_cp26/test_model_routes changed to the required phase 1 refusal",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition; checkpoint 27 (CP26-02): test_cp27_phase1_data_admission.py (18 functions) read against the owner's phase 1 restriction; the CUSTOMER_DATA private-route positives of test_cp25/test_cp26/test_model_routes changed to the required phase 1 refusal; CR-0029: test_cp27_cr0029_data_attestation.py (14 functions) read against the owner's decision (signed attestation, governance profile, store refusal); the data-protection tests' CUSTOMER_DATA canaries moved to TEST_DATA with the store refusal asserted",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",

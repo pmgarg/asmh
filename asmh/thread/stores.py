@@ -45,6 +45,14 @@ def _require_tag(tag: Any, what: str) -> str:
     return tag
 
 
+def _phase_gate(tag: str, what: str) -> None:
+    """CR-0029 R3-a (owner decision 2026-12-21: "Stores also refuse customer data in phase 1"): a write of a class the
+    runtime phase's governance profile does not admit (phase 1: CUSTOMER_DATA) is refused by every store, with or
+    without the plane's cipher and whatever the data protection status."""
+    from asmh.core.api import RUNTIME_PHASE, store_class_refusal
+    store_class_refusal(tag, RUNTIME_PHASE, what)
+
+
 def _sensitive_gate(cipher: Any, tag: str) -> None:
     """Checkpoint 23 fix wave 2 (Fpolicy-08 / P2-POLICY-CORE-03): a store built with the plane's cipher applies the
     plane's sensitive-class gate (CUSTOMER_DATA refused while data protection is not proved), whoever built it."""
@@ -80,6 +88,7 @@ class ArtifactStore:
 
     def put(self, data: bytes, *, data_class: str | None = None) -> str:
         tag = _require_tag(data_class, "artifact write")
+        _phase_gate(tag, "artifact write")
         _sensitive_gate(self.cipher, tag)
         if not isinstance(data, (bytes, bytearray)):
             raise ValidationError("artifacts are stored as bytes")
@@ -244,6 +253,7 @@ class EvidenceStore:
         if rec["project_id"] != self.project_id:
             raise PolicyDenied(f"evidence of project {rec['project_id']} refused by the store of {self.project_id}")
         _require_tag(rec.get("data_class"), f"evidence {rec.get('id')}")      # cp22d Fpolicy-05 (NFR-PR-01)
+        _phase_gate(rec["data_class"], f"evidence {rec.get('id')}")
         _sensitive_gate(self.cipher, rec["data_class"])
         env_text = canonical_json(envelope).decode("utf-8")
         self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
