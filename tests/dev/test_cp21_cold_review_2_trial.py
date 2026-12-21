@@ -161,6 +161,9 @@ def agent_run(build, run_id: str, upstream: Upstream):
     assert g.paid()
     g.gateway.transport = upstream
     g.run_budget = LedgerPort()
+    # checkpoint 27 CP26-02: no engine run here, so the plane's data-admission port refuses every call; it is replaced
+    # like the run budget (the port itself: tests/dev/test_cp27_phase1_data_admission.py)
+    g.admission = None
     return g
 
 

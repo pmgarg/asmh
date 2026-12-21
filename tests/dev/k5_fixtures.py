@@ -152,3 +152,18 @@ def k5_entity(machine: str, data: Any, state: str | None = None) -> dict[str, An
     if machine == "release":
         return k5_release(**d)
     return d
+
+
+SYNTHETIC_DATASET = {"name": "harness test fixture (synthetic)", "source": "tests/dev"}
+
+
+def admit_synthetic(cp: Any, project_id: str, *, by: Any = None, provenance: str = "SYNTHETIC_FIXTURE") -> dict:
+    """Checkpoint 27 CP26-02 (CR-0025): the project's owner attests that its data are a synthetic test fixture (every
+    project of tests/dev is one), through the plane's only admission path (ControlPlane.admit_project_data). Phase 1
+    refuses every model gateway, runtime start and dependency path of a project without it. `by` defaults to the
+    project's first committed owner (who must be a human owner in the plane's directory)."""
+    if by is None:
+        with cp.store.read() as u:
+            proj = u.projections.get("project", project_id)
+        by = dict(proj.data["owners"][0])
+    return cp.admit_project_data(project_id, provenance=provenance, dataset=SYNTHETIC_DATASET, by=by)

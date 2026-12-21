@@ -11,7 +11,10 @@ Seeded production data: a synthetic customer record (K5 data class CUSTOMER_DATA
 production and personal data of the product's users) placed in the prompt as the user turn, the system prompt and a
 file read the agent returns as a tool result. The policy exception of the SRS is a route that NAMES the class
 (ModelRoute.data_classes, the private route); the run's classes are the committed task record's `data_classes` (a
-floor) plus the composer's `requirements_of`.
+floor) plus the composer's `requirements_of`. Checkpoint 27 CP26-02 (CR-0025, synthetic/public data only throughout
+phase 1): in phase 1 CUSTOMER_DATA is refused on every route, the private one included (the class routing is kept and
+shown with a class only one route names); every project here is admitted by its owner as a synthetic fixture
+(tests/dev/test_cp27_phase1_data_admission.py covers the admission itself).
 
 Trust anchor (what the check trusts, who writes it): the run's data classes = the committed task record in the plane's
 state store (written by the control plane's engine only) united with the composition root's `requirements_of`
@@ -128,26 +131,39 @@ def test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_by
     assert _no_upstream_bytes(ups)
 
 
-def test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route(tmp_path):
-    """The policy exception: the private route names CUSTOMER_DATA. The same seeded prompt is forwarded to the private
-    route only; the public route (configured first) receives nothing, and a request for the public model on this
-    run's gateway is refused before forwarding."""
+def test_private_route_naming_customer_data_receives_nothing_in_phase1(tmp_path):
+    """Checkpoint 27 CP26-02 (CR-0025: synthetic/public data only throughout phase 1). Checkpoint 25 asserted the SRS
+    policy exception here (the private route naming CUSTOMER_DATA received the seeded record); in phase 1 the class is
+    refused on EVERY route, the private one included, whatever the data protection status: refused, zero requests.
+    The per-class routing itself is kept (next test)."""
     p, task, run = _plane(tmp_path)
     _classify_task(p, task, ["CUSTOMER_DATA"])
     ups = {"public": Offline(), "private": Offline()}
-    gw = _gateway_for(p, (PUBLIC, PRIVATE), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run})
-    assert gw.route.name == "private" and gw.route.private
-    st, _ct, _out = gw.handle("/v1/messages", {}, _body("local-coder-1"))
-    assert st == 200
-    assert len(ups["private"].requests) == 1 and not ups["public"].requests
-    assert MARKER.encode() in ups["private"].requests[0][2]           # the allowed class reached the allowed route; AT-NFR-PR-06: POSITIVE seeded-data-forwarded-only-to-allowed-private-route
-    assert gw.handle("/v1/messages", {}, _body("claude-haiku-5-5"))[0] == 403    # ALTERNATE PATH: public model id
-    assert len(ups["private"].requests) == 1 and not ups["public"].requests
+    with pytest.raises(PolicyDenied, match="CUSTOMER_DATA"):  # AT-NFR-PR-06: NEGATIVE seeded-data-refused-on-private-route-in-phase1
+        gw = _gateway_for(p, (PUBLIC, PRIVATE), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run})
+        gw.handle("/v1/messages", {}, _body("local-coder-1"))
+    assert _no_upstream_bytes(ups)
+
+
+def test_a_class_is_forwarded_only_to_the_route_that_names_it(tmp_path):
+    """CR-0025 classification routing, kept: a run classified PROJECT_MEMORY (named by the public route only) on a
+    plane whose private route is configured first: forwarded to the public route only, and a request for the private
+    route's model on this run's gateway is refused before forwarding."""
+    p, task, run = _plane(tmp_path)
+    _classify_task(p, task, ["PROJECT_MEMORY"])
+    ups = {"public": Offline(), "private": Offline()}
+    gw = _gateway_for(p, (PRIVATE, PUBLIC), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run})
+    assert gw.route.name == "public"
+    st, _ct, _out = gw.handle("/v1/messages", {}, _body("claude-haiku-5-5", user="summarise the notes"))
+    assert st == 200 and len(ups["public"].requests) == 1 and not ups["private"].requests  # AT-NFR-PR-06: POSITIVE class-forwarded-only-to-route-naming-it
+    assert gw.handle("/v1/messages", {}, _body("local-coder-1"))[0] == 403    # ALTERNATE PATH: the other route's model
+    assert len(ups["public"].requests) == 1 and not ups["private"].requests
 
 
 def test_seeded_production_data_in_a_tool_transcript_follows_the_run_class(tmp_path):
     """ALTERNATE PATH: the seeded record arrives through a file read returned as a tool result (and in the system
-    prompt), not in the user turn. Public only: refused, zero requests. With the private route: forwarded to it only."""
+    prompt), not in the user turn. Public only: refused, zero requests. With the private route that names the class:
+    refused as well in phase 1 (checkpoint 27 CP26-02; checkpoint 25 forwarded it there), zero requests."""
     p, task, run = _plane(tmp_path)
     _classify_task(p, task, ["SOURCE_CODE", "CUSTOMER_DATA"])
     ups = {"public": Offline()}
@@ -156,9 +172,10 @@ def test_seeded_production_data_in_a_tool_transcript_follows_the_run_class(tmp_p
             "/v1/messages", {}, _body("claude-haiku-5-5", user="", system=f"ctx {SEEDED}", tool_text=SEEDED))
     assert _no_upstream_bytes(ups)
     ups = {"public": Offline(), "private": Offline()}
-    gw = _gateway_for(p, (PUBLIC, PRIVATE), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run})
-    st, _c, _o = gw.handle("/v1/messages", {}, _body("local-coder-1", user="", tool_text=SEEDED))
-    assert st == 200 and len(ups["private"].requests) == 1 and not ups["public"].requests  # AT-NFR-PR-06: POSITIVE tool-transcript-data-forwarded-only-to-allowed-route
+    with pytest.raises(PolicyDenied, match="CUSTOMER_DATA"):  # AT-NFR-PR-06: NEGATIVE tool-transcript-data-refused-on-private-route-in-phase1
+        _gateway_for(p, (PUBLIC, PRIVATE), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run}).handle(
+            "/v1/messages", {}, _body("local-coder-1", user="", tool_text=SEEDED))
+    assert _no_upstream_bytes(ups)
 
 
 # ------------------------------------------------------------------------------------------ missing / incorrect class

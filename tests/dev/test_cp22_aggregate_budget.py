@@ -156,10 +156,10 @@ def test_multiple_routes_and_models_share_the_one_reservation(tmp_path):
     gov = ledger_file(tmp_path / "gov.json", entry("r:routes", 0.1))
     ra = route(0.1)
     rb = route(0.1, name="private", host="models.internal.example", prices={MODEL_B: PRICE_B},
-               classes=frozenset({"SOURCE_CODE", "CUSTOMER_DATA"}))
-    pa, pb_ = Provider(), Provider(out=1000)
+               classes=frozenset({"SOURCE_CODE", "TEST_DATA"}))   # cp27 CP26-02: a class phase 1 admits (was
+    pa, pb_ = Provider(), Provider(out=1000)                        # CUSTOMER_DATA, refused on every route now)
     ga = gateway("r:routes", gov, pa, routes=(ra, rb))
-    gb = gateway("r:routes", gov, pb_, routes=(ra, rb), req=frozenset({"SOURCE_CODE", "CUSTOMER_DATA"}))
+    gb = gateway("r:routes", gov, pb_, routes=(ra, rb), req=frozenset({"SOURCE_CODE", "TEST_DATA"}))
     assert ga.route.name == "anthropic" and gb.route.name == "private"
     assert ga.handle("/v1/messages", {}, req())[0] == 200
     worst_b = worst_case_usd(req(2000, MODEL_B), 2000, PRICE_B)
@@ -247,6 +247,10 @@ def built(build, run_id, provider):
     assert g.paid()
     g.gateway.transport = provider
     g.run_budget = LedgerPort()
+    # checkpoint 27 CP26-02: these fake run ids name no committed run, so the plane's data-admission port refuses every
+    # call; this test isolates the reservation layer below it (as it already replaces the run budget). The admission
+    # port itself: tests/dev/test_cp27_phase1_data_admission.py
+    g.admission = None
     return g
 
 

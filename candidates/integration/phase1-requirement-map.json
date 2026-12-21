@@ -12215,16 +12215,22 @@
        "reason": "production record seeded in the prompt of a CUSTOMER_DATA-classified run; composed gateway with only a public route refuses, zero upstream bytes"
       },
       {
-       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_private_route_naming_customer_data_receives_nothing_in_phase1",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "the SRS policy exception: the seeded prompt reaches only the private route that allows the class"
+       "reason": "phase 1 (CR-0025, CP26-02): the private route that names CUSTOMER_DATA receives nothing; refused, zero upstream bytes"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_class_is_forwarded_only_to_the_route_that_names_it",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CR-0025 classification routing kept: a class only one route names is forwarded to that route only; the other route's model refused"
       },
       {
        "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "alternate path: the seeded record in a tool transcript and the system prompt follows the run's class (public refused, private only)"
+       "reason": "alternate path: the seeded record in a tool transcript and the system prompt is refused on the public route and, in phase 1, on the private route naming the class"
       },
       {
        "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_missing_data_class_is_refused_fail_closed",
@@ -12266,25 +12272,128 @@
        "level": "COMPOSED"
       },
       {
-       "id": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_once_the_composed_check_proves_protection_the_policy_exception_applies",
+       "id": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_once_the_composed_check_proves_protection_customer_data_is_still_refused_in_phase1",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_unclassified_provenance_is_refused_on_every_route_whatever_the_protection",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "ABSENT/unclassified provenance: no model gateway on a development, unproved or proved plane; zero upstream bytes"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_in_phase1_on_every_route_whatever_the_protection",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "CUSTOMER_DATA refused on the private and public route of a development, unproved and proved plane"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_even_on_an_admitted_synthetic_project",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "owner admission does not open the production class: refused, seeded record in no request"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_a_provenance_outside_the_phase_profile_is_never_admitted",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "UNCLASSIFIED, CUSTOMER_DATA, PRODUCTION, empty, None, misspelt provenance: no gateway and no attestation, on every plane"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_admitted_synthetic_or_public_data_runs_on_every_plane",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "positive control: an owner-admitted SYNTHETIC_FIXTURE or PUBLIC project runs on every plane"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_classification_is_refused_at_the_write",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "ingress of the class: the engine refuses CUSTOMER_DATA on a task record"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_a_classification_change_mid_run_stops_the_next_call",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "classification transition mid-run: the next call on the same gateway is refused"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_a_benign_class_added_mid_run_is_refused_until_a_new_gateway_is_built",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "a class the route was not chosen for added mid-run: refused until a gateway is rebuilt"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_direct_routed_gateway_refuses_customer_data_on_its_private_route",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "alternate route: B's RoutedGateway composed by any caller refuses the class"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_arm_session_gateway_refuses_customer_data",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "alternate route: the comparison-arm session gateway refuses the class"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_runtime_start_of_an_unadmitted_run_never_reaches_the_adapter",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "ingress: the runtime start of an unadmitted run never reaches the runtime"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_runtime_start_of_an_admitted_run_reaches_the_adapter",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "positive control of the runtime ingress"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_dependency_controller_refuses_an_unadmitted_project",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "alternate route: no dependency path for an unadmitted project"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_absent_and_empty",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor ABSENT and EMPTY probes"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_only_a_human_owner_of_the_project_admits_once",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor writer probes: agent, non-owner, service, non-project owner refused; written once"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_older_copy",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor OLDER COPY: request changed after admission; gateway bound to the earlier admission stops"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_altered_with_its_own_metadata",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor ALTERED with recomputed digest: refused against the committed event"
+      },
+      {
+       "id": "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_alternate_root",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust anchor ALTERNATE ROOT: another plane's admission copied in; task-level provenance claim ignored"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
-       "scenario": "customer-data-on-private-route",
+       "scenario": "class-on-the-route-that-names-it",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
-       "scenario": "seeded-data-forwarded-only-to-allowed-private-route",
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
-       "scenario": "tool-transcript-data-forwarded-only-to-allowed-route",
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_class_is_forwarded_only_to_the_route_that_names_it",
+       "scenario": "class-forwarded-only-to-route-naming-it",
        "case": null
       },
       {
@@ -12298,15 +12407,25 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_once_the_composed_check_proves_protection_the_policy_exception_applies",
-       "scenario": "sensitive-class-only-to-its-route-once-protection-proved",
-       "case": null
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_admitted_synthetic_or_public_data_runs_on_every_plane",
+       "scenario": "admitted-synthetic-or-public-run-proceeds-on-every-plane",
+       "case": "SYNTHETIC_FIXTURE-absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_admitted_synthetic_or_public_data_runs_on_every_plane",
+       "scenario": "admitted-synthetic-or-public-run-proceeds-on-every-plane",
+       "case": "PUBLIC-proved"
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
        "scenario": "public-model-refused-on-private-route",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
+       "scenario": "customer-data-refused-on-private-route-in-phase1",
        "case": null
       },
       {
@@ -12358,27 +12477,138 @@
        "node": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_never_checked_and_a_per_call_stand_in_do_not_open_the_gate",
        "scenario": "per-call-stand-in-does-not-open-the-sensitive-gate",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_private_route_naming_customer_data_receives_nothing_in_phase1",
+       "scenario": "seeded-data-refused-on-private-route-in-phase1",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
+       "scenario": "tool-transcript-data-refused-on-private-route-in-phase1",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_once_the_composed_check_proves_protection_customer_data_is_still_refused_in_phase1",
+       "scenario": "sensitive-class-refused-in-phase1-even-once-protection-proved",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_unclassified_provenance_is_refused_on_every_route_whatever_the_protection",
+       "scenario": "unadmitted-provenance-refused-on-every-plane",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_unclassified_provenance_is_refused_on_every_route_whatever_the_protection",
+       "scenario": "unadmitted-provenance-refused-on-every-plane",
+       "case": "unproved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_unclassified_provenance_is_refused_on_every_route_whatever_the_protection",
+       "scenario": "unadmitted-provenance-refused-on-every-plane",
+       "case": "proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_in_phase1_on_every_route_whatever_the_protection",
+       "scenario": "customer-data-refused-in-phase1-on-every-route",
+       "case": "private-absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_in_phase1_on_every_route_whatever_the_protection",
+       "scenario": "customer-data-refused-in-phase1-on-every-route",
+       "case": "private-unproved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_in_phase1_on_every_route_whatever_the_protection",
+       "scenario": "customer-data-refused-in-phase1-on-every-route",
+       "case": "private-proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_in_phase1_on_every_route_whatever_the_protection",
+       "scenario": "customer-data-refused-in-phase1-on-every-route",
+       "case": "public-proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_even_on_an_admitted_synthetic_project",
+       "scenario": "customer-data-refused-on-admitted-project",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_even_on_an_admitted_synthetic_project",
+       "scenario": "customer-data-refused-on-admitted-project",
+       "case": "proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_a_provenance_outside_the_phase_profile_is_never_admitted",
+       "scenario": "provenance-outside-phase-profile-refused",
+       "case": "UNCLASSIFIED-absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_a_provenance_outside_the_phase_profile_is_never_admitted",
+       "scenario": "provenance-outside-phase-profile-refused",
+       "case": "CUSTOMER_DATA-proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_a_provenance_outside_the_phase_profile_is_never_admitted",
+       "scenario": "provenance-outside-phase-profile-refused",
+       "case": "PRODUCTION-unproved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_classification_is_refused_at_the_write",
+       "scenario": "customer-data-class-refused-at-write",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_a_classification_change_mid_run_stops_the_next_call",
+       "scenario": "classification-change-mid-run-refuses-next-call",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_a_classification_change_mid_run_stops_the_next_call",
+       "scenario": "classification-change-mid-run-refuses-next-call",
+       "case": "proved"
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_direct_routed_gateway_refuses_customer_data_on_its_private_route",
+       "scenario": "direct-gateway-refuses-customer-data",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_runtime_start_of_an_unadmitted_run_never_reaches_the_adapter",
+       "scenario": "unadmitted-run-start-never-reaches-runtime",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp27_phase1_data_admission.py::test_dependency_controller_refuses_an_unadmitted_project",
+       "scenario": "unadmitted-project-gets-no-dependency-path",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/manager.py",
+      "asmh/core/data_admission.py",
+      "asmh/core/enablement.py",
+      "asmh/core/transitions.py",
+      "asmh/evals/arm_runner.py",
       "asmh/sched/composition.py",
       "asmh/security/data_protection.py",
       "asmh/security/gateway.py",
       "asmh/security/model_routes.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0025 (owner decision 2026-12-20 on cp25-CR-DRAFT-NFR-PR-06-content-classification.md: Option A) reads AT-NFR-PR-06 as classification-based: production data = data classified CUSTOMER_DATA, seeded into the run's classified context. Proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a run classified CUSTOMER_DATA whose prompt (user turn, system prompt or tool transcript) carries a seeded production record is refused on a public-only route table with zero upstream bytes, also when the composer under-declares; the explicit policy exception (a route naming the class) receives it and only it; missing, empty, malformed and non-K5 classes are refused; personal-data-shaped values are removed from every position of a public prompt. Phase 1 restriction enforced, not only written (checkpoint 26): on a plane with composed data protection the model gateway of a CUSTOMER_DATA run is refused while the plane's own composed data-protection check is not proved (the same gate that refuses CUSTOMER_DATA store writes, Fpolicy-08; a caller's per-call stand-in does not open it), while synthetic/public classes run on. CR approval is not requirement acceptance: builder verdict only, for independent re-review.",
+     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. Builder verdict only, for independent re-review; CR approval is not requirement acceptance.",
      "independent_verdict": null,
      "limitations": [
-      "CR-0025: phase 1 is restricted to synthetic or public data (owner decisions 2026-12-18 and 2026-12-20); no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted)",
+      "CR-0025: no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run of an admitted project reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted); the owner's provenance attestation is the phase 1 control",
       "Option B (gateway-side fingerprint check of CUSTOMER_DATA records held by the plane) is tracked for phase 2; Option C (workspace/tool-output data-class scan in the K1 runtime) is to be evaluated for production-grade data provenance",
-      "the sensitive-class gate applies on a plane that composes data protection (ControlPlane.compose_data_protection); a development plane without it is not gated at the model gateway (qualified trials refuse such a plane: data_protection_problems, asmh.evals.production), so there the synthetic/public restriction is a deployment obligation",
-      "once the composed encryption check proves the data-protection boundary, the gate opens and a route that names CUSTOMER_DATA receives it (Fpolicy-08 semantics); keeping real customer data out for the whole of phase 1 remains the owner's deployment rule, not a code-enforced provenance check",
+      "interim trust (CR draft cp27 CR-DRAFT-cp27-phase1-data-admission.md, not approved): the attesting owner is the in-process caller's named principal (checked: a human owner of the plane's directory and of the project; not checked: that this person authenticated the attestation); an owner-signed attestation verified against the owner's register is the draft's recommendation",
+      "interim trust: the phase profile is source code keyed by RUNTIME_PHASE (raised only by a reviewed code change), not an owner-protected governance file",
+      "at-rest storage: once the composed encryption check proves protection, the plane's stores still accept CUSTOMER_DATA-tagged records (Fpolicy-08 semantics, used by the data-protection tests' synthetic canaries); no route takes the class into a prompt in phase 1",
       "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models is supporting unit evidence only"
      ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition; checkpoint 27 (CP26-02): test_cp27_phase1_data_admission.py (18 functions) read against the owner's phase 1 restriction; the CUSTOMER_DATA private-route positives of test_cp25/test_cp26/test_model_routes changed to the required phase 1 refusal",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",

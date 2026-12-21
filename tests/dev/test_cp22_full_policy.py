@@ -18,7 +18,7 @@ from tests.dev.test_dep_controller import ORG, Registry, publish
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_integration_flow import DIRECTORY, Clock, Platform
 from tests.dev.test_run_permissions import CTX, ask_bundle, ask_world, request, run_view  # noqa: F401
-from tests.dev.k5_fixtures import k5_project
+from tests.dev.k5_fixtures import admit_synthetic, k5_project
 
 SEC = {"id": "sam-sec", "kind": "human"}
 SEC_DIRECTORY = Directory({**DIRECTORY.principals, "sam-sec": {"kind": "human", "roles": ["security_approver"]}})
@@ -54,6 +54,7 @@ def test_composed_plane_grants_a_dependency_ask_end_to_end(base_registry, tmp_pa
                  idempotency_key="c", data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia",
                                             "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 5.0,
                                                                             "wall_seconds": 3600}}))
+    admit_synthetic(p.cp, pid)          # checkpoint 27 CP26-02: no dependency path for an unadmitted project
     reg = Registry(tmp_path / "registry")
     ctl = p.cp.dependency_controller(pid, registry=reg.pypi(clock=p.clock.dt), org=ORG, admission_policy=DOC,
                                      wheelhouse=tmp_path / "wheelhouse")

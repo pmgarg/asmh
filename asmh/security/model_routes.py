@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, class_refusal
 from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport, reaches_provider
 from asmh.security import reservation_registry
 from asmh.security.reservation_rules import Purpose, allowance, evaluate
@@ -270,8 +270,23 @@ class RoutedGateway:
     # BENCHMARK). A paid call without them is refused before anything is forwarded.
     ledger_path: Path | str | None = None
     reservation_purpose: Purpose | None = None
+    # checkpoint 27 CP26-02 (CR-0025): the composer's data-admission port, called before EVERY request (it raises
+    # PolicyDenied when the run's data are no longer admitted: the control plane re-reads the run's committed classes
+    # and its project's data admission and compares them with what the run was bound to when this gateway was built).
+    # The phase class floor below applies whether or not a port is composed.
+    admission: Any = None
+
+    def _phase_floor(self) -> None:
+        """CR-0025 (owner decision 2026-12-20): the runtime phase's refused data classes (phase 1: CUSTOMER_DATA) are
+        refused on EVERY route of every composer (the plane's runs, the arm sessions, the benchmark tools), whatever a
+        route names and whatever the data protection status. Pre-fix a private route naming CUSTOMER_DATA received
+        such prompts on a development plane and on a plane whose data protection was proved."""
+        why = class_refusal(getattr(self.requirements, "data_classes", ()), RUNTIME_PHASE)
+        if why:
+            raise PolicyDenied(why)
 
     def __post_init__(self):
+        self._phase_floor()
         if self.run_budget is not None and not (isinstance(self.run_id, str) and self.run_id.startswith("run_")):
             raise ValidationError("a run budget needs the run id it reserves for")
         self._calls = 0
@@ -345,6 +360,9 @@ class RoutedGateway:
         return reservation_registry.Authority(self.run, self.reservation_purpose.name, limit)
 
     def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+        self._phase_floor()
+        if self.admission is not None:
+            self.admission()                 # raises: nothing is reserved, claimed or forwarded
         authority = self._reservation_current() if self.paid() else None
         if self.inventory is not None:
             from asmh.security.ai_governance import request_model

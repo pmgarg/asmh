@@ -60,3 +60,9 @@ from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, Enti
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
 from asmh.core.gittree import GITLINK_PAX, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 __all__ += ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]
+# checkpoint 27 CP26-02 (CR-0025, NFR-PR-06): the phase data-admission profile
+from asmh.core.data_admission import (ADMISSION_RECORD, PHASE_DATA_PROFILES, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
+                                      SYNTHETIC_FIXTURE, DataProfile, class_refusal, data_profile,
+                                      provenance_refusal)
+__all__ += ["ADMISSION_RECORD", "PHASE_DATA_PROFILES", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataProfile",
+            "class_refusal", "data_profile", "provenance_refusal"]
