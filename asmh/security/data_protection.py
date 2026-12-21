@@ -68,6 +68,8 @@ _EVIDENCE_AUDIT += ("store_genesis", "parked_effect_disposition")
 _EVIDENCE_AUDIT += ("rejection_limit", "run_cancel")
 # checkpoint 27 CP26-02 (CR-0025): a project owner's write-once attestation of the provenance of the project's data
 _EVIDENCE_AUDIT += ("data_admission",)
+# checkpoint 27 (CP26-05, FR-VR-09): the tree a task was leased on, recorded by C02.checkpoints (asmh.core.checkpoints)
+_EVIDENCE_AUDIT += ("start_tree",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

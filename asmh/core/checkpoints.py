@@ -22,7 +22,15 @@ A checkpoint captures a run (or a verifying task's verification job) at one poin
   one) into an empty directory and refuses it unless the restored files match the recorded digest (FR-VR-09).
 * `tag_start` (CR-0026 addendum): the START checkpoint of a task that regressed against the verified tree it started
   from: a RUN checkpoint of its regressing run on its only dependency's last-good tree (`start_of`), which the
-  scheduler restores on the REGRESSION repair (asmh.sched.task_effects).
+  scheduler restores on the REGRESSION repair (asmh.sched.task_effects). Checkpoint 27 (CP26-05): it is recorded only
+  from the tree the task was leased on (its `record:start_tree` names the same digest), and also, for a regression
+  that was held because no restore could be recorded (the failure route's T10), once the owner reopened it (READY:
+  the scheduler's lease step records it; the lease is refused until it exists).
+* `record_start_tree` (checkpoint 27, CP26-05): `record:start_tree <task id>`, the tree the task was LEASED on: a
+  snapshot (shadow ref `refs/asmh/start/<task>`) of the work tree of the run its FIRST T03 created, taken in the
+  scheduler's lease step while the task is still LEASED (before the run starts: nothing of the builder is in it),
+  written once by C02.checkpoints. The start baseline of a regression (asmh.verify.regression start_history) is used
+  only when that tree is the dependency's verified tree.
 """
 from __future__ import annotations
 
@@ -40,6 +48,7 @@ from asmh.core.interfaces import Conflict, NotFound, ValidationError
 from asmh.core.transitions import GuardContext, ReadView
 
 CHECKPOINT, LAST_GOOD = "checkpoint", "last_good"
+START_TREE = "start_tree"                          # checkpoint 27 (CP26-05): the tree a task was leased on (id = task)
 BUILD_KINDS = ("IMPLEMENTATION", "REPAIR")         # verified on a candidate commit (C13.2): always a tree to tag
 CONTROLLER = {"id": "asmh-checkpoints", "kind": "service"}
 # checkpoint 23 pass 3 note n-3: the only writer of a non-build task's empty settlement (asmh.verify.flow settle)
@@ -61,6 +70,38 @@ def shadow_ref(run_id: str, seq: int) -> str:
 
 def last_good_ref(task_id: str) -> str:
     return f"refs/asmh/last-good/{task_id}"
+
+
+def start_tree_ref(task_id: str) -> str:
+    return f"refs/asmh/start/{task_id}"
+
+
+def first_lease(engine: Any, project_id: str, task_id: str) -> tuple[int, str] | None:
+    """(event seq, run id) of the task's FIRST K2 T03 (the lease it started on) from the hash-chained event log, with
+    the run that lease created: the task's ``current_run_id`` written by ``run.create_or_resume`` in the same
+    transaction (an effect event whose causation is that T03 event). None: never leased (or no run created)."""
+    lease = None
+    run_id = None
+    for ev in engine.store.iter_events():
+        env = ev.envelope
+        subj = env.get("subject") or {}
+        if env.get("project_id") != project_id or subj.get("type") != "task" or subj.get("id") != task_id:
+            continue
+        payload = ev.payload or {}
+        proj = payload.get("projection")
+        if not isinstance(proj, Mapping):
+            continue
+        if lease is None:
+            if proj.get("state") == "LEASED" and (payload.get("command") or {}).get("transition_id") == "T03" \
+                    and isinstance(env.get("seq"), int):
+                lease = (env["seq"], env.get("id"))
+            continue
+        if env.get("causation_id") != lease[1]:
+            break                                        # the lease transaction's effects are over
+        rid = (proj.get("data") or {}).get("current_run_id")
+        if isinstance(rid, str):
+            run_id = rid
+    return None if lease is None or run_id is None else (lease[0], run_id)
 
 
 def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> str:
@@ -404,8 +445,10 @@ class Checkpoints:
         with self.engine.store.read() as u:
             view = ReadView(u)
             task = view.projection("task", task_id)
-            if task is None or task.state != "VERIFYING":
-                raise Conflict(f"task {task_id} is not VERIFYING: no start checkpoint")
+            if task is None or not (task.state == "VERIFYING" or (task.state in ("READY", "FAILED_TERMINAL")
+                                                                    and _held_start_regression(task, dependency_id))):
+                raise Conflict(f"task {task_id} is not VERIFYING (nor a held start-tree regression): no start "
+                               "checkpoint")
             deps = list(task.data.get("depends_on") or ())
             if deps != [dependency_id]:
                 raise Conflict(f"task {task_id}: {dependency_id} is not its only dependency: no start checkpoint")
@@ -423,6 +466,13 @@ class Checkpoints:
                     or srcd.get("workspace_snapshot_digest") != lg.get("workspace_snapshot_digest") \
                     or srcd.get("task_id") != dependency_id:
                 raise Conflict(f"task {task_id}: the last-good checkpoint of {dependency_id} is not its recorded tree")
+            # checkpoint 27 (CP26-05): the restore target is the tree the task was LEASED on, never a tree it did not
+            # start from (C02's record:start_tree of the task, recorded in its first lease step)
+            stp = view.projection(f"record:{START_TREE}", task_id)
+            st = thaw(stp.data) if stp is not None else {}
+            if st.get("task_id") != task_id or st.get("workspace_snapshot_digest") != lg.get("workspace_snapshot_digest"):
+                raise Conflict(f"task {task_id} was not leased on {dependency_id}'s last-good tree (start tree "
+                               f"{st.get('workspace_snapshot_digest')}): no start checkpoint")
             run_id = task.data.get("current_run_id")
             run = view.projection("execution_run", run_id) if isinstance(run_id, str) else None
             if run is None or run.data.get("task_id") != task_id:
@@ -455,6 +505,55 @@ class Checkpoints:
         with self.engine.store.read() as u:
             return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
 
+    def record_start_tree(self, task_id: str) -> dict:
+        """Checkpoint 27 (CP26-05, FR-VR-09 start baseline): ``record:start_tree <task>``, the tree the task was LEASED
+        on, recorded in the scheduler's lease step. Only while the task is LEASED on the run its FIRST T03 created
+        (nothing of a builder is in the work tree yet) and unchanged since read (the record and that check commit in
+        one transaction); written once (a second lease never re-records it). The work tree (tracked, modified and
+        untracked files, as a checkpoint) is committed to ``refs/asmh/start/<task>``. Refused (Conflict, nothing
+        recorded): another state, a later lease, no locatable work tree."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            task = view.projection("task", task_id)
+            if task is None:
+                raise NotFound(f"no task {task_id}")
+            if task.state != "LEASED":
+                raise Conflict(f"task {task_id} is {task.state}: its start tree is recorded only in its lease step")
+            pid = task.data.get("project_id")
+            run_id = task.data.get("current_run_id")
+            run = view.projection("execution_run", run_id) if isinstance(run_id, str) else None
+            cur = view.projection(f"record:{START_TREE}", task_id)
+        if run is None or run.data.get("task_id") != task_id:
+            raise Conflict(f"task {task_id} has no current run: no start tree")
+        first = first_lease(self.engine, pid, task_id)
+        if first is None or first[1] != run_id:
+            raise Conflict(f"task {task_id}: run {run_id} is not the run of its first lease: no start tree")
+        if cur is not None:
+            d = thaw(cur.data)
+            if d.get("run_id") == run_id and d.get("lease_seq") == first[0]:
+                return d                                                  # idempotent
+            raise Conflict(f"task {task_id} already has a start tree (written once)")
+        repo = self.workspace_of({**thaw(run.data), "id": run_id}) if self.workspace_of else None
+        if repo is None:
+            raise Conflict(f"no work tree located for run {run_id}: no start tree (fail closed)")
+        commit = snapshot(Path(repo), start_tree_ref(task_id), None, f"asmh start tree {task_id}")
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True,
+                              text=True)
+        data = {"task_id": task_id, "run_id": run_id, "lease_seq": first[0], "workspace_commit": commit,
+                "workspace_snapshot_digest": tree_digest(Path(repo), commit),
+                "head": head.stdout.strip() or None, "workspace": str(repo), "project_id": pid}
+        version = task.version
+
+        def unchanged(ctx):
+            t = ctx.view.projection("task", task_id)
+            if t is None or t.state != "LEASED" or t.version != version:
+                raise Conflict(f"task {task_id} moved on before its start tree was recorded (fail closed)")
+
+        self.engine.put_record(START_TREE, task_id, data, project_id=pid, actor=self.actor,
+                               idempotency_key=f"start-tree:{task_id}:{run_id}", expected_version=0, then=unchanged)
+        with self.engine.store.read() as u:
+            return thaw(u.projections.get(f"record:{START_TREE}", task_id).data)
+
     def handle_tag_last_good(self, item) -> None:
         """Outbox handler for checkpoint.tag_last_good (args: machine task, entity_id)."""
         self.tag_last_good(thaw(item.args)["entity_id"])
@@ -484,5 +583,15 @@ class Checkpoints:
         return None if p is None else thaw(p.data)
 
 
-__all__ = ["CHECKPOINT", "LAST_GOOD", "Checkpoints", "checkpoint_id", "dir_digest", "last_good_ref", "shadow_ref",
-           "snapshot", "tree_digest"]
+def _held_start_regression(task: Any, dependency_id: str) -> bool:
+    """Checkpoint 27 (CP26-05): the task's REGRESSION against its start tree from ``dependency_id`` was held because no
+    restore could be recorded (asmh.verify.failure_route: last_failure.regression_baseline START with no restore)."""
+    d = thaw(task.data)
+    base = (d.get("last_failure") or {}).get("regression_baseline") or {}
+    diag = (d.get("current_diagnosis") or {}).get("result") or {}
+    return diag.get("recovery_class") == "REGRESSION" and base.get("kind") == "START" \
+        and base.get("task_id") == dependency_id and not base.get("restore") and bool(base.get("unrestorable"))
+
+
+__all__ = ["CHECKPOINT", "LAST_GOOD", "START_TREE", "Checkpoints", "checkpoint_id", "dir_digest", "first_lease",
+           "last_good_ref", "shadow_ref", "snapshot", "start_tree_ref", "tree_digest"]

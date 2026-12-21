@@ -47,7 +47,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
                            AHEAD_OF_LOG, projection_divergence)
@@ -2478,7 +2478,37 @@ class ControlPlane:
 
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
-        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
+        """C03.scheduler with C02.checkpoints in its lease step (checkpoint 27, CP26-05, FR-VR-09): the tree a
+        single-dependency build task is leased on (record:start_tree) and the restore target of a held start-tree
+        regression once the owner reopened it (tag_start; the lease waits for it)."""
+        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng,
+                         before_lease=self._restore_before_lease, on_leased=self._record_start_tree)
+
+    def _record_start_tree(self, task_id: str) -> Any:
+        """The scheduler's ``on_leased`` port: C02 records the tree the task was leased on, for a build task with
+        exactly ONE dependency (the CR-0026 addendum's start baseline; several dependencies have none, named
+        residual). Recorded once, at the first lease only (C02 refuses any other)."""
+        with self.store.read() as u:
+            t = u.projections.get("task", task_id)
+            have = u.projections.get(f"record:{START_TREE}", task_id) is not None
+        if t is None or have or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR") \
+                or len(list(t.data.get("depends_on") or ())) != 1:
+            return None
+        return self.checkpoints.record_start_tree(task_id)
+
+    def _restore_before_lease(self, task_id: str) -> Any:
+        """The scheduler's ``before_lease`` port: a READY task whose confirmed start-tree regression was held for want
+        of a restore (asmh.verify.failure_route) gets its start checkpoint recorded by C02 now, if it can be; if not,
+        the lease is refused (asmh.sched.task_effects) and the task waits, its dependants blocked."""
+        with self.store.read() as u:
+            t = u.projections.get("task", task_id)
+        d = thaw(t.data) if t is not None else {}
+        base = (d.get("last_failure") or {}).get("regression_baseline") or {}
+        diag = (d.get("current_diagnosis") or {}).get("result") or {}
+        if t is None or t.state != "READY" or diag.get("recovery_class") != "REGRESSION" \
+                or base.get("kind") != "START" or base.get("restore") or not isinstance(base.get("task_id"), str):
+            return None
+        return self.checkpoints.tag_start(task_id, base["task_id"])
 
     def sandboxes(self, backend: Any, *, state_dirs: tuple[str, ...], mount_plan_check: Callable | None = None,
                   workspace_of: Callable[[str], Any] | None = None, candidate_roots: tuple[str, ...] = ()

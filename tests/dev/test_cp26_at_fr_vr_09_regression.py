@@ -15,8 +15,9 @@ Three IMPLEMENTATION tasks on one requirement criterion and one shared work tree
 * concurrent ordinary failure: a protected test with no history fails beside the regressed one: still REGRESSION.
 * negatives: a first failure without a dependency (LOCAL_DEFECT, no restore); a sibling task's history (another branch,
   not a dependency: no regression); the trust-anchor probes (ABSENT, EMPTY, OLDER COPY, ALTERED with own metadata,
-  ALTERNATE ROOT); no start-checkpoint port (no regression reported with nothing to restore); a tampered start
-  checkpoint (the scheduler refuses the restart rather than repairing the regressed work).
+  ALTERNATE ROOT); no start-checkpoint port (checkpoint 27, CP26-05: the confirmed regression is held by T10, never
+  repaired as an ordinary failure); a tampered start checkpoint (the scheduler refuses the restart rather than
+  repairing the regressed work).
 """
 from __future__ import annotations
 
@@ -447,14 +448,20 @@ def test_a_foreign_evidence_store_or_another_test_digest_gives_no_history(pl, pr
 
 
 @needs_grader
-def test_without_a_start_checkpoint_port_no_regression_is_reported_with_nothing_to_restore(pl):
+def test_without_a_start_checkpoint_port_the_confirmed_regression_is_held_not_repaired(pl):
+    """Checkpoint 27 (CP26-05; was: LOCAL_DEFECT with nothing to restore). The history verifies, so the regression is
+    confirmed and stays so; with no restore target the ordinary repair from the regressed work is refused: T10 holds
+    the task (escalated, dependants blocked) until a verified restore is possible
+    (tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py follows it through the owner's reopen)."""
     pl.vc.start_checkpoint = None                          # a plane that composes no C02 start checkpoint
     ra, good, rb, bad = pl.regressed()
     assert pl.observe(pl.b).tests                          # the history itself verifies
     (act,) = pl.work()
     d = pl.data(pl.b)
-    assert d["last_failure"]["observed"] == ["TEST_FAILED"] and "regression_baseline" not in d["last_failure"]  # AT-FR-VR-09: NEGATIVE unrestorable-start-baseline-is-no-regression
-    assert d["current_diagnosis"]["result"]["recovery_class"] == "LOCAL_DEFECT"
+    base = d["last_failure"]["regression_baseline"]
+    assert d["last_failure"]["observed"] == ["PASS_TO_PASS_FAILED"] and base["restore"] is None and base["unrestorable"]
+    assert d["current_diagnosis"]["result"]["recovery_class"] == "REGRESSION" and act["route"]["action"] == "T10"  # AT-FR-VR-09: NEGATIVE unrestorable-start-baseline-held-not-repaired
+    assert pl.state(pl.b) == "FAILED_TERMINAL" and pl.state(pl.c) == "BLOCKED"
     with pl.p.store.read() as u:
         assert not [p for p in u.projections.list("record:checkpoint") if p.data.get("start_of")]
 

@@ -78,7 +78,9 @@ def _last_good_after_regression(view, task) -> tuple[str, int] | None:
     if p is None:
         return _start_after_regression(view, task)
     if p.data.get("task_id") != task.entity_id:
-        return None
+        # checkpoint 27 (CP26-05 equivalent-defect audit): a REGRESSION whose last-good record names another task has
+        # no verified restore target; the repair is never started from the regressed work (fail closed)
+        raise Conflict(f"task {task.entity_id}: its last-good record names another task (fail closed)")
     if p.data.get("tagged") is False:
         # C02.checkpoints recorded that the verified run had no work tree (NO_WORK_TREE): nothing to restore, the
         # repair starts from its own last checkpoint. Only a non-build task can have one: on a build task it is not
