@@ -15,7 +15,7 @@ Builder verdicts per AT (each read against the pass condition and the required l
 
 ## Execution provenance
 
-Candidate commit 58701267dc9889efc38085cf4b7d52c113ae390d.
+Candidate commit f72599dbc9185f46f5693f3c6451e468f9eb1ab5.
 
 Records: CI 4, KVM 3, LOCAL 0. A KVM record is the kvm-results artifact of a KVM workflow run of the candidate on the self-hosted KVM runner (`tools/requirement_execution.py ingest-kvm RUN_ID`, digest-checked like CI; "KVM (verify with tools/requirement_execution.py verify-ci)"). A LOCAL record is the builder's own run (builder-attested: it can give EXECUTED_LOCAL, never EXECUTED or BUILDER_VALIDATED). A CI record is a GitHub Actions shard artifact test-results-N of the candidate commit, downloaded by `tools/requirement_execution.py ingest-ci RUN_ID` and checked against the artifact digest GitHub reports; this report re-checks it offline only, so each is marked "CI (verify with tools/requirement_execution.py verify-ci)".
 
