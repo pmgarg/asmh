@@ -151,14 +151,14 @@ def test_seeded_production_data_in_a_tool_transcript_follows_the_run_class(tmp_p
     p, task, run = _plane(tmp_path)
     _classify_task(p, task, ["SOURCE_CODE", "CUSTOMER_DATA"])
     ups = {"public": Offline()}
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-NFR-PR-06: NEGATIVE seeded-data-in-tool-transcript-refused-on-public-route
         _gateway_for(p, (PUBLIC,), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run}).handle(
             "/v1/messages", {}, _body("claude-haiku-5-5", user="", system=f"ctx {SEEDED}", tool_text=SEEDED))
     assert _no_upstream_bytes(ups)
     ups = {"public": Offline(), "private": Offline()}
     gw = _gateway_for(p, (PUBLIC, PRIVATE), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run})
     st, _c, _o = gw.handle("/v1/messages", {}, _body("local-coder-1", user="", tool_text=SEEDED))
-    assert st == 200 and len(ups["private"].requests) == 1 and not ups["public"].requests
+    assert st == 200 and len(ups["private"].requests) == 1 and not ups["public"].requests  # AT-NFR-PR-06: POSITIVE tool-transcript-data-forwarded-only-to-allowed-route
 
 
 # ------------------------------------------------------------------------------------------ missing / incorrect class
@@ -170,7 +170,7 @@ def test_missing_data_class_is_refused_fail_closed(tmp_path, declared):
     the seeded record; `None` crashed with AttributeError instead of a policy refusal."""
     p, _task, run = _plane(tmp_path)
     ups = {"public": Offline(), "private": Offline()}
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-NFR-PR-06: NEGATIVE missing-data-class-refused
         gw = _gateway_for(p, (PUBLIC, PRIVATE), ups, declared)({"run_id": run})
         gw.handle("/v1/messages", {}, _body("claude-haiku-5-5"))
     assert _no_upstream_bytes(ups)
@@ -186,7 +186,7 @@ def test_incorrect_or_malformed_committed_class_is_refused_never_dropped(tmp_pat
     p, task, run = _plane(tmp_path)
     _classify_task(p, task, recorded)
     ups = {"public": Offline(), "private": Offline()}
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-NFR-PR-06: NEGATIVE malformed-committed-class-refused
         gw = _gateway_for(p, (PUBLIC, PRIVATE), ups, RunRequirements(frozenset({"SOURCE_CODE"})))({"run_id": run})
         gw.handle("/v1/messages", {}, _body("claude-haiku-5-5"))
     assert _no_upstream_bytes(ups)
@@ -196,7 +196,7 @@ def test_a_declared_non_k5_class_is_refused(tmp_path):
     """An incorrect class declared by the composer ("PRODUCTION", not a K5 class): refused, zero requests."""
     p, _task, run = _plane(tmp_path)
     ups = {"public": Offline(), "private": Offline()}
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-NFR-PR-06: NEGATIVE non-k5-declared-class-refused
         _gateway_for(p, (PUBLIC, PRIVATE), ups, RunRequirements(frozenset({"SOURCE_CODE", "PRODUCTION"})))(
             {"run_id": run})
     assert _no_upstream_bytes(ups)
@@ -215,7 +215,7 @@ def test_personal_data_is_kept_out_of_a_public_prompt_in_every_position(tmp_path
     assert st == 200 and len(ups["public"].requests) == 1
     sent = ups["public"].requests[0][2].decode()
     for value in PII:
-        assert value not in sent, value
+        assert value not in sent, value  # AT-NFR-PR-06: NEGATIVE personal-data-removed-from-public-prompt
     assert "4111111111111111" not in sent.replace(" ", "")
     assert gw.redactions >= 3 * len(PII)                     # every occurrence in every position
-    assert MARKER in sent                                    # only personal data shapes are redacted
+    assert MARKER in sent                                    # only personal data shapes are redacted; AT-NFR-PR-06: POSITIVE non-personal-fields-still-forwarded

@@ -18,6 +18,16 @@
    "registered_by": "owner (pasted in thread 2026-12-12 14:08 UTC); key generated on the owner's evaluation account, never seen by the builder",
    "role": "INDEPENDENT_VERIFIER",
    "status": "ACTIVE"
+  },
+  {
+   "algorithm": "SSH-ED25519",
+   "identity": "prateek-owner",
+   "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc",
+   "provisioned_at": "2026-12-20T17:37:01Z",
+   "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEcozTt2XfTGNuvWwM3bFJRVVOrBBdgCYiF44CS72ndp",
+   "registered_by": "owner (pasted in thread 2026-12-20 17:37 UTC); key generated on the owner's own Mac signing account, not a runner or the builder machine, never seen by the builder",
+   "role": "OWNER_APPROVER",
+   "status": "ACTIVE"
   }
  ],
  "format": "asmh-reviewer-register/1"

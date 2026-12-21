@@ -53,6 +53,11 @@ class LeaseManager:
                  clock: Callable[[], float] | None = None):
         self.engine, self.ttl, self.expiry_limit = engine, float(ttl), int(expiry_limit)
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+        # cold review 26 (FR-POL-08): `at_expiry(task, run) -> bool`, composed by the control plane. Asked for every
+        # expired lease BEFORE R14: True means the hook decided the task's end itself (a run at its rejection limit is
+        # failed by K2 T10 with the owner's escalation), so no R14 + T05/T08 restarts the task with a fresh run whose
+        # denial count starts at zero. A hook that raises stops this reaper pass (never a silent restart).
+        self.at_expiry: Callable[[Any, Any], bool] | None = None
 
     def now(self) -> float:
         return self._clock()
@@ -207,6 +212,9 @@ class LeaseManager:
             run = runs.get(t.entity_id)
             if run is None or "R14" not in self.engine.k2.machine("execution_run").transitions or \
                     run.state not in self.engine.k2.transition("R14").from_states:
+                continue
+            if self.at_expiry is not None and self.at_expiry(t, run):
+                expired.append(t.entity_id)
                 continue
             # LLD C03.3: at the infra limit the expiry is not restarted (T08 refuses) but fails the task terminally:
             # T10 (trigger infra.limit) reads the failure class from the command, so the reaper reports INFRA_LIMIT.

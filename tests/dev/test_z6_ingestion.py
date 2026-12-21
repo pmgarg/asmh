@@ -281,7 +281,7 @@ def test_no_public_ci_job_fetches_private_material():
     # The only allowed mention is the review 05 synthetic-fixture demonstration step: exactly these two lines, no env,
     # no secrets, no inputs. Any other reference to Z6 or sealed material in public CI fails.
     demo = ("      - name: Z6 private ingestion demonstration with synthetic fixtures (review 05 IR21)\n"
-            "        run: uv run --frozen python -I tools/z6_demonstration.py\n")
+            "        run: uv run --frozen python -I -B tools/z6_demonstration.py\n")   # -B: cp23 workflows patch
     assert ci.count(demo) == 1
     rest = ci.replace(demo, "")
     assert "z6" not in rest.lower() and "sealed" not in rest.lower()

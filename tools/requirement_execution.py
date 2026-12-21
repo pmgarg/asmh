@@ -20,24 +20,69 @@ Sources, and what each one trusts (who can write it):
          is a finished run of pmgarg/asmh's .github/workflows/ci.yml (repository and head repository), that its
          head_sha is the candidate commit (or an outputs-only ancestor of it), that the shard job `python-shard (N)` of
          the run's attempt concluded success, and that the artifact test-results-N belongs to that run; it downloads
-         the artifact zip, requires its SHA-256 to equal the artifact `digest` GitHub reports, requires exactly one
-         member test-results-N.xml, and requires the report's embedded provenance to name that commit, its tree, a
+         the artifact zip, requires its SHA-256 to equal the artifact `digest` GitHub reports, requires the member
+         test-results-N.xml (and nothing else but, optionally, test-results-N.scenario-hits.json, which must agree
+         with the report's scenario-hit records: CP25-03), and requires the report's embedded provenance to name that commit, its tree, a
          clean tree, and that run id / attempt / repository. It stores the zip (ci-<run>-<N>.zip) and the report
          (ci-<run>-<N>.xml) in the evidence directory and records run id, attempt, job, artifact id, digest and the
          report's SHA-256. GitHub (the Actions runner that uploaded the artifact, and the API that reports its digest)
          is the trust anchor; the builder can write neither.
-Offline (the checklist) a CI record is re-checked against its stored zip: zip SHA-256 = recorded digest, report =
+         CP25-05: ingest-ci also records the candidate's CI ATTEMPT INVENTORY (`ci_inventories`, one per head SHA):
+         every run of ci.yml for the exact head SHA as GitHub lists it (workflows/ci.yml/runs?head_sha=...; never
+         what was uploaded), every attempt of each run, each attempt's shard jobs (a job a re-run lists again is
+         carried_from the attempt it ran in) and, for every failed shard job, the failing nodes its GitHub job log
+         names. A re-run shard is recorded from its own attempt's artifact (ci-<run>-a<attempt>-<N>). A CI record
+         counts only as an execution the inventory lists as successful; every failed execution is a failed outcome of
+         the nodes it names (none named: of every node of that shard), so a node that failed in any attempt and passed
+         in another is FLAKY, never a pass. An incomplete history (truncated list, unfinished run, unreadable attempt or
+         failed job log) is refused; runs of another repository or workflow in GitHub's answer are refused. Every
+         run whose event tests the head commit (HEAD_EVENTS: push, schedule, workflow_dispatch: a nightly or
+         dispatch run of the head is part of the history) is read; a pull_request / pull_request_target run (GitHub's
+         merge commit) or a run of another head repository is listed as excluded with the reason; any other event
+         is refused.
+  KVM    `ingest-kvm RUN_ID` only (CP25-06). Through the GitHub API it checks that the run is a finished push,
+         schedule or workflow_dispatch run of pmgarg/asmh (repository and head repository) of one of the KVM workflows
+         (KVM_WORKFLOWS: .github/workflows/kvm-eval-trial.yml, kvm-verify-executor.yml, kvm-role-sandbox.yml), that
+         its head_sha is the candidate (or an outputs-only ancestor), that the workflow's job of the run's attempt
+         concluded success on the self-hosted KVM runner class (job labels self-hosted, linux, kvm, asmh-free; runner
+         name and group not GitHub-hosted), and that exactly one artifact kvm-results-<workflow> belongs to that run;
+         it downloads the zip, requires its SHA-256 to equal the digest GitHub reports, requires provenance.json
+         (written by `provenance` in the workflow before the tests) to name that commit, its tree, a clean tree and that
+         run id / attempt / repository / workflow, and re-derives the cells from the workflow's own reports (the
+         eval trial's JUnit of tests/dev/kvm_*.py, the verification executor's selftest cells, the role sandbox's
+         per-AT verdicts) with the receipt verdict (KVM_EVAL_TRIAL_MICROVM_OK / MICROVM_VERIFICATION_EXECUTOR_OK /
+         PASS). It stores the zip (kvm-<run>-<workflow>.zip) and records SHA, workflow, attempt, job, runner (id,
+         name, group, labels, class), artifact id, digest, member digests, receipts and cells, with the workflow's
+         KVM ATTEMPT INVENTORY (`kvm_inventories`, one per workflow and head SHA, digest like the CI one): every run of
+         that workflow for the exact head SHA, every attempt, the KVM job's conclusion. A KVM record counts only as an
+         execution its inventory lists as successful; any failed attempt or run of the candidate is a failed outcome
+         of every cell of that workflow (FLAKY beside a pass); a cancelled/skipped job is listed, not a failure.
+         `ingest-kvm` of a failed run records its inventory (and no evidence record). verify-ci re-fetches the
+         inventories. A workflow run that uploads no kvm-results artifact is refused (BLOCKED KVM): the protected
+         patch cp26-kvm-evidence-upload.patch makes the three workflows upload it. A map node kvm:<workflow>:<cell>
+         is executed only by a passing KVM record; LOCAL and CI records never execute a KVM-only node.
+Offline (the checklist) a CI or KVM record is re-checked against its stored zip: zip SHA-256 = recorded digest, report =
 the zip's member, embedded run id / repository = recorded. A builder who forges report, zip and record together is
 NOT detectable offline; `verify-ci` re-reads each artifact's metadata from GitHub (id, name, digest, run, head_sha,
 job conclusion; `--download` re-downloads and compares the bytes) and is what an independent reviewer runs. The
-checklist labels every CI record "CI (verify with tools/requirement_execution.py verify-ci)" for that reason.
+checklist labels every CI record "CI (verify with tools/requirement_execution.py verify-ci)" for that reason. The same
+holds for the attempt inventory: offline only its digest and its consistency with the records are checked (a forged,
+self-consistent inventory is the named residual); verify-ci re-fetches it from GitHub and names every difference (an
+attempt missing from the record, an older copy, an edited one).
+Runtime scenario evidence (CP25-03): each testcase of a report made by tools/run_tests.py carries the node's
+scenario-hit record (HITS_PROP, written by the test plugin tests/dev/scenario_hits.py): which marked assertion
+statements executed in the node and which composition roots it called. verify() hands it to the checklist with each
+node result (scenario_hit_problem / composition_call_problem); being inside the report, it is covered by the same
+digests (and, for CI, by GitHub's artifact digest).
 Pull-request runs test GitHub's merge commit, not the head commit, so their reports never match head_sha: use a push
 run of the candidate.
 
   python tools/requirement_execution.py run    [--map ...] [--files-per-batch 8]   # LOCAL run of the mapped nodes
   python tools/requirement_execution.py ingest JUNIT                              # LOCAL report
   python tools/requirement_execution.py ingest-ci RUN_ID [--shards 0 1 2 3] [--candidate SHA]
-  python tools/requirement_execution.py verify-ci [--download]
+  python tools/requirement_execution.py ingest-kvm RUN_ID [--candidate SHA]           # a KVM workflow run
+  python tools/requirement_execution.py provenance --out PATH                     # in a KVM workflow, before tests
+  python tools/requirement_execution.py verify-ci [--download]                    # CI and KVM records vs GitHub
 """
 from __future__ import annotations
 
@@ -63,7 +108,9 @@ FORMAT = "asmh-requirement-execution/1"
 HANDOFF_DOCS = ("candidates/integration/checkpoint-2026-12-19-24.md",
                 "candidates/integration/cp24-owner-ledger-request.md",
                 "candidates/integration/checkpoint-2026-12-20-25.md",
-                "candidates/integration/cp25-owner-ledger-request.md")
+                "candidates/integration/cp25-owner-ledger-request.md",
+                "candidates/integration/checkpoint-2026-12-20-26.md",
+                "candidates/integration/cp26-owner-ledger-request.md")
 # The reviewer's signed verdicts (tools/requirement_verdict.py) are outputs too: each binds its own candidate and the
 # digests of everything it judged, so adding one never changes what the code and its evidence are.
 VERDICT_DIR = "candidates/integration/phase1-requirement-verdicts"
@@ -78,6 +125,31 @@ CI_FIELDS = ("repository", "workflow", "run_id", "run_attempt", "head_sha", "sha
              "job_conclusion", "artifact_id", "artifact_name", "artifact_digest", "zip", "xml_sha256")
 CI_VERIFY_NOTE = "CI (verify with tools/requirement_execution.py verify-ci)"
 MAX_ARTIFACT = 64 * 1024 * 1024
+# Checkpoint 25 re-review CP25-03: runtime scenario evidence. tests/dev/scenario_hits.py (a pytest plugin that
+# tools/run_tests.py loads; test code) writes, into each testcase of the JUnit report, a property HITS_PROP whose value
+# is the node's record: {"format": HITS_FORMAT, "node", "tracer": "sys.monitoring" | null, "lines": [[file, statement
+# line, [marker, ..]], ..] (the marked assertion statements that executed in the node's thread), "roots": [the map's
+# composition roots "module:Symbol" whose own methods the node's thread called], "files": {file: sha256 of the test
+# file the recorder read}}. The record is part of the report, so a CI record carries it inside the artifact GitHub
+# digests. A copy of all records (SIDECAR_FORMAT) is written next to the report (test-results-N.scenario-hits.json);
+# when the artifact holds it, it must agree with the report's records, which are the evidence.
+HITS_PROP = "asmh.scenario_hits"
+HITS_FORMAT = "asmh-scenario-hits/1"
+SIDECAR_FORMAT = "asmh-scenario-hits-file/1"
+TRACER = "sys.monitoring"
+# CP25-05: the candidate's CI attempt inventory (every run of CI_WORKFLOW for the exact head SHA, every attempt, every
+# shard job, the failing nodes of each failed one), as the GitHub API lists it; kept in the record under ci_inventories
+INVENTORY_FORMAT = "asmh-ci-attempts/1"
+KVM_INVENTORY_FORMAT = "asmh-kvm-attempts/1"
+INVENTORY_KEYS = ("format", "repository", "workflow", "head_sha", "runs")
+# A run of these events tests the head commit itself (ci.yml `on:` push, schedule, workflow_dispatch; the KVM
+# workflows push, workflow_dispatch): part of the candidate's attempt history. A pull-request run tests GitHub's merge
+# commit, never the head: listed as excluded. Any other event is refused (not known to test the head).
+HEAD_EVENTS = ("push", "schedule", "workflow_dispatch")
+MERGE_EVENTS = ("pull_request", "pull_request_target")
+KVM_NOT_FAILED = ("cancelled", "skipped")      # a KVM job that did not finish its tests: listed, stated, not a failure
+# pytest's short test summary lines in a GitHub job log ("<timestamp> FAILED tests/x.py::test - reason")
+FAILED_LINE = re.compile(r"^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?(?:FAILED|ERROR) (tests/[^\s]+?)(?: - .*)?$")
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -153,8 +225,12 @@ def _node_file(classname: str, root: Path) -> tuple[str, list[str]] | None:
 
 def outcomes(junit: Path, root: Path = ROOT) -> dict[str, str]:
     """pytest node id -> passed | failed | error | skipped, from a JUnit report."""
+    return _outcomes(ET.parse(junit).getroot(), root)
+
+
+def _outcomes(root_el: ET.Element, root: Path = ROOT) -> dict[str, str]:
     out: dict[str, str] = {}
-    for tc in ET.parse(junit).getroot().iter("testcase"):
+    for tc in root_el.iter("testcase"):
         loc = _node_file(tc.get("classname") or "", root)
         if loc is None:
             continue
@@ -166,6 +242,142 @@ def outcomes(junit: Path, root: Path = ROOT) -> dict[str, str]:
             continue
         out[node] = res
     return out
+
+
+def _hit_values(tc: ET.Element) -> list[str]:
+    return [q.get("value") or "" for props in tc.findall("properties") for q in props.findall("property")
+            if q.get("name") == HITS_PROP]
+
+
+def scenario_hits(junit: Path, root: Path = ROOT) -> dict[str, object]:
+    """pytest node id -> its scenario-hit record (a dict, checked by scenario_hit_problem) or why it is unusable (a
+    string), from the testcase properties of a JUnit report. A node without the property is absent."""
+    return scenario_hits_of(ET.parse(junit).getroot(), root)
+
+
+def kvm_scenario_hits(rec: dict, root: Path = ROOT) -> dict[str, object]:
+    """The scenario-hit records inside a KVM record's JUnit member (the eval trial's report, run with the recorder
+    plugin: cp26-kvm-evidence-upload.patch), read from the stored zip whose digest ingest-kvm and the offline check
+    bind; {} for a workflow without a JUnit report or an unreadable zip (its cases then show no hit, fail closed)."""
+    wf = Path(str((rec.get("kvm") or {}).get("workflow") or "")).stem
+    member = (KVM_WORKFLOWS.get(wf) or {}).get("junit")
+    if not member:
+        return {}
+    try:
+        with zipfile.ZipFile(root / rec["junit"]) as z:
+            return scenario_hits_of(ET.fromstring(z.read(member)), root)
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
+        return {}
+
+
+def scenario_hits_of(root_el: ET.Element, root: Path = ROOT) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for tc in root_el.iter("testcase"):
+        loc = _node_file(tc.get("classname") or "", root)
+        vals = _hit_values(tc)
+        if loc is None or not vals:
+            continue
+        node = "::".join([loc[0], *loc[1], tc.get("name") or ""])
+        if len(vals) > 1:
+            rec: object = "more than one scenario-hit record in the testcase"
+        else:
+            try:
+                rec = json.loads(vals[0])
+            except ValueError:
+                rec = "malformed scenario-hit record (not JSON)"
+            if not isinstance(rec, (dict, str)):
+                rec = "malformed scenario-hit record (not an object)"
+        if node in out and out[node] != rec:
+            rec = "conflicting scenario-hit records for one node"
+        out[node] = rec
+    return out
+
+
+def sidecar_problem(xml: bytes, side: bytes) -> str | None:
+    """None when an artifact's scenario-hits file holds exactly the records of its report (by their node)."""
+    try:
+        d = json.loads(side)
+        embedded = {}
+        for tc in ET.fromstring(xml).iter("testcase"):
+            for v in _hit_values(tc):
+                rec = json.loads(v)
+                if isinstance(rec, dict):
+                    embedded[rec.get("node")] = rec
+    except (ValueError, ET.ParseError):
+        return "the artifact's scenario-hits file or its report's records are not readable JSON / XML"
+    if not isinstance(d, dict) or d.get("format") != SIDECAR_FORMAT or not isinstance(d.get("nodes"), dict):
+        return f"the artifact's scenario-hits file is not {SIDECAR_FORMAT}"
+    if d["nodes"] != embedded:
+        return ("the artifact's scenario-hits file disagrees with the records inside its report (the report's records "
+                "are the evidence)")
+    return None
+
+
+def _ci_scenario_records(target: str, results: dict[str, list[dict]]) -> list[dict]:
+    # a CI-collected node's records come from CI; a tests/dev/kvm_*.py node's only from its KVM workflow run (CP25-06)
+    return [r for r in node_result(target, results)[1] if r.get("source") in ("CI", "KVM")]
+
+
+def _record_problem(r: dict) -> str | None:
+    h = r.get("scenario")
+    if h is None:
+        return ("no scenario-hit record for the node (tests/dev/scenario_hits.py records which marked assertions "
+                "executed; a report without it proves no assertion ran)")
+    if isinstance(h, str):
+        return h
+    if not isinstance(h, dict) or h.get("format") != HITS_FORMAT or not isinstance(h.get("lines"), list) \
+            or not isinstance(h.get("files"), dict) or not isinstance(h.get("roots"), list):
+        return f"malformed scenario-hit record (not {HITS_FORMAT})"
+    if h.get("node") != r.get("node"):
+        return f"the scenario-hit record is another node's ({str(h.get('node'))[:120]})"
+    if h.get("tracer") != TRACER:
+        return f"the scenario-hit record was made without a working tracer (tracer {h.get('tracer')!r})"
+    return None
+
+
+def scenario_hit_problem(target: str, file: str, line: int, marker: str, results: dict[str, list[dict]],
+                         root: Path = ROOT) -> str | None:
+    """None when EVERY CI record of the node (exact case) carries that node's record showing the marked assertion
+    statement `file`:`line` with `marker` executed, recorded on the candidate's bytes of `file`; else why not."""
+    recs = _ci_scenario_records(target, results)
+    if not recs:
+        return "no CI record of the node"
+    try:
+        cur = sha256(root / file)
+    except OSError:
+        return f"{file} is not readable"
+    for r in recs:
+        where = f"{r['junit']} ({r.get('node')})"
+        why = _record_problem(r)
+        if why:
+            return f"{where}: {why}"
+        h = r["scenario"]
+        if not any(isinstance(x, list) and len(x) == 3 and x[0] == file and x[1] == line and isinstance(x[2], list)
+                   and marker in x[2] for x in h["lines"]):
+            return f"{where}: the marked assertion {file}:{line} '{marker}' was not executed in the node (no hit)"
+        if h["files"].get(file) != cur:
+            return (f"{where}: the hit was recorded on an older copy of {file} (its digest differs from the "
+                    "candidate's file)")
+    return None
+
+
+def composition_call_problem(target: str, results: dict[str, list[dict]], roots, every: bool) -> str | None:
+    """None when the node's CI records show its thread called a production composition root (`roots`: "module:Symbol"
+    of the map) at run time: in every record (every=True, an exact case) or in at least one (a node and its cases)."""
+    want = {x for x in roots or [] if isinstance(x, str)}
+    recs = _ci_scenario_records(target, results)
+    if not recs:
+        return "no CI record of the node"
+    bad = []
+    for r in recs:
+        why = _record_problem(r)
+        if not why and not (set(map(str, r["scenario"]["roots"])) & want):
+            why = f"the tracer saw no call of a composition root ({', '.join(sorted(want))})"
+        if why:
+            bad.append(f"{r['junit']} ({r.get('node')}): {why}")
+    if bad and (every or len(bad) == len(recs)):
+        return "no runtime record that the test called a composition root: " + bad[0]
+    return None
 
 
 def sha256(p: Path) -> str:
@@ -203,8 +415,8 @@ def ingest(junit: Path, root: Path = ROOT, record_path: Path | None = None) -> d
     """Record a LOCAL JUnit report (builder-attested): its digest, its embedded provenance and its per-node outcomes.
     There is no way to label a report CI here: CI records come from ingest_ci only."""
     rel = _evidence_file(Path(junit), root)
-    if Path(junit).name.startswith("ci-"):
-        raise ValueError(f"{rel}: the ci-* names are reserved for reports downloaded by ingest-ci")
+    if Path(junit).name.startswith(("ci-", "kvm-")):
+        raise ValueError(f"{rel}: the ci-* / kvm-* names are reserved for artifacts downloaded by ingest-ci / ingest-kvm")
     prov = _complete_provenance(Path(junit), rel)
     rec = {"junit": rel, "sha256": sha256(Path(junit)), "source": "LOCAL", "ci_run": None,
            "commit": prov["asmh.commit"], "tree": prov["asmh.tree"], "dirty": prov["asmh.dirty"] == "true",
@@ -249,23 +461,347 @@ def verify(root: Path = ROOT, record_path: Path | None = None) -> tuple[dict[str
     if dirty:
         return passed, [f"stale: the work tree has uncommitted changes outside the checklist outputs "
                         f"({len(dirty)} file(s), e.g. {dirty[0]}); no record describes it"], candidate
+    inventories, inv_problems = _inventories(d, root, candidate)
+    kvm_inventories, kvm_problems = _kvm_inventories(d)
+    problems += inv_problems + kvm_problems
     for rec in d.get("records") or []:
         why = _check_record(rec, root, candidate)
         if why:
             problems.append(f"{rec.get('junit')}: {why}")
             continue
-        ci = rec.get("ci") or {}
-        ref = {"junit": rec["junit"], "junit_sha256": rec["sha256"], "commit": rec["commit"], "tree": rec["tree"],
-               "source": rec["source"], "ci_run": rec.get("ci_run"),
-               "ci": {k: ci[k] for k in ("run_id", "run_attempt", "shard", "artifact_id", "artifact_digest")} if ci
-               else None,
-               "verification": CI_VERIFY_NOTE if rec["source"] == "CI" else "LOCAL (builder-attested)"}
+        ci, kv = rec.get("ci") or {}, rec.get("kvm") or {}
+        cover = _not_covered(rec, inventories) if rec["source"] == "CI" else \
+            _kvm_not_covered(rec, kvm_inventories) if rec["source"] == "KVM" else None
+        if cover:
+            # CP25-05: a CI (or KVM) record outside the candidate's attempt inventory shows no pass; its failures
+            # still count
+            problems.append(f"{rec['junit']}: {cover}")
+            for node, res in rec["nodes"].items():
+                if res in ("failed", "error"):
+                    passed.setdefault(node, []).append({**_ref(rec, ci, kv), "outcome": res, "uncovered": True})
+            continue
+        ref = _ref(rec, ci, kv)
+        hits = scenario_hits(root / rec["junit"], root) if rec["source"] != "KVM" else kvm_scenario_hits(rec, root)
         for node, res in rec["nodes"].items():
-            passed.setdefault(node, []).append({**ref, "outcome": res})
+            passed.setdefault(node, []).append({**ref, "outcome": res, "node": node, "scenario": hits.get(node)})
+    _attempt_failures(inventories, d.get("records") or [], passed, root)
+    _kvm_attempt_failures(kvm_inventories, d.get("records") or [], passed, root)
     return passed, problems, candidate
 
 
+def _ref(rec: dict, ci: dict, kv: dict | None = None) -> dict:
+    kv = kv or {}
+    return {"junit": rec["junit"], "junit_sha256": rec["sha256"], "commit": rec["commit"], "tree": rec["tree"],
+            "source": rec["source"], "ci_run": rec.get("ci_run"),
+            "ci": {k: ci[k] for k in ("run_id", "run_attempt", "shard", "artifact_id", "artifact_digest")} if ci
+            else None,
+            "kvm": {k: kv[k] for k in ("workflow", "run_id", "run_attempt", "job_id", "job_name", "runner_name",
+                                       "runner_class", "artifact_id", "artifact_digest")} if kv else None,
+            "verification": {"CI": CI_VERIFY_NOTE, "KVM": KVM_VERIFY_NOTE}.get(rec["source"],
+                                                                               "LOCAL (builder-attested)")}
+
+
+# --------------------------------------------------------------------------------------------- attempt inventory
+def inventory_digest(inv: dict) -> str:
+    """sha256 of the inventory's canonical content (everything but the digest itself)."""
+    body = json.dumps({k: inv.get(k) for k in INVENTORY_KEYS}, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
+
+
+def _exclusion(event, head_repo) -> str | None:
+    """Why a listed run of the head SHA is not part of the candidate's attempt history (None: it is), else CIRefused
+    for an event not known to test the head commit."""
+    if head_repo != CI_REPO:
+        return (f"{event} run of head repository {head_repo}: it does not test the head commit of {CI_REPO} "
+                "(not evidence either way)")
+    if event in MERGE_EVENTS:
+        return (f"{event} run: it tests GitHub's merge commit of the pull request, not the head commit "
+                "(not evidence either way)")
+    if event not in HEAD_EVENTS:
+        raise CIRefused(f"a run of event {event!r}: neither an event whose run tests the head commit {HEAD_EVENTS} "
+                        f"nor a pull-request event {MERGE_EVENTS}")
+    return None
+
+
+def _inventory_problem(inv) -> str | None:
+    """Why a recorded inventory (CI or KVM) is malformed or not this repository's workflow (None: well formed). Its
+    content is the builder-writable copy of GitHub's answer: consistency only; verify-ci compares it with GitHub."""
+    kind = "KVM" if isinstance(inv, dict) and inv.get("format") == KVM_INVENTORY_FORMAT else "CI"
+    if not isinstance(inv, dict) or inv.get("format") not in (INVENTORY_FORMAT, KVM_INVENTORY_FORMAT):
+        return f"a CI attempt inventory that is not {INVENTORY_FORMAT} (nor a KVM one, {KVM_INVENTORY_FORMAT})"
+    allowed = [CI_WORKFLOW] if kind == "CI" else [kvm_workflow_path(w) for w in KVM_WORKFLOWS]
+    if inv.get("repository") != CI_REPO or inv.get("workflow") not in allowed:
+        return (f"a {kind} attempt inventory of {inv.get('repository')} {inv.get('workflow')}, not {CI_REPO} "
+                f"{' / '.join(allowed)}")
+    if not re.fullmatch(r"[0-9a-f]{40}", str(inv.get("head_sha"))) or not isinstance(inv.get("runs"), list):
+        return f"a {kind} attempt inventory without a head SHA or a run list"
+    if inv.get("digest") != inventory_digest(inv):
+        return (f"the {kind} attempt inventory does not hash to its recorded digest (edited after "
+                f"{'ingest-ci' if kind == 'CI' else 'ingest-kvm'})")
+    jobs = "shards" if kind == "CI" else "jobs"
+    for run in inv["runs"]:
+        if not isinstance(run, dict) or not isinstance(run.get("run_id"), int) or not isinstance(run.get("attempts"), list):
+            return f"a {kind} attempt inventory entry without run id or attempts"
+        try:
+            want = _exclusion(run.get("event"), run.get("head_repository"))
+        except CIRefused as ex:
+            return f"run {run['run_id']}: {ex}"
+        if bool(run.get("excluded")) != bool(want):
+            return (f"run {run['run_id']} ({run.get('event')} of {run.get('head_repository')}) is "
+                    f"{'excluded' if run.get('excluded') else 'not excluded'}, but its event and head repository "
+                    f"make it {'excluded' if want else 'part of the history (not excluded)'}")
+        if run.get("excluded") and run["attempts"]:
+            return f"excluded run {run['run_id']} carries attempts"
+        for a in run["attempts"]:
+            if not isinstance(a, dict) or not isinstance(a.get(jobs), list):
+                return f"run {run['run_id']}: an attempt without its {'shard ' if kind == 'CI' else 'KVM '}jobs"
+    return None
+
+
+def _collect_inventories(d: dict, key: str, kind: str) -> tuple[dict, list[str]]:
+    """(identity -> the recorded, well-formed inventory; why others were dropped). The identity is the head SHA (CI)
+    or (workflow path, head SHA) (KVM); two inventories of one identity are both dropped."""
+    out: dict = {}
+    problems: list[str] = []
+    dup: set = set()
+    for inv in d.get(key) or []:
+        why = _inventory_problem(inv)
+        if not why and inv.get("format") != (INVENTORY_FORMAT if kind == "CI" else KVM_INVENTORY_FORMAT):
+            why = f"not a {kind} attempt inventory (format {inv.get('format')})"
+        label = (f"{kind} attempt inventory {str(inv.get('head_sha'))[:12]}"
+                 + (f" {inv.get('workflow')}" if kind == "KVM" else "")) if isinstance(inv, dict) \
+            else f"{kind} attempt inventory"
+        if why:
+            problems.append(f"{label}: {why}")
+            continue
+        ident = inv["head_sha"] if kind == "CI" else (inv["workflow"], inv["head_sha"])
+        if ident in out or ident in dup:
+            if ident in out:
+                problems.append(f"{label}: two inventories for one {'head' if kind == 'CI' else 'workflow and head'}")
+            out.pop(ident, None)
+            dup.add(ident)
+            continue
+        out[ident] = inv
+    return out, problems
+
+
+def _inventories(d: dict, root: Path, candidate: str) -> tuple[dict[str, dict], list[str]]:
+    """head SHA -> the recorded, well-formed CI attempt inventory of that head; and why others were dropped."""
+    return _collect_inventories(d, "ci_inventories", "CI")
+
+
+def _kvm_inventories(d: dict) -> tuple[dict[tuple[str, str], dict], list[str]]:
+    """(KVM workflow path, head SHA) -> the recorded, well-formed KVM attempt inventory; and why others were dropped."""
+    return _collect_inventories(d, "kvm_inventories", "KVM")
+
+
+def _executions(inv: dict):
+    """(run entry, attempt entry, shard entry) of every shard job that RAN in its attempt (carried ones excluded)."""
+    for run in inv.get("runs") or []:
+        if run.get("excluded"):
+            continue
+        for a in run.get("attempts") or []:
+            for sh in a.get("shards") or []:
+                if sh.get("carried_from") is None:
+                    yield run, a, sh
+
+
+def _not_covered(rec: dict, inventories: dict[str, dict]) -> str | None:
+    ci = rec.get("ci") or {}
+    inv = inventories.get(ci.get("head_sha"))
+    if inv is None:
+        return (f"no CI attempt inventory for head {str(ci.get('head_sha'))[:12]} (ingest-ci records the candidate's "
+                "whole attempt history; without it a pass cannot be shown to be the only outcome)")
+    for run, a, sh in _executions(inv):
+        if (run["run_id"], a.get("attempt"), sh.get("shard"), sh.get("job_id")) == \
+                (ci.get("run_id"), ci.get("run_attempt"), ci.get("shard"), ci.get("job_id")):
+            if sh.get("conclusion") == "success":
+                return None
+            return f"the attempt inventory lists job {ci.get('job_id')} as {sh.get('conclusion')}, not success"
+    return (f"not an execution listed in the attempt inventory (run {ci.get('run_id')} attempt {ci.get('run_attempt')} "
+            f"shard {ci.get('shard')} job {ci.get('job_id')})")
+
+
+def _attempt_failures(inventories: dict[str, dict], records: list, passed: dict[str, list[dict]], root: Path) -> None:
+    """Every failed shard job of a candidate-equivalent inventory is a failed outcome of the nodes its GitHub log names
+    (a file-level ERROR: every recorded node of that file). A failure naming no test is a failure of every node that
+    shard index ran in the candidate's CI records (unattributed): never dropped."""
+    candidate = git(root, "rev-parse", "HEAD") or ""
+    for head, inv in inventories.items():
+        if candidate_equivalent(head, candidate, root):
+            continue
+        tree = git(root, "rev-parse", f"{head}^{{tree}}") or ""
+        shard_nodes: dict[int, set[str]] = {}
+        for r in records:
+            ci = r.get("ci") or {}
+            if r.get("source") == "CI" and ci.get("head_sha") == head and isinstance(r.get("nodes"), dict):
+                shard_nodes.setdefault(ci.get("shard"), set()).update(r["nodes"])
+        for run, a, sh in _executions(inv):
+            if sh.get("conclusion") == "success":
+                continue
+            named = [n for n in sh.get("failed_nodes") or [] if isinstance(n, str)]
+            targets: set[str] = set()
+            for n in named:
+                targets |= ({n} if "::" in n else {k for k in set(passed) | shard_nodes.get(sh.get("shard"), set())
+                                                     if k.startswith(n + "::")} or {n})
+            if not named:
+                targets = set(shard_nodes.get(sh.get("shard"), set()))
+            ref = {"junit": f"{EVIDENCE_DIR}/ci-{run['run_id']}-a{a.get('attempt')}-{sh.get('shard')}.log",
+                   "junit_sha256": sh.get("log_sha256") or "", "commit": head, "tree": tree, "source": "CI",
+                   "ci_run": _run_url(run["run_id"], a.get("attempt")),
+                   "ci": {"run_id": run["run_id"], "run_attempt": a.get("attempt"), "shard": sh.get("shard"),
+                          "artifact_id": None, "artifact_digest": None},
+                   "verification": CI_VERIFY_NOTE, "outcome": "failed",
+                   "attempt_failure": {"run_id": run["run_id"], "attempt": a.get("attempt"), "shard": sh.get("shard"),
+                                       "job_id": sh.get("job_id"), "conclusion": sh.get("conclusion"),
+                                       "failed_nodes": named, "unattributed": not named}}
+            for t in sorted(targets):
+                passed.setdefault(t, []).append(dict(ref))
+
+
+def failing_nodes(log: bytes) -> list[str]:
+    """The test nodes a pytest run in a GitHub job log reports FAILED or ERROR (its short test summary)."""
+    out = set()
+    for line in log.decode("utf-8", "replace").splitlines():
+        m = FAILED_LINE.match(line.strip())
+        if m:
+            out.add(m.group(1))
+    return sorted(out)
+
+
+def _head_runs(workflow: str, head: str, fetch: Callable[[str], bytes]) -> list[tuple[dict, str | None]]:
+    """(run, why excluded or None) for every run GitHub lists of CI_REPO's `workflow` for the exact head SHA (the
+    workflow's runs filtered by head_sha, never what was uploaded), by run id. Refused (CIRefused) when the listing is
+    incomplete, a listed run is of another repository, workflow or head, or of an event not known to test the head."""
+    listing = _json(fetch, f"repos/{CI_REPO}/actions/workflows/{Path(workflow).name}/runs?head_sha={head}"
+                           "&per_page=100")
+    runs = listing.get("workflow_runs")
+    if not isinstance(runs, list) or listing.get("total_count") != len(runs):
+        raise CIRefused(f"head {head[:12]}: GitHub's {workflow} run list is incomplete (total_count "
+                        f"{listing.get('total_count')}, listed {len(runs) if isinstance(runs, list) else None})")
+    out = []
+    for run in sorted(runs, key=lambda r: r.get("id") if isinstance(r, dict) and isinstance(r.get("id"), int) else -1):
+        rid = run.get("id") if isinstance(run, dict) else None
+        if not isinstance(rid, int):
+            raise CIRefused(f"head {head[:12]}: a listed run without an id")
+        if (run.get("repository") or {}).get("full_name") != CI_REPO:
+            raise CIRefused(f"head {head[:12]}: listed run {rid} is of repository "
+                            f"{(run.get('repository') or {}).get('full_name')}, not {CI_REPO}")
+        if run.get("path") != workflow:
+            raise CIRefused(f"head {head[:12]}: listed run {rid} is of workflow {run.get('path')}, not {workflow}")
+        if run.get("head_sha") != head:
+            raise CIRefused(f"head {head[:12]}: listed run {rid} is of head {str(run.get('head_sha'))[:12]}")
+        try:
+            why = _exclusion(run.get("event"), (run.get("head_repository") or {}).get("full_name"))
+        except CIRefused as ex:
+            raise CIRefused(f"head {head[:12]}: listed run {rid} ({workflow}): {ex}") from None
+        out.append((run, why))
+    return out
+
+
+def _run_entry(run: dict, excluded: str | None, attempts: list) -> dict:
+    return {"run_id": run["id"], "event": run.get("event"),
+            "head_repository": (run.get("head_repository") or {}).get("full_name"),
+            "run_attempt": run.get("run_attempt"), "conclusion": run.get("conclusion"), "excluded": excluded,
+            "attempts": attempts}
+
+
+def _attempt_jobs(rid: int, n: int, head: str, fetch: Callable[[str], bytes],
+                  empty_ok: bool = False) -> tuple[dict, list[dict]]:
+    """(attempt n of run rid as GitHub returns it, its job list), refused unless finished at the head and complete. An
+    empty job list is a missing attempt record, unless `empty_ok` and the attempt did not succeed (a run that failed
+    or was cancelled before any job started)."""
+    ar = _json(fetch, f"repos/{CI_REPO}/actions/runs/{rid}/attempts/{n}")
+    if ar.get("id") != rid or ar.get("run_attempt") != n or ar.get("head_sha") != head \
+            or ar.get("status") != "completed":
+        raise CIRefused(f"run {rid} attempt {n}: GitHub returned no finished attempt {n} of the run at {head[:12]}")
+    listing = _json(fetch, f"repos/{CI_REPO}/actions/runs/{rid}/attempts/{n}/jobs?per_page=100")
+    jobs = listing.get("jobs")
+    if not isinstance(jobs, list) or ("total_count" in listing and listing["total_count"] != len(jobs)) \
+            or (not jobs and not (empty_ok and ar.get("conclusion") not in (None, "success"))):
+        raise CIRefused(f"run {rid} attempt {n}: its job list is missing or incomplete (a missing attempt)")
+    for j in jobs:
+        if not isinstance(j, dict):
+            raise CIRefused(f"run {rid} attempt {n}: a job that is not an object")
+    return ar, jobs
+
+
+def _job_key(j: dict) -> tuple:
+    """A job of an earlier attempt listed again by a re-run (same name, timestamps and conclusion: GitHub carries the
+    successful jobs of the previous attempt into a re-run of the failed ones)."""
+    return j.get("name"), j.get("started_at"), j.get("completed_at"), j.get("conclusion")
+
+
+def _inventory(fmt: str, workflow: str, head: str, runs: list[dict]) -> dict:
+    inv = {"format": fmt, "repository": CI_REPO, "workflow": workflow, "head_sha": head, "runs": runs}
+    inv["digest"] = inventory_digest(inv)
+    return inv
+
+
+def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
+    """The candidate's CI attempt history as GitHub lists it (CP25-05): every run of CI_REPO's CI_WORKFLOW for the
+    exact head SHA whose event tests the head commit (push, schedule, workflow_dispatch: `_head_runs`), every attempt
+    1..run_attempt of each, each attempt's python-shard jobs (a job of an earlier attempt listed again by a re-run, same
+    name and timestamps, is `carried_from` that attempt), and for every failed shard job that ran, the failing nodes its
+    GitHub job log names. Refused (CIRefused) when the answer is incomplete (a truncated listing, an unfinished run, an
+    attempt or a failed job's log that cannot be read) or not this repository's workflow. A pull-request run (GitHub's
+    merge commit) or a run of another head repository is listed as excluded with the reason, never as evidence."""
+    out = []
+    for run, excluded in _head_runs(CI_WORKFLOW, head, fetch):
+        rid = run["id"]
+        if excluded:
+            out.append(_run_entry(run, excluded, []))
+            continue
+        _check_run(run, rid)
+        attempts, ran = [], {}
+        for n in range(1, int(run["run_attempt"]) + 1):
+            ar, jobs = _attempt_jobs(rid, n, head, fetch)
+            shards: dict[int, dict] = {}
+            for j in jobs:
+                m = CI_JOB.fullmatch(str(j.get("name")))
+                if not m:
+                    continue
+                k = int(m.group(1))
+                if k in shards:
+                    raise CIRefused(f"run {rid} attempt {n}: two python-shard ({k}) jobs")
+                if j.get("run_id") != rid or j.get("head_sha") != head:
+                    raise CIRefused(f"run {rid} attempt {n}: job {j.get('id')} is not a job of the run at {head[:12]}")
+                carried = ran.get(_job_key(j))
+                entry = {"shard": k, "job_id": j.get("id"), "job_name": j.get("name"), "conclusion": j.get("conclusion"),
+                         "started_at": j.get("started_at"), "completed_at": j.get("completed_at"),
+                         "carried_from": carried, "failed_nodes": None, "log_sha256": None}
+                if carried is None and j.get("conclusion") != "success":
+                    try:
+                        log = fetch(f"repos/{CI_REPO}/actions/jobs/{j.get('id')}/logs")
+                    except Exception as ex:   # noqa: BLE001 - an unreadable failure is a missing attempt record
+                        raise CIRefused(f"run {rid} attempt {n}: the log of failed job {j.get('id')} cannot be read "
+                                        f"({str(ex)[:200]}): its failing tests would be unknown") from None
+                    entry.update(failed_nodes=failing_nodes(log), log_sha256=hashlib.sha256(log).hexdigest())
+                shards[k] = entry
+            for e in shards.values():
+                if e["carried_from"] is None:
+                    ran.setdefault((e["job_name"], e["started_at"], e["completed_at"], e["conclusion"]), n)
+            attempts.append({"attempt": n, "conclusion": ar.get("conclusion"),
+                             "shards": [shards[k] for k in sorted(shards)]})
+        out.append(_run_entry(run, None, attempts))
+    return _inventory(INVENTORY_FORMAT, CI_WORKFLOW, head, out)
+
+
+def flaky_nodes(passed: dict[str, list[dict]]) -> dict[str, dict]:
+    """node -> {failed: [attempt failures / failing records], passed: [passing CI/KVM records]} for every node that both
+    failed and passed in the candidate's CI or KVM history (FLAKY)."""
+    out = {}
+    for node, recs in passed.items():
+        bad = [r for r in recs if r.get("source") in ("CI", "KVM") and r.get("outcome") in ("failed", "error")]
+        good = [r for r in recs if r.get("source") in ("CI", "KVM") and r.get("outcome") == "passed"]
+        if bad and good:
+            out[node] = {"failed": bad, "passed": good}
+    return out
+
+
 def _check_record(rec: dict, root: Path, candidate: str) -> str | None:
+    if rec.get("source") == "KVM":
+        return _check_kvm_offline(rec, root, candidate)
     try:
         p = root / rec["junit"]
         _evidence_file(p, root)
@@ -289,7 +825,8 @@ def _check_record(rec: dict, root: Path, candidate: str) -> str | None:
         why = _check_ci_offline(rec, root, p)
         if why:
             return why
-    elif rec.get("source") != "LOCAL" or rec.get("ci_run") or rec.get("ci") or p.name.startswith("ci-"):
+    elif rec.get("source") != "LOCAL" or rec.get("ci_run") or rec.get("ci") or rec.get("kvm") \
+            or p.name.startswith(("ci-", "kvm-")):
         return "source is neither LOCAL (builder-attested) nor CI with its GitHub artifact binding"
     if outcomes(p, root) != rec.get("nodes"):
         return "recorded node outcomes do not match its junit (fabricated record)"
@@ -299,7 +836,7 @@ def _check_record(rec: dict, root: Path, candidate: str) -> str | None:
 def node_result(node: str, passed: dict[str, list[dict]], source: str | None = None) -> tuple[bool, list[dict]]:
     """Did every recorded run of the node (and of each of its parametrised instances) pass, and did at least one run?
     A failure in any valid record of the candidate outweighs a pass in another. With `source`, only records of that
-    source (LOCAL or CI) are counted as runs; a failure of any source still outweighs."""
+    source (LOCAL, CI or KVM) are counted as runs; a failure of any source still outweighs."""
     recs = [r for k, v in passed.items() if k == node or k.startswith(node + "[") for r in v]
     ok = bool(recs) and all(r["outcome"] == "passed" for r in recs)
     if source is not None:
@@ -337,8 +874,11 @@ def _run_url(run_id: int, attempt: int) -> str:
     return f"https://github.com/{CI_REPO}/actions/runs/{run_id}/attempts/{attempt}"
 
 
-def _ci_paths(run_id: int, shard: int) -> tuple[str, str]:
-    return f"{EVIDENCE_DIR}/ci-{run_id}-{shard}.xml", f"{EVIDENCE_DIR}/ci-{run_id}-{shard}.zip"
+def _ci_paths(run_id: int, shard: int, attempt: int = 1) -> tuple[str, str]:
+    """Where a shard report is stored: ci-<run>-<shard> for attempt 1 (unchanged), ci-<run>-a<attempt>-<shard> for a
+    later attempt of the same run (CP25-05: a re-run shard has its own report)."""
+    stem = f"ci-{run_id}-{shard}" if attempt in (1, None) else f"ci-{run_id}-a{attempt}-{shard}"
+    return f"{EVIDENCE_DIR}/{stem}.xml", f"{EVIDENCE_DIR}/{stem}.zip"
 
 
 def _check_run(run: dict, run_id: int) -> None:
@@ -357,15 +897,23 @@ def _check_run(run: dict, run_id: int) -> None:
 
 
 def _zip_member(z: bytes, shard: int) -> bytes:
-    want = f"test-results-{shard}.xml"
+    """The report of an artifact zip: exactly [test-results-N.xml], or that and test-results-N.scenario-hits.json
+    (which must agree with the report's scenario-hit records: CP25-03)."""
+    want, side = f"test-results-{shard}.xml", f"test-results-{shard}.scenario-hits.json"
     try:
         with zipfile.ZipFile(io.BytesIO(z)) as zf:
             infos = zf.infolist()
-            if [i.filename for i in infos] != [want]:
-                raise CIRefused(f"artifact zip members {[i.filename for i in infos][:5]} are not exactly [{want}]")
-            if infos[0].file_size > MAX_ARTIFACT:
-                raise CIRefused(f"artifact member {want} is larger than {MAX_ARTIFACT} bytes")
-            return zf.read(infos[0])
+            names = sorted(i.filename for i in infos)
+            if names not in ([want], sorted([want, side])):
+                raise CIRefused(f"artifact zip members {names[:5]} are not exactly [{want}] (and optionally {side})")
+            if any(i.file_size > MAX_ARTIFACT for i in infos):
+                raise CIRefused(f"an artifact member is larger than {MAX_ARTIFACT} bytes")
+            xml = zf.read(want)
+            if side in names:
+                why = sidecar_problem(xml, zf.read(side))
+                if why:
+                    raise CIRefused(why)
+            return xml
     except (zipfile.BadZipFile, OSError, EOFError) as ex:
         raise CIRefused(f"artifact zip unreadable ({ex})") from None
 
@@ -399,7 +947,7 @@ def _check_ci_offline(rec: dict, root: Path, xml_path: Path) -> str | None:
         return f"the shard job {ci['job_name']} concluded {ci['job_conclusion']} (only a successful shard job counts)"
     if ci["artifact_name"] != f"test-results-{ci['shard']}":
         return f"artifact {ci['artifact_name']} is not test-results-{ci['shard']}"
-    xml_rel, zip_rel = _ci_paths(ci["run_id"], ci["shard"])
+    xml_rel, zip_rel = _ci_paths(ci["run_id"], ci["shard"], ci["run_attempt"])
     if rec["junit"] != xml_rel or ci["zip"] != zip_rel:
         return f"a CI report is stored as {xml_rel} with {zip_rel} (found {rec['junit']}, {ci['zip']})"
     if rec.get("ci_run") != _run_url(ci["run_id"], ci["run_attempt"]):
@@ -425,9 +973,13 @@ def _check_ci_offline(rec: dict, root: Path, xml_path: Path) -> str | None:
 def ingest_ci(run_id: int | str, root: Path = ROOT, record_path: Path | None = None,
               fetch: Callable[[str], bytes] = gh_api, candidate: str | None = None,
               shards: list[int] | None = None) -> dict:
-    """Download and record the python-shard reports of one GitHub Actions run of the candidate (module docstring).
-    A run-level refusal raises CIRefused; a shard-level refusal (failed job, digest mismatch, foreign report, ...) is
-    returned under `refused` and nothing of that shard is stored."""
+    """Download and record the python-shard reports of one GitHub Actions run of the candidate (module docstring),
+    with the candidate's whole CI attempt history (CP25-05, `attempt_inventory`): every run of the workflow for the
+    head SHA and every attempt of each. Of the given run, every shard execution that succeeded is recorded from its
+    own attempt's artifact (a re-run shard from the re-run, a carried shard from the attempt it ran in); failed
+    executions are in the inventory with the failing nodes of their job log (a node that failed and passed is FLAKY).
+    A run-level refusal (including an incomplete attempt history) raises CIRefused; a shard-level refusal (failed
+    job, digest mismatch, foreign report, ...) is returned under `refused` and nothing of that shard is stored."""
     run_id = int(run_id)
     candidate = candidate or git(root, "rev-parse", "HEAD") or ""
     run = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}")
@@ -436,34 +988,52 @@ def ingest_ci(run_id: int | str, root: Path = ROOT, record_path: Path | None = N
     why = candidate_equivalent(head, candidate, root) if candidate else "no candidate commit"
     if why:
         raise CIRefused(f"run {run_id}: head_sha {head[:12]} is not the candidate {candidate[:12]} ({why})")
-    jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs") or []
+    inv = attempt_inventory(head, fetch)
+    entry = next((r for r in inv["runs"] if r["run_id"] == run_id), None)
+    if entry is None:
+        raise CIRefused(f"run {run_id} is not listed by GitHub among the {CI_WORKFLOW} runs of head {head[:12]}")
+    if entry["excluded"]:
+        raise CIRefused(f"run {run_id}: {entry['excluded']}")
+    if entry["run_attempt"] != attempt:
+        raise CIRefused(f"run {run_id}: GitHub lists attempt {entry['run_attempt']}, the run says {attempt}")
     arts = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts") or []
-    by_job: dict[int, list[dict]] = {}
-    for j in jobs:
-        m = CI_JOB.fullmatch(str(j.get("name")))
-        if m:
-            by_job.setdefault(int(m.group(1)), []).append(j)
+    ran: dict[int, list[tuple[int, dict]]] = {}
+    for a in entry["attempts"]:
+        for sh in a["shards"]:
+            if sh["carried_from"] is None:
+                ran.setdefault(sh["shard"], []).append((a["attempt"], sh))
     by_art: dict[int, list[dict]] = {}
     for a in arts:
         m = re.fullmatch(r"test-results-([0-9]+)", str(a.get("name")))
         if m:
             by_art.setdefault(int(m.group(1)), []).append(a)
-    wanted = sorted(shards) if shards is not None else sorted(set(by_job) | set(by_art))
+    wanted = sorted(shards) if shards is not None else sorted(set(ran) | set(by_art))
     if not wanted:
         raise CIRefused(f"run {run_id}: no python-shard job and no test-results-N artifact")
-    ci_base = {"repository": CI_REPO, "workflow": CI_WORKFLOW, "run_id": run_id, "run_attempt": attempt,
-               "head_sha": head}
+    ci_base = {"repository": CI_REPO, "workflow": CI_WORKFLOW, "run_id": run_id, "head_sha": head}
     tree = git(root, "rev-parse", f"{head}^{{tree}}")
     recorded, refused, staged = [], [], []
     for n in wanted:
-        try:
-            staged.append(_ingest_shard(n, by_job.get(n) or [], by_art.get(n) or [], run, ci_base, tree, fetch))
-        except CIRefused as ex:
-            refused.append({"shard": n, "reason": str(ex)})
+        execs = ran.get(n) or []
+        ok = [(at, sh) for at, sh in execs if sh["conclusion"] == "success"]
+        if not execs:
+            refused.append({"shard": n, "reason": f"no python-shard ({n}) job ran in any attempt of run {run_id}"})
+            continue
+        if not ok:
+            at, sh = execs[-1]
+            refused.append({"shard": n, "reason": f"shard job {sh['job_name']} concluded {sh['conclusion']} in attempt "
+                                                  f"{at} (a failed, cancelled or skipped shard is not evidence)"})
+            continue
+        for at, sh in ok:
+            try:
+                staged.append(_ingest_shard(n, at, sh, by_art.get(n) or [], len(execs), run,
+                                            {**ci_base, "run_attempt": at}, tree, fetch))
+            except CIRefused as ex:
+                refused.append({"shard": n, "attempt": at, "reason": str(ex)})
     record_path = record_path or root / RECORD
     d = _read_record(record_path)
     for ci, z, xml in staged:
-        xml_rel, zip_rel = _ci_paths(run_id, ci["shard"])
+        xml_rel, zip_rel = _ci_paths(run_id, ci["shard"], ci["run_attempt"])
         for rel, data in ((zip_rel, z), (xml_rel, xml)):
             p = root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -471,34 +1041,62 @@ def ingest_ci(run_id: int | str, root: Path = ROOT, record_path: Path | None = N
                 p.unlink()                                  # never write through a planted symlink
             p.write_bytes(data)
         prov = read_embedded(root / xml_rel)
-        rec = {"junit": xml_rel, "sha256": ci["xml_sha256"], "source": "CI", "ci_run": _run_url(run_id, attempt),
+        rec = {"junit": xml_rel, "sha256": ci["xml_sha256"], "source": "CI",
+               "ci_run": _run_url(run_id, ci["run_attempt"]),
                "commit": head, "tree": prov["asmh.tree"], "dirty": False,
                "github": {k[5:]: v for k, v in prov.items() if k.startswith("asmh.github_")},
                "nodes": dict(sorted(outcomes(root / xml_rel, root).items())), "ci": {**ci, "zip": zip_rel}}
         d["records"] = [r for r in d.get("records") or [] if r.get("junit") != xml_rel] + [rec]
         recorded.append(rec)
-    if recorded:
-        _write_record(record_path, d)
-    return {"run_id": run_id, "run_attempt": attempt, "head_sha": head, "recorded": recorded, "refused": refused}
+    # the inventory is the candidate's history whatever this run contributed: recorded (replacing the head's older
+    # copy) even when every shard of this run was refused, so a failed attempt is never left out
+    d["ci_inventories"] = [i for i in d.get("ci_inventories") or [] if not isinstance(i, dict)
+                           or i.get("head_sha") != head] + [inv]
+    _write_record(record_path, d)
+    return {"run_id": run_id, "run_attempt": attempt, "head_sha": head, "recorded": recorded, "refused": refused,
+            "inventory": {"digest": inv["digest"], "runs": [r["run_id"] for r in inv["runs"]],
+                          "failed_executions": [{"run_id": r["run_id"], "attempt": a["attempt"], "shard": sh["shard"],
+                                                 "failed_nodes": sh["failed_nodes"]}
+                                                for r in inv["runs"] for a in r["attempts"] for sh in a["shards"]
+                                                if sh["carried_from"] is None and sh["conclusion"] != "success"]}}
 
 
-def _ingest_shard(n: int, jobs: list[dict], arts: list[dict], run: dict, ci_base: dict, tree: str | None,
-                  fetch: Callable[[str], bytes]) -> tuple[dict, bytes, bytes]:
-    run_id, attempt, head = ci_base["run_id"], ci_base["run_attempt"], ci_base["head_sha"]
-    if len(jobs) != 1:
-        raise CIRefused(f"{len(jobs)} python-shard ({n}) jobs in attempt {attempt} (want exactly one)")
-    j = jobs[0]
-    if j.get("conclusion") != "success":
-        raise CIRefused(f"shard job {j.get('name')} concluded {j.get('conclusion')} (a failed, cancelled or skipped "
-                        "shard is not evidence)")
-    if j.get("run_id") != run_id or j.get("head_sha") != head or j.get("run_attempt") != attempt:
-        raise CIRefused(f"shard job {j.get('id')} is not a job of run {run_id} attempt {attempt} at {head[:12]}")
-    if len(arts) != 1:
-        raise CIRefused(f"{len(arts)} artifacts named test-results-{n} (want exactly one)")
-    a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{arts[0].get('id')}")
+def _ingest_shard(n: int, attempt: int, job: dict, arts: list[dict], executions: int, run: dict, ci_base: dict,
+                  tree: str | None, fetch: Callable[[str], bytes]) -> tuple[dict, bytes, bytes]:
+    """The artifact of shard n's execution in `attempt` (job = the inventory's shard entry), checked against GitHub's
+    digest and the report's embedded run attempt. With one execution and one artifact, that artifact; otherwise
+    (a re-run: one test-results-n per executing attempt) the one whose report names this attempt, exactly one."""
+    run_id, head = ci_base["run_id"], ci_base["head_sha"]
+    if not arts:
+        raise CIRefused(f"no artifact named test-results-{n} for attempt {attempt} (want exactly one)")
+    if len(arts) > executions:
+        raise CIRefused(f"{len(arts)} artifacts named test-results-{n} for {executions} execution(s) of the shard")
+    found = []
+    for meta in arts:
+        a, z, xml, prov = _artifact(n, meta, run, ci_base, fetch)
+        if len(arts) == 1 or prov.get("asmh.github_run_attempt") == str(attempt):
+            found.append((a, z, xml, prov))
+    if len(found) != 1:
+        raise CIRefused(f"{len(found)} test-results-{n} artifacts of run {run_id} are the report of attempt {attempt} "
+                        "(want exactly one)")
+    a, z, xml, prov = found[0]
+    ci = {**ci_base, "shard": n, "job_id": job["job_id"], "job_name": job["job_name"], "job_conclusion": job["conclusion"],
+          "artifact_id": a["id"], "artifact_name": a["name"], "artifact_digest": a["digest"],
+          "xml_sha256": hashlib.sha256(xml).hexdigest()}
+    why = _check_embedded(prov, ci, tree)
+    if why:
+        raise CIRefused(why)
+    return ci, z, xml
+
+
+def _artifact(n: int, meta: dict, run: dict, ci_base: dict, fetch: Callable[[str], bytes]):
+    """One test-results-n artifact of the run, its zip checked against the digest GitHub reports: (artifact, zip,
+    report, embedded provenance)."""
+    run_id, head = ci_base["run_id"], ci_base["head_sha"]
+    a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{meta.get('id')}")
     wr = a.get("workflow_run") or {}
-    if a.get("name") != f"test-results-{n}" or a.get("id") != arts[0].get("id"):
-        raise CIRefused(f"artifact {arts[0].get('id')} is not test-results-{n}")
+    if a.get("name") != f"test-results-{n}" or a.get("id") != meta.get("id"):
+        raise CIRefused(f"artifact {meta.get('id')} is not test-results-{n}")
     if wr.get("id") != run_id or wr.get("head_sha") != head or wr.get("repository_id") != run["repository"].get("id"):
         raise CIRefused(f"artifact {a['id']} does not belong to run {run_id} of {CI_REPO} at {head[:12]}")
     if a.get("expired"):
@@ -522,29 +1120,77 @@ def _ingest_shard(n: int, jobs: list[dict], arts: list[dict], run: dict, ci_base
         prov = _embedded(ET.fromstring(xml))
     except ET.ParseError:
         raise CIRefused(f"test-results-{n}.xml is not a JUnit report (no provenance)") from None
-    ci = {**ci_base, "shard": n, "job_id": j["id"], "job_name": j["name"], "job_conclusion": j["conclusion"],
-          "artifact_id": a["id"], "artifact_name": a["name"], "artifact_digest": digest,
-          "xml_sha256": hashlib.sha256(xml).hexdigest()}
-    why = _check_embedded(prov, ci, tree)
-    if why:
-        raise CIRefused(why)
-    return ci, z, xml
+    return a, z, xml, prov
 
 
 def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callable[[str], bytes] = gh_api,
               download: bool = False) -> dict:
-    """The reviewer's check: every CI record re-checked offline and against GitHub as it is now (run, job, artifact
-    id, name, digest, head_sha; with download, the artifact bytes against the stored zip)."""
+    """The reviewer's check: every CI and KVM record re-checked offline and against GitHub as it is now (run, job,
+    runner, artifact id, name, digest, head_sha; with download, the artifact bytes against the stored zip)."""
     record_path = record_path or root / RECORD
     d = _read_record(record_path)
     candidate = git(root, "rev-parse", "HEAD") or ""
     problems: list[str] = []
+    # the recorded KVM attempt inventory of every (KVM workflow, head) with KVM records is re-fetched from GitHub and
+    # must be exactly GitHub's (a run or attempt missing from the record, an older copy or an edited one is a problem)
+    kvm_inventories, kvm_inv_problems = _kvm_inventories(d)
+    problems += kvm_inv_problems
+    krecs = [r for r in d.get("records") or [] if r.get("source") == "KVM"]
+    idents = {((r.get("kvm") or {}).get("workflow"), (r.get("kvm") or {}).get("head_sha")) for r in krecs
+              if isinstance(r.get("kvm"), dict)}
+    for wfp, head in sorted({i for i in idents if all(isinstance(x, str) for x in i)} | set(kvm_inventories)):
+        wf = Path(wfp).stem
+        mine = kvm_inventories.get((wfp, head))
+        if mine is None or wf not in KVM_WORKFLOWS or kvm_workflow_path(wf) != wfp:
+            problems.append(f"no KVM attempt inventory recorded for {wfp} at head {head[:12]} (run ingest-kvm again)")
+            continue
+        try:
+            theirs = kvm_attempt_inventory(wf, head, fetch)
+        except CIRefused as ex:
+            problems.append(f"KVM attempt inventory {wf} {head[:12]}: GitHub's history cannot be read ({ex})")
+            continue
+        if theirs["digest"] != mine["digest"]:
+            problems.append(f"KVM attempt inventory {wf} {head[:12]} differs from GitHub's: "
+                            + "; ".join(_inventory_diff(mine, theirs))[:1500])
+    for rec in krecs:
+        why = _check_record(rec, root, candidate) or _kvm_not_covered(rec, kvm_inventories)
+        if not why:
+            try:
+                _verify_kvm_online(rec, root, fetch, download)
+            except CIRefused as ex:
+                why = str(ex)
+        if why:
+            problems.append(f"{rec.get('junit')}: {why}")
+    kvm = len(krecs)
     recs = [r for r in d.get("records") or [] if r.get("source") == "CI"]
+    # CP25-05: the recorded attempt inventory of every head with CI records is re-fetched from GitHub and must be
+    # exactly GitHub's (an attempt missing from the record, an older copy or an edited one is a problem)
+    inventories, inv_problems = _inventories(d, root, candidate)
+    problems += inv_problems
+    heads = sorted({(r.get("ci") or {}).get("head_sha") for r in recs if (r.get("ci") or {}).get("head_sha")}
+                   | set(inventories))
+    for head in heads:
+        mine = inventories.get(head)
+        if mine is None:
+            problems.append(f"no CI attempt inventory recorded for head {str(head)[:12]} (run ingest-ci again)")
+            continue
+        try:
+            theirs = attempt_inventory(head, fetch)
+        except CIRefused as ex:
+            problems.append(f"CI attempt inventory {head[:12]}: GitHub's history cannot be read ({ex})")
+            continue
+        if theirs["digest"] != mine["digest"]:
+            problems.append(f"CI attempt inventory {head[:12]} differs from GitHub's: "
+                            + "; ".join(_inventory_diff(mine, theirs))[:1500])
     for rec in recs:
         name = rec.get("junit")
         why = _check_record(rec, root, candidate)
         if why:
             problems.append(f"{name}: {why}")
+            continue
+        cover = _not_covered(rec, inventories)
+        if cover:
+            problems.append(f"{name}: {cover}")
             continue
         ci = rec["ci"]
         try:
@@ -577,7 +1223,547 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
                     raise CIRefused("the downloaded artifact differs from the recorded digest or the stored zip")
         except CIRefused as ex:
             problems.append(f"{name}: {ex}")
-    return {"checked": len(recs), "problems": problems}
+    out = {"checked": len(recs), "problems": problems}
+    if kvm:
+        out["checked_kvm"] = kvm
+    return out
+
+
+# --------------------------------------------------------------------------------------------- KVM evidence (GitHub)
+# CP25-06: the KVM workflows run on the owner's self-hosted KVM runner (labels self-hosted, linux, kvm, asmh-free; the
+# asmh-free label keeps them off the asmh-paid runner). Each uploads ONE artifact kvm-results-<workflow> (protected
+# workflow patch cp26-kvm-evidence-upload.patch): provenance.json (`requirement_execution.py provenance`, written
+# before the tests run) and the workflow's own reports. The cells a record holds are re-derived from those reports:
+#   kvm-eval-trial       the pytest JUnit of tests/dev/kvm_*.py (node ids as in CI) + kvm:kvm-eval-trial:verdict
+#                        (receipt kvm-eval-trial.json verdict KVM_EVAL_TRIAL_MICROVM_OK)
+#   kvm-verify-executor  kvm:kvm-verify-executor:<selftest cell> (ok) + kvm:kvm-verify-executor:verdict
+#                        (receipt microvm-selftest.json verdict MICROVM_VERIFICATION_EXECUTOR_OK)
+#   kvm-role-sandbox     kvm:kvm-role-sandbox:<AT id> (summary.json acceptance_tests[AT].verdict PASS over all Z4
+#                        roles; a partial run's cells are `skipped`) + kvm:kvm-role-sandbox:verdict (receipt summary.json)
+KVM_WORKFLOWS: dict[str, dict] = {
+    "kvm-eval-trial": {"job": "eval-trial", "junit": "kvm-eval-trial.xml",
+                       "receipt": ("kvm-eval-trial.json", "KVM_EVAL_TRIAL_MICROVM_OK")},
+    "kvm-verify-executor": {"job": "verify-executor", "junit": None,
+                            "receipt": ("microvm-selftest.json", "MICROVM_VERIFICATION_EXECUTOR_OK")},
+    "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS")},
+}
+KVM_LABELS = ("asmh-free", "kvm", "linux", "self-hosted")
+KVM_RUNNER_CLASS = "self-hosted-kvm-asmh-free"
+KVM_EVENTS = HEAD_EVENTS                         # a pull_request run tests GitHub's merge commit, never the candidate
+HOSTED_RUNNER = ("GitHub Actions", "Hosted Agent")   # the runner name / group prefixes of a GitHub-hosted runner
+KVM_PROVENANCE = "provenance.json"
+KVM_TEST_PREFIX = "tests/dev/kvm_"                # pytest files only a KVM workflow runs (CI does not collect them)
+KVM_NODE = re.compile(r"kvm:(kvm-[a-z0-9-]+):([A-Za-z0-9][A-Za-z0-9_.:/-]{0,200})")
+KVM_FIELDS = ("repository", "workflow", "workflow_name", "run_id", "run_attempt", "head_sha", "event", "job_id",
+              "job_name", "job_conclusion", "runner_id", "runner_name", "runner_group_name", "runner_labels",
+              "runner_class", "artifact_id", "artifact_name", "artifact_digest", "zip", "members", "receipts")
+KVM_VERIFY_NOTE = "KVM (verify with tools/requirement_execution.py verify-ci)"
+KVM_MAX_MEMBERS = 4000
+
+
+class KVMRefused(CIRefused):
+    """A KVM workflow run, artifact or record that is not REAL evidence of the candidate."""
+
+
+def kvm_workflow_path(name: str) -> str:
+    return f".github/workflows/{name}.yml"
+
+
+def kvm_artifact_name(name: str) -> str:
+    return f"kvm-results-{name}"
+
+
+def kvm_node(node: str) -> tuple[str, str] | None:
+    """(workflow, cell) of a map node `kvm:<workflow>:<cell>` naming a cell of a known KVM workflow, else None."""
+    m = KVM_NODE.fullmatch(str(node))
+    return (m.group(1), m.group(2)) if m and m.group(1) in KVM_WORKFLOWS else None
+
+
+def kvm_hint(node: str) -> str:
+    """How a KVM-only node gets its record (for the checklist's reasons)."""
+    k = kvm_node(node)
+    wfs = [k[0]] if k else ["kvm-eval-trial"] if node.startswith(KVM_TEST_PREFIX) else sorted(KVM_WORKFLOWS)
+    return (f"a passing KVM record of the candidate: a {' or '.join(kvm_workflow_path(w) for w in wfs)} run on the "
+            f"self-hosted KVM runner that uploads {' / '.join(kvm_artifact_name(w) for w in wfs)}, ingested with "
+            "`tools/requirement_execution.py ingest-kvm RUN_ID`")
+
+
+def _kvm_zip_path(run_id, name) -> str:
+    return f"{EVIDENCE_DIR}/kvm-{run_id}-{name}.zip"
+
+
+def _kvm_runner_problem(j: dict) -> str | None:
+    """None when the job ran on the self-hosted KVM runner class (all KVM labels, a self-hosted runner group and
+    name), else why not. GitHub schedules a job only on a runner carrying every label of its runs-on."""
+    labels = j.get("labels") if isinstance(j.get("labels"), list) else j.get("runner_labels")
+    labels = set(labels) if isinstance(labels, list) else set()
+    name, group = str(j.get("runner_name") or ""), str(j.get("runner_group_name") or "")
+    if not set(KVM_LABELS) <= labels:
+        return (f"runner labels {sorted(labels)} lack {sorted(set(KVM_LABELS) - labels)}: not the self-hosted KVM "
+                "runner class (self-hosted, linux, kvm, asmh-free)")
+    if not name or not group or any(x.startswith(h) for x in (name, group) for h in HOSTED_RUNNER):
+        return f"runner {name!r} in group {group!r} is a GitHub-hosted runner (or unnamed), not the self-hosted KVM runner"
+    if not isinstance(j.get("runner_id"), int):
+        return "the job names no runner id"
+    return None
+
+
+def _check_kvm_run(run: dict, run_id: int) -> str:
+    """The KVM workflow name of a finished run of pmgarg/asmh (else KVMRefused)."""
+    if run.get("id") != run_id:
+        raise KVMRefused(f"KVM run {run_id}: GitHub returned run {run.get('id')}")
+    for k in ("repository", "head_repository"):
+        name = (run.get(k) or {}).get("full_name")
+        if name != CI_REPO:
+            raise KVMRefused(f"KVM run {run_id}: {k.replace('_', ' ')} {name} is not the repository {CI_REPO}")
+    wf = next((w for w in KVM_WORKFLOWS if kvm_workflow_path(w) == run.get("path")), None)
+    if wf is None:
+        raise KVMRefused(f"KVM run {run_id}: workflow {run.get('path')} is not a KVM workflow "
+                         f"({', '.join(kvm_workflow_path(w) for w in KVM_WORKFLOWS)})")
+    if run.get("status") != "completed":
+        raise KVMRefused(f"KVM run {run_id} ({wf}): not finished (status {run.get('status')})")
+    if run.get("event") not in KVM_EVENTS:
+        raise KVMRefused(f"KVM run {run_id} ({wf}): event {run.get('event')} is not one of {KVM_EVENTS} (a "
+                         "pull_request run tests a merge commit, never the candidate)")
+    if not isinstance(run.get("run_attempt"), int) or not re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha"))):
+        raise KVMRefused(f"KVM run {run_id} ({wf}): no run attempt or head_sha")
+    return wf
+
+
+def kvm_attempt_inventory(wf: str, head: str, fetch: Callable[[str], bytes]) -> dict:
+    """The candidate's attempt history of one KVM workflow as GitHub lists it (cold review of CP25-06, like the CI
+    inventory): every run of the workflow for the exact head SHA (`_head_runs`: a pull-request run or a run of another
+    head repository is listed as excluded), every attempt 1..run_attempt of each, and the workflow's KVM job in each
+    attempt (its conclusion; a job listed again by a re-run is `carried_from` the attempt it ran in). Refused
+    (KVMRefused) when the answer is incomplete (a truncated listing, an unfinished run, a missing attempt) or not this
+    repository's workflow. Any failed execution makes the workflow's cells FLAKY (`_kvm_attempt_failures`); a cancelled
+    or skipped job is listed and stated, not a failure."""
+    path, name = kvm_workflow_path(wf), KVM_WORKFLOWS[wf]["job"]
+    out = []
+    try:
+        for run, excluded in _head_runs(path, head, fetch):
+            rid = run["id"]
+            if excluded:
+                out.append(_run_entry(run, excluded, []))
+                continue
+            if run.get("status") != "completed":
+                raise CIRefused(f"run {rid} of the head is not finished (status {run.get('status')}): its outcome "
+                                "is not known yet")
+            if not isinstance(run.get("run_attempt"), int) or run["run_attempt"] < 1:
+                raise CIRefused(f"run {rid}: no run attempt")
+            attempts, ran = [], {}
+            for n in range(1, run["run_attempt"] + 1):
+                ar, jobs = _attempt_jobs(rid, n, head, fetch, empty_ok=True)
+                mine = [j for j in jobs if j.get("name") == name]
+                if len(mine) > 1:
+                    raise CIRefused(f"run {rid} attempt {n}: {len(mine)} {name} jobs")
+                entries = []
+                for j in mine:
+                    if j.get("run_id") != rid or j.get("head_sha") != head:
+                        raise CIRefused(f"run {rid} attempt {n}: job {j.get('id')} is not a job of the run at "
+                                        f"{head[:12]}")
+                    entries.append({"job_id": j.get("id"), "job_name": j.get("name"), "conclusion": j.get("conclusion"),
+                                    "started_at": j.get("started_at"), "completed_at": j.get("completed_at"),
+                                    "carried_from": ran.get(_job_key(j)), "runner_name": j.get("runner_name")})
+                for j, e in zip(mine, entries):
+                    if e["carried_from"] is None:
+                        ran.setdefault(_job_key(j), n)
+                attempts.append({"attempt": n, "conclusion": ar.get("conclusion"), "jobs": entries})
+            out.append(_run_entry(run, None, attempts))
+    except KVMRefused:
+        raise
+    except CIRefused as ex:
+        raise KVMRefused(f"{wf}: the KVM attempt history of head {head[:12]} cannot be read completely ({ex})") \
+            from None
+    return _inventory(KVM_INVENTORY_FORMAT, path, head, out)
+
+
+def kvm_outcome(conclusion) -> str:
+    """passed (success) | cancelled (cancelled or skipped: listed, not a failure, not a pass) | failed (any other)."""
+    return "passed" if conclusion == "success" else "cancelled" if conclusion in KVM_NOT_FAILED else "failed"
+
+
+def _kvm_executions(inv: dict):
+    """(run, attempt, job entry or None, outcome) of every KVM job execution an inventory lists: a job that ran in its
+    attempt (carried ones excluded); an attempt with no job at all stands for itself (a run that failed or was
+    cancelled before the job started; `not run` when it nevertheless succeeded)."""
+    for run in inv.get("runs") or []:
+        if run.get("excluded"):
+            continue
+        for a in run.get("attempts") or []:
+            jobs = a.get("jobs") or []
+            for j in jobs:
+                if j.get("carried_from") is None:
+                    yield run, a, j, kvm_outcome(j.get("conclusion"))
+            if not jobs:
+                yield run, a, None, "not run" if a.get("conclusion") == "success" else kvm_outcome(a.get("conclusion"))
+
+
+def _kvm_not_covered(rec: dict, inventories: dict[tuple[str, str], dict]) -> str | None:
+    b = rec.get("kvm") or {}
+    inv = inventories.get((b.get("workflow"), b.get("head_sha")))
+    if inv is None:
+        return (f"no KVM attempt inventory for {b.get('workflow')} at head {str(b.get('head_sha'))[:12]} (ingest-kvm "
+                "records the candidate's whole attempt history of the workflow; without it a pass cannot be shown to "
+                "be the only outcome)")
+    for run, a, j, out in _kvm_executions(inv):
+        if j is not None and (run["run_id"], a.get("attempt"), j.get("job_id")) == \
+                (b.get("run_id"), b.get("run_attempt"), b.get("job_id")):
+            return None if out == "passed" else \
+                f"the KVM attempt inventory lists job {b.get('job_id')} as {j.get('conclusion')}, not success"
+    return (f"not an execution listed in the KVM attempt inventory (run {b.get('run_id')} attempt "
+            f"{b.get('run_attempt')} job {b.get('job_id')})")
+
+
+def _kvm_attempt_failures(inventories: dict[tuple[str, str], dict], records: list, passed: dict[str, list[dict]],
+                          root: Path) -> None:
+    """Every failed execution in a candidate-equivalent KVM attempt inventory is a failed outcome of every cell of that
+    workflow (the cells its KVM records of the head name, and its verdict cell): a passing re-run or another passing
+    run never hides it (FLAKY)."""
+    candidate = git(root, "rev-parse", "HEAD") or ""
+    for (wfp, head), inv in inventories.items():
+        if candidate_equivalent(head, candidate, root):
+            continue
+        wf = Path(wfp).stem
+        tree = git(root, "rev-parse", f"{head}^{{tree}}") or ""
+        cells = {f"kvm:{wf}:verdict"}
+        for r in records:
+            if not isinstance(r, dict):
+                continue
+            kv = r.get("kvm")
+            if r.get("source") == "KVM" and isinstance(kv, dict) and kv.get("workflow") == wfp \
+                    and kv.get("head_sha") == head and isinstance(r.get("nodes"), dict):
+                cells |= set(r["nodes"])
+        for run, a, j, out in _kvm_executions(inv):
+            if out != "failed":
+                continue
+            j = j or {}
+            conclusion = j.get("conclusion") if j else a.get("conclusion")
+            ref = {"junit": f"{EVIDENCE_DIR}/kvm-{run['run_id']}-a{a.get('attempt')}-{wf}.attempt", "junit_sha256": "",
+                   "commit": head, "tree": tree, "source": "KVM", "ci_run": _run_url(run["run_id"], a.get("attempt")),
+                   "ci": None,
+                   "kvm": {"workflow": wfp, "workflow_name": wf, "run_id": run["run_id"], "run_attempt": a.get("attempt"),
+                           "job_id": j.get("job_id"), "job_name": j.get("job_name"), "runner_name": j.get("runner_name"),
+                           "runner_class": None, "artifact_id": None, "artifact_digest": None},
+                   "verification": KVM_VERIFY_NOTE, "outcome": "failed",
+                   "attempt_failure": {"workflow": wf, "run_id": run["run_id"], "attempt": a.get("attempt"),
+                                       "job_id": j.get("job_id"), "conclusion": conclusion}}
+            for c in sorted(cells):
+                passed.setdefault(c, []).append(dict(ref))
+
+
+def _store_kvm_inventory(d: dict, inv: dict) -> None:
+    d["kvm_inventories"] = [i for i in d.get("kvm_inventories") or [] if not isinstance(i, dict)
+                            or (i.get("workflow"), i.get("head_sha")) != (inv["workflow"], inv["head_sha"])] + [inv]
+
+
+def _kvm_members(z: bytes) -> dict[str, bytes]:
+    try:
+        with zipfile.ZipFile(io.BytesIO(z)) as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            names = [i.filename for i in infos]
+            if len(infos) > KVM_MAX_MEMBERS or sum(i.file_size for i in infos) > MAX_ARTIFACT:
+                raise KVMRefused(f"artifact holds more than {KVM_MAX_MEMBERS} members or {MAX_ARTIFACT} bytes")
+            bad = [n for n in names if n.startswith("/") or "\\" in n or ".." in n.split("/")]
+            if bad or len(set(names)) != len(names):
+                raise KVMRefused(f"artifact member names {bad[:3] or 'duplicated'} are not plain relative paths")
+            return {i.filename: zf.read(i) for i in infos}
+    except (zipfile.BadZipFile, OSError, EOFError) as ex:
+        raise KVMRefused(f"artifact zip unreadable ({ex})") from None
+
+
+def _json_member(members: dict[str, bytes], name: str, wf: str) -> dict:
+    if name not in members:
+        raise KVMRefused(f"{wf}: the artifact has no member {name} (missing member {name})")
+    try:
+        d = json.loads(members[name])
+    except ValueError:
+        raise KVMRefused(f"{wf}: member {name} is not a JSON report") from None
+    if not isinstance(d, dict):
+        raise KVMRefused(f"{wf}: member {name} is not a JSON report object")
+    return d
+
+
+def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) -> tuple[dict[str, str], dict]:
+    """(node -> passed | failed | skipped | error, receipts) re-derived from a KVM artifact's own reports (see the
+    table above); KVMRefused when a report is missing, empty, of another commit or names no cell."""
+    spec = KVM_WORKFLOWS[wf]
+    rname, want = spec["receipt"]
+    rec = _json_member(members, rname, wf)
+    if rec.get("verdict") != want:
+        raise KVMRefused(f"{wf}: receipt {rname} verdict {rec.get('verdict')!r} is not {want!r}")
+    if rec.get("commit") not in (None, head):
+        raise KVMRefused(f"{wf}: receipt {rname} names commit {str(rec.get('commit'))[:12]}, not the run's head_sha")
+    receipts = {rname: {"sha256": hashlib.sha256(members[rname]).hexdigest(), "verdict": rec.get("verdict")}}
+    cells: dict[str, str] = {}
+    verdict = "passed"
+    if wf == "kvm-eval-trial":
+        if spec["junit"] not in members:
+            raise KVMRefused(f"{wf}: the artifact has no member {spec['junit']} (missing member {spec['junit']})")
+        try:
+            got = _outcomes(ET.fromstring(members[spec["junit"]]), root)
+        except ET.ParseError:
+            raise KVMRefused(f"{wf}: member {spec['junit']} is not a JUnit report") from None
+        cells = {n: v for n, v in got.items() if n.startswith(KVM_TEST_PREFIX)}
+        if not cells:
+            raise KVMRefused(f"{wf}: the JUnit report names no test of {KVM_TEST_PREFIX}*.py")
+    elif wf == "kvm-verify-executor":
+        cs = rec.get("cells")
+        if not isinstance(cs, dict) or not cs:
+            raise KVMRefused(f"{wf}: receipt {rname} names no cell")
+        for name, v in cs.items():
+            node = f"kvm:{wf}:{name}"
+            if not kvm_node(node) or name == "verdict":
+                raise KVMRefused(f"{wf}: cell name {name!r} is not a plain cell name")
+            cells[node] = "passed" if isinstance(v, dict) and v.get("ok") is True else "failed"
+    else:
+        ats = rec.get("acceptance_tests")
+        if not isinstance(ats, dict) or not ats:
+            raise KVMRefused(f"{wf}: receipt {rname} names no acceptance test")
+        full = str(rec.get("acceptance_tests_scope") or "").startswith("all Z4 roles")
+        for at, v in ats.items():
+            if not re.fullmatch(r"AT-(?:FR|NFR)-[A-Z]+-[0-9]+[a-z]?", str(at)):
+                raise KVMRefused(f"{wf}: acceptance test id {at!r} is malformed")
+            ok = isinstance(v, dict) and v.get("verdict") == "PASS"
+            cells[f"kvm:{wf}:{at}"] = ("passed" if ok else "failed") if full else "skipped"
+        verdict = "passed" if full else "skipped"
+    cells[f"kvm:{wf}:verdict"] = verdict
+    return dict(sorted(cells.items())), receipts
+
+
+def _kvm_provenance(members: dict[str, bytes], wf: str, b: dict, tree_of_commit: str | None) -> dict:
+    prov = _json_member(members, KVM_PROVENANCE, wf)
+    if not all(isinstance(v, str) for v in prov.values()):
+        raise KVMRefused(f"{wf}: {KVM_PROVENANCE} is not the provenance requirement_execution.py writes")
+    why = _check_embedded(prov, b, tree_of_commit)
+    if not why and prov.get("asmh.github_workflow") != wf:
+        why = f"the provenance names workflow {prov.get('asmh.github_workflow')!r}, not {wf!r}"
+    if why:
+        raise KVMRefused(f"{wf}: {KVM_PROVENANCE}: {why}")
+    return prov
+
+
+def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = None,
+               fetch: Callable[[str], bytes] | None = None, candidate: str | None = None) -> dict:
+    """Download and record the kvm-results artifact of one KVM workflow run of the candidate (CP25-06; see the
+    module docstring). Any refusal raises KVMRefused and stores nothing."""
+    fetch = fetch or gh_api
+    run_id = int(run_id)
+    candidate = candidate or git(root, "rev-parse", "HEAD") or ""
+    run = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}")
+    wf = _check_kvm_run(run, run_id)
+    spec, head, attempt = KVM_WORKFLOWS[wf], run["head_sha"], run["run_attempt"]
+    tag = f"KVM run {run_id} ({wf})"
+    why = candidate_equivalent(head, candidate, root) if candidate else "no candidate commit"
+    if why:
+        raise KVMRefused(f"{tag}: head_sha {head[:12]} is not the candidate {candidate[:12]} ({why})")
+    jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs") or []
+    mine = [j for j in jobs if j.get("name") == spec["job"]]
+    if len(mine) != 1:
+        raise KVMRefused(f"{tag}: {len(mine)} {spec['job']} jobs in attempt {attempt} (want exactly one; jobs "
+                         f"{[j.get('name') for j in jobs][:5]})")
+    j = mine[0]
+    record_path = record_path or root / RECORD
+    if j.get("conclusion") != "success":
+        # the run's outcome is part of the candidate's history whatever it contributes: its inventory is recorded (a
+        # failed attempt makes the workflow's cells FLAKY), no evidence record is
+        inv = _kvm_listed_history(wf, head, run_id, attempt, fetch, tag)
+        d = _read_record(record_path)
+        _store_kvm_inventory(d, inv)
+        _write_record(record_path, d)
+        raise KVMRefused(f"{tag}: job {j.get('name')} concluded {j.get('conclusion')} (only a successful KVM job "
+                         f"is evidence); its outcome is recorded in the KVM attempt inventory of {wf} "
+                         f"({kvm_outcome(j.get('conclusion'))})")
+    if j.get("run_id") != run_id or j.get("head_sha") != head or j.get("run_attempt") != attempt:
+        raise KVMRefused(f"{tag}: job {j.get('id')} is not a job of run {run_id} attempt {attempt} at {head[:12]}")
+    rwhy = _kvm_runner_problem(j)
+    if rwhy:
+        raise KVMRefused(f"{tag}: {rwhy}")
+    arts = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts") or []
+    aname = kvm_artifact_name(wf)
+    named = [a for a in arts if a.get("name") == aname]
+    if not named:
+        raise KVMRefused(f"{tag}: no artifact {aname} (the workflow uploads no KVM result; protected patch "
+                         "cp26-kvm-evidence-upload.patch adds it): BLOCKED KVM until it exists")
+    if len(named) != 1:
+        raise KVMRefused(f"{tag}: {len(named)} artifacts named {aname} (a re-run: which attempt produced which is "
+                         "not shown; want exactly one)")
+    a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{named[0].get('id')}")
+    wr = a.get("workflow_run") or {}
+    if a.get("name") != aname or a.get("id") != named[0].get("id"):
+        raise KVMRefused(f"{tag}: artifact {named[0].get('id')} is not {aname}")
+    if wr.get("id") != run_id or wr.get("head_sha") != head or wr.get("repository_id") != run["repository"].get("id"):
+        raise KVMRefused(f"{tag}: artifact {a.get('id')} does not belong to KVM run {run_id} of {CI_REPO} at "
+                         f"{head[:12]}")
+    if a.get("expired"):
+        raise KVMRefused(f"{tag}: artifact {a['id']} has expired")
+    digest = a.get("digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise KVMRefused(f"{tag}: artifact {a['id']}: GitHub reports no sha256 digest ({digest!r})")
+    try:
+        z = fetch(f"repos/{CI_REPO}/actions/artifacts/{a['id']}/zip")
+    except CIRefused:
+        raise
+    except Exception as ex:   # noqa: BLE001
+        raise KVMRefused(f"{tag}: artifact {a['id']}: download failed ({ex})") from None
+    if len(z) > MAX_ARTIFACT:
+        raise KVMRefused(f"{tag}: artifact {a['id']} is larger than {MAX_ARTIFACT} bytes")
+    zsha = hashlib.sha256(z).hexdigest()
+    if zsha != digest[7:]:
+        raise KVMRefused(f"{tag}: artifact {a['id']}: zip SHA-256 {zsha[:16]} differs from the digest GitHub reports "
+                         f"{digest[7:23]}")
+    try:
+        members = _kvm_members(z)
+        tree = git(root, "rev-parse", f"{head}^{{tree}}")
+        prov = _kvm_provenance(members, wf, {"head_sha": head, "run_id": run_id, "run_attempt": attempt}, tree)
+        cells, receipts = kvm_cells(wf, members, head, root)
+    except KVMRefused as ex:
+        raise KVMRefused(f"{tag}: {ex}") from None
+    zip_rel = _kvm_zip_path(run_id, wf)
+    b = {"repository": CI_REPO, "workflow": kvm_workflow_path(wf), "workflow_name": wf, "run_id": run_id,
+         "run_attempt": attempt, "head_sha": head, "event": run["event"], "job_id": j["id"], "job_name": j["name"],
+         "job_conclusion": j["conclusion"], "runner_id": j["runner_id"], "runner_name": j["runner_name"],
+         "runner_group_name": j["runner_group_name"], "runner_labels": sorted(j["labels"]),
+         "runner_class": KVM_RUNNER_CLASS, "artifact_id": a["id"], "artifact_name": aname, "artifact_digest": digest,
+         "zip": zip_rel, "members": {n: hashlib.sha256(d).hexdigest() for n, d in sorted(members.items())},
+         "receipts": receipts}
+    rec = {"junit": zip_rel, "sha256": zsha, "source": "KVM", "ci_run": _run_url(run_id, attempt), "commit": head,
+           "tree": prov["asmh.tree"], "dirty": False,
+           "github": {k[5:]: v for k, v in prov.items() if k.startswith("asmh.github_")}, "nodes": cells, "kvm": b}
+    # the candidate's whole attempt history of this workflow, read last (nothing is stored when it is incomplete)
+    inv = _kvm_listed_history(wf, head, run_id, attempt, fetch, tag)
+    cover = _kvm_not_covered(rec, {(inv["workflow"], head): inv})
+    if cover:
+        raise KVMRefused(f"{tag}: {cover}")
+    p = root / zip_rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.is_symlink() or p.exists():
+        p.unlink()                                          # never write through a planted symlink
+    p.write_bytes(z)
+    d = _read_record(record_path)
+    d["records"] = [r for r in d.get("records") or [] if r.get("junit") != zip_rel] + [rec]
+    _store_kvm_inventory(d, inv)
+    _write_record(record_path, d)
+    return {"run_id": run_id, "workflow": wf, "run_attempt": attempt, "head_sha": head, "recorded": rec,
+            "inventory": {"digest": inv["digest"], "runs": [r["run_id"] for r in inv["runs"]],
+                          "executions": [{"run_id": r["run_id"], "attempt": a["attempt"],
+                                          "job_id": (j or {}).get("job_id"), "outcome": o}
+                                         for r, a, j, o in _kvm_executions(inv)]}}
+
+
+def _kvm_listed_history(wf: str, head: str, run_id: int, attempt: int, fetch: Callable[[str], bytes],
+                        tag: str) -> dict:
+    """The workflow's KVM attempt inventory for the head, in which the ingested run must be listed, not excluded, at
+    the attempt GitHub reports for it."""
+    inv = kvm_attempt_inventory(wf, head, fetch)
+    entry = next((r for r in inv["runs"] if r["run_id"] == run_id), None)
+    if entry is None:
+        raise KVMRefused(f"{tag}: not listed by GitHub among the {kvm_workflow_path(wf)} runs of head {head[:12]}")
+    if entry["excluded"]:
+        raise KVMRefused(f"{tag}: {entry['excluded']}")
+    if entry["run_attempt"] != attempt:
+        raise KVMRefused(f"{tag}: GitHub lists attempt {entry['run_attempt']}, the run says {attempt}")
+    return inv
+
+
+def _check_kvm_offline(rec: dict, root: Path, candidate: str) -> str | None:
+    """A KVM record re-checked without the network: its binding, the runner class, the stored zip against the
+    recorded artifact digest, every member digest, the provenance, the re-derived cells and receipts. A consistent
+    forgery of zip and record together is only caught by verify_ci (GitHub's digest)."""
+    b = rec.get("kvm")
+    if not isinstance(b, dict) or any(b.get(k) in (None, "") for k in KVM_FIELDS):
+        return "a KVM record without its GitHub run/job/artifact binding (only ingest-kvm writes KVM records)"
+    wf = b["workflow_name"]
+    if wf not in KVM_WORKFLOWS or b["workflow"] != kvm_workflow_path(wf) or b["repository"] != CI_REPO:
+        return f"a KVM record of {b['repository']} {b['workflow']}, not a KVM workflow of {CI_REPO}"
+    spec = KVM_WORKFLOWS[wf]
+    if b["job_name"] != spec["job"] or b["job_conclusion"] != "success":
+        return f"the KVM job {b['job_name']} concluded {b['job_conclusion']} (only a successful {spec['job']} counts)"
+    if b["event"] not in KVM_EVENTS:
+        return f"a KVM record of a {b['event']} run"
+    if b["runner_class"] != KVM_RUNNER_CLASS:
+        return f"runner class {b['runner_class']} is not {KVM_RUNNER_CLASS}"
+    why = _kvm_runner_problem(b)
+    if why:
+        return why
+    zip_rel = _kvm_zip_path(b["run_id"], wf)
+    if rec.get("junit") != zip_rel or b["zip"] != zip_rel or b["artifact_name"] != kvm_artifact_name(wf):
+        return f"a KVM artifact is stored as {zip_rel} (found {rec.get('junit')}, {b['zip']}, {b['artifact_name']})"
+    if rec.get("ci_run") != _run_url(b["run_id"], b["run_attempt"]):
+        return "the recorded run URL is not the recorded run id and attempt"
+    if b["head_sha"] != rec.get("commit") or b["artifact_digest"] != "sha256:" + str(rec.get("sha256")):
+        return "the KVM binding (head_sha, artifact digest) differs from the record"
+    zp = root / zip_rel
+    try:
+        _evidence_file(zp, root)
+    except ValueError as ex:
+        return f"the artifact zip is absent or not a regular file in the evidence directory ({ex})"
+    z = zp.read_bytes()
+    if hashlib.sha256(z).hexdigest() != b["artifact_digest"][7:]:
+        return "the stored zip does not hash to the recorded artifact digest"
+    try:
+        members = _kvm_members(z)
+        if {n: hashlib.sha256(d).hexdigest() for n, d in members.items()} != b["members"]:
+            return "the stored zip's members differ from the recorded member digests"
+        tree = git(root, "rev-parse", f"{b['head_sha']}^{{tree}}")
+        prov = _kvm_provenance(members, wf, b, tree)
+        cells, receipts = kvm_cells(wf, members, b["head_sha"], root)
+    except KVMRefused as ex:
+        return str(ex)
+    if prov["asmh.tree"] != rec.get("tree") or rec.get("dirty"):
+        return "the recorded tree differs from the artifact's provenance"
+    if cells != rec.get("nodes") or receipts != b["receipts"]:
+        return "recorded KVM cells or receipts do not match the artifact's reports (fabricated record)"
+    return candidate_equivalent(rec["commit"], candidate, root)
+
+
+def _verify_kvm_online(rec: dict, root: Path, fetch: Callable[[str], bytes], download: bool) -> None:
+    b = rec["kvm"]
+    run = _json(fetch, f"repos/{CI_REPO}/actions/runs/{b['run_id']}")
+    if _check_kvm_run(run, b["run_id"]) != b["workflow_name"] or run["head_sha"] != b["head_sha"]:
+        raise KVMRefused(f"run {b['run_id']} on GitHub is not the recorded {b['workflow_name']} run at "
+                         f"{b['head_sha'][:12]} (head_sha {run['head_sha'][:12]})")
+    jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{b['run_id']}/attempts/{b['run_attempt']}/jobs"
+                        "?per_page=100").get("jobs") or []
+    j = next((x for x in jobs if x.get("id") == b["job_id"]), None)
+    if j is None or j.get("name") != b["job_name"] or j.get("conclusion") != "success":
+        raise KVMRefused(f"job {b['job_id']} is not a successful {b['job_name']} of the recorded attempt")
+    why = _kvm_runner_problem(j)
+    if why or sorted(j.get("labels") or []) != b["runner_labels"] or j.get("runner_name") != b["runner_name"]:
+        raise KVMRefused(f"job {b['job_id']} ran on another runner than recorded ({why or j.get('runner_name')})")
+    a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{b['artifact_id']}")
+    wr = a.get("workflow_run") or {}
+    if a.get("id") != b["artifact_id"] or a.get("name") != b["artifact_name"]:
+        raise KVMRefused(f"artifact {b['artifact_id']} is not {b['artifact_name']}")
+    if a.get("digest") != b["artifact_digest"]:
+        raise KVMRefused(f"artifact digest on GitHub {a.get('digest')} differs from the recorded {b['artifact_digest']}")
+    if wr.get("id") != b["run_id"] or wr.get("head_sha") != b["head_sha"]:
+        raise KVMRefused("the artifact's run or head_sha on GitHub differs from the record")
+    if a.get("expired"):
+        raise KVMRefused(f"artifact {b['artifact_id']} has expired on GitHub (it can no longer be re-verified)")
+    if download:
+        try:
+            z = fetch(f"repos/{CI_REPO}/actions/artifacts/{b['artifact_id']}/zip")
+        except Exception as ex:   # noqa: BLE001
+            raise KVMRefused(f"download failed ({ex})") from None
+        if hashlib.sha256(z).hexdigest() != b["artifact_digest"][7:] or z != (root / b["zip"]).read_bytes():
+            raise KVMRefused("the downloaded artifact differs from the recorded digest or the stored zip")
+
+
+def _inventory_diff(mine: dict, theirs: dict) -> list[str]:
+    """What differs between a recorded inventory and GitHub's, per run and attempt."""
+    a = {r["run_id"]: r for r in mine.get("runs") or []}
+    b = {r["run_id"]: r for r in theirs.get("runs") or []}
+    out = [f"run {k} (attempts {[x['attempt'] for x in b[k]['attempts']]}) is missing from the record"
+           for k in sorted(set(b) - set(a))]
+    out += [f"run {k} is not listed by GitHub for the head" for k in sorted(set(a) - set(b))]
+    for k in sorted(set(a) & set(b)):
+        if a[k] != b[k]:
+            xa = {x.get("attempt"): x for x in a[k].get("attempts") or []}
+            xb = {x.get("attempt"): x for x in b[k].get("attempts") or []}
+            bad = [n for n in sorted(set(xa) | set(xb)) if xa.get(n) != xb.get(n)]
+            out.append(f"run {k} attempt(s) {bad} differ" if bad else f"run {k} differs")
+    return out or ["the inventories differ"]
 
 
 # --------------------------------------------------------------------------------------------- local run
@@ -627,7 +1813,12 @@ def main(argv: list[str]) -> int:
     c.add_argument("run_id", type=int)
     c.add_argument("--shards", type=int, nargs="*", default=None)
     c.add_argument("--candidate", default=None, help="candidate commit (default HEAD)")
-    v = sub.add_parser("verify-ci", help="re-check every CI record against GitHub (the reviewer's check)")
+    k = sub.add_parser("ingest-kvm", help="download and record the kvm-results artifact of a KVM workflow run")
+    k.add_argument("run_id", type=int)
+    k.add_argument("--candidate", default=None, help="candidate commit (default HEAD)")
+    pv = sub.add_parser("provenance", help="write the provenance of the checkout (a KVM workflow step, before tests)")
+    pv.add_argument("--out", type=Path, required=True)
+    v = sub.add_parser("verify-ci", help="re-check every CI and KVM record against GitHub (the reviewer's check)")
     v.add_argument("--download", action="store_true", help="also re-download each artifact and compare the bytes")
     a = ap.parse_args(argv)
     if a.cmd == "ingest":
@@ -643,8 +1834,22 @@ def main(argv: list[str]) -> int:
                            for r in out["recorded"]]
         print(json.dumps(out, indent=1))
         return 1 if out["refused"] or not out["recorded"] else 0
+    if a.cmd == "ingest-kvm":
+        try:
+            out = ingest_kvm(a.run_id, ROOT, candidate=a.candidate, fetch=gh_api)
+        except CIRefused as ex:
+            print(json.dumps({"run_id": a.run_id, "refused": str(ex)}, indent=1))
+            return 1
+        out["recorded"] = {k: v for k, v in out["recorded"].items() if k != "nodes"} | {
+            "nodes": out["recorded"]["nodes"]}
+        print(json.dumps(out, indent=1))
+        return 0
+    if a.cmd == "provenance":
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        a.out.write_text(json.dumps(provenance(ROOT), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        return 0
     if a.cmd == "verify-ci":
-        out = verify_ci(ROOT, download=a.download)
+        out = verify_ci(ROOT, download=a.download, fetch=gh_api)
         print(json.dumps(out, indent=1))
         return 1 if out["problems"] else 0
     sys.path.insert(0, str(ROOT / "tools"))

@@ -53,24 +53,24 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { fetch-depth: 0 }
       - name: Frozen baseline matches its release manifest and lock
-        run: python3 -I tools/verify_baseline.py
+        run: python3 -I -B tools/verify_baseline.py
       - name: Baseline, protected tests, evidence and owner records are not changed by this PR
         if: github.event_name == 'pull_request'
-        run: python3 -I tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
+        run: python3 -I -B tools/check_protected_paths.py "origin/${{ github.base_ref }}" HEAD
       - name: Implementation ledger accounting lint (not acceptance)
-        run: python3 -I implementation/check_inventory.py governance/implementation-ledger.json
+        run: python3 -I -B implementation/check_inventory.py governance/implementation-ledger.json
       - name: Phase 1 workstream plan (every story one owner; candidates have tests and handoff; R31 and later phases closed)
-        run: python3 -I tools/check_phase_plan.py
+        run: python3 -I -B tools/check_phase_plan.py
       - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
-        run: python3 -I tools/model_budget.py lint
+        run: python3 -I -B tools/model_budget.py lint
       - name: Base policy bundle digest reproduced with plain POSIX tools equals the recorded digest (CP18 section 10)
-        run: if [ -f tools/check_bundle_digest.sh ]; then PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base; fi
+        run: PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base
       - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
         if: github.event_name == 'pull_request'
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
           BASE_BRANCH: ${{ github.base_ref }}
-        run: python3 -I tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
+        run: python3 -I -B tools/check_phase_plan.py --branch "$HEAD_BRANCH" --changed "origin/$BASE_BRANCH" HEAD
   python-shard:
     name: ${{ format('python-shard ({0}){1}', matrix.shard, github.event_name == 'push' && ' [push]' || '') }}
     needs: gate
@@ -112,13 +112,19 @@ jobs:
       - name: Pi runtime image for workstream C tests (S1.6.2; pinned Node and npm lockfile, hash-checked)
         run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
-        run: if [ -f asmh/verify/images/browser/build.sh ]; then bash asmh/verify/images/browser/build.sh; fi
+        run: bash asmh/verify/images/browser/build.sh
       - name: Developer and acceptance tests, shard ${{ matrix.shard }}/4 (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
         run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/4
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: "test-results-${{ matrix.shard }}", path: "test-results-${{ matrix.shard }}.xml" }
+        # CP25-03: the report carries each node's scenario-hit record; the sidecar copy is uploaded with it (optional:
+        # tools/requirement_execution.py accepts the artifact with or without it, and the report's records are the evidence)
+        with:
+          name: "test-results-${{ matrix.shard }}"
+          path: |
+            test-results-${{ matrix.shard }}.xml
+            test-results-${{ matrix.shard }}.scenario-hits.json
   python:
     # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
     name: ${{ github.event_name == 'push' && 'python [push]' || 'python' }}
@@ -148,7 +154,7 @@ jobs:
           uv run --frozen python -m pytest -q tests/dev/test_grader_isolation.py tests/dev/test_pipeline_baseline.py
           tests/dev/test_eval_corpus.py::test_repo_suite_records_skipped_separately
       - name: Z6 private ingestion demonstration with synthetic fixtures (review 05 IR21)
-        run: uv run --frozen python -I tools/z6_demonstration.py
+        run: uv run --frozen python -I -B tools/z6_demonstration.py
       - name: Every task VALID and the stored registry reproduced exactly
         run: uv run --frozen python tools/build_eval_registry.py --check
   formal:

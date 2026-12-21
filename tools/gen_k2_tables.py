@@ -3,7 +3,11 @@
 
 One JSON table per machine under tests/dev/k2_tables/: every transition (from, to, trigger, pre, effects, couples)
 and the full enablement matrix (state x transition -> enabled) that the table-driven tests check the implementation
-against. Phase 1 reuses the same rows against the transition engine. CI regenerates and fails on a diff."""
+against. Phase 1 reuses the same rows against the transition engine. CI regenerates and fails on a diff.
+
+Owner-approved overlays (governance/change-requests/CR-*.yaml, runtime copies asmh/core/overlays/ listed in OVERLAYS) are applied
+here independently: CR-0027 replaces the trigger text of task T07 (the rejection limit named as a cause). The entry's
+`from` must equal the baseline text exactly, else generation fails."""
 import json
 import os
 import sys
@@ -13,11 +17,23 @@ import yaml
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "asmh", "core", "contracts", "state-machines.yaml")
 OUT = os.path.join(ROOT, "tests", "dev", "k2_tables")
+OVERLAYS = ["CR-0027.k2-t07-rejection-limit.yaml"]
 MACHINES = ["project", "task", "execution_run", "gate", "approval", "waiver", "requirement", "side_effect_intent", "release"]
 
 
+def apply_overlays(doc):
+    for name in OVERLAYS:
+        ov = yaml.safe_load(open(os.path.join(ROOT, "asmh", "core", "overlays", name)))
+        assert ov["applies_to"] == f"state-machines.yaml {doc['version']}", (name, ov["applies_to"])
+        for e in ov["replace_trigger"]:
+            (row,) = [t for t in doc[e["machine"]]["transitions"] if t["id"] == e["id"]]
+            assert row["trigger"] == e["from"], (name, e["id"], row["trigger"])
+            row["trigger"] = e["to"]
+    return doc
+
+
 def main():
-    doc = yaml.safe_load(open(SRC))
+    doc = apply_overlays(yaml.safe_load(open(SRC)))
     os.makedirs(OUT, exist_ok=True)
     for name in MACHINES:
         m = doc[name]

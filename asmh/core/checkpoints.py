@@ -20,6 +20,9 @@ A checkpoint captures a run (or a verifying task's verification job) at one poin
   `record:last_good`. A non-build task settled empty whose verified run has no work tree records
   `{tagged: False, outcome: NO_WORK_TREE}` instead (a deterministic outcome, never a retried error). `restore` materialises a checkpoint (or the last-good
   one) into an empty directory and refuses it unless the restored files match the recorded digest (FR-VR-09).
+* `tag_start` (CR-0026 addendum): the START checkpoint of a task that regressed against the verified tree it started
+  from: a RUN checkpoint of its regressing run on its only dependency's last-good tree (`start_of`), which the
+  scheduler restores on the REGRESSION repair (asmh.sched.task_effects).
 """
 from __future__ import annotations
 
@@ -382,6 +385,73 @@ class Checkpoints:
         cid = checkpoint_id(run.entity_id, seq)
         self.engine.put_record(CHECKPOINT, cid, rec, project_id=rec["project_id"], actor=self.actor,
                                idempotency_key=f"checkpoint:{run.entity_id}:{seq}:candidate")
+        with self.engine.store.read() as u:
+            return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
+
+    def tag_start(self, task_id: str, dependency_id: str) -> dict:
+        """CR-0026 addendum (FR-VR-09 start baseline): the START checkpoint of a task that regressed against the
+        verified tree it started from (asmh.verify.regression start_history), recorded before the verification
+        controller's T13 so that the repair restarts from it (asmh.sched.task_effects). It is a RUN checkpoint of the
+        task's CURRENT (regressing) run whose tree is its dependency's last-good tree (the tree the task was leased on,
+        "the last checkpoint whose evidence was all PASS") and whose context bundle is the task's own run's, with
+        ``start_of`` naming the dependency's last-good. Idempotent per run and dependency tree.
+
+        Refused (Conflict, nothing recorded) unless: the task is VERIFYING with a current run; ``dependency_id`` is its
+        ONLY dependency, of the same project and SUCCEEDED; the dependency's record:last_good is a tagged tree whose
+        RUN checkpoint record names the same commit and digest; that commit's tree digest in its workspace equals the
+        recorded digest; and the run has a context bundle (its latest RUN checkpoint's, else its recorded start
+        context)."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            task = view.projection("task", task_id)
+            if task is None or task.state != "VERIFYING":
+                raise Conflict(f"task {task_id} is not VERIFYING: no start checkpoint")
+            deps = list(task.data.get("depends_on") or ())
+            if deps != [dependency_id]:
+                raise Conflict(f"task {task_id}: {dependency_id} is not its only dependency: no start checkpoint")
+            dep = view.projection("task", dependency_id)
+            if dep is None or dep.state != "SUCCEEDED" or dep.data.get("project_id") != task.data.get("project_id"):
+                raise Conflict(f"task {task_id}: its dependency {dependency_id} is not a SUCCEEDED task of the project")
+            lgp = view.projection(f"record:{LAST_GOOD}", checkpoint_id(dependency_id, 0))
+            lg = thaw(lgp.data) if lgp is not None else {}
+            if lg.get("tagged") is False or lg.get("task_id") != dependency_id or not lg.get("checkpoint") \
+                    or not lg.get("workspace_commit") or not lg.get("workspace"):
+                raise Conflict(f"task {task_id}: its dependency {dependency_id} has no tagged last-good tree")
+            src = view.projection(f"record:{CHECKPOINT}", lg["checkpoint"])
+            srcd = thaw(src.data) if src is not None else {}
+            if srcd.get("workspace_commit") != lg["workspace_commit"] \
+                    or srcd.get("workspace_snapshot_digest") != lg.get("workspace_snapshot_digest") \
+                    or srcd.get("task_id") != dependency_id:
+                raise Conflict(f"task {task_id}: the last-good checkpoint of {dependency_id} is not its recorded tree")
+            run_id = task.data.get("current_run_id")
+            run = view.projection("execution_run", run_id) if isinstance(run_id, str) else None
+            if run is None or run.data.get("task_id") != task_id:
+                raise Conflict(f"task {task_id} has no current run: no start checkpoint")
+            mine = [thaw(p.data) for p in view.projections(f"record:{CHECKPOINT}")
+                    if p.data.get("key") == run_id and p.data.get("scope") == "RUN"]
+            rc = view.projection("record:run_context", run_id)
+            context = ((thaw(rc.data) if rc is not None else {}).get("context_bundle") or {}).get("digest")
+        start_of = {"task_id": dependency_id, "last_good": checkpoint_id(dependency_id, 0),
+                    "checkpoint": lg["checkpoint"], "run_id": lg.get("run_id"), "candidate": lg.get("candidate")}
+        for c in mine:
+            if c.get("start_of") == start_of:
+                return c                                              # idempotent
+        if tree_digest(Path(lg["workspace"]), lg["workspace_commit"]) != lg.get("workspace_snapshot_digest"):
+            raise Conflict(f"task {task_id}: the last-good commit of {dependency_id} does not hold its recorded tree")
+        trees = [c for c in mine if not c.get("bundle_only") and c.get("workspace_commit")]
+        bundle = max(trees, key=lambda c: c["seq"])["context_bundle_digest"] if trees else context
+        if not isinstance(bundle, str) or not bundle.startswith("sha256:"):
+            raise Conflict(f"task {task_id}: run {run_id} has no context bundle for its start checkpoint (fail closed)")
+        seq = 1 + max((c["seq"] for c in mine), default=0)
+        _git(Path(lg["workspace"]), "update-ref", shadow_ref(run_id, seq), lg["workspace_commit"])
+        rec = {"scope": "RUN", "key": run_id, "run_id": run_id, "task_id": task_id, "seq": seq,
+               "project_id": task.data.get("project_id"), "written_at": float(self._clock()),
+               "context_bundle_digest": bundle, "budget_snapshot": None, "workspace_commit": lg["workspace_commit"],
+               "workspace_snapshot_digest": lg["workspace_snapshot_digest"], "workspace": lg["workspace"],
+               "start_of": start_of, "task_version": task.version, "run_version": run.version}
+        cid = checkpoint_id(run_id, seq)
+        self.engine.put_record(CHECKPOINT, cid, rec, project_id=rec["project_id"], actor=self.actor,
+                               idempotency_key=f"checkpoint:{run_id}:{seq}:start")
         with self.engine.store.read() as u:
             return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
 

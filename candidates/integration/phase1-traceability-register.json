@@ -6,9 +6,7 @@
   "S1.10.2",
   "S1.13.1",
   "S1.13.4",
-  "S1.17.7",
-  "S1.3.1",
-  "S1.5.4"
+  "S1.17.7"
  ],
  "bad_holds": [],
  "classes": {
@@ -18,10 +16,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 4,
-  "COMPOSED_EVIDENCED": 50,
+  "COMPOSED_EVIDENCED": 52,
   "EXECUTION_EVIDENCED": 21,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 28
+  "OPEN_INTEGRATION": 26
  },
  "rows": [
   {
@@ -1152,32 +1150,20 @@
    ],
    "evidence_scope": "COMPONENT",
    "ledger_status": "CANDIDATE_READY",
-   "builder_holds": [
-    {
-     "item": "AT-FR-VR-09 'seeded regression triggers checkpoint restore and blocks dependants': restore of the verified tree and blocked dependants are asserted (tests/dev/test_cp25_at_fr_vr_09.py), but a controller-observed regression is diagnosed LOCAL_DEFECT, not REGRESSION (map_diagnosis RULE_FIRST order; no observed failure class maps to PASS_TO_PASS_BROKEN, as in the frozen reference kernel), so the trigger is not shown end to end. Needs an owner decision on CR draft cp25-CR-DRAFT-FR-VR-09-regression-diagnosis.",
-     "source": "checkpoint 24 re-review CP24-04 equivalent-defect search (cp25-validated-row-audit.md, FR-VR-09)",
-     "since": "2026-12-20",
-     "reopen": false,
-     "ledger_edit": "S1.3.1: add this integration item (waits on CR); the implementation is in place, so the status stays CANDIDATE_READY with the item open"
-    }
-   ],
+   "builder_holds": [],
    "candidate": {
     "branch": "phase1/ws-a-core",
     "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
-   "open_integration": [
-    "[builder hold 2026-12-20, checkpoint 24 re-review CP24-04 equivalent-defect search (cp25-validated-row-audit.md, FR-VR-09)] AT-FR-VR-09 'seeded regression triggers checkpoint restore and blocks dependants': restore of the verified tree and blocked dependants are asserted (tests/dev/test_cp25_at_fr_vr_09.py), but a controller-observed regression is diagnosed LOCAL_DEFECT, not REGRESSION (map_diagnosis RULE_FIRST order; no observed failure class maps to PASS_TO_PASS_BROKEN, as in the frozen reference kernel), so the trigger is not shown end to end. Needs an owner decision on CR draft cp25-CR-DRAFT-FR-VR-09-regression-diagnosis."
-   ],
+   "open_integration": [],
    "limitations": [
     "CP18-08 review: RUN checkpoints every N tool calls and D's VERIFICATION checkpoints are not implemented on the runtime and verification paths; FR-VR-09 last-good restore is not wired.",
     "CP19-07 reconciliation (A) found MISSING INTEGRATION, fixed: RUN checkpoints were written only before a suspension (now ControlPlane.checkpoint_live_runs each conductor round: on entry to RUNNING, on task change, every checkpoint_every_s of plane time, default 300 s; the LLD's 'every N tool calls' is TBC and a time interval is the configurable interval of FR-CP-04), and a REGRESSION repair started fresh (now RESTART from record:last_good). The FR-VR-09 restart is tested on the engine (World), not yet in a composed trial."
    ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
-    "evidence scope COMPONENT",
-    "1 builder hold(s) pending the owner's ledger update"
+    "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
     "COMPONENT": [
@@ -1200,7 +1186,7 @@
      "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.3.2",
@@ -2616,29 +2602,16 @@
    ],
    "evidence_scope": "INTEGRATED",
    "ledger_status": "CANDIDATE_READY",
-   "builder_holds": [
-    {
-     "item": "AT-NFR-PR-06 'gateway blocks seeded production data in prompts': seeded data in a classified run is refused on the composed gateway and missing/malformed classes fail closed (tests/dev/test_cp25_at_nfr_pr_06.py), but production data a run does not classify and that is not personal-data shaped is not content-detected. Needs an owner decision on CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification.",
-     "source": "checkpoint 24 re-review CP24-04 (NFR-PR-06 validated by an inadequate test)",
-     "since": "2026-12-20",
-     "reopen": false,
-     "ledger_edit": "S1.5.4: add this integration item (waits on CR); the implementation is in place, so the status stays CANDIDATE_READY with the item open"
-    }
-   ],
+   "builder_holds": [],
    "candidate": {
     "branch": "phase1/ws-b-cp43",
     "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168"
    },
-   "open_integration": [
-    "[builder hold 2026-12-20, checkpoint 24 re-review CP24-04 (NFR-PR-06 validated by an inadequate test)] AT-NFR-PR-06 'gateway blocks seeded production data in prompts': seeded data in a classified run is refused on the composed gateway and missing/malformed classes fail closed (tests/dev/test_cp25_at_nfr_pr_06.py), but production data a run does not classify and that is not personal-data shaped is not content-detected. Needs an owner decision on CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification."
-   ],
+   "open_integration": [],
    "limitations": null,
    "class": "CANDIDATE_READY",
-   "class_reasons": [
-    "1 open integration item(s)",
-    "1 builder hold(s) pending the owner's ledger update"
-   ],
+   "class_reasons": [],
    "evidence_kinds": {
     "COMPONENT": [
      "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
@@ -2661,7 +2634,7 @@
      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.5.5",

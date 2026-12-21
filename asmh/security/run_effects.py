@@ -1,6 +1,7 @@
 """Outbox handlers for the run-lifecycle effects workstream B owns (K2 effect registry, state-machines.yaml):
 
-* `sandbox.create` (R03) and `sandbox.destroy` (R08, R10-R15), owner C19.sandbox_manager (S1.5.1);
+* `sandbox.create` (R03), `sandbox.destroy` (R08, R10-R15) and `sandbox.pause_or_destroy` (R05: destroyed), owner
+  C19.sandbox_manager (S1.5.1);
 * `credentials.revoke` (R14), owner C19.broker (S1.5.2, NFR-SE-03).
 
 `SandboxManager(engine, backend)` is the C19 sandbox manager: for a run it derives the execution profile from the
@@ -190,9 +191,16 @@ def _reason(item) -> str:
 
 
 def sandbox_effects(manager: SandboxManager) -> dict[str, tuple[str, Callable]]:
+    """`sandbox.pause_or_destroy` (R05, the run suspended with its task by T07: budget, consultation, loop, rejection
+    limit) destroys the sandbox: no phase 1 adapter resumes a session (K1 declaration resume "none"), so a suspended
+    run is only ever superseded by a RESTART run from its checkpoint (R08, whose own sandbox.destroy then finds it
+    gone). Before checkpoint 26 (CP25-04) no handler served it, so the row stayed unowned and a suspended run's
+    sandbox kept running."""
+    def destroy(item):
+        manager.destroy(item.args["entity_id"], reason=_reason(item))
     return {"sandbox.create": (SANDBOX_OWNER, lambda item: manager.create(item.args["entity_id"])),
-            "sandbox.destroy": (SANDBOX_OWNER, lambda item: manager.destroy(item.args["entity_id"],
-                                                                            reason=_reason(item)))}
+            "sandbox.destroy": (SANDBOX_OWNER, destroy),
+            "sandbox.pause_or_destroy": (SANDBOX_OWNER, destroy)}
 
 
 def broker_effects(revoker: RunCredentials) -> dict[str, tuple[str, Callable]]:

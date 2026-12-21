@@ -1,0 +1,15 @@
+# Approved change CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: "Option A approved,
+# including the complete T10 fail-safe addendum. Retain the existing no-retry key."). Runtime copy of the overlay the
+# integration owner places at governance/change-requests/CR-0027.k2-t07-rejection-limit.yaml (byte-identical).
+# Additive to design/baseline/05-contracts/state-machines.yaml (which stays verbatim): K2 T07's trigger names the
+# per-run rejection limit (FR-POL-08) as a cause of suspend.requested. No state, guard, `pre`, effect or coupling
+# changes. The T10 fail-safe (T07 refused -> T10 policy.denied, failure class POLICY) uses T10 as frozen.
+# Applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py: each entry replaces the trigger text of one
+# transition only when the current text equals `from` exactly, and `to` may only add alternatives (fail closed).
+cr: CR-0027
+applies_to: state-machines.yaml 1.0.0-draft.3
+replace_trigger:
+  - machine: task
+    id: T07
+    from: "suspend.requested (budget.exhausted | approval.ask | consultation | loop.detected | human.pause)"
+    to: "suspend.requested (budget.exhausted | approval.ask | consultation | loop.detected | policy.rejection_limit | human.pause)"

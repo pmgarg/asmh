@@ -9,7 +9,9 @@ under the current policy bundle (FR-POL-08). Otherwise:
   scope) and `ApprovalRequired` is raised with its id; the caller suspends the run if it cannot continue (FR-POL-05).
   A request for this scope that was DENIED or EXPIRED makes the action denied (expiry counts as deny).
 * DEFER raises `Deferred`; DENY raises `PolicyDenied`, or `RejectionLimitReached` (with `suspend_run`) once the run has
-  `rejection_limit` denials (default 3, FR-POL-08); the caller suspends the run (T07 with trigger budget/loop).
+  `rejection_limit` denials (default 3, FR-POL-08). The signal is informational: the control plane counts the run's
+  DENYs in the decision log itself and suspends the run (asmh.sched RejectionLimitSuspension on the composed run
+  endpoints: K2 T07 with R05, reason REJECTION_LIMIT_REACHED; CP25-04).
 
 An exception from the engine (log unavailable) propagates and nothing executes. Every effect path of the control plane
 goes through this one function.

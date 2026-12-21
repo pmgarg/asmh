@@ -13,8 +13,8 @@ from asmh.policy.bundle import (REQUIRED_PACKAGES, BundleRefused, EngineBundleHi
 from asmh.policy.engine import PolicyEngine, redact, worst_of  # noqa: F401
 from asmh.policy.floor import Confinement, deny_floor  # noqa: F401
 from asmh.policy.pdp import OpaServer, PdpError  # noqa: F401
-from asmh.policy.pep import (ASK_SUBJECT, ApprovalRequired, Deferred, PolicyEnforcementPoint,  # noqa: F401
-                             RejectionLimitReached, ask_binds, policy_scope_binds)
+from asmh.policy.pep import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, ApprovalRequired, Deferred,  # noqa: F401
+                             PolicyEnforcementPoint, RejectionLimitReached, ask_binds, policy_scope_binds)
 from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalGuards, ApprovalService,  # noqa: F401
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
                                    escalation_in_transaction, k5_view, make_effects, non_waivable,
@@ -32,7 +32,7 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "Loade
            "bundle_digest", "read_bundle_files", "sign_bundle", "author_sign", "review_sign", "signed_statement",
            "check_bundle_signature", "PolicyEngine", "redact", "worst_of", "deny_floor", "Confinement",
            "OpaServer", "PdpError", "ApprovalRequired", "Deferred", "PolicyEnforcementPoint", "BASE_BUNDLE",
-           "ASK_SUBJECT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
+           "ASK_SUBJECT", "DEFAULT_REJECTION_LIMIT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
            "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
            "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "AutonomyMatrix",

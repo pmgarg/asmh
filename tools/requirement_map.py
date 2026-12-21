@@ -65,6 +65,38 @@ BLOCKERS = ("CODE", "KVM", "OWNER", "CR", "PHASE", "REVIEW")
 STORY_RE = re.compile(r"S[0-9]+\.[0-9]+\.[0-9]+")
 
 
+def _re():
+    """tools/requirement_execution.py (the KVM workflow registry and node names live with the evidence they name)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import requirement_execution
+    return requirement_execution
+
+
+def kvm_node_errors(n: dict, at_id: str) -> list[str]:
+    """CP25-06: a node `kvm:<workflow>:<cell>` names a cell of a KVM workflow run (tools/requirement_execution.py
+    KVM_WORKFLOWS); it is executed only by a passing ingested KVM record. Level REAL, basis KVM_CELL with the reason
+    the cell proves the AT; a role-sandbox cell is the AT's own verdict (its id), eval-trial / verify-executor cells
+    the run's verdict or a named selftest cell."""
+    RE = _re()
+    nid = n["id"]
+    k = RE.kvm_node(nid)
+    if k is None:
+        return [f"node {nid} is not a KVM workflow cell kvm:<workflow>:<cell> of a KVM workflow "
+                f"({', '.join(sorted(RE.KVM_WORKFLOWS))})"]
+    e = []
+    if n.get("level") != "REAL":
+        e.append(f"node {nid}: a KVM cell is level REAL (found {n.get('level')!r})")
+    if n.get("basis") != "KVM_CELL" or not str(n.get("reason") or "").strip():
+        e.append(f"node {nid}: a KVM cell has basis KVM_CELL and the reason it proves {at_id}")
+    wf, cell = k
+    if wf == "kvm-role-sandbox" and cell not in (at_id, "verdict"):
+        e.append(f"node {nid}: a role-sandbox cell is the acceptance test's own id ({at_id}) or verdict")
+    if wf == "kvm-eval-trial" and cell != "verdict":
+        e.append(f"node {nid}: the eval trial's tests are mapped by their pytest node id (tests/dev/kvm_*.py); its "
+                 "only cell is verdict")
+    return e
+
+
 # ------------------------------------------------------------------------------------------------ frozen inputs
 def frozen_requirements(phase: str = "1", rtm: Path = RTM) -> list[dict]:
     with rtm.open(encoding="utf-8") as f:
@@ -300,6 +332,9 @@ def validate_at(a: dict, frozen_at: dict, funcs: dict, root: Path) -> list[str]:
             e.append(f"malformed node {str(n)[:60]}")
             continue
         ids.append(n["id"])
+        if n["id"].startswith("kvm:"):
+            e.extend(kvm_node_errors(n, a["id"]))
+            continue
         f = funcs.get(n["id"].split("[", 1)[0])
         if f is None:
             e.append(f"node {n['id']} is not a test function in the tree")
@@ -364,13 +399,20 @@ def validate_at(a: dict, frozen_at: dict, funcs: dict, root: Path) -> list[str]:
 #         with pytest.raises(PolicyDenied):  # AT-FR-CP-01: NEGATIVE evidence-store-write-refused
 #     An assertion statement is an `assert` (not of a constant) or a `with pytest.raises(...)` header, in the function
 #     or in a nested def the function calls by name; a marker on any other line (a docstring, a call, a nested def that
-#     is never called, the with body) identifies nothing. Positive and negative cases
+#     is never called, the with body) identifies nothing. CP25-03: only REACHABLE statements count (see _statements:
+#     not under a constant-false / TYPE_CHECKING condition, not after return/raise/continue/break/pytest.fail in the
+#     same block, not in a def called only from dead code); not one whose failure is swallowed (cold review 26: in a
+#     try whose handler catches AssertionError/Exception/BaseException/bare without re-raising, under
+#     pytest.raises(AssertionError...) or contextlib.suppress(...): see swallowed); and the checklist further requires
+#     the runtime record that the marked statement executed in the CI run
+#     (tools/requirement_execution.scenario_hit_problem). Positive and negative cases
 #     must name DIFFERENT assertion statements: one test may carry both polarities only through distinct, separately
 #     marked assertions. A bare node id string names no assertion and is refused.
 #   * a node's COMPOSED / REAL level counts only when the test composes the production entry: the function (its body,
 #     a fixture it requests, or a module-level helper it calls, transitively through tests.* helper modules) uses a
-#     production composition-root symbol listed in the map's `composition_roots` ("module:Symbol"). A module-level
-#     declaration or a docstring proves nothing. REAL further needs a passing KVM record (see effective_level).
+#     production composition-root symbol listed in the map's `composition_roots` ("module:Symbol"), in reachable code
+#     (CP25-03: an import under `if False:` / TYPE_CHECKING or after a return composes nothing). A module-level
+#     declaration or a docstring proves nothing. The checklist further requires the CI run's record of a root call. REAL further needs a passing KVM record (see effective_level).
 MARKER_RE = re.compile(r"(?<![A-Za-z0-9-])(AT-(?:FR|NFR)-[A-Z]+-[0-9]+[a-z]?): (POSITIVE|NEGATIVE) "
                        r"([a-z0-9][a-z0-9-]{2,80})(?![a-z0-9-])")
 SCENARIO_RE = re.compile(r"[a-z0-9][a-z0-9-]{2,80}")
@@ -410,26 +452,168 @@ def _function_def(tree: ast.Module, qual: list[str]):
     return None
 
 
-def _statements(body, called: frozenset = frozenset()):
-    """Every statement of `body` (loops, ifs, try, with bodies). A nested def counts only when the enclosing function
-    calls it by name (`called`); classes and lambdas never."""
+# Checkpoint 25 re-review CP25-03: only REACHABLE code identifies an assertion or composes a root. Unreachable:
+# the body of a constant-false condition (False, 0, None, "", not <true>, and/or of constants, TYPE_CHECKING), the
+# other branch of a constant-true one, every statement after a statement that always leaves its block (return, raise,
+# continue, break, `assert <false constant>`, pytest.fail/skip/xfail/exit, sys.exit, os._exit, an if whose taken
+# branches all leave, `while True` without a break), a nested def that no reachable statement calls by name, and a
+# class body. A with block never "always leaves" (pytest.raises and other context managers swallow exceptions).
+ANY_CALLED = None                     # `called` sentinel: every nested def counts (methods of a module-level class)
+_EXITS = {("pytest", "fail"), ("pytest", "skip"), ("pytest", "xfail"), ("pytest", "exit"), ("sys", "exit"),
+          ("os", "_exit")}
+
+
+def const_truth(e: ast.AST) -> bool | None:
+    """True / False when a condition is constant (TYPE_CHECKING is False at run time), None when unknown."""
+    if isinstance(e, ast.Constant):
+        return bool(e.value)
+    if isinstance(e, ast.Name) and e.id == "TYPE_CHECKING" or isinstance(e, ast.Attribute) and e.attr == "TYPE_CHECKING":
+        return False
+    if isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.Not):
+        v = const_truth(e.operand)
+        return None if v is None else not v
+    if isinstance(e, ast.BoolOp):
+        vals = [const_truth(v) for v in e.values]
+        stop = isinstance(e.op, ast.Or)               # Or: any True decides; And: any False decides
+        if stop in vals:
+            return stop
+        return (not stop) if all(v is not None for v in vals) else None
+    return None
+
+
+def _is_exit_call(s: ast.stmt) -> bool:
+    if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)):
+        return False
+    f = s.value.func
+    return isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and (f.value.id, f.attr) in _EXITS
+
+
+def _has_break(body) -> bool:
+    """A `break` of THIS loop in its body (not one of a nested loop, def or class; a nested loop's else counts)."""
+    for s in body:
+        if isinstance(s, ast.Break):
+            return True
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(s, (ast.For, ast.AsyncFor, ast.While)):
+            if _has_break(s.orelse):
+                return True
+            continue
+        if any(_has_break(b) for b in _child_blocks(s)):
+            return True
+    return False
+
+
+def _child_blocks(s: ast.stmt):
+    out = []
+    for f in ("body", "orelse", "finalbody"):
+        b = getattr(s, f, None)
+        if isinstance(b, list) and b and isinstance(b[0], ast.stmt):
+            out.append(b)
+    out += [h.body for h in getattr(s, "handlers", None) or []]
+    out += [c.body for c in getattr(s, "cases", None) or []]
+    return out
+
+
+def _leaves(s: ast.stmt) -> bool:
+    """The statement always leaves its block (nothing after it in the same block runs)."""
+    if isinstance(s, (ast.Return, ast.Raise, ast.Continue, ast.Break)) or _is_exit_call(s):
+        return True
+    if isinstance(s, ast.Assert) and const_truth(s.test) is False:
+        return True
+    if isinstance(s, ast.If):
+        t = const_truth(s.test)
+        body, other = _block_leaves(s.body), _block_leaves(s.orelse) if s.orelse else False
+        return body if t is True else other if t is False else (body and other)
+    if isinstance(s, ast.While):
+        return const_truth(s.test) is True and not _has_break(s.body)
+    return False
+
+
+def _block_leaves(body) -> bool:
+    for s in body:
+        if _leaves(s):
+            return True
+    return False
+
+
+def _live_blocks(s: ast.stmt):
+    """The child statement blocks of a compound statement that can run."""
+    if isinstance(s, ast.If):
+        t = const_truth(s.test)
+        return [b for b, live in ((s.body, t is not False), (s.orelse, t is not True)) if live]
+    if isinstance(s, ast.While):
+        t = const_truth(s.test)
+        return [s.body, s.orelse] if t is not False else [s.orelse]
+    return _child_blocks(s)
+
+
+def _statements(body, called=frozenset()):
+    """Every REACHABLE statement of `body`, descending into the live blocks of compound statements (CP25-03). A
+    nested def counts only when it is in `called` (names called by reachable code; ANY_CALLED: all); a nested class
+    body never. Statements after one that always leaves the block are unreachable."""
     for s in body:
         yield s
         if isinstance(s, ast.ClassDef):
-            continue
-        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if s.name in called:
+            pass
+        elif isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if called is ANY_CALLED or s.name in called:
                 yield from _statements(s.body, called)
-            continue
+        else:
+            for b in _live_blocks(s):
+                yield from _statements(b, called)
+        if _leaves(s):
+            return
+
+
+def _all_statements(body):
+    """Every statement of `body`, reachable or not (to tell an unreachable assertion from a non-assertion)."""
+    for s in body:
+        yield s
         for c in ast.iter_child_nodes(s):
             if isinstance(c, ast.stmt):
-                yield from _statements([c], called)
+                yield from _all_statements([c])
             elif isinstance(c, (ast.ExceptHandler, getattr(ast, "match_case", ast.ExceptHandler))):
-                yield from _statements(c.body, called)
+                yield from _all_statements(c.body)
+
+
+def own_expressions(s: ast.stmt):
+    """The expression nodes a statement itself evaluates (not those of its child statements; for a def: its
+    decorators, defaults and annotations, which run at definition time, not its body)."""
+    for c in ast.iter_child_nodes(s):
+        if isinstance(c, ast.stmt):
+            continue
+        if isinstance(c, ast.ExceptHandler):
+            if c.type is not None:
+                yield from ast.walk(c.type)
+            continue
+        if isinstance(c, getattr(ast, "match_case", ())):
+            yield from ast.walk(c.pattern)
+            if c.guard is not None:
+                yield from ast.walk(c.guard)
+            continue
+        yield from ast.walk(c)
+
+
+def reachable(body, called=frozenset()) -> list:
+    """The reachable statements of a function body: the nested defs that reachable code calls by name are added until
+    nothing changes (a def called only from dead code, or only from itself, stays unreachable)."""
+    if called is ANY_CALLED:
+        return list(_statements(body, ANY_CALLED))
+    called = frozenset(called)
+    while True:
+        stmts = list(_statements(body, called))
+        names = frozenset(n.func.id for s in stmts for n in own_expressions(s)
+                          if isinstance(n, ast.Call) and isinstance(n.func, ast.Name))
+        if names <= called:
+            return stmts
+        called |= names
 
 
 def _called_names(fn: ast.AST) -> frozenset:
-    return frozenset(n.func.id for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name))
+    """Names called by name in the reachable code of a function (CP25-03: not from dead code)."""
+    return frozenset(n.func.id for s in reachable(fn.body) for n in own_expressions(s)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name))
 
 
 def _is_raises(call: ast.AST) -> bool:
@@ -448,6 +632,133 @@ def _assertion_kind(s: ast.stmt, line: int) -> str | None:
     return None
 
 
+# Checkpoint 26 cold review (CP25-03 residual): an assertion whose FAILURE is swallowed proves nothing even when it
+# runs (the runtime hit record shows the line ran, not that it held). Refused like an unreachable marker: a marked
+# statement lexically inside the body of
+#   * a try whose handler catches it - bare except, or a type naming AssertionError / Exception / BaseException (for a
+#     `with pytest.raises` header, whose failure is pytest's Failed, a BaseException: bare, BaseException, Failed,
+#     OutcomeException) - and does not always fail (raise / pytest.fail / assert <false constant> on every path);
+#   * a try whose finally block always leaves by return / break / continue (that discards any exception);
+#   * `with pytest.raises(X)` (the body only), X catching it as above;
+#   * `with contextlib.suppress(X)` / `with suppress(X)`, X catching it as above;
+# or inside a nested def that is called (by name, transitively) from such a place. Exception names are read
+# syntactically (a name or attribute ending in the class name, or a tuple of them): an alias bound to AssertionError
+# under another name is not recognised (residual).
+_CATCHES = {"assert": frozenset({"AssertionError", "Exception", "BaseException"}),
+            "raises": frozenset({"BaseException", "Failed", "OutcomeException"})}
+
+
+def _catches(t: ast.AST | None, kind: str) -> bool:
+    """An except clause type / pytest.raises / suppress argument that catches the failure of a `kind` assertion."""
+    if t is None:
+        return True                                   # a bare except
+    if isinstance(t, ast.Tuple):
+        return any(_catches(e, kind) for e in t.elts)
+    name = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None
+    return name in _CATCHES[kind]
+
+
+def _block_fails(body) -> bool:
+    """Every path through the block ends in a failure (raise, pytest.fail, assert <false constant>) before anything
+    else that leaves it."""
+    for s in body:
+        if isinstance(s, ast.Raise) or isinstance(s, ast.Assert) and const_truth(s.test) is False:
+            return True
+        if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Attribute) \
+                and isinstance(s.value.func.value, ast.Name) and (s.value.func.value.id, s.value.func.attr) == \
+                ("pytest", "fail"):
+            return True
+        if isinstance(s, ast.If) and s.orelse and _block_fails(s.body) and _block_fails(s.orelse):
+            return True
+        if _leaves(s):
+            return False
+    return False
+
+
+def _finally_discards(s: ast.stmt) -> bool:
+    for f in getattr(s, "finalbody", None) or []:
+        if isinstance(f, (ast.Return, ast.Break, ast.Continue)):
+            return True
+        if _leaves(f):
+            return False
+    return False
+
+
+def _call_name(c: ast.AST) -> str | None:
+    f = c.func if isinstance(c, ast.Call) else None
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+
+def _swallow_reason(s: ast.stmt, block: list, kind: str) -> str | None:
+    """Why the child block `block` of compound statement `s` swallows the failure of a `kind` assertion, or None."""
+    if isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+        if block is s.body:
+            for h in s.handlers:
+                if _catches(h.type, kind) and not _block_fails(h.body):
+                    what = "a bare except" if h.type is None else f"except {ast.unparse(h.type)}"
+                    return f"{what} (line {h.lineno}) that does not re-raise"
+        if block is not s.finalbody and _finally_discards(s):
+            return f"a finally block (try at line {s.lineno}) that returns, breaks or continues"
+        return None
+    if isinstance(s, (ast.With, ast.AsyncWith)) and block is s.body:
+        for it in s.items:
+            c = it.context_expr
+            if not isinstance(c, ast.Call):
+                continue
+            name = _call_name(c)
+            if _is_raises(c):
+                exp = c.args[0] if c.args else next((k.value for k in c.keywords if k.arg == "expected_exception"),
+                                                    None)
+                if exp is not None and _catches(exp, kind):
+                    return f"with pytest.raises({ast.unparse(exp)}) (line {s.lineno})"
+            elif name == "suppress" and any(_catches(a, kind) for a in c.args):
+                return f"with {ast.unparse(c)} (line {s.lineno})"
+    return None
+
+
+def swallowed(fn: ast.AST, kind: str) -> dict:
+    """{id(statement): reason} for every statement of the function whose `kind` assertion failure would be swallowed
+    (the rules above), nested defs called from a swallowing place included (transitively, by name)."""
+    out: dict[int, str] = {}
+    defs: dict[str, list] = {}
+
+    def walk(body, why):
+        for s in body:
+            if why:
+                out[id(s)] = why
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs.setdefault(s.name, []).append(s)
+                walk(s.body, None)                    # its body runs where it is called, not where it is defined
+            elif isinstance(s, ast.ClassDef):
+                walk(s.body, None)
+            else:
+                for b in _child_blocks(s):
+                    walk(b, why or _swallow_reason(s, b, kind))
+
+    walk(fn.body, None)
+    stmts = {id(s): s for s in _all_statements(fn.body)}
+    done: set[str] = set()
+    while True:
+        names = {}
+        for sid, why in out.items():
+            for n in own_expressions(stmts[sid]):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in defs \
+                        and n.func.id not in done:
+                    names.setdefault(n.func.id, f"{n.func.id}() is called under {why}")
+        if not names:
+            return out
+        for name, why in names.items():
+            done.add(name)
+            for d in defs[name]:
+                for s in _all_statements(d.body):
+                    out.setdefault(id(s), why)
+
+
+def _innermost(stmts, line: int):
+    cover = [s for s in stmts if s.lineno <= line <= (s.end_lineno or s.lineno)]
+    return max(cover, key=lambda s: (s.lineno, -(s.end_lineno or s.lineno)), default=None)
+
+
 def assertions_of(node: str, funcs: dict, root: Path) -> tuple[dict[tuple, list[int]], list[str]]:
     """The marked assertions inside one test function: {(AT id, POSITIVE|NEGATIVE, scenario): [statement line, ..]}
     and the problems (a marker that is not on an assertion statement of this function)."""
@@ -461,19 +772,31 @@ def assertions_of(node: str, funcs: dict, root: Path) -> tuple[dict[tuple, list[
     fn = _function_def(tree, f.get("qualname") or [f["function"]])
     if fn is None:
         return {}, [f"{node}: function not found in {f['file']}"]
-    stmts = list(_statements(fn.body, _called_names(fn)))
+    stmts = reachable(fn.body)
+    everything = list(_all_statements(fn.body))
+    hidden = {k: swallowed(fn, k) for k in _CATCHES}
     out: dict[tuple, list[int]] = {}
     problems = []
     for line in range(fn.lineno, fn.end_lineno + 1):
         marks = list(MARKER_RE.finditer(comments.get(line, "")))
         if not marks:
             continue
-        cover = [s for s in stmts if s.lineno <= line <= (s.end_lineno or s.lineno)]
-        inner = max(cover, key=lambda s: (s.lineno, -(s.end_lineno or s.lineno)), default=None)
+        inner = _innermost(stmts, line)
+        anywhere = _innermost(everything, line)
         for m in marks:
-            if inner is None or _assertion_kind(inner, line) is None:
+            if anywhere is not None and anywhere is not inner and _assertion_kind(anywhere, line) is not None:
+                problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is on an unreachable assertion (under a "
+                                "constant-false or TYPE_CHECKING condition, after return/raise/continue/break/"
+                                "pytest.fail, or in a nested def or class that reachable code never calls)")
+                continue
+            kind = None if inner is None else _assertion_kind(inner, line)
+            if kind is None:
                 problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is not on an assertion statement of "
                                 "the function (assert / with pytest.raises header)")
+                continue
+            if id(inner) in hidden[kind]:
+                problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is on an assertion whose failure is "
+                                f"swallowed (inside {hidden[kind][id(inner)]}): running it proves nothing")
                 continue
             out.setdefault((m.group(1), m.group(2), m.group(3)), []).append(inner.lineno)
     return out, problems
@@ -546,14 +869,24 @@ def _module_path(root: Path, mod: str | None) -> str | None:
     return None
 
 
-def _refs(node: ast.AST) -> set[str]:
+def _refs(stmts) -> set[str]:
+    """Names (and `name.attr`) the given statements themselves evaluate (CP25-03: pass reachable statements only)."""
     out = set()
-    for n in ast.walk(node):
-        if isinstance(n, ast.Name):
-            out.add(n.id)
-        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
-            out.add(f"{n.value.id}.{n.attr}")
+    for s in stmts:
+        for n in own_expressions(s):
+            if isinstance(n, ast.Name):
+                out.add(n.id)
+            elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+                out.add(f"{n.value.id}.{n.attr}")
     return out
+
+
+def _live_code(d: ast.AST) -> list:
+    """The statements of a def / class that can run: the def itself (decorators, defaults) and its reachable body; a
+    module-level class with all its methods (any may be called)."""
+    if isinstance(d, ast.ClassDef):
+        return [d] + reachable(d.body, ANY_CALLED)
+    return [d] + reachable(d.body)
 
 
 def _bound_by_import(imp: ast.AST, rel: str, roots: set[tuple[str, str]], root: Path, memo: dict) -> set[str]:
@@ -598,11 +931,12 @@ def composing_names(rel: str, roots: set[tuple[str, str]], root: Path, memo: dic
         return set()
     tree = src[0]
     names: set[str] = set()
-    top = [s for s in _statements(tree.body)]
+    top = list(_statements(tree.body))              # reachable module code (not under TYPE_CHECKING / if False)
     for s in top:
         if isinstance(s, (ast.Import, ast.ImportFrom)):
             names |= _bound_by_import(s, rel, roots, root, memo)
-    defs = [s for s in tree.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    defs = [s for s in top if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    live = {id(d): _live_code(d) for d in defs}
     changed = True
     while changed:
         changed = False
@@ -610,10 +944,10 @@ def composing_names(rel: str, roots: set[tuple[str, str]], root: Path, memo: dic
             if d.name in names:
                 continue
             inner = set()
-            for s in ast.walk(d):
+            for s in live[id(d)]:
                 if isinstance(s, (ast.Import, ast.ImportFrom)):
                     inner |= _bound_by_import(s, rel, roots, root, memo)
-            if inner or _refs(d) & names:
+            if inner or _refs(live[id(d)]) & names:
                 names.add(d.name)
                 changed = True
     memo[rel] = names
@@ -653,10 +987,11 @@ def composes_production(node: str, funcs: dict, root: Path, composition_roots) -
         return False, "function not found"
     memo: dict = {}
     names = composing_names(f["file"], roots, root, memo)
-    for s in ast.walk(fn):
+    code = _live_code(fn)                          # CP25-03: reachable statements only
+    for s in code:
         if isinstance(s, (ast.Import, ast.ImportFrom)) and _bound_by_import(s, f["file"], roots, root, memo):
             return True, "imports the composition root in its body"
-    hit = _refs(fn) & names
+    hit = _refs(code) & names
     if hit:
         return True, f"uses {sorted(hit)[0]}"
     fixtures = set(names)
@@ -673,7 +1008,12 @@ def effective_level(node: str, claimed: str, funcs: dict, root: Path, compositio
         -> tuple[str, str | None]:
     """The level a node's evidence actually supports, and why it is lower than claimed (None when not lower).
     COMPOSED needs composes_production; REAL needs that AND a passing record of the node from a KVM workflow run
-    (source KVM). tools/requirement_execution.py ingests no KVM record yet, so no node provides REAL today."""
+    (source KVM: tools/requirement_execution.py ingest-kvm, CP25-06). A KVM cell `kvm:<workflow>:<cell>` is the
+    workflow's own microVM run: REAL exactly when an ingested KVM record shows it passed, and nothing without one."""
+    if str(node).startswith("kvm:"):
+        if claimed == "REAL" and kvm_passed and _re().kvm_node(node):
+            return "REAL", None
+        return "COMPONENT", "a KVM cell provides REAL only through a passing ingested KVM record of the candidate"
     if claimed not in LEVELS or claimed == "COMPONENT":
         return ("COMPONENT" if claimed in LEVELS else claimed), None
     ok, why = composes_production(node, funcs, root, composition_roots)

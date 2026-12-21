@@ -151,7 +151,7 @@
    ],
    "from_any": false,
    "to": "SUSPENDED",
-   "trigger": "suspend.requested (budget.exhausted | approval.ask | consultation | loop.detected | human.pause)",
+   "trigger": "suspend.requested (budget.exhausted | approval.ask | consultation | loop.detected | policy.rejection_limit | human.pause)",
    "pre": [
     "checkpoint_current"
    ],

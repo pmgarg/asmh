@@ -23,15 +23,20 @@ Tiers, cumulative (a row reaches a tier only when it meets every lower one):
                    source; at least one only in a LOCAL record (the builder's own run: builder-attested, never more)
   EXECUTED         every mapped node passed in a valid CI record of the candidate (a GitHub Actions shard artifact
                    downloaded and digest-checked by tools/requirement_execution.py ingest-ci; offline this checks the
-                   stored artifact zip, report and record agree; `requirement_execution.py verify-ci` re-asks GitHub)
+                   stored artifact zip, report and record agree; `requirement_execution.py verify-ci` re-asks GitHub);
+                   a node CI does not collect (a KVM cell kvm:<workflow>:<cell> or a tests/dev/kvm_*.py test) counts
+                   only when it passed in a KVM record (`requirement_execution.py ingest-kvm`, CP25-06)
   BUILDER_VALIDATED  the builder's complete claim (checkpoint 24 review CP24-01: it is NOT done): executed in CI,
                    and for every AT: builder verdict PROVES; at least one positive and one negative case, each naming a
                    test node AND one marked assertion inside it (`# AT-..: POSITIVE|NEGATIVE <scenario>` on the assert
                    / pytest.raises line; positive and negative on different assertions; the exact case id of a
-                   parametrised node, present and passed in the CI results) that passed in CI at the required level;
+                   parametrised node, present and passed in the CI results) that passed in CI at the required level
+                   and whose marked assertion EXECUTED in that node in every CI record of it (the runtime scenario-hit
+                   record of tests/dev/scenario_hits.py inside the CI report, made on the candidate's test file: CP25-03);
                    the level counted is what the test composes (COMPOSED: the function, a fixture it requests or a
-                   helper it calls uses a production composition-root symbol of the map; REAL: also a passing KVM
-                   workflow record), never the label; production code paths named; an Analysis AT has a measured-data
+                   helper it calls uses a production composition-root symbol of the map in reachable code, AND a CI
+                   record's runtime record shows the test called that root; REAL: also a passing KVM workflow record),
+                   never the label; production code paths named; an Analysis AT has a measured-data
                    file that is a member of the candidate's CI/KVM artifact; no builder hold and no story with an open
                    integration item in the register.
   INDEPENDENTLY_VERIFIED  BUILDER_VALIDATED and, for every AT, a VERIFIED verdict signed by an ACTIVE
@@ -236,10 +241,13 @@ def _measured_problem(art: dict, results: dict, root: Path) -> str | None:
     cands = []
     for v in results.values():
         for r in v:
-            ci = r.get("ci") or {}
+            ci, kv = r.get("ci") or {}, r.get("kvm") or {}
             if r.get("source") == "CI" and pb.get("workflow") == RE.CI_WORKFLOW \
                     and pb.get("artifact_name") == f"test-results-{ci.get('shard')}":
-                cands.append(RE._ci_paths(ci.get("run_id"), ci.get("shard")))
+                cands.append(RE._ci_paths(ci.get("run_id"), ci.get("shard"), ci.get("run_attempt")))
+            elif r.get("source") == "KVM" and pb.get("workflow") == kv.get("workflow") \
+                    and pb.get("artifact_name") == RE.kvm_artifact_name(Path(str(kv.get("workflow"))).stem):
+                cands.append((RE.KVM_PROVENANCE, r["junit"]))       # the provenance is not measured data either
     if not cands:
         return (f"measured data {art.get('path')} is not produced by a valid CI/KVM record of the candidate "
                 f"(produced_by {pb or None})")
@@ -259,6 +267,36 @@ def _measured_problem(art: dict, results: dict, root: Path) -> str | None:
                     "(an unrelated measured file)")
     art["measured_sha256"] = hashlib.sha256(data).hexdigest()        # recorded in the checklist output
     return None
+
+
+def _where(r: dict) -> str:
+    ci, kv = r.get("ci") or {}, r.get("kvm") or {}
+    f = r.get("attempt_failure") or {}
+    if r.get("source") == "KVM":
+        return (f"KVM {kv.get('workflow_name')} run {kv.get('run_id')} attempt {kv.get('run_attempt')}"
+                + (f" (job {f.get('job_id')} {f.get('conclusion')})" if f else ""))
+    s = f"CI run {ci.get('run_id')} attempt {ci.get('run_attempt')} shard {ci.get('shard')}"
+    if f:
+        s += f" (job {f.get('job_id')} {f.get('conclusion')}" + ("; no failing test named in its log: every node of "
+                                                                 "that shard counts as failed)" if f.get("unattributed")
+                                                                 else ")")
+    return s
+
+
+def _flaky_reason(node: str, recs: list[dict]) -> str | None:
+    """CP25-05: a node that failed in one CI (or KVM) execution of the candidate and passed in another is FLAKY, never
+    a pass (the candidate's attempt inventories: every run and attempt of ci.yml, or of the cell's KVM workflow, for
+    the head SHA)."""
+    bad = [r for r in recs if r.get("source") in ("CI", "KVM") and r.get("outcome") in ("failed", "error")]
+    good = [r for r in recs if r.get("source") in ("CI", "KVM") and r.get("outcome") == "passed"]
+    if not bad:
+        return None
+    src = "KVM" if all(r.get("source") == "KVM" for r in bad) else "CI"
+    where = "; ".join(sorted({_where(r).replace("CI run", "run") for r in bad}))
+    if not good:
+        return f"{node} failed in {src}: {where}"
+    return (f"FLAKY in {src}: {node} failed in {where}, passed in "
+            + "; ".join(sorted({_where(r).replace("CI run", "run") for r in good})))
 
 
 def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Path | None = None,
@@ -283,18 +321,42 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
     if not nodes:
         reasons.append(f"{aid}: no executable test mapped (no test function is recorded as proving it)")
     executed, ci_executed, local_only, unexecuted, collected, records = [], [], [], [], [], {}
+    rec_keys = ("junit", "junit_sha256", "commit", "tree", "source", "ci_run", "ci", "kvm", "verification")
     for n in nodes:
         if not funcs.get(n.split("[", 1)[0], {}).get("collected"):
+            # CP25-06: a KVM cell or a tests/dev/kvm_*.py test runs only in its KVM workflow on the self-hosted KVM
+            # runner; only an ingested KVM record (GitHub-attested, like CI) executes it, never a LOCAL or CI record
+            kvm_ok, recs = RE.node_result(n, results, "KVM")
+            for r in recs:
+                if r["source"] == "KVM":
+                    records[r["junit"]] = {k: r.get(k) for k in rec_keys}
+            if kvm_ok:
+                executed.append(n)
+                ci_executed.append(n)
+                continue
             unexecuted.append(n)
-            reasons.append(f"{aid}: {n} is not collected by the CI test run (it needs its own workflow run, "
-                           "e.g. kvm-*); not executed")
+            blockers.append("KVM")
+            outs = sorted({r["outcome"] for r in recs if r["source"] == "KVM"})
+            reasons.append(f"{aid}: {n} is not collected by the CI test run; it needs {RE.kvm_hint(n)}"
+                           + (f"; it did not pass in the KVM records ({', '.join(outs)})" if outs
+                              else "; no KVM record of the candidate shows it (not executed)"))
+            flaky = _flaky_reason(n, recs)
+            if flaky:
+                reasons.append(f"{aid}: {flaky}")
+            elif not recs:
+                # no record names the cell, but the workflow's KVM attempt history may hold failed executions
+                k = RE.kvm_node(n)
+                wf = k[0] if k else "kvm-eval-trial" if n.startswith(RE.KVM_TEST_PREFIX) else None
+                fails = [r for r in results.get(f"kvm:{wf}:verdict", []) if r.get("attempt_failure")] if wf else []
+                if fails:
+                    reasons.append(f"{aid}: {n} failed in KVM: its workflow's attempt history lists "
+                                   + "; ".join(sorted({_where(r) for r in fails})) + " and no passing KVM record")
             continue
         collected.append(n)
         passed, recs = RE.node_result(n, results)
         ci_passed, _ = RE.node_result(n, results, "CI")
         for r in recs:
-            records[r["junit"]] = {k: r[k] for k in ("junit", "junit_sha256", "commit", "tree", "source", "ci_run",
-                                                     "ci", "verification")}
+            records[r["junit"]] = {k: r.get(k) for k in rec_keys}
         if passed:
             executed.append(n)
             (ci_executed if ci_passed else local_only).append(n)
@@ -303,6 +365,9 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
             outs = sorted({r["outcome"] for r in recs})
             reasons.append(f"{aid}: {n} not executed on the candidate" if not recs else
                            f"{aid}: {n} did not pass on the candidate ({', '.join(outs)})")
+            flaky = _flaky_reason(n, recs)
+            if flaky:
+                reasons.append(f"{aid}: {flaky}")
     if unexecuted:
         ok["EXECUTED_LOCAL"] = ok["EXECUTED"] = ok[BUILDER_TOP] = False
     if local_only:
@@ -316,6 +381,13 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
     for n in nodes:
         lvl, why = M.effective_level(n, level_of.get(n), funcs, root, composition_roots,
                                      RE.node_result(n, results, "KVM")[0])
+        if lvl in ("COMPOSED", "REAL") and not str(n).startswith("kvm:") \
+                and any(r.get("source") == "CI" for r in RE.node_result(n, results, "CI")[1]):
+            # CP25-03: the static reach must be matched by the CI run's record of a composition-root call (a KVM cell's
+            # level comes from its ingested KVM record, CP25-06)
+            rwhy = RE.composition_call_problem(n, results, composition_roots, every=False)
+            if rwhy:
+                lvl, why = "COMPONENT", f"claimed {level_of.get(n)}, capped at COMPONENT: {rwhy}"
         eff[n] = lvl
         if why:
             caps.append(f"{n}: {why}")
@@ -359,10 +431,26 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
                 reasons.append(f"{aid}: {pol} case {target} is not in the candidate's execution results "
                                "(missing parametrised case)")
                 continue
-            if not RE.node_result(target, results, "CI")[0]:
-                reasons.append(f"{aid}: {pol} case {target} did not pass in a CI record of the candidate")
+            src = "CI" if funcs.get(node.split("[", 1)[0], {}).get("collected") else "KVM"
+            if not RE.node_result(target, results, src)[0]:
+                reasons.append(f"{aid}: {pol} case {target} did not pass in a {src} record of the candidate")
+                continue
+            # CP25-03: the marked assertion must have EXECUTED in that node in every CI record (runtime hit record)
+            word, sc = M.POLARITY[pol], x["scenario"]
+            lines = M.assertions_of(node, funcs, root)[0].get((aid, word, sc), [])
+            if len(lines) != 1:
+                continue                                    # the evidence error above says why
+            hwhy = RE.scenario_hit_problem(target, funcs[node.split("[", 1)[0]]["file"], lines[0], f"{aid}: {word} {sc}",
+                                           results, root)
+            if hwhy:
+                reasons.append(f"{aid}: {pol} case {target} ({sc}): the marked assertion is not proved executed: {hwhy}")
                 continue
             lv = eff.get(node)
+            if lv in ("COMPOSED", "REAL"):
+                cwhy = RE.composition_call_problem(target, results, composition_roots, every=True)
+                if cwhy:
+                    reasons.append(f"{aid}: {pol} case {target} ({sc}) counts at COMPONENT: {cwhy}")
+                    lv = "COMPONENT"
             if lv in LEVEL_RANK and (best is None or LEVEL_RANK[lv] > LEVEL_RANK[best]):
                 best = lv
         pol_level[pol] = best
@@ -487,7 +575,10 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
     if execution:
         lines += ["## Execution provenance", "", f"Candidate commit {execution['candidate']}.", ""]
         by = execution.get("records_by_source") or {}
-        lines += [f"Records: CI {by.get('CI', 0)}, LOCAL {by.get('LOCAL', 0)}. A LOCAL record is the builder's own "
+        lines += [f"Records: CI {by.get('CI', 0)}, KVM {by.get('KVM', 0)}, LOCAL {by.get('LOCAL', 0)}. A KVM record is "
+                  "the kvm-results artifact of a KVM workflow run of the candidate on the self-hosted KVM runner "
+                  "(`tools/requirement_execution.py ingest-kvm RUN_ID`, digest-checked like CI; "
+                  f"\"{RE.KVM_VERIFY_NOTE}\"). A LOCAL record is the builder's own "
                   "run (builder-attested: it can give EXECUTED_LOCAL, never EXECUTED or BUILDER_VALIDATED). A CI record is a "
                   "GitHub Actions shard artifact test-results-N of the candidate commit, downloaded by "
                   "`tools/requirement_execution.py ingest-ci RUN_ID` and checked against the artifact digest GitHub "
@@ -495,14 +586,76 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
                   f"\"{RE.CI_VERIFY_NOTE}\".", ""]
         lines += ["| JUnit | Source | Commit | Tree | SHA-256 | Nodes passed / recorded |", "|---|---|---|---|---|---|"]
         for r in execution["records"]:
-            ci = r.get("ci") or {}
+            ci, kv = r.get("ci") or {}, r.get("kvm") or {}
             src = (f"CI run {ci.get('run_id')} attempt {ci.get('run_attempt')}, artifact {ci.get('artifact_name')} "
                    f"{ci.get('artifact_id')} {str(ci.get('artifact_digest'))[:23]}; {RE.CI_VERIFY_NOTE}"
-                   if r["source"] == "CI" else "LOCAL (builder-attested)" if r["source"] == "LOCAL" else r["source"])
+                   if r["source"] == "CI" else
+                   f"KVM {kv.get('workflow_name')} run {kv.get('run_id')} attempt {kv.get('run_attempt')} job "
+                   f"{kv.get('job_name')} on {kv.get('runner_name')} ({kv.get('runner_class')}), artifact "
+                   f"{kv.get('artifact_name')} {kv.get('artifact_id')} {str(kv.get('artifact_digest'))[:23]}; "
+                   f"{RE.KVM_VERIFY_NOTE}" if r["source"] == "KVM" else
+                   "LOCAL (builder-attested)" if r["source"] == "LOCAL" else r["source"])
             lines.append(f"| {r['junit']} | {_cell(src)} | {r['commit'][:12]} | {r['tree'][:12]} | {r['sha256'][:16]} | "
                          f"{r['passed']} / {r['recorded']} |")
         for p in execution.get("problems") or []:
             lines.append(f"* not counted: {_cell(p)}")
+        lines.append("")
+        lines += ["## CI attempt history", "",
+                  "Every run and attempt of the CI workflow for the candidate's head SHA, as the GitHub API lists it "
+                  "(tools/requirement_execution.py ingest-ci records it; verify-ci re-fetches it). A node that failed "
+                  "in any attempt and passed in another is FLAKY and never counts as a pass.", ""]
+        invs = execution.get("ci_inventories") or []
+        if not invs:
+            lines.append("* no attempt inventory recorded: no CI record counts")
+        for inv in invs:
+            lines.append(f"Head {inv.get('head_sha')} (inventory {str(inv.get('digest'))[:23]}):")
+            for run in inv.get("runs") or []:
+                if run.get("excluded"):
+                    lines.append(f"* run {run.get('run_id')}: excluded ({_cell(run['excluded'])})")
+                    continue
+                for at in run.get("attempts") or []:
+                    sh = ", ".join(f"shard {x.get('shard')} {x.get('conclusion')}"
+                                   + (f" (carried from attempt {x['carried_from']})" if x.get("carried_from") else "")
+                                   + (f" failing {', '.join(x['failed_nodes'])}" if x.get("failed_nodes") else
+                                      " (no failing test named)" if x.get("carried_from") is None
+                                      and x.get("conclusion") != "success" else "")
+                                   for x in at.get("shards") or [])
+                    lines.append(f"* run {run.get('run_id')} attempt {at.get('attempt')}: {at.get('conclusion')}: "
+                                 f"{_cell(sh) or 'no shard jobs'}")
+        lines += ["", "## KVM attempt history", "",
+                  "Every run and attempt of each KVM workflow with KVM evidence for the candidate's head SHA, as the "
+                  "GitHub API lists it (tools/requirement_execution.py ingest-kvm records it; verify-ci re-fetches it). "
+                  "A failed attempt or run makes every cell of that workflow fail (FLAKY next to a passing run); a "
+                  "cancelled or skipped job is listed and is not a failure (nor a pass).", ""]
+        kinvs = execution.get("kvm_inventories") or []
+        if not kinvs:
+            lines.append("* no KVM attempt inventory recorded: no KVM record counts")
+        for inv in kinvs:
+            lines.append(f"Workflow {inv.get('workflow')} head {inv.get('head_sha')} (inventory "
+                         f"{str(inv.get('digest'))[:23]}):")
+            for run in inv.get("runs") or []:
+                if run.get("excluded"):
+                    lines.append(f"* run {run.get('run_id')}: excluded ({_cell(run['excluded'])})")
+                    continue
+                for at in run.get("attempts") or []:
+                    js = []
+                    for x in at.get("jobs") or []:
+                        out = RE.kvm_outcome(x.get("conclusion"))
+                        js.append(f"job {x.get('job_name')} {x.get('job_id')} {x.get('conclusion')}"
+                                  + (f" (carried from attempt {x['carried_from']})" if x.get("carried_from") else
+                                     " (failed: the workflow's cells failed in this attempt)" if out == "failed" else
+                                     " (cancelled: not a failure, not a pass)" if out == "cancelled" else ""))
+                    if not js:
+                        out = RE.kvm_outcome(at.get("conclusion"))
+                        js.append("no KVM job ran" + (" (failed: the workflow's cells failed in this attempt)"
+                                                      if out == "failed" and at.get("conclusion") != "success" else
+                                                      " (cancelled: not a failure, not a pass)" if out == "cancelled"
+                                                      else ""))
+                    lines.append(f"* run {run.get('run_id')} attempt {at.get('attempt')}: {at.get('conclusion')}: "
+                                 f"{_cell(', '.join(js))}")
+        flaky = execution.get("flaky") or {}
+        lines += ["", f"FLAKY nodes: {len(flaky)}" + (":" if flaky else ".")]
+        lines += [f"* `{n}`: {_cell(v)}" for n, v in sorted(flaky.items())]
         lines.append("")
     lines += ["## Gaps (mandatory first)", ""]
     gaps = sorted((r for r in rows if r["status"] != DONE), key=lambda r: (not r["mandatory"], r["requirement"]))
@@ -544,14 +697,20 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
 
 def execution_summary() -> dict:
     d = json.loads(EXECUTION.read_text(encoding="utf-8")) if EXECUTION.is_file() else {"records": []}
-    _, problems, cand = RE.verify(ROOT, EXECUTION)
+    results, problems, cand = RE.verify(ROOT, EXECUTION)
+    flaky = {n: _flaky_reason(n, v["failed"] + v["passed"]) for n, v in RE.flaky_nodes(results).items()}
     recs = [{"junit": r["junit"], "source": r["source"], "ci_run": r.get("ci_run"), "commit": r["commit"],
              "tree": r["tree"], "sha256": r["sha256"], "recorded": len(r["nodes"]),
              "passed": sum(1 for v in r["nodes"].values() if v == "passed"),
              "ci": {k: v for k, v in (r.get("ci") or {}).items() if k != "nodes"} or None,
-             "verification": RE.CI_VERIFY_NOTE if r["source"] == "CI" else "LOCAL (builder-attested)"}
+             "kvm": {k: v for k, v in (r.get("kvm") or {}).items() if k != "members"} or None,
+             "verification": {"CI": RE.CI_VERIFY_NOTE, "KVM": RE.KVM_VERIFY_NOTE}.get(r["source"],
+                                                                                    "LOCAL (builder-attested)")}
             for r in d.get("records") or []]
+    invs = [i for i in d.get("ci_inventories") or [] if isinstance(i, dict)]
+    kinvs = [i for i in d.get("kvm_inventories") or [] if isinstance(i, dict)]
     return {"candidate": cand, "records": recs, "problems": problems,
+            "ci_inventories": invs, "kvm_inventories": kinvs, "flaky": flaky,
             "records_by_source": dict(Counter(r["source"] for r in recs)),
             "local_only": bool(recs) and all(r["source"] == "LOCAL" for r in recs)}
 

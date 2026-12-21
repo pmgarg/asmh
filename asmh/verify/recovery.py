@@ -71,9 +71,20 @@ RUN_FAILURE_LABELS = {
 }
 
 
+# CR-0026 (FR-VR-09 Option A; overlay governance/change-requests/CR-0026.regression-observation.md): the controller observation
+# PASS_TO_PASS_FAILED (asmh.verify.regression: a protected test that passed on the task's last-good verified candidate
+# fails on this one, from the controller's own verified evidence history) maps to the rule label PASS_TO_PASS_BROKEN
+# (C13.10: REGRESSION / REPAIR). This is the runtime copy of the class table: the frozen reference kernel
+# (design/baseline/tools/asmh_ref/kernel.py RULE_FAILURE_LABELS) stays untouched and RULE_FAILURE_LABELS above stays
+# identical to it (tests/dev/test_verify_recovery.py pins that parity for the kernel's own classes); rule_labels reads
+# both tables, as it does for VERIFIER_RULE_LABELS.
+CR0026_RULE_LABELS = {"PASS_TO_PASS_FAILED": "PASS_TO_PASS_BROKEN"}
+
+
 def rule_labels(observed_failures: Iterable[str]) -> list[dict]:
     """RULE labels from controller-observed failure classes; unknown classes add no label (they leave UNKNOWN)."""
-    table = {**RULE_FAILURE_LABELS, **VERIFIER_RULE_LABELS, **{f"run:{k}": v for k, v in RUN_FAILURE_LABELS.items()}}
+    table = {**RULE_FAILURE_LABELS, **CR0026_RULE_LABELS, **VERIFIER_RULE_LABELS,
+             **{f"run:{k}": v for k, v in RUN_FAILURE_LABELS.items()}}
     return [{"taxonomy": "ENGINEERING", "label": table[fc], "confidence": 1.0,
              "evidence": [f"controller:{fc}"], "source": "RULE"}
             for fc in sorted(set(observed_failures)) if fc in table]

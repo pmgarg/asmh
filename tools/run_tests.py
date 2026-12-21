@@ -10,7 +10,9 @@ the partition; tests/dev/test_run_tests_shards.py checks the cover). Whole files
 in-file test order are unchanged.
 
 The JUnit report carries its provenance (testsuite properties asmh.commit, asmh.tree, asmh.dirty and, in GitHub Actions,
-the run id and sha), taken before the run; tools/requirement_execution.py binds per-node results to it (CP23-01)."""
+the run id and sha), taken before the run; tools/requirement_execution.py binds per-node results to it (CP23-01). Each
+testcase also carries the node's scenario-hit record (tests/dev/scenario_hits.py, CP25-03: which marked assertions and
+composition roots executed), copied to <report>.scenario-hits.json next to the report."""
 from __future__ import annotations
 
 import json
@@ -83,6 +85,12 @@ def update_timings(reports: list[str]) -> dict[str, float]:
     return out
 
 
+def scenario_hits_path(junit: str) -> str:
+    """test-results-N.xml -> test-results-N.scenario-hits.json (next to the report; the CI artifact may carry it)."""
+    p = Path(junit)
+    return str(p.with_name((p.name[:-4] if p.name.endswith(".xml") else p.name) + ".scenario-hits.json"))
+
+
 def main(argv: list[str]) -> int:
     args = list(argv)
     if args[:1] == ["--shard-plan"]:
@@ -103,9 +111,14 @@ def main(argv: list[str]) -> int:
             return 1
         print(f"shard {i}/{n}: {len(selected)} test files")
     junit = os.environ.get("ASMH_JUNIT", "test-results.xml")
+    hits = scenario_hits_path(junit)
     prov = RE.provenance(ROOT)          # the commit/tree under test, taken before the run (CP23-01 execution evidence)
+    # CP25-03: tests/dev/scenario_hits.py records, per node, which marked assertions and composition roots executed
+    # (a testcase property of the report, and a copy next to it); tools/requirement_checklist.py requires it
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={junit}",
-                        *selected, *args])
+                        "-p", "tests.dev.scenario_hits", f"--asmh-scenario-hits={hits}", *selected, *args],
+                       env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                           x for x in (str(ROOT), os.environ.get("PYTHONPATH")) if x)})
     if Path(junit).is_file():
         RE.embed(Path(junit), prov)
     root = ET.parse(junit).getroot()

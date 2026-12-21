@@ -163,7 +163,10 @@ def test_round_trip_stakeholder_map_export_verify_sign_offline_import(world, cap
     inner = json.loads(dest.read_text())
     body = verify_stakeholder_map(inner, _trust(w), project_id="prj-1")   # what the channel ingests verifies as is
     assert body["map"] == packet["map"] and body["confirmed_by"]["identity"] == OWNER
-    assert len(list(w["ledger"].iterdir())) == 1                          # consumed once
+    # consumed once: one journal, CONSUMED, and (checkpoint 26 / CP25-02) its protected delivery receipt
+    rid = json.loads(Path(req).read_text())["request_id"]
+    assert sorted(p.name for p in w["ledger"].iterdir()) == [f"{rid}.receipt", f"{rid}.used"]
+    assert json.loads((w["ledger"] / f"{rid}.used").read_text())["state"] == "CONSUMED"
 
 
 def test_round_trip_requirement_review(world):

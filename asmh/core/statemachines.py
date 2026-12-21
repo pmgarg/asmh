@@ -1,5 +1,6 @@
 """K2 state-machine model (S0.1.3). Loads the normative K2 YAML (verbatim copy of the baseline in
-asmh/core/contracts/state-machines.yaml) into immutable typed records and answers the structural question the
+asmh/core/contracts/state-machines.yaml) with the owner-approved change-request overlays (K2_OVERLAYS: CR-0027, the
+rejection limit named as a T07 cause) into immutable typed records and answers the structural question the
 transition algorithm asks first (LLD C02.2: `cur.state not in t.from -> Conflict`).
 
 Guards, couplings, effects and the atomic transition algorithm are phase 1 work (E1.1, E1.16); this module never
@@ -126,10 +127,59 @@ def parse(doc: dict) -> K2Model:
                    MappingProxyType(eff))
 
 
+# Approved change-request overlays on K2 (normative copies beside their CR records in governance/change-requests/;
+# runtime copies in asmh/core/overlays/, byte-identical, checked by tests). The
+# baseline copy asmh/core/contracts/state-machines.yaml stays byte-identical to design/baseline/05-contracts/.
+K2_OVERLAYS = ("CR-0027.k2-t07-rejection-limit.yaml",)
+
+
+def _alternatives(trigger: str) -> list[str]:
+    """'suspend.requested (a | b)' -> ['suspend.requested', 'a', 'b']; 'x | y' -> ['x', 'y']."""
+    head, _, rest = trigger.partition("(")
+    parts = [head.strip()] if rest else []
+    body = rest.rstrip().removesuffix(")") if rest else trigger
+    return [p for p in parts + [a.strip() for a in body.split("|")] if p]
+
+
+def apply_overlay(doc: dict, overlay: dict, *, name: str = "overlay") -> dict:
+    """Apply one approved K2 overlay to the raw K2 document `doc` (in place; returned). Fail closed (ValueError): the
+    overlay must name the K2 version it applies to; each `replace_trigger` entry names an existing transition of its
+    machine whose CURRENT trigger text equals `from` exactly, and `to` keeps every alternative of `from` in order
+    (it may only add causes). Nothing else of K2 can be changed by an overlay."""
+    if not isinstance(overlay, dict) or not isinstance(overlay.get("cr"), str):
+        raise ValueError(f"{name}: not a K2 change-request overlay")
+    if overlay.get("applies_to") != f"state-machines.yaml {doc.get('version')}":
+        raise ValueError(f"{name}: applies to {overlay.get('applies_to')!r}, not state-machines.yaml "
+                         f"{doc.get('version')}")
+    if set(overlay) - {"cr", "applies_to", "replace_trigger"} or not overlay.get("replace_trigger"):
+        raise ValueError(f"{name}: an overlay may only replace trigger texts")
+    for entry in overlay["replace_trigger"]:
+        if not isinstance(entry, dict) or set(entry) != {"machine", "id", "from", "to"} or \
+                not all(isinstance(entry[k], str) and entry[k] for k in entry):
+            raise ValueError(f"{name}: malformed replace_trigger entry {entry!r}")
+        spec = doc.get(entry["machine"])
+        rows = [t for t in (spec or {}).get("transitions", []) if t.get("id") == entry["id"]]
+        if len(rows) != 1:
+            raise ValueError(f"{name}: {entry['machine']}.{entry['id']} is not a K2 transition")
+        if rows[0].get("trigger") != entry["from"]:
+            raise ValueError(f"{name}: {entry['id']} trigger is {rows[0].get('trigger')!r}, not the overlay's "
+                             f"`from` (stale or misapplied overlay)")
+        old, new = _alternatives(entry["from"]), _alternatives(entry["to"])
+        if [a for a in new if a in old] != old or len(set(new)) != len(new):
+            raise ValueError(f"{name}: {entry['id']}: `to` must keep every alternative of `from` and only add causes")
+        rows[0]["trigger"] = entry["to"]
+    return doc
+
+
 @lru_cache(maxsize=1)
 def k2() -> K2Model:
-    text = resources.files("asmh.core").joinpath("contracts", "state-machines.yaml").read_text(encoding="utf-8")
-    return parse(yaml.safe_load(text))
+    """The K2 model: the baseline copy with the approved overlays (K2_OVERLAYS) applied."""
+    contracts = resources.files("asmh.core").joinpath("contracts")
+    doc = yaml.safe_load(contracts.joinpath("state-machines.yaml").read_text(encoding="utf-8"))
+    overlays = resources.files("asmh.core").joinpath("overlays")
+    for name in K2_OVERLAYS:
+        apply_overlay(doc, yaml.safe_load(overlays.joinpath(name).read_text(encoding="utf-8")), name=name)
+    return parse(doc)
 
 
 @lru_cache(maxsize=1)

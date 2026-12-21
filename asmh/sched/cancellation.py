@@ -21,6 +21,15 @@ its run, never around it (INV-05, INV-12):
 * VERIFYING: the COMPLETED run stays; `stop_verification(task_id, run_id)` (D's VerificationController.stop) records
   the stop of this run's verification job, then T19 (guard run_cancelled checks the stop).
 
+* a run left CANCELLING by its task's own exit (K2 R09 coupled to T10 or T20: the task is FAILED_TERMINAL or
+  INVALIDATED and no longer holds the run; checkpoint 26, CR-0027 T10 fail-safe of the rejection limit): normally the
+  adapter manager delivers runtime.cancel and its answer (or its own forced timeout) applies R11, whose sandbox.destroy
+  ends the sandbox. When that never happens (the adapter is not registered after a restart, the delivery failed or
+  parked) nothing else would ever end the run, and its sandbox would keep running. The controller records the run's
+  cancel deadline (`record:run_cancel`, id = run id, now + `cancel_timeout_s`) the first time it sees it and, once the
+  deadline passed, performs the same R11 timeout guard: no lease left for the run, credentials revoked, sandbox
+  destroyed, then R11 `cancel.timeout` alone (its partner T19 does not apply to a task that already left).
+
 The controller never calls an adapter and never writes a run state except through the K2 transitions above.
 """
 from __future__ import annotations
@@ -29,6 +38,8 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from asmh.core.api import Command, Conflict, PreconditionFailed, TransitionEngine, thaw
+
+RUN_CANCEL_RECORD = "run_cancel"     # record:run_cancel, id = run id: the deadline of a run its task no longer holds
 
 CANCELLER = {"id": "cancellation-controller", "kind": "service"}
 K1_CANCEL_DEADLINE_S = 60.0          # K1 cancel operation deadline (asmh.adapters.sdk OPS["cancel"])
@@ -55,14 +66,75 @@ class CancellationController:
     # ----------------------------------------------------------------------------------------------------- tick
     def tick(self) -> dict[str, list[str]]:
         """One pass. Returns task ids per action: T19 (cancelled now), R09 (cancel sent), forced (timeout path),
-        waiting (CANCELLING before the deadline), blocked (a revocation port failed; retried next tick)."""
+        waiting (CANCELLING before the deadline), blocked (a revocation port failed; retried next tick); and, only when
+        non-empty, run ids of runs left CANCELLING by their task's exit: orphan_forced, orphan_waiting,
+        orphan_blocked."""
         out: dict[str, list[str]] = {"T19": [], "R09": [], "forced": [], "waiting": [], "blocked": []}
         with self.engine.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id
                      and t.data.get("cancel_requested") and t.state in HOLDS_LEASE]
         for t in tasks:
             self._one(t.entity_id, out)
+        orphan: dict[str, list[str]] = {"orphan_forced": [], "orphan_waiting": [], "orphan_blocked": []}
+        for run_id in self.orphans():                # run ids, listed only when there are any
+            self._orphan(run_id, orphan)
+        return {**out, **{k: v for k, v in orphan.items() if v}}
+
+    def orphans(self) -> list[str]:
+        """Runs of the project left CANCELLING by their task's own exit (see the module text): the task is gone, has
+        left the lease-holding states, or holds another run."""
+        with self.engine.store.read() as u:
+            out = []
+            for r in u.projections.list("execution_run"):
+                if r.state != "CANCELLING" or r.data.get("project_id") != self.project_id:
+                    continue
+                t = u.projections.get("task", r.data.get("task_id") or "")
+                if t is None or t.state not in HOLDS_LEASE or t.data.get("current_run_id") != r.entity_id:
+                    out.append(r.entity_id)
         return out
+
+    def _orphan(self, run_id: str, out: dict[str, list[str]]) -> None:
+        with self.engine.store.read() as u:
+            r = u.projections.get("execution_run", run_id)
+            rec = u.projections.get(f"record:{RUN_CANCEL_RECORD}", run_id)
+        deadline = rec.data.get("deadline") if rec is not None and rec.data.get("run_id") == run_id else None
+        if not isinstance(deadline, (int, float)) or isinstance(deadline, bool):
+            self.engine.put_record(RUN_CANCEL_RECORD, run_id, {"run_id": run_id, "task_id": r.data.get("task_id"),
+                                                                "deadline": self._clock() + self.timeout},
+                                   project_id=self.project_id, actor=CANCELLER, idempotency_key=f"deadline:{run_id}",
+                                   expected_version=0 if rec is None else rec.version)
+            out["orphan_waiting"].append(run_id)
+            return
+        if self._clock() < deadline:
+            out["orphan_waiting"].append(run_id)
+            return
+        token = r.data.get("fencing_token")
+        for port in (self._revoke_credentials, self._destroy):
+            if port is None:                        # never record R11 without both
+                out["orphan_blocked"].append(run_id)
+                return
+            try:
+                if port(run_id) is False:
+                    out["orphan_blocked"].append(run_id)
+                    return
+            except Exception:                       # noqa: BLE001 - retried next tick
+                out["orphan_blocked"].append(run_id)
+                return
+        with self.engine.store.read() as u:
+            r = u.projections.get("execution_run", run_id)
+        if r.state == "CANCELLING":
+            try:
+                self.engine.transition(Command("execution_run", run_id, "R11", r.version, CANCELLER,
+                                               f"cancel.timeout:{token}", self.project_id,
+                                               payload={"trigger": "cancel.timeout",
+                                                        "outcome": {"forced": True, "event": "run.cancel_forced",
+                                                                    "by": CANCELLER["id"]}},
+                                               fencing_token=token))
+            except Conflict:
+                with self.engine.store.read() as u:
+                    if u.projections.get("execution_run", run_id).state != "CANCELLED":
+                        raise
+        out["orphan_forced"].append(run_id)
 
     def _read(self, task_id: str):
         with self.engine.store.read() as u:

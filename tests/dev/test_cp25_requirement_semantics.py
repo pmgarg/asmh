@@ -582,8 +582,13 @@ def test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_v
                     assert any(x["scenario"] for x in a[pol]), (rid, pol)
             else:
                 assert a["builder_verdict"] in ("PARTIAL", "DOES_NOT_PROVE") and len(a["verdict_reason"]) > 60, rid
-    assert len(proves) == 28, proves
-    for rid in ("NFR-PR-06", "FR-TG-02", "FR-VR-09"):                   # strict re-read: no assertion proves it all
+    # checkpoint 26: FR-POL-08 PROVES after CR-0027 (owner decision 2026-12-20, K2 T07 names policy.rejection_limit,
+    # T10 fail-safe) and NFR-PR-06 PROVES on the classification reading of CR-0025 (Option A); FR-VR-09 PROVES after
+    # CR-0026 and its start-baseline addendum (owner decision card 2026-12-21 01:25 UTC); builder verdicts only
+    assert len(proves) == 30, proves
+    assert rows["FR-VR-09"]["acceptance_tests"][0]["builder_verdict"] == "PROVES"
+    # strict re-read: no assertion proves it all
+    for rid in ("FR-TG-02",):
         assert rows[rid]["acceptance_tests"][0]["builder_verdict"] == "PARTIAL", rid
     # FR-TG-07 was PARTIAL ("and complete" unasserted); it PROVES only through the named SUCCEEDED assertion of the
     # trial conductor on a new project (CP25 row audit), never on the leasing test alone

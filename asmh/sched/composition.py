@@ -56,7 +56,7 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
-from asmh.policy.api import ASK_SUBJECT, approval_operator_overlay, policy_scope_binds
+from asmh.policy.api import ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, approval_operator_overlay, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
@@ -73,6 +73,7 @@ from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
                                     approved_criterion_texts, artifact_binds, compilation_of)
 from asmh.arch.api import current_design_record
+from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
@@ -487,10 +488,66 @@ class SerializedRunEndpoints(RunEndpoints):
     its first delivery is slow) are handled one after the other, so the second replays the first's reply."""
 
     UNSERIALIZED = frozenset({"permission", "events"})
+    AT_LIMIT_REFUSED = frozenset({"heartbeat", "permission", "proposals", "result"})
 
-    def __init__(self, *, mutations: PlaneLock, **kw: Any) -> None:
+    def __init__(self, *, mutations: PlaneLock, rejection: RejectionLimitSuspension | None = None, **kw: Any) -> None:
         super().__init__(**kw)
         self.mutations = mutations
+        self.rejection = rejection
+        self._bound: set[str] = set()            # runs whose limit is recorded (record:rejection_limit)
+
+    def _once(self, endpoint: str, run: Any, body: Mapping[str, Any], scope: str):
+        """FR-POL-08 (CP25-04): after authentication and the lease check, a run at its rejection limit (its DENYs in
+        the durable decision log, `rejection.reached`) is suspended (K2 T07 coupled with R05) and the request is
+        refused: a tool call is DENY `rejection_limit_reached`, a heartbeat is answered REVOKED (K1 s5: the shim stops
+        the runtime), a proposal or result is 409 REJECTION_LIMIT_REACHED; each refusal is logged (request.rejected).
+        This covers the window before the suspension is applied (the permission path hands it to PlaneLock.defer) and
+        a suspension T07 refused (no checkpoint): the run never acts again either way. Once T07 has committed the
+        lease is released and every request already fails the lease check (409, a lease reason). A permission or
+        proposal request that itself reaches the limit (its decision logged a DENY) suspends the run after it."""
+        lim = self.rejection
+        if lim is None or endpoint not in self.AT_LIMIT_REFUSED:
+            return super()._once(endpoint, run, body, scope)
+        if run.run_id not in self._bound:        # CR-0027: the run's limit, recorded before its first decision
+            lim.bind(run.run_id, task_id=run.task_id, project_id=run.project_id)
+            self._bound.add(run.run_id)
+        if lim.reached(run.run_id):
+            self._suspend_at_limit(endpoint, run)
+            return self._refuse_at_limit(endpoint, run, body)
+        reply = super()._once(endpoint, run, body, scope)
+        if endpoint in ("permission", "proposals") and lim.reached(run.run_id):
+            self._suspend_at_limit(endpoint, run)
+        return reply
+
+    def _fail_output(self, run: Any, endpoint: str, body: Mapping[str, Any], issues: list) -> None:
+        """Cold review 26 (FR-POL-08, equivalent defect): malformed output from a run at its rejection limit is not
+        R13 (OUTPUT_INVALID couples T09: FAILED_RETRYABLE, then T14 READY and a fresh run whose denial count starts
+        at zero). The rejection limit decides the task instead (T07, else T10 with the owner's escalation); the result
+        endpoint already holds the plane lock. Under the limit: R13 as before."""
+        lim = self.rejection
+        if lim is not None and lim.reached(run.run_id):
+            lim.suspend(run.run_id)
+            return
+        super()._fail_output(run, endpoint, body, issues)
+
+    def _suspend_at_limit(self, endpoint: str, run: Any) -> None:
+        lim = self.rejection
+        if endpoint in self.UNSERIALIZED:        # K1 250 ms: never wait for the plane lock (N4-05)
+            self.mutations.defer(lambda: lim.suspend(run.run_id))
+        else:                                    # this request already holds the plane lock
+            lim.suspend(run.run_id)
+
+    def _refuse_at_limit(self, endpoint: str, run: Any, body: Mapping[str, Any]):
+        from asmh.adapters.api import Reply
+        with self._store.transaction() as uow:
+            self._sink.stale_request(uow, run, endpoint, {k: body.get(k) for k in ("lease_id", "fencing_token")},
+                                     REJECTION_LIMIT_REACHED)
+        if endpoint == "permission":
+            return Reply(200, self._deny(run, body, "rejection_limit_reached"))
+        if endpoint == "heartbeat":
+            return Reply(200, {"run_id": run.run_id, "status": "REVOKED"})
+        raise Conflict(f"{endpoint}: run {run.run_id} reached its rejection limit and is suspended (FR-POL-08)",
+                       reason=REJECTION_LIMIT_REACHED, run_id=run.run_id)
 
     def handle(self, endpoint: str, run_id: str, *, token: str | None, idempotency_key: str | None, body: Any):
         if endpoint in self.UNSERIALIZED:
@@ -850,6 +907,10 @@ class ControlPlane:
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
         # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
         self.waits = WaitBounds(self.engine, clock=self.clock.dt)
+        # cold review 26 (FR-POL-08): an expired lease of a run at its rejection limit fails the task (T10, owner
+        # escalation) instead of restarting it with a fresh run whose denial count starts at zero
+        self.rejection: RejectionLimitSuspension | None = None
+        self.leases.at_expiry = self._rejection_limit_at_expiry
         self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
@@ -2152,6 +2213,7 @@ class ControlPlane:
             raise PolicyDenied(f"run {run_id}: the composer declared no data-class requirements for its prompts "
                                f"(fail closed, NFR-PR-06)")
         if run is None:
+            self._sensitive_prompt_gate(run_id, req)
             return req, risk_class
         committed_risk = (project.data.get("risk_class") if project is not None else None)
         if committed_risk not in RISK_ORDER:
@@ -2170,7 +2232,27 @@ class ControlPlane:
         classes = frozenset(recorded or ())
         if classes - frozenset(req.data_classes):
             req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
+        self._sensitive_prompt_gate(run_id, req)
         return req, risk
+
+    def _sensitive_prompt_gate(self, run_id: Any, req: Any) -> None:
+        """CR-0025 (owner decision 2026-12-20, NFR-PR-06 Option A; phase 1 restricted to synthetic or public data,
+        owner decision 2026-12-18 / Fpolicy-08): a run whose prompts are classified with a sensitive class
+        (SENSITIVE_CLASSES: CUSTOMER_DATA) gets no model gateway on a plane whose data protection is composed but not
+        proved (`data_protection_problems()` not checked or non-empty), exactly as the plane's stores refuse such a
+        write (compose_data_protection's sensitive_gate). Before, the store refused a CUSTOMER_DATA record while the
+        same class still reached a model through a route that names it. A plane without composed data protection is a
+        development plane (qualified trials refuse it, asmh.evals.production); it is not gated here."""
+        if self._data_protection is None:
+            return
+        from asmh.security.api import SENSITIVE_CLASSES
+        sensitive = sorted(frozenset(getattr(req, "data_classes", ()) or ()) & SENSITIVE_CLASSES)
+        problems = self.__dict__.get("_dp_problems")
+        if sensitive and problems != []:
+            why = (problems or ["data protection not checked yet (data_protection_problems)"])[0]
+            raise PolicyDenied(f"run {run_id}: prompts classified {', '.join(sensitive)} refused: data protection is "
+                               f"not proved on this plane ({why}); phase 1 runs on synthetic or public data only "
+                               f"(CR-0025, Fpolicy-08)")
 
     def model_inventory_problems(self) -> list[str]:
         """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
@@ -2592,6 +2674,9 @@ class ControlPlane:
         verification controller; B's evidence_current_signed (composed above) decides T12. The controller owns the
         K2 verification.enqueue outbox effect (C13.controller), registered here: one controller per control plane."""
         vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
+        # CR-0026 addendum (FR-VR-09): C02.checkpoints records the start checkpoint a regression against the task's
+        # start tree is repaired from (asmh.verify.regression start_history; restored by run.create_or_resume)
+        vc.start_checkpoint = self.checkpoints.tag_start
         vc.register(self.dispatcher)
         return vc
 
@@ -2599,6 +2684,37 @@ class ControlPlane:
         """C02.checkpoints' `workspace_of` port from `run_work_tree_of` (run id -> host work tree, or None)."""
         locate, rid = self.run_work_tree_of, (run or {}).get("id")
         return locate(rid) if locate is not None and isinstance(rid, str) else None
+
+    def _rejection_limit_at_expiry(self, task: Any, run: Any) -> bool:
+        """The lease reaper's `at_expiry` hook (cold review 26, FR-POL-08): a run whose lease expired at its rejection
+        limit (its DENYs in this plane's durable decision log) is never restarted. Its task goes through K2 T10
+        (RejectionLimitSuspension.at_expiry: class POLICY, owner ESCALATION by T10's effects). The limit is the one
+        the run's bound limit (CR-0027: record:rejection_limit, written when its endpoints first served it), else the
+        one the run endpoints were composed with (`self.rejection`), else the policy default (a reaper pass at startup,
+        before the run endpoints are composed, for a run no endpoint ever served). Should T10 itself be refused, the
+        task is still not restarted: its
+        project is held with an owner ESCALATION (WaitBounds), the design's path for a result K2 has no transition
+        for; only if that also fails does the reaper pass stop (the refusal propagates, nothing is restarted)."""
+        if self.policy_engine is None:
+            return False
+        lim = self.rejection or RejectionLimitSuspension(self.engine, self.policy_engine,
+                                                         limit=DEFAULT_REJECTION_LIMIT, checkpoint=None)
+        run_id, project_id = getattr(run, "entity_id", ""), task.data.get("project_id")
+        key = f"rejection-limit:{run_id}"
+        if self.waits.held(project_id, key):    # already escalated and held: nothing restarted, nothing re-tried
+            return True
+        try:
+            return lim.at_expiry(task, run)
+        except AsmhError as e:
+            if not lim.reached(run_id):
+                raise
+            self.waits.escalate(project_id, key,
+                                f"run {run_id} reached its rejection limit and its lease expired; T10 refused: "
+                                f"{type(e).__name__}: {e.detail}",
+                                details={"task_id": task.entity_id, "run_id": run_id,
+                                         "reason": REJECTION_LIMIT_REACHED, "limit": lim.limit_for(run_id),
+                                         "denials": lim.denials(run_id)})
+            return True
 
     def _checkpoint_run(self, run_id: str) -> Any:
         """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the
@@ -2659,11 +2775,16 @@ class ControlPlane:
         svc.handle(item)
 
     def _cancel_pending(self, project_id: str) -> bool:
-        """A task of the project with a cancel request that still holds its lease (the cancellation job is due)."""
+        """A task of the project with a cancel request that still holds its lease, or a run of the project left
+        CANCELLING by its task's own exit (K2 R09 coupled to T10/T20, CR-0027 T10 fail-safe; CancellationController
+        orphans): the cancellation job is due."""
         with self.store.read() as u:
-            return any(t.data.get("cancel_requested") and t.data.get("project_id") == project_id
-                       and t.state not in ("CANCELLED", "SUCCEEDED", "FAILED_TERMINAL", "INVALIDATED")
-                       for t in u.projections.list("task"))
+            if any(t.data.get("cancel_requested") and t.data.get("project_id") == project_id
+                   and t.state not in ("CANCELLED", "SUCCEEDED", "FAILED_TERMINAL", "INVALIDATED")
+                   for t in u.projections.list("task")):
+                return True
+            return any(r.state == "CANCELLING" and r.data.get("project_id") == project_id
+                       for r in u.projections.list("execution_run"))
 
     def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
@@ -3386,12 +3507,15 @@ class ControlPlane:
 
     # ------------------------------------------------------------------------------------------- K4 API
     def run_endpoints(self, *, policy: Any, policy_bundle: Callable[[str], Any], run_identity: WorkloadIdentityIssuer,
-                      telemetry: Any = None, pipeline: Any = None, loop_monitor: Any = None) -> RunEndpoints:
+                      telemetry: Any = None, pipeline: Any = None, loop_monitor: Any = None,
+                      rejection_limit: int | None = None) -> RunEndpoints:
         """C's B2 run endpoints on committed state (S1.17.2, FR-CP-15). The bearer is B's run token for the run API
         audience: a forged, expired or other-audience token authenticates nothing (401); an authentic token whose
         lease is no longer current names its run, so C's endpoint answers the precise 409 (LEASE_EXPIRED,
         STALE_FENCING_TOKEN, or REVOKED on a heartbeat). Heartbeats renew through A's LeaseManager (renewal only from
-        the current holder before expiry); D's MonitorEnforcer audits completed builder runs."""
+        the current holder before expiry); D's MonitorEnforcer audits completed builder runs. With the plane's policy
+        engine composed, a run at its rejection limit (`rejection_limit`, default: the decider's own, else 3) is
+        suspended by K2 T07 and refused (FR-POL-08, CP25-04; SerializedRunEndpoints._once)."""
         trajectory = TrajectoryRecorder(self.engine)
         sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
                              trajectory=trajectory, renew=self.leases.renew)
@@ -3410,9 +3534,17 @@ class ControlPlane:
                 return None
         runs = EngineRunDirectory(self.store, authenticate=authenticate, policy_bundle=policy_bundle,
                                   clock=self.clock.dt)
+        # CP25-04 (FR-POL-08): the run's rejection limit, counted in this plane's decision log, suspends the run
+        rejection = None
+        if self.policy_engine is not None:
+            limit = rejection_limit if rejection_limit is not None else getattr(policy, "rejection_limit",
+                                                                                DEFAULT_REJECTION_LIMIT)
+            rejection = RejectionLimitSuspension(self.engine, self.policy_engine, limit=limit,
+                                                 checkpoint=self._checkpoint_run)
+            self.rejection = rejection          # the lease reaper's at_expiry uses the same limit
         # CP19-01: every state-changing request runs under the plane's mutation lock (SerializedRunEndpoints)
         return SerializedRunEndpoints(mutations=self.mutations, store=self.store, sink=sink, policy=decider,
-                                      clock=self.clock.dt, runs=runs)
+                                      clock=self.clock.dt, runs=runs, rejection=rejection)
 
     def run_identity(self, keys: Mapping[str, bytes], active_kid: str) -> WorkloadIdentityIssuer:
         """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""

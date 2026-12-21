@@ -21,7 +21,9 @@ logged as a `policy.decided` event (decide(), never recheck()).
 * ASK: exactly as the PEP handles it. A GRANTED approval for this (tool.call, tool, params digest) under the current
   bundle answers ALLOW (reason `ask_approval_granted`); otherwise an ASK approval is requested once per scope and the
   ASK decision is returned (the control plane suspends the run on it, T07); a DENIED or EXPIRED approval answers DENY.
-* DENY after the run's rejection limit carries the reason `rejection_limit_reached` (the control plane suspends).
+* DENY after the run's rejection limit carries the reason `rejection_limit_reached`. The label is informational: the
+  control plane's run endpoints (asmh.sched RejectionLimitSuspension, CP25-04) count the run's DENYs in the decision
+  log themselves, refuse the run's every later request and suspend it (K2 T07 coupled with R05).
 
 The returned object is always the K6 decision the engine logged, or that decision with ALLOW for a granted ASK.
 """
@@ -65,6 +67,11 @@ class RunPermissionDecider:
                  rejection_limit: int = DEFAULT_REJECTION_LIMIT):
         self.engine, self.context_of = engine, context_of
         self.pep = PolicyEnforcementPoint(engine, approvals=approvals, rejection_limit=rejection_limit)
+
+    @property
+    def rejection_limit(self) -> int:
+        """The run's rejection limit this decider labels (the control plane suspends the run at it, CP25-04)."""
+        return self.pep.rejection_limit
 
     def decide(self, run: Any, request: Mapping[str, Any]) -> dict[str, Any]:
         ctx = self.context_of(run)
