@@ -18,18 +18,26 @@ reviewer-signed verdict.
 | Story | Now (main) | Proposed | Items newly exercised | Items still open |
 |---|---|---|---|---|
 | S1.2.5 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
-| S1.2.7 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
+| S1.2.6 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.3.1 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
 | S1.4.1 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
 | S1.4.2 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
 | S1.4.3 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
 | S1.4.4 | CANDIDATE_READY | CANDIDATE_READY | +0 | 1 |
+| S1.4.5 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
+| S1.5.1 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.5.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 1 |
 | S1.5.4 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
 | S1.5.5 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
+| S1.6.1 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
+| S1.6.3 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.7.1 | IMPLEMENTED | CANDIDATE_READY | +0 | 0 |
+| S1.7.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.7.3 | IMPLEMENTED | CANDIDATE_READY | +0 | 0 |
 | S1.7.5 | IMPLEMENTED | CANDIDATE_READY | +0 | 0 |
+| S1.8.1 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
+| S1.8.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
+| S1.8.3 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.9.1 | IMPLEMENTED | IMPLEMENTED | +1 | 0 |
 | S1.9.2 | IMPLEMENTED | CANDIDATE_READY | +0 | 0 |
 | S1.9.3 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
@@ -38,21 +46,28 @@ reviewer-signed verdict.
 | S1.9.7 | IMPLEMENTED | CANDIDATE_READY | +0 | 0 |
 | S1.9.8 | CANDIDATE_READY | CANDIDATE_READY | +2 | 1 |
 | S1.9.9 | IN_PROGRESS | IN_PROGRESS | +0 | 1 |
-| S1.10.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 1 |
+| S1.10.1 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
+| S1.10.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.11.3 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
+| S1.12.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.12.3 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
 | S1.13.1 | CANDIDATE_READY | IN_PROGRESS | +2 | 1 |
 | S1.13.2 | CANDIDATE_READY | CANDIDATE_READY | +1 | 1 |
 | S1.13.4 | CANDIDATE_READY | IN_PROGRESS | +2 | 1 |
+| S1.14.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.14.3 | CANDIDATE_READY | CANDIDATE_READY | +0 | 1 |
+| S1.14.4 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.16.3 | IMPLEMENTED | CANDIDATE_READY | +0 | 0 |
 | S1.16.9 | IMPLEMENTED | CANDIDATE_READY | +0 | 0 |
 | S1.17.1 | IMPLEMENTED | CANDIDATE_READY | +2 | 0 |
+| S1.17.2 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.17.3 | CANDIDATE_READY | CANDIDATE_READY | +1 | 0 |
 | S1.17.4 | CANDIDATE_READY | CANDIDATE_READY | +1 | 1 |
 | S1.17.5 | CANDIDATE_READY | CANDIDATE_READY | +1 | 1 |
 | S1.17.6 | CANDIDATE_READY | CANDIDATE_READY | +2 | 1 |
 | S1.17.7 | CANDIDATE_READY | IN_PROGRESS | +0 | 1 |
+| S1.17.8 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
+| S1.17.10 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.17.13 | CANDIDATE_READY | CANDIDATE_READY | +0 | 0 |
 | S1.17.14 | IMPLEMENTED | IMPLEMENTED | +0 | 0 |
 | S1.18.1 | IMPLEMENTED | IMPLEMENTED | +1 | 1 |
@@ -60,16 +75,19 @@ reviewer-signed verdict.
 | S1.18.3 | IMPLEMENTED | CANDIDATE_READY | +1 | 0 |
 | S1.18.4 | IMPLEMENTED | IMPLEMENTED | +2 | 1 |
 
-42 stories change. When the owner applies it, the holds in `traceability-holds.json` are emptied in the same
-change set (a test requires ledger and holds to move together) and the register is regenerated. The builder opens that
-as a pull request to `main` for the owner to review and merge (no auto-merge); the patch below is the ledger part.
+57 stories change. When the owner applies it, the builder holds in `traceability-holds.json` are removed in the same change set except
+S1.10.2's (S1.10.2 is INTEGRATED, so its open release-gate item stays a builder hold, not a ledger item), and the
+register is regenerated. Each story keeps its `candidate` as on `main` (the phase plan binds it to the owning
+workstream's branch and handoff); a story raised to CANDIDATE_READY on integrated evidence gets the checkpoint 26 code
+candidate and CI added to that record. The request passes `tools/check_phase_plan.py` on `main`. The builder opens this
+as a pull request to `main` for the owner to review and merge (no auto-merge).
 
 Apply on `main` with `git apply` from the repository root:
 
 ```diff
---- a/governance/implementation-ledger.json	2026-12-21 02:33:01.883873306 +0000
-+++ b/governance/implementation-ledger.json	2026-12-21 02:33:01.884125908 +0000
-@@ -2912,13 +2912,19 @@
+--- a/governance/implementation-ledger.json	2026-12-21 03:33:07.566151195 +0000
++++ b/governance/implementation-ledger.json	2026-12-21 03:33:07.566475782 +0000
+@@ -2912,7 +2912,8 @@
      "tests/dev/test_invalidation_fanout.py::test_approvals_and_waivers_go_stale_only_when_their_owner_guard_says_so",
      "tests/dev/test_invalidation_fanout.py::test_any_failure_rolls_back_the_version_change_and_every_mark",
      "tests/dev/test_invalidation_fanout.py::test_project_change_needed_fans_out_the_changed_requirements_and_fails_closed_without_one",
@@ -78,23 +96,8 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds"
     ],
     "candidate": {
--    "branch": "phase1/ws-a-core",
--    "handoff": "governance/handoffs/phase1-ws-a-batch-11.md",
--    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-a-core",
-+     "handoff": "governance/handoffs/phase1-ws-a-batch-11.md",
-+     "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
-+    }
-    },
-    "integration_pending": [
-     {
-@@ -2929,15 +2935,26 @@
+     "branch": "phase1/ws-a-core",
+@@ -2929,15 +2930,26 @@
       "item": "B: TraceGraph.impact as the replanner's impact provider at the composition root",
       "exercised": "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction"
      },
@@ -112,8 +115,8 @@ Apply on `main` with `git apply` from the repository root:
 -   "integrated_tests": [],
 +   "integrated_tests": [
 +    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
-+    "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction",
-+    "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction"
++    "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction",
++    "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction"
 +   ],
     "limitations": [
 +    "cp24: every integration item exercised on the composed plane (approval branch with real binds: test_at_recovery_cancel.py::test_at_fr_sm_07_*; gate STALE mark: test_gates_stale_composed.py). Waivers stay disabled in phase 1, so the W05 branch has no production path (component test only)."
@@ -123,55 +126,19 @@ Apply on `main` with `git apply` from the repository root:
      "CP18-08 review: the approval/waiver dependency_new_version branch with real binds and D's gate STALE mark are composed (ControlPlane replanner marks) but have no composed test yet.",
      "CP19-07 reconciliation (A): on the composed plane the fan-out offers A04/W05 to every live approval and waiver of the project (asmh/sched/replanner.py _fan_out), but no composed test yet shows an approval whose binds include the changed requirement turning STALE: the approvals a trial holds (DISCOVERY, SPEC of the old version, artifact REVIEWs, project ESCALATION) keep binds the supersession does not change, so they stay GRANTED/REQUESTED (checked 2026-12-17). Open item for B: name the approval kind whose binds carry a requirement version, and the composed test."
     ]
-@@ -2995,14 +3012,19 @@
+@@ -2979,9 +2991,9 @@
     ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-a-core",
--    "handoff": "governance/handoffs/phase1-ws-a-batch-37.md",
--    "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
--    "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit",
--    "extra_runs": [
--     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
--    ]
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-a-core",
-+     "handoff": "governance/handoffs/phase1-ws-a-batch-37.md",
-+     "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
-+     "note": "exact commit = PR 48 head (checkpoint 13, merged as main a83e656, same tree 7a0c0d4); ws-a-core CI cannot run STR-08 without D's files, so A records on the checkpoint commit",
-+     "extra_runs": [
-+      "https://github.com/pmgarg/asmh/actions/runs/49405294161"
-+     ]
-+    }
-    },
-    "requirements": [
-     "FR-TG-07"
-@@ -3191,10 +3213,15 @@
-     "asmh/evals/conductor.py"
-    ],
-    "candidate": {
--    "branch": "phase1/ws-a-core",
--    "handoff": "governance/handoffs/phase1-ws-a-batch-20.md",
--    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-a-core",
-+     "handoff": "governance/handoffs/phase1-ws-a-batch-20.md",
-+     "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
-+    }
-    },
-    "evidence_scope": "COMPONENT",
-    "integration_pending": [
-@@ -3214,11 +3241,17 @@
+    "integrated_tests": [
+     "tests/dev/test_integration_flow.py::test_cancel_of_a_silent_run_revokes_authority_at_the_timeout_then_cancels",
+-    "tests/dev/test_integration_flow.py::test_cancel_with_an_unreachable_sandbox_manager_keeps_the_run_cancelling",
+     "tests/dev/test_integration_flow.py::test_cancel_of_a_verifying_task_stops_d_verification_first",
+-    "tests/dev/test_integration_flow.py::test_cancel_timeout_revokes_broker_credentials_before_the_run_is_cancelled"
++    "tests/dev/test_integration_flow.py::test_cancel_timeout_revokes_broker_credentials_before_the_run_is_cancelled",
++    "tests/dev/test_integration_flow.py::test_cancel_with_an_unreachable_sandbox_manager_keeps_the_run_cancelling"
+    ]
+   },
+   "S1.2.7": {
+@@ -3214,11 +3226,27 @@
       "item": "D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids) during a level run, so a T07-suspended VERIFYING task resumes without re-running finished levels (LLD C02.4); no producer on the production path yet",
       "exercised": "tests/dev/test_cp19_verification_checkpoints.py::test_a_verifying_task_gets_a_current_checkpoint_and_t07_is_no_longer_refused_for_it",
       "how": "D cp72 8a57eb0: asmh.verify.api.checkpoint_verifying via VerificationController.checkpoint after every worker turn; verification_plane composes cp.checkpoints.write (test_verification_plane asserts the wiring)"
@@ -185,38 +152,22 @@ Apply on `main` with `git apply` from the repository root:
      "tests/dev/test_cp19_live_run_checkpoints.py::test_a_refused_checkpoint_is_reported_and_nothing_is_written",
 -    "tests/dev/test_cp19_live_run_checkpoints.py::test_a_running_run_is_checkpointed_on_entry_on_change_and_at_the_interval"
 +    "tests/dev/test_cp19_live_run_checkpoints.py::test_a_running_run_is_checkpointed_on_entry_on_change_and_at_the_interval",
-+    "tests/dev/test_cp25_at_fr_vr_09.py",
-+    "tests/dev/test_cp26_at_fr_vr_09_regression.py"
++    "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_a_seeded_regression_restores_the_last_good_checkpoint",
++    "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succeeds",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_confirmed_regression_is_not_masked_by_a_concurrent_ordinary_test_failure",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_confirmed_regression_takes_precedence_and_the_table_order_is_unchanged_otherwise",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_foreign_evidence_store_or_another_test_digest_gives_no_history",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_regressed_test_is_never_disputed_away_when_it_fails_on_distinct_candidates",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_sibling_tasks_history_never_makes_a_regression",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_tampered_start_checkpoint_is_never_restarted_from",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_an_ordinary_new_failure_without_history_is_a_local_defect_and_restores_nothing",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_start_history",
++    "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_without_a_start_checkpoint_port_no_regression_is_reported_with_nothing_to_restore"
     ],
     "limitations": [
      "CP18-08 review: RUN checkpoints every N tool calls and D's VERIFICATION checkpoints are not implemented on the runtime and verification paths; FR-VR-09 last-good restore is not wired.",
-@@ -3450,13 +3483,18 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
--    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
--    "extra_runs": [
--     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
--    ]
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-+     "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
-+     "extra_runs": [
-+      "https://github.com/pmgarg/asmh/actions/runs/49444243324"
-+     ]
-+    }
-    },
-    "requirements": [
-     "FR-POL-01",
-@@ -3525,7 +3563,9 @@
+@@ -3525,7 +3553,9 @@
      "tests/dev/test_observed_controls.py::test_exposure_of_a_protected_root_or_a_secret_location_loses_that_control",
      "tests/dev/test_observed_controls.py::test_missing_inventories_mean_not_observed",
      "tests/dev/test_observed_controls.py::test_isolation_record_not_written_by_the_sandbox_manager_or_not_microvm_loses_isolation_controls",
@@ -227,18 +178,19 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "code_refs": [
      "asmh/policy/engine.py",
-@@ -3535,17 +3575,21 @@
+@@ -3535,17 +3565,21 @@
      "asmh/policy/run_permissions.py",
      "asmh/security/observed_controls.py"
     ],
 -   "evidence_scope": "COMPONENT",
 +   "evidence_scope": "INTEGRATED",
     "integrated_tests": [
-     "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle",
+-    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle",
 -    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
-+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
++    "tests/dev/test_at_observed_controls_composed.py::test_a_control_not_observed_in_the_runs_records_is_not_signed",
 +    "tests/dev/test_at_observed_controls_composed.py::test_at_fr_pol_01_signed_controls_are_observed_from_the_trials_own_real_run_records",
-+    "tests/dev/test_at_observed_controls_composed.py::test_a_control_not_observed_in_the_runs_records_is_not_signed"
++    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
++    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle"
     ],
     "integration_pending": [
      {
@@ -253,33 +205,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.4.2": {
     "status": "CANDIDATE_READY",
-@@ -3564,13 +3608,18 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
--    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
--    "extra_runs": [
--     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
--    ]
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-+     "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
-+     "extra_runs": [
-+      "https://github.com/pmgarg/asmh/actions/runs/49444243324"
-+     ]
-+    }
-    },
-    "requirements": [
-     "FR-POL-04",
-@@ -3622,7 +3671,10 @@
+@@ -3622,7 +3656,10 @@
      "tests/dev/test_bundle_digest_reproduction.py::test_script_tracks_any_change_and_ignores_only_the_signature",
      "tests/dev/test_bundle_digest_reproduction.py::test_script_refuses_links_and_unusual_paths",
      "tests/dev/test_bundle_digest_reproduction.py::test_recorded_digest_is_what_the_tree_holds_by_both_computations",
@@ -291,15 +217,17 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "code_refs": [
      "asmh/policy/bundle.py",
-@@ -3637,17 +3689,19 @@
+@@ -3637,17 +3674,19 @@
      "asmh/policy/bundles/base.digest",
      "tools/check_bundle_digest.sh"
     ],
 -   "evidence_scope": "COMPONENT",
 +   "evidence_scope": "INTEGRATED",
     "integrated_tests": [
-     "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle",
-     "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
+-    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle",
+-    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
++    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
++    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle"
     ],
     "integration_pending": [
      {
@@ -314,32 +242,41 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.4.3": {
     "status": "CANDIDATE_READY",
-@@ -3666,10 +3720,15 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-cp42",
--    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
--    "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-cp42",
-+     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-+     "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
-+    }
-    },
-    "requirements": [
-     "FR-POL-05",
-@@ -3748,11 +3807,19 @@
+@@ -3748,11 +3787,48 @@
     ],
     "evidence_scope": "INTEGRATED",
     "integrated_tests": [
-+    "tests/dev/test_cp26_pol08_cr0027.py",
-+    "tests/dev/test_cp26_pol08_suspension.py",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_failed_terminal_task_is_reopened_only_by_the_owner_on_a_granted_escalation",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_k2_that_does_not_name_the_cause_never_suspends_by_t07",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_suspended_task_is_not_resumed_by_an_agent_a_service_or_a_human_without_the_role",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_bound_limit_trust_anchor_probes",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_k2_t07_names_the_rejection_limit_and_nothing_else_of_k2_changes",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_overlay_trust_anchor_probes_fail_closed",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_positive_control_a_cancel_before_its_deadline_waits",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_restarted_reaper_does_not_fail_a_run_under_its_configured_higher_limit",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_restarted_reaper_uses_the_runs_configured_lower_limit",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_suspension_releases_the_lease_and_the_old_fencing_token_is_refused_everywhere",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t07_is_applied_with_the_named_cause",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t07_suspension_destroys_the_sandbox_through_the_sandbox_manager",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t10_fail_safe_cancel_reaches_the_adapter_and_r11_destroys_the_sandbox",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t10_fail_safe_unanswered_cancel_is_forced_at_the_deadline",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_the_owners_k4_resume_restarts_the_task_with_a_fresh_run",
++    "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_the_suspension_and_the_refusal_survive_a_restart_with_the_configured_limit",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_a_call_in_the_window_before_the_suspension_is_applied_is_denied",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_a_suspension_t07_refuses_still_leaves_the_run_unable_to_act",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_absent_and_empty_denials_suspend_nothing",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_an_older_copy_of_the_store_is_a_store_rollback",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_another_runs_denials_do_not_suspend_this_run",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_suspension_record_altered_together_with_its_metadata_still_refuses",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
++    "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_under_the_limit_the_run_continues",
++    "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_checkpoint_port_raises_the_limit_fails_the_task_with_an_owner_escalation_never_re_leased",
++    "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_limit_reached_but_never_applied_the_reaper_fails_the_task_instead_of_restarting_it",
++    "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_malformed_result_from_a_run_at_its_limit_is_not_a_retryable_failure",
++    "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_positive_control_a_run_under_its_limit_still_restarts_after_lease_expiry",
++    "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_positive_control_checkpoint_works_t07_suspends_and_the_reaper_leaves_it_alone",
++    "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_t07_and_t10_both_refused_the_run_cannot_act_and_the_reaper_does_not_restart_it",
++    "tests/dev/test_cp26_pol08_suspension.py::test_every_r05_suspension_tears_the_sandbox_down",
 +    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
 +    "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
      "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
@@ -357,7 +294,7 @@ Apply on `main` with `git apply` from the repository root:
     ]
    },
    "S1.4.4": {
-@@ -3813,7 +3880,14 @@
+@@ -3813,7 +3889,14 @@
     ],
     "integration_pending": [
      {
@@ -373,7 +310,37 @@ Apply on `main` with `git apply` from the repository root:
      }
     ]
    },
-@@ -4044,7 +4118,15 @@
+@@ -3851,8 +3934,8 @@
+    ],
+    "evidence_scope": "INTEGRATED",
+    "integrated_tests": [
+-    "tests/dev/test_integration_flow.py::test_api_runs_on_the_same_composition",
+-    "tests/dev/test_integration_flow.py::test_api_bearer_is_a_run_token_or_a_human_token"
++    "tests/dev/test_integration_flow.py::test_api_bearer_is_a_run_token_or_a_human_token",
++    "tests/dev/test_integration_flow.py::test_api_runs_on_the_same_composition"
+    ]
+   },
+   "S1.4.6": {
+@@ -3977,9 +4060,9 @@
+    ],
+    "evidence_scope": "INTEGRATED",
+    "integrated_tests": [
+-    "tests/dev/test_scripted_agent.py::test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit",
+     "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+-    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
++    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
++    "tests/dev/test_scripted_agent.py::test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit"
+    ]
+   },
+   "S1.5.2": {
+@@ -4039,12 +4122,20 @@
+    ],
+    "evidence_scope": "COMPONENT",
+    "integrated_tests": [
+-    "tests/dev/test_integration_flow.py::test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox",
+-    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
++    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence",
++    "tests/dev/test_integration_flow.py::test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox"
     ],
     "integration_pending": [
      {
@@ -390,34 +357,21 @@ Apply on `main` with `git apply` from the repository root:
      }
     ],
     "limitations": "Integration (CP18-08): Broker revocation is composed (outbox); proxy enforcement is shown on KVM (proxy-class role boots) but no plane composes the proxy. Phase 1 agent VMs need none (no network)."
-@@ -4096,11 +4178,16 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-cp43",
--    "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
--    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
--    "extra_runs": []
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-cp43",
-+     "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
-+     "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
-+     "extra_runs": []
-+    }
-    },
-    "requirements": [
-     "NFR-SE-05",
-@@ -4129,8 +4216,22 @@
+@@ -4129,8 +4220,31 @@
     ],
     "evidence_scope": "INTEGRATED",
     "integrated_tests": [
-+    "tests/dev/test_cp25_at_nfr_pr_06.py",
-+    "tests/dev/test_cp26_nfr_pr_06_cr0025.py",
++    "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_declared_non_k5_class_is_refused",
++    "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
++    "tests/dev/test_cp25_at_nfr_pr_06.py::test_incorrect_or_malformed_committed_class_is_refused_never_dropped",
++    "tests/dev/test_cp25_at_nfr_pr_06.py::test_missing_data_class_is_refused_fail_closed",
++    "tests/dev/test_cp25_at_nfr_pr_06.py::test_personal_data_is_kept_out_of_a_public_prompt_in_every_position",
++    "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
++    "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes",
++    "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_customer_data_run_gets_no_model_gateway_while_phase1_data_protection_is_unproved",
++    "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_never_checked_and_a_per_call_stand_in_do_not_open_the_gate",
++    "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_once_the_composed_check_proves_protection_the_policy_exception_applies",
++    "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_synthetic_or_public_classes_still_run_on_the_unproved_plane",
      "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
 +   ],
@@ -435,27 +389,7 @@ Apply on `main` with `git apply` from the repository root:
     ]
    },
    "S1.5.5": {
-@@ -4141,10 +4242,15 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md",
--    "commit": "26da4a554964f806903c313646e68bbb739bb377",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md",
-+     "commit": "26da4a554964f806903c313646e68bbb739bb377",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
-+    }
-    },
-    "requirements": [
-     "NFR-SE-04"
-@@ -4154,7 +4260,9 @@
+@@ -4154,7 +4268,9 @@
      "tests/dev/test_identity_tools.py::test_at_nfr_se_04_unregistered_or_changed_tools_denied",
      "tests/dev/test_identity_tools.py::test_third_party_quarantined_until_scanned_and_reviewed_by_another_human",
      "tests/dev/test_identity_tools.py::test_registry_entries_are_validated",
@@ -466,7 +400,7 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "code_refs": [
      "asmh/security/tools.py",
-@@ -4162,20 +4270,24 @@
+@@ -4162,20 +4278,24 @@
      "asmh/security/contracts/tool-registry.json",
      "tools/gen_tool_registry.py"
     ],
@@ -486,17 +420,48 @@ Apply on `main` with `git apply` from the repository root:
 -   "limitations": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests.",
 +   "limitations": "cp24: tool definitions are admitted by digest at load on the composed runtime path (test_at_tool_admission_composed.py); names are enforced by the plane's run_permissions.",
     "integrated_tests": [
--    "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
--   ]
-+    "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision",
 +    "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_a_run_offered_an_unadmitted_tool_never_starts",
-+    "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_the_packaged_registry_admits_exactly_the_offered_definitions_at_load"
++    "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_the_packaged_registry_admits_exactly_the_offered_definitions_at_load",
+     "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
+-   ]
 +   ],
 +   "limitations_before_cp24": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests."
    },
    "S1.5.6": {
     "status": "CANDIDATE_READY",
-@@ -4838,15 +4950,20 @@
+@@ -4366,15 +4486,15 @@
+     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+    },
+    "integrated_tests": [
+-    "tests/dev/test_runflow.py::test_the_runtime_predicates_are_c_implementations_not_stand_ins",
++    "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record",
++    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease",
++    "tests/dev/test_runflow.py::test_recovery_relaunches_requested_runs_once",
+     "tests/dev/test_runflow.py::test_request_to_running_through_negotiation_and_start",
+-    "tests/dev/test_runflow.py::test_result_with_settled_proposal_moves_task_to_verifying",
+     "tests/dev/test_runflow.py::test_result_naming_an_unsettled_proposal_is_refused",
+-    "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
++    "tests/dev/test_runflow.py::test_result_with_settled_proposal_moves_task_to_verifying",
+     "tests/dev/test_runflow.py::test_run_result_valid_reads_the_current_lease_not_the_reported_one",
+-    "tests/dev/test_runflow.py::test_no_runtime_covering_the_required_policies_blocks_the_lease",
+-    "tests/dev/test_runflow.py::test_recovery_relaunches_requested_runs_once",
+-    "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record"
++    "tests/dev/test_runflow.py::test_stale_token_result_is_refused_and_does_not_move_the_task",
++    "tests/dev/test_runflow.py::test_the_runtime_predicates_are_c_implementations_not_stand_ins"
+    ]
+   },
+   "S1.6.2": {
+@@ -4536,8 +4656,8 @@
+     }
+    ],
+    "integrated_tests": [
+-    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+     "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run",
++    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+     "tests/dev/test_runtime_boundary.py::test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task",
+     "tests/dev/test_runtime_boundary.py::test_r01_refuses_a_runtime_chosen_earlier_that_is_no_longer_qualified",
+     "tests/dev/test_runtime_boundary.py::test_the_adapter_manager_never_starts_an_unqualified_runtime_whoever_fired_r01"
+@@ -4838,7 +4958,7 @@
     "limitations": "Profile-aware negotiation is on the composed path (A's runtime_path(profiles=), C's PiTrial.bind(profiles=)). Phase 1 tasks declare no model features, so real runs exercised only the LONG_CONTEXT/limits path (run 20 profile limits). The no-provider-branching check is a CI grep/AST test (test_router), as AT-FR-MR-04 states."
    },
    "S1.7.1": {
@@ -505,22 +470,19 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "tests/dev/test_requirements.py",
      "governance/handoffs/phase1-ws-c-batch-05.md"
-    ],
+@@ -4846,7 +4966,10 @@
     "independent_review": null,
     "candidate": {
--    "branch": "phase1/ws-c-batch-18",
+     "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-c-batch-18",
-+     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "requirements": [
      "FR-RQ-01",
-@@ -4869,9 +4986,12 @@
+@@ -4869,9 +4992,12 @@
      "tests/dev/test_req_proposals.py::test_every_committer_returns_what_it_committed_and_kinds_match_proposal_kinds",
      "tests/dev/test_req_proposals.py::test_elicitation_report_then_a_draft_sourced_from_its_assumption",
      "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
@@ -535,7 +497,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence_levels": {
      "levels": {
       "engine": [
-@@ -4884,7 +5004,13 @@
+@@ -4884,7 +5010,13 @@
       ]
      },
      "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
@@ -550,7 +512,15 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.7.2": {
     "status": "CANDIDATE_READY",
-@@ -4943,15 +5069,20 @@
+@@ -4937,13 +5069,13 @@
+     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+    },
+    "integrated_tests": [
+-    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
++    "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
+     "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
+-    "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content"
++    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
     ]
    },
    "S1.7.3": {
@@ -559,22 +529,19 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "tests/dev/test_requirements.py",
      "governance/handoffs/phase1-ws-c-batch-05.md"
-    ],
+@@ -4951,7 +5083,10 @@
     "independent_review": null,
     "candidate": {
--    "branch": "phase1/ws-c-batch-18",
+     "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-c-batch-18",
-+     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "requirements": [
      "FR-RQ-06"
-@@ -4968,7 +5099,8 @@
+@@ -4968,7 +5103,8 @@
      "tests/dev/test_requirements.py::test_sr14_matches_the_reference_kernel",
      "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
      "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review",
@@ -584,20 +551,20 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "evidence_scope": "INTEGRATED",
     "evidence_levels": {
-@@ -4995,8 +5127,10 @@
+@@ -4994,9 +5130,11 @@
+     }
     ],
     "integrated_tests": [
++    "tests/dev/test_at_req_verify.py::test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification",
      "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
--    "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review"
+     "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review"
 -   ]
-+    "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review",
-+    "tests/dev/test_at_req_verify.py::test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification"
 +   ],
 +   "cp24_status_change": "IMPLEMENTED -> CANDIDATE_READY (builder, cp24): its one integration item exercised; AT-FR-RQ-06 proven on the composed plane"
    },
    "S1.7.4": {
     "status": "CANDIDATE_READY",
-@@ -5033,7 +5167,7 @@
+@@ -5033,7 +5171,7 @@
     }
    },
    "S1.7.5": {
@@ -606,23 +573,19 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "tests/dev/test_requirements.py",
      "governance/handoffs/phase1-ws-c-batch-05.md",
-@@ -5041,8 +5175,13 @@
-    ],
+@@ -5042,7 +5180,10 @@
     "independent_review": null,
     "candidate": {
--    "branch": "phase1/ws-c-batch-18",
+     "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-c-batch-18",
-+     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "requirements": [
      "FR-RQ-10"
-@@ -5057,7 +5196,8 @@
+@@ -5057,7 +5198,8 @@
      "tests/dev/test_requirements.py::test_stakeholder_map",
      "tests/dev/test_requirements.py::test_simulated_answers_are_not_stakeholder_statements",
      "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
@@ -632,20 +595,54 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "evidence_scope": "INTEGRATED",
     "evidence_levels": {
-@@ -5075,8 +5215,10 @@
+@@ -5075,8 +5217,10 @@
      "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
     },
     "integrated_tests": [
--    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
++    "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report",
+     "tests/dev/test_integration_flow.py::test_request_to_leased_build_task"
 -   ]
-+    "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
-+    "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report"
 +   ],
 +   "cp24_status_change": "IMPLEMENTED -> CANDIDATE_READY (builder, cp24): no integration item; AT-FR-RQ-10 proven on the composed plane"
    },
    "S1.8.1": {
     "status": "CANDIDATE_READY",
-@@ -5321,11 +5463,19 @@
+@@ -5127,10 +5271,10 @@
+     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+    },
+    "integrated_tests": [
+-    "tests/dev/test_task_context.py::test_a_builder_context_carries_no_protected_test_reference_criterion_or_grader_material",
+-    "tests/dev/test_task_context.py::test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against",
+     "tests/dev/test_pi_greenfield.py::test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_proposals",
+-    "tests/dev/test_pi_proposals_composed.py::test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline"
++    "tests/dev/test_pi_proposals_composed.py::test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline",
++    "tests/dev/test_task_context.py::test_a_builder_context_carries_no_protected_test_reference_criterion_or_grader_material",
++    "tests/dev/test_task_context.py::test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against"
+    ],
+    "limitations": "TaskContext (build_bundle + BundleStore) is the RequestBuilder context port of the composed trial. The real-model run listed is the Pi smoke run (PROVIDER provenance); the full real-model SDLC (CP17-01) is still open."
+   },
+@@ -5185,8 +5329,8 @@
+     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+    },
+    "integrated_tests": [
+-    "tests/dev/test_context_strategy_runs.py::test_a_run_records_and_applies_the_configured_strategy",
+     "tests/dev/test_context_strategy_runs.py::test_a_repository_shipping_pi_configuration_is_refused_before_pi_runs",
++    "tests/dev/test_context_strategy_runs.py::test_a_run_records_and_applies_the_configured_strategy",
+     "tests/dev/test_context_strategy_runs.py::test_a_strategy_the_runtime_cannot_apply_refuses_the_start"
+    ],
+    "integration_pending": [
+@@ -5245,8 +5389,8 @@
+     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+    },
+    "integrated_tests": [
+-    "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
+-    "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls"
++    "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls",
++    "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth"
+    ]
+   },
+   "S1.9.1": {
+@@ -5321,7 +5465,10 @@
      "tests/dev/test_evidence_attempt_binding.py::test_two_identical_attempts_publish_distinct_evidence_bound_to_each",
      "tests/dev/test_evidence_attempt_binding.py::test_an_attempt_claiming_another_attempts_evidence_has_problems",
      "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree",
@@ -656,19 +653,8 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-47",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-47",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    }
-    },
-    "note": "batch 44 (review CP16-04): the candidate's asmh.deps.json is installed only by B's dependency controller outside the candidate; no installer/refused/malformed/shipped .asmh-deps -> build FAIL INSTALL_FAILED; IMPLEMENTED until exact-commit CI",
-    "integration_pending": [
-@@ -5453,7 +5603,8 @@
+     "branch": "phase1/ws-d-batch-47",
+@@ -5453,7 +5600,8 @@
         "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
        ],
        "note": "CP19-07: SystemVerification, system_jobs and system_evidence composed by production code (before: only in tests/dev/test_integration_flow.py); A calls verification_plane from the production runner"
@@ -678,22 +664,21 @@ Apply on `main` with `git apply` from the repository root:
      },
      {
       "with": "A+B",
-@@ -5474,16 +5625,20 @@
+@@ -5474,16 +5622,20 @@
       ]
      }
     ],
 -   "evidence_scope": "COMPONENT",
 +   "evidence_scope": "INTEGRATED",
     "integrated_tests": [
++    "tests/dev/test_at_verify_compose.py::test_at_fr_vr_07_each_task_shows_its_affected_set_run_and_the_release_scope_its_full_suite_run[sqlite]",
++    "tests/dev/test_cp21_system_failure_route.py::test_a_repairable_system_failure_is_routed_to_p11_once_by_the_control_plane",
++    "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane",
      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_failing_candidate_is_refused_t12_and_goes_t13_with_a_defect_report",
      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12",
      "tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results",
--    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence"
+     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence"
 -   ]
-+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence",
-+    "tests/dev/test_at_verify_compose.py::test_at_fr_vr_07_each_task_shows_its_affected_set_run_and_the_release_scope_its_full_suite_run[sqlite]",
-+    "tests/dev/test_cp21_system_failure_route.py::test_a_repairable_system_failure_is_routed_to_p11_once_by_the_control_plane",
-+    "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
 +   ],
 +   "cp24_note": "every integration item exercised; stays IMPLEMENTED: FR-VR-05 (level 3/4, owner-held) and FR-VR-14 (writable candidate mounts, owner decision) are held in phase1-requirement-open.json"
    },
@@ -703,7 +688,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "governance/handoffs/phase1-ws-d-batch-04.md",
      "tests/dev/test_verify_protected_store.py",
-@@ -5542,13 +5697,22 @@
+@@ -5542,13 +5694,20 @@
      "tests/dev/test_protected_inventory.py::test_only_the_controller_and_reviewers_read_the_inventory_and_every_read_is_logged",
      "tests/dev/test_protected_inventory.py::test_the_persistent_store_serves_the_same_inventory_after_reload",
      "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actionable_message",
@@ -715,22 +700,19 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-41",
+     "branch": "phase1/ws-d-batch-41",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-41.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-d-batch-41.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-41",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-41.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
 -   "evidence_scope": "COMPONENT",
 +   "evidence_scope": "INTEGRATED",
     "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green | run 25: protected_test.submit refuses a BLACK_BOX test that never reads ASMH_TARGET/_HOST/_PORT",
     "integration_pending": [
      {
-@@ -5583,7 +5747,12 @@
+@@ -5583,7 +5742,12 @@
        "tests/dev/test_production_runner.py::test_the_runner_cannot_be_composed_without_the_deployments_protected_root_inventory"
       ]
      }
@@ -744,27 +726,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.9.3": {
     "status": "CANDIDATE_READY",
-@@ -5596,10 +5765,15 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-d-batch-19",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
--    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-19",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-+     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    }
-    },
-    "requirements": [
-     "FR-VR-03",
-@@ -5623,11 +5797,14 @@
+@@ -5623,10 +5787,13 @@
      "tests/dev/test_verification_failure_route.py::test_a_task_left_verifying_after_its_obligation_set_was_recorded_is_routed_on_the_next_turn",
      "tests/dev/test_verification_failure_route.py::test_defect_report_deliver_is_owned_by_the_controller",
      "tests/dev/test_verification_failure_route.py::test_each_task_expects_only_the_obligations_of_its_own_criteria",
@@ -775,13 +737,11 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "note": "review 2026-12-12: durable per-task count, T10 terminal transition and escalation (asmh/verify/enforcement.py); candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green | batch 53 (run 19): refused T12 of a build task routes to T13 with one sanitized defect report (diagnosed by rule labels) or T10; defect_report.deliver outbox owner; per-task expected obligations leave out obligations a later task realises | run 24: black-box SERVICE_NOT_READY class (driver never connected) with builder-observable facts + candidate log tail in the defect report",
     "integrated_tests": [
--    "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation"
-+    "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
-+    "tests/dev/test_at_verify_compose.py::test_s1_9_3_a_failing_builder_candidate_is_reported_retried_and_its_next_run_context_shows_the_report"
++    "tests/dev/test_at_verify_compose.py::test_s1_9_3_a_failing_builder_candidate_is_reported_retried_and_its_next_run_context_shows_the_report",
+     "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation"
     ],
     "integration_pending": [
-     {
-@@ -5642,10 +5819,11 @@
+@@ -5642,10 +5809,11 @@
      {
       "with": "A",
       "item": "real-model run: a builder candidate failing a protected obligation goes VERIFYING -> FAILED_RETRYABLE (T13, one delivered defect report) -> READY (T14) and the next run's context shows the delivered report (C reads asmh.verify.api.delivered_reports)",
@@ -795,7 +755,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.9.4": {
     "status": "CANDIDATE_READY",
-@@ -5727,7 +5905,10 @@
+@@ -5727,7 +5895,10 @@
      "tests/dev/test_s195_recovery_qualification.py::test_the_report_is_descriptive_without_an_owner_threshold_and_never_qualifies_synthetic_cases",
      "tests/dev/test_s195_recovery_qualification.py::test_a_tampered_or_empty_corpus_is_refused",
      "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed",
@@ -807,7 +767,7 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "candidate": {
      "branch": "phase1/ws-d-batch-04",
-@@ -5746,7 +5927,9 @@
+@@ -5746,7 +5917,9 @@
        "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification"
       ]
      }
@@ -818,7 +778,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.9.6": {
     "status": "IN_PROGRESS",
-@@ -5809,10 +5992,11 @@
+@@ -5809,10 +5982,11 @@
       ],
       "how": "CP19-07 (A/EXIT, Dec 17): QualifiedTrialRunner(verification_plane_of=) composes verification_plane for the trial project it creates; the plane's verification/system/integration workers are the only verification path (caller stand-ins refused); batch-91 cumulative A patch applied"
      }
@@ -832,7 +792,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "governance/handoffs/phase1-ws-d-batch-11.md",
      "tests/dev/test_verify_isolation.py",
-@@ -5871,11 +6055,17 @@
+@@ -5871,11 +6045,15 @@
      "tests/dev/test_verification_attempts.py::test_an_attempt_that_ran_without_a_result_is_aborted_not_missing",
      "tests/dev/test_verification_attempts.py::test_a_crash_between_start_and_result_is_aborted_on_recovery_and_retries_are_new_attempts",
      "tests/dev/test_verification_attempts.py::test_attempts_are_immutable_and_duplicate_or_forged_entries_are_flagged",
@@ -841,19 +801,16 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_evidence.py::test_verifier_rejects"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-47",
+     "branch": "phase1/ws-d-batch-47",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-47",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "integration_pending": [
      {
-@@ -5886,7 +6076,11 @@
+@@ -5886,7 +6064,11 @@
      }
     ],
     "note": "batch 42 (review CP16-01): every verification execution is an immutable record:verification_attempt (STARTED -> EXECUTED/ABORTED/NOT_EXECUTED) read from the event log by attempts_of; IMPLEMENTED until exact-commit CI",
@@ -866,27 +823,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.9.8": {
     "status": "CANDIDATE_READY",
-@@ -5922,10 +6116,15 @@
-     "tests/dev/test_rubrics.py::test_threshold_is_compared_with_the_unrounded_weighted_score"
-    ],
-    "candidate": {
--    "branch": "phase1/ws-d-batch-19",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
--    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-19",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-+     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    }
-    },
-    "integration_pending": [
-     {
-@@ -5941,16 +6140,47 @@
+@@ -5941,16 +6123,49 @@
         "tests/dev/test_signed_evidence.py",
         "tests/dev/test_registers.py::test_str11_store_provenance"
        ]
@@ -932,12 +869,14 @@ Apply on `main` with `git apply` from the repository root:
 -   "limitations": "Component evidence only. Not on a production path in phase 1: StoreHeldEvidence is not composed into a rubric scorer and rubric_score.submit is not routed to RubricScorer.submit by A's proposal pipeline; every phase 1 score routes to HUMAN_REVIEW because calibrated_judge is a phase 4 capability (S1.17.13). Both integration items stay open."
 +   "limitations": "Component evidence only. Not on a production path in phase 1: StoreHeldEvidence is not composed into a rubric scorer and rubric_score.submit is not routed to RubricScorer.submit by A's proposal pipeline; every phase 1 score routes to HUMAN_REVIEW because calibrated_judge is a phase 4 capability (S1.17.13). Both integration items stay open.",
 +   "integrated_tests": [
-+    "tests/dev/test_at_rubric_composed.py"
++    "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
++    "tests/dev/test_at_rubric_composed.py::test_fr_vr_17_human_pass_of_a_passing_score_approves_the_child_and_the_route_trust_anchors",
++    "tests/dev/test_at_rubric_composed.py::test_fr_vr_17_without_the_owner_rubric_every_score_is_refused"
 +   ]
    },
    "S1.9.9": {
     "status": "IN_PROGRESS",
-@@ -6003,7 +6233,14 @@
+@@ -6003,7 +6218,14 @@
      {
       "with": "owner+independent verifier",
       "item": "Z6 held-out verifier suite (format asmh-verifier-suite/1, kind HELD_OUT) authored outside the repo and never given to the builder; run under the verification controller's signer (sign_result), owner approves the suite digest; release promotion checks qualification_problems(envelope, executor, approved_suites, verifier) == [] (MICROVM required, needs S1.9.7 executor)",
@@ -953,50 +892,32 @@ Apply on `main` with `git apply` from the repository root:
      }
     ]
    },
-@@ -6126,6 +6363,22 @@
-     "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
-     "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
-     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12"
-+   ],
-+   "integration_pending": [
-+    {
-+     "item": "Evidence currency from the live, independently measured verification environment (verifier image digest, executor identity, dependency lockfile, verification config; pinned per project) is checked at task, merge and system gates (3b63004, 2d0fa49; tests test_cp22d_env_currency, test_cp23_fix_verify), awaiting independent review. The release-gate check has no phase 1 production trigger (release entities are enabled only in phase 4; release-bound CR draft undecided); automatic task re-verification is left for a later CR (bounded manual path now); the product-validation image is run by tag after its content id is read (small TOCTOU window, P3).",
-+     "source": "owner decision 2026-12-18 10:24 UTC on CR-DRAFT-Fverify-07 (option B rejected: staleness at task, merge, system and release gates in phase 1)",
-+     "since": "2026-12-18",
-+     "from_builder_hold": true,
-+     "cp24": {
-+      "verdict": "OPEN",
-+      "waits_on": [
-+       "CR",
-+       "PHASE"
-+      ],
-+      "why": "task, merge and system gates check evidence currency (test_cp22d_env_currency.py, test_cp23_fix_verify.py); the release-gate check has no phase 1 trigger (releases are phase 4; release-bound CR draft undecided); automatic re-verification is left to a later CR. FR-VR-11 held OWNER."
-+     }
-+    }
+@@ -6083,8 +6305,8 @@
+    ],
+    "evidence_scope": "INTEGRATED",
+    "integrated_tests": [
+-    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
+-    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
++    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
++    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification"
     ]
    },
-   "S1.11.1": {
-@@ -6250,10 +6503,15 @@
+   "S1.10.2": {
+@@ -6123,10 +6345,11 @@
     ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-d-batch-19",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
--    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-19",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-+     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    }
-    },
-    "requirements": [
-     "FR-GT-05",
-@@ -6271,7 +6529,9 @@
+    "evidence_scope": "INTEGRATED",
+    "integrated_tests": [
+-    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
+     "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
++    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
+     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12"
+-   ]
++   ],
++   "integration_pending": []
+   },
+   "S1.11.1": {
+    "status": "CANDIDATE_READY",
+@@ -6271,7 +6494,9 @@
      "tests/dev/test_gate_service.py::test_a_signed_evidence_revocation_turns_the_gate_stale_and_is_logged",
      "tests/dev/test_gate_service.py::test_the_persisted_state_is_never_taken_on_trust",
      "tests/dev/test_gate_service.py::test_one_evaluation_reads_inputs_and_evidence_once",
@@ -1007,7 +928,7 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "integration_pending": [
      {
-@@ -6287,7 +6547,8 @@
+@@ -6287,7 +6512,8 @@
         "tests/dev/test_gate_readiness.py",
         "tests/dev/test_approvals.py"
        ]
@@ -1017,17 +938,17 @@ Apply on `main` with `git apply` from the repository root:
      },
      {
       "with": "A",
-@@ -6323,12 +6584,17 @@
+@@ -6323,12 +6549,17 @@
      }
     ],
     "note": "review 2026-12-12 A04: dependency and evidence-revocation invalidation turn gates STALE (stale_mark, evidence_revoked), current() recomputes; candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green",
 -   "evidence_scope": "COMPONENT",
 +   "evidence_scope": "INTEGRATED",
     "integrated_tests": [
-+    "tests/dev/test_at_gate_binds_composed.py",
 +    "tests/dev/test_at_gate_binds_composed.py::test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_in_the_same_transaction",
 +    "tests/dev/test_at_gate_binds_composed.py::test_the_gates_check_the_planes_approvals_with_bs_one_canonical_binds_digest",
-+    "tests/dev/test_at_gt05_qualification_evidence_stale.py",
++    "tests/dev/test_at_gt05_qualification_evidence_stale.py::test_at_fr_gt_05_new_packet_evidence_marks_the_bound_qualification_review_stale_in_the_same_transaction",
++    "tests/dev/test_at_gt05_qualification_evidence_stale.py::test_fr_gt_05_evidence_binding_trust_anchor_probes",
      "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
      "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction"
     ],
@@ -1037,27 +958,17 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.12.1": {
     "status": "CANDIDATE_READY",
-@@ -6462,10 +6728,15 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
--    "commit": "506f94e0d1029151cfe4e9802a394d191cdf0a52",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49095255453"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
-+     "commit": "506f94e0d1029151cfe4e9802a394d191cdf0a52",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49095255453"
-+    }
-    },
-    "requirements": [
-     "FR-KN-01"
-@@ -6478,37 +6749,48 @@
+@@ -6449,8 +6680,8 @@
+    "evidence_scope": "INTEGRATED",
+    "integrated_tests": [
+     "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
+-    "tests/dev/test_integration_flow.py::test_verification_without_an_evidence_store_fails_closed",
+     "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction",
++    "tests/dev/test_integration_flow.py::test_verification_without_an_evidence_store_fails_closed",
+     "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12"
+    ]
+   },
+@@ -6478,27 +6709,33 @@
      "tests/dev/test_project_memory.py::test_benign_entries_pass_the_screen",
      "tests/dev/test_thread_proposals.py::test_derived_ids_are_well_formed_and_deterministic",
      "tests/dev/test_thread_proposals.py::test_memory_commit_and_retry_return_the_same_record",
@@ -1073,12 +984,11 @@ Apply on `main` with `git apply` from the repository root:
 -   "evidence_scope": "COMPONENT",
 +   "evidence_scope": "INTEGRATED",
     "integrated_tests": [
++    "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
++    "tests/dev/test_at_project_memory_context.py::test_retrieval_trusts_no_record_on_its_word",
      "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane",
      "tests/dev/test_project_memory_composed.py::test_a_builder_run_writes_memory_only_through_the_pipeline_and_poisoned_entries_are_rejected",
--    "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project"
-+    "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project",
-+    "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
-+    "tests/dev/test_at_project_memory_context.py::test_retrieval_trusts_no_record_on_its_word"
+     "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project"
     ],
     "integration_pending": [
      {
@@ -1097,26 +1007,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "tests/dev/test_privacy.py",
      "governance/handoffs/phase1-ws-b-batch-06.md"
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
--    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-+     "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
-+    }
-    },
-    "requirements": [
-     "NFR-PR-01",
-@@ -6528,13 +6810,55 @@
+@@ -6528,13 +6765,59 @@
     "evidence_scope": "COMPONENT",
     "integration_pending": [
      {
@@ -1163,10 +1054,14 @@ Apply on `main` with `git apply` from the repository root:
 -   "limitations": "Integration (CP18-08): Component tests only (tests/dev/test_privacy.py); no composed store uses envelope encryption.",
 +   "limitations": "cp24: per-project envelope encryption, data classes, retention with signed deletion proofs and the TLS 1.3 API are composed by ControlPlane.compose_data_protection and proven on the composed plane; no production composition root composes data protection yet (qualified trials fail closed), see the open items.",
     "integrated_tests": [
-+    "tests/dev/test_at_data_protection_composed.py",
 +    "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
 +    "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_is_sealed_per_project",
-+    "tests/dev/test_at_production_root.py",
++    "tests/dev/test_at_production_root.py::test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_owner_piece",
++    "tests/dev/test_at_production_root.py::test_at_fr_vr_36_the_production_plane_verifies_qa_attestations_against_the_protected_register",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs",
++    "tests/dev/test_at_production_root.py::test_the_qualified_runner_refuses_before_its_start_line_while_the_qa_register_has_no_entry",
++    "tests/dev/test_at_production_root.py::test_the_trial_maintenance_refuses_a_plane_without_data_protection",
      "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
 -   ]
 +   ],
@@ -1175,27 +1070,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.13.2": {
     "status": "CANDIDATE_READY",
-@@ -6544,10 +6868,15 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
--    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-+     "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
-+    }
-    },
-    "requirements": [
-     "NFR-PR-03"
-@@ -6562,11 +6891,33 @@
+@@ -6562,11 +6845,38 @@
     "evidence_scope": "COMPONENT",
     "integration_pending": [
      {
@@ -1224,13 +1099,18 @@ Apply on `main` with `git apply` from the repository root:
     ],
     "limitations": "Integration (CP18-08): Component tests only.",
     "integrated_tests": [
-+    "tests/dev/test_at_data_protection_composed.py",
 +    "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
-+    "tests/dev/test_at_production_root.py",
++    "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_is_sealed_per_project",
++    "tests/dev/test_at_production_root.py::test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_owner_piece",
++    "tests/dev/test_at_production_root.py::test_at_fr_vr_36_the_production_plane_verifies_qa_attestations_against_the_protected_register",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs",
++    "tests/dev/test_at_production_root.py::test_the_qualified_runner_refuses_before_its_start_line_while_the_qa_register_has_no_entry",
++    "tests/dev/test_at_production_root.py::test_the_trial_maintenance_refuses_a_plane_without_data_protection",
      "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
     ]
    },
-@@ -6611,17 +6962,22 @@
+@@ -6611,7 +6921,7 @@
     ]
    },
    "S1.13.4": {
@@ -1239,26 +1119,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "tests/dev/test_restore_drill.py",
      "governance/handoffs/phase1-ws-b-batch-06.md"
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
--    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
-+     "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
-+    }
-    },
-    "requirements": [
-     "NFR-PR-07"
-@@ -6638,14 +6994,51 @@
+@@ -6638,14 +6948,57 @@
     "evidence_scope": "COMPONENT",
     "integration_pending": [
      {
@@ -1305,8 +1166,14 @@ Apply on `main` with `git apply` from the repository root:
 -    "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory",
 -    "tests/dev/test_restore_drill_composed.py::test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_recorded"
 -   ]
-+    "tests/dev/test_at_data_protection_composed.py",
-+    "tests/dev/test_at_production_root.py",
++    "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
++    "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_is_sealed_per_project",
++    "tests/dev/test_at_production_root.py::test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_owner_piece",
++    "tests/dev/test_at_production_root.py::test_at_fr_vr_36_the_production_plane_verifies_qa_attestations_against_the_protected_register",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs",
++    "tests/dev/test_at_production_root.py::test_the_qualified_runner_refuses_before_its_start_line_while_the_qa_register_has_no_entry",
++    "tests/dev/test_at_production_root.py::test_the_trial_maintenance_refuses_a_plane_without_data_protection",
 +    "tests/dev/test_restore_drill_composed.py::test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_recorded",
 +    "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory"
 +   ],
@@ -1314,7 +1181,18 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.13.5": {
     "status": "CANDIDATE_READY",
-@@ -6910,7 +7303,14 @@
+@@ -6879,8 +7232,8 @@
+     }
+    ],
+    "integrated_tests": [
+-    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+-    "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api"
++    "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api",
++    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
+    ]
+   },
+   "S1.14.3": {
+@@ -6910,7 +7263,14 @@
     "evidence_scope": "COMPONENT",
     "integration_pending": [
      {
@@ -1330,7 +1208,18 @@ Apply on `main` with `git apply` from the repository root:
      }
     ],
     "limitations": "Integration (CP18-08): Release is disabled at runtime in phase 1 (enablement); component tests only."
-@@ -7237,7 +7637,7 @@
+@@ -6965,8 +7325,8 @@
+     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
+    },
+    "integrated_tests": [
+-    "tests/dev/test_usage_runs.py::test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_with_the_ledger",
+-    "tests/dev/test_usage_runs.py::test_calls_that_cannot_be_priced_are_never_recorded_at_zero"
++    "tests/dev/test_usage_runs.py::test_calls_that_cannot_be_priced_are_never_recorded_at_zero",
++    "tests/dev/test_usage_runs.py::test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_with_the_ledger"
+    ],
+    "integration_pending": [
+     {
+@@ -7237,7 +7597,7 @@
     ]
    },
    "S1.16.3": {
@@ -1339,23 +1228,19 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "governance/handoffs/phase1-ws-d-batch-02.md",
      "tests/dev/test_verify_obligations_jobs.py",
-@@ -7246,8 +7646,13 @@
-    ],
+@@ -7247,7 +7607,10 @@
     "independent_review": null,
     "candidate": {
--    "branch": "phase1/ws-d-batch-27",
+     "branch": "phase1/ws-d-batch-27",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
-+    "branch": "phase1/ws-exit-integration",
++    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-27",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "requirements": [
      "FR-VR-22"
-@@ -7266,8 +7671,12 @@
+@@ -7266,8 +7629,12 @@
      "tests/dev/test_verify_test_jobs.py::test_ended_job_without_a_usable_test_is_reported_not_reordered",
      "tests/dev/test_verify_test_jobs.py::test_fail_closed_without_store_design_or_known_requirements"
     ],
@@ -1370,7 +1255,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.16.4": {
     "status": "CANDIDATE_READY",
-@@ -7491,15 +7900,20 @@
+@@ -7491,7 +7858,7 @@
     }
    },
    "S1.16.9": {
@@ -1379,22 +1264,19 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "tests/dev/test_requirements.py",
      "governance/handoffs/phase1-ws-c-batch-05.md"
-    ],
+@@ -7499,7 +7866,10 @@
     "independent_review": null,
     "candidate": {
--    "branch": "phase1/ws-c-batch-18",
+     "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-c-batch-18",
-+     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "requirements": [
      "FR-RQ-11"
-@@ -7511,9 +7925,12 @@
+@@ -7511,9 +7881,12 @@
     "acceptance_tests": [
      "tests/dev/test_requirements.py::test_proposal_kind_rules_fr_rq_11",
      "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft",
@@ -1409,7 +1291,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence_levels": {
      "levels": {
       "engine": [
-@@ -7522,10 +7939,17 @@
+@@ -7522,10 +7895,17 @@
       ]
      },
      "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
@@ -1429,7 +1311,18 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "governance/handoffs/phase1-ws-d-batch-06.md",
      "tests/dev/test_integration_controller.py",
-@@ -7596,11 +8020,18 @@
+@@ -7573,8 +7953,8 @@
+     "tests/dev/test_integration_fetch.py::test_the_worker_fetches_the_candidate_then_verifies_and_merges",
+     "tests/dev/test_integration_worker.py::test_a_conflicting_merge_tree_is_recorded_and_refused",
+     "tests/dev/test_integration_worker.py::test_a_controller_composed_with_merge_checks_refuses_an_unverified_task",
+-    "tests/dev/test_integration_worker.py::test_a_target_that_moved_after_the_request_is_refused",
+-    "tests/dev/test_integration_worker.py::test_an_aborted_intent_is_reported_not_reconciled",
++    "tests/dev/test_integration_worker.py::test_a_target_that_moved_after_the_request_is_judged_on_the_new_head",
++    "tests/dev/test_integration_worker.py::test_an_aborted_intent_is_not_reconciled_and_the_request_is_authorised_again",
+     "tests/dev/test_integration_worker.py::test_an_unverified_task_or_missing_inputs_wait_with_nothing_recorded",
+     "tests/dev/test_integration_worker.py::test_changed_paths_and_dependency_manifests",
+     "tests/dev/test_integration_worker.py::test_merge_checks_fail_closed_on_what_they_cannot_read",
+@@ -7596,11 +7976,16 @@
      "tests/dev/test_merge_dependency_admission.py::test_export_tree_writes_exactly_the_tree_into_an_empty_directory",
      "tests/dev/test_merge_dependency_admission.py::test_a_dependency_check_that_raises_refuses_the_merge",
      "tests/dev/test_dependency_build_merge_composed.py::test_an_admission_revoked_after_authorisation_stops_the_merge_at_i01",
@@ -1439,19 +1332,16 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_merge_composed.py::test_a_dependency_check_that_could_not_run_is_a_wait_never_a_refusal_for_good"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-47",
+     "branch": "phase1/ws-d-batch-47",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-47",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "integration_pending": [
      {
-@@ -7617,7 +8048,8 @@
+@@ -7617,7 +8002,8 @@
        "tests": [
         "tests/dev/test_integration_controller.py"
        ]
@@ -1461,7 +1351,7 @@ Apply on `main` with `git apply` from the repository root:
      },
      {
       "with": "A",
-@@ -7647,7 +8079,8 @@
+@@ -7647,7 +8033,8 @@
      {
       "with": "A",
       "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
@@ -1471,7 +1361,7 @@ Apply on `main` with `git apply` from the repository root:
      },
      {
       "with": "A+B",
-@@ -7677,8 +8110,13 @@
+@@ -7677,8 +8064,13 @@
       ]
      }
     ],
@@ -1487,27 +1377,21 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.17.2": {
     "status": "CANDIDATE_READY",
-@@ -7738,10 +8176,15 @@
+@@ -7722,11 +8114,11 @@
+     }
     ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
--    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
-+     "commit": "941575acdbd55588f03d92548ce6457175cb8376",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
-+    }
-    },
-    "requirements": [
-     "FR-POL-12"
-@@ -7751,22 +8194,29 @@
+    "integrated_tests": [
++    "tests/dev/test_integration_flow.py::test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run_api",
+     "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+     "tests/dev/test_integration_flow.py::test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority",
+-    "tests/dev/test_integration_flow.py::test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run_api",
+-    "tests/dev/test_runflow.py::test_heartbeat_before_expiry_renews_the_lease_and_keeps_authority_past_the_old_expiry",
+     "tests/dev/test_runflow.py::test_heartbeat_at_expiry_is_refused_and_renews_nothing",
++    "tests/dev/test_runflow.py::test_heartbeat_before_expiry_renews_the_lease_and_keeps_authority_past_the_old_expiry",
+     "tests/dev/test_runflow.py::test_heartbeat_with_an_old_token_is_refused_and_renews_nothing"
+    ]
+   },
+@@ -7751,22 +8143,29 @@
      "tests/dev/test_ai_governance.py::test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused",
      "tests/dev/test_ai_governance.py::test_at_fr_pol_12_model_change_requires_requalification",
      "tests/dev/test_ai_governance.py::test_risk_class_and_unobservable_version",
@@ -1524,10 +1408,9 @@ Apply on `main` with `git apply` from the repository root:
 -   "evidence_scope": "COMPONENT",
 +   "evidence_scope": "INTEGRATED",
     "integrated_tests": [
--    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
-+    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
++    "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
 +    "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway",
-+    "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change"
+     "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
     ],
     "integration_pending": [
      {
@@ -1542,7 +1425,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.17.4": {
     "status": "CANDIDATE_READY",
-@@ -7796,13 +8246,19 @@
+@@ -7796,7 +8195,8 @@
      "tests/dev/test_threat_model.py::test_records_persist",
      "tests/dev/test_threat_model.py::test_packaged_schema_is_the_approved_cr_0008_text",
      "tests/dev/test_threat_model.py::test_the_k5_envelope_is_enforced",
@@ -1551,23 +1434,8 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_audit_product.py::test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-19",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
--    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-19",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-+     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    }
-    },
-    "integration_pending": [
-     {
-@@ -7830,19 +8286,29 @@
+     "branch": "phase1/ws-d-batch-19",
+@@ -7830,17 +8230,27 @@
      {
       "with": "C",
       "item": "threat-model submission and review through the API/CLI with B's role records; requirement-set digest from asmh.req",
@@ -1593,34 +1461,11 @@ Apply on `main` with `git apply` from the repository root:
     "note": "CR-0008 (approved 2026-12-12 19:52 UTC): record:threat_model validated against the typed K5 ThreatModel schema (packaged byte copy of the CR text); the module's own schema removed",
     "evidence_scope": "COMPONENT",
     "integrated_tests": [
++    "tests/dev/test_at_audit_product.py::test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate[sqlite]",
      "tests/dev/test_threat_model_composed.py::test_a_project_without_the_profile_adds_no_threat_model_binding",
--    "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane"
-+    "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane",
-+    "tests/dev/test_at_audit_product.py::test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate[sqlite]"
+     "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane"
     ],
-    "limitations": "Open: threat-model submission and review through C's API/CLI (no endpoint yet; the composed test uses the registry directly), and the SECURITY gate built with with_threat_model_items in gate.evaluate (A; component test only)."
-   },
-@@ -7854,10 +8320,15 @@
-    ],
-    "independent_review": null,
-    "candidate": {
--    "branch": "phase1/ws-b-policy",
--    "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
--    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-b-policy",
-+     "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
-+     "commit": "941575acdbd55588f03d92548ce6457175cb8376",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
-+    }
-    },
-    "requirements": [
-     "FR-POL-13"
-@@ -7885,10 +8356,31 @@
+@@ -7885,10 +8295,31 @@
     "evidence_scope": "COMPONENT",
     "integration_pending": [
      {
@@ -1654,7 +1499,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.17.6": {
     "status": "CANDIDATE_READY",
-@@ -7910,36 +8402,56 @@
+@@ -7910,7 +8341,9 @@
      "tests/dev/test_test_plan.py::test_inputs_are_checked_and_the_plan_goes_stale_when_they_change",
      "tests/dev/test_test_plan.py::test_profile_checks_must_match_the_executable_profile",
      "tests/dev/test_test_plan.py::test_missing_e2e_environment_fails_the_check_and_the_gate",
@@ -1664,21 +1509,8 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-19",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
--    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
--    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-19",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
-+     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
-+     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
-+    }
-    },
-    "integration_pending": [
+     "branch": "phase1/ws-d-batch-19",
+@@ -7922,24 +8355,37 @@
      {
       "with": "B",
       "item": "risks from asmh.policy.risk RiskRegister entries",
@@ -1721,7 +1553,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "tests/dev/test_requirements.py",
      "governance/handoffs/phase1-ws-c-batch-05.md"
-@@ -7974,7 +8486,24 @@
+@@ -7974,7 +8420,24 @@
       ]
      },
      "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
@@ -1747,7 +1579,36 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.17.8": {
     "status": "CANDIDATE_READY",
-@@ -8237,7 +8766,8 @@
+@@ -8055,13 +8518,13 @@
+     }
+    ],
+    "integrated_tests": [
++    "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+     "tests/dev/test_increment_workspace.py::test_a_build_run_starts_in_a_worktree_of_the_verified_baseline",
+     "tests/dev/test_increment_workspace.py::test_no_verified_baseline_refuses_the_start_and_checks_nothing_out",
+-    "tests/dev/test_increment_workspace.py::test_a_baseline_not_written_by_the_integration_controller_refuses_the_start",
+-    "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
++    "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010",
+     "tests/dev/test_integration_flow.py::test_increment_workspace_warm_starts_only_from_the_integration_controllers_baseline",
+-    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline",
+-    "tests/dev/test_integration_flow.py::test_baseline_0_is_the_owner_accepted_intake_commit_judged_by_b_cr_0010"
++    "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
++    "tests/dev/test_pi_composed.py::test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline"
+    ]
+   },
+   "S1.17.9": {
+@@ -8099,8 +8562,8 @@
+    ],
+    "evidence_scope": "INTEGRATED",
+    "integrated_tests": [
+-    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+-    "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge"
++    "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",
++    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ]
+   },
+   "S1.17.11": {
+@@ -8237,7 +8700,8 @@
      "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
     },
     "evidence_scope": "COMPONENT",
@@ -1757,19 +1618,8 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.17.14": {
     "status": "IMPLEMENTED",
-@@ -8266,11 +8796,17 @@
-     "tests/dev/test_registers.py::test_every_registered_site_exists"
-    ],
-    "candidate": {
--    "branch": "phase1/ws-d-batch-27",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
-+    "branch": "phase1/ws-exit-integration",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-27",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
-+    }
+@@ -8270,7 +8734,8 @@
+     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
     },
     "evidence_scope": "COMPONENT",
 -   "note": "batch 27: integration worker sites registered as non-decisions; IMPLEMENTED until CI of the exact commit"
@@ -1778,7 +1628,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.18.1": {
     "status": "IMPLEMENTED",
-@@ -8334,11 +8870,21 @@
+@@ -8334,7 +8799,12 @@
      "tests/dev/test_product_page_full_body.py::test_a_page_over_4kb_keeps_every_row_and_control",
      "tests/dev/test_qa_signer_use.py::test_a_key_signs_only_bodies_of_its_own_use",
      "tests/dev/test_qa_signer_use.py::test_a_registered_trial_refuses_a_development_attestation_and_records_a_qualified_one",
@@ -1791,19 +1641,8 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_k08_replacement_needs_kept_coverage_and_a_qa_or_owner_decision_and_old_evidence_stops"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-47",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-47",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
-+    }
-    },
-    "evidence_scope": "COMPONENT",
-    "note": "batch 45 (W4-D1 from phase 2 w4): pages parsed whole (was a 4,000-character prefix: rows/controls lost); stored API text is an excerpt + text_chars; IMPLEMENTED until exact-commit CI",
-@@ -8346,12 +8892,34 @@
+     "branch": "phase1/ws-d-batch-47",
+@@ -8346,12 +8816,39 @@
      {
       "with": "A+EXIT+owner",
       "item": "QA pre-attestation is SIGNED (asmh.verify.qa_signers): the owner provisions the human QA's SSH-Ed25519 key in a protected QA signer register (e.g. governance/reviewers/qa-signers.json, format asmh-qa-signer-register/1); A composes ProductValidation(..., qa_signers=lambda: QaSignerRegister.load(path)); the trial project's evaluation data names the slice; EXIT passes {body, signature} from the protected inputs to pv.register_preattested (scope and protocol digest are read from the project, never from the caller)",
@@ -1831,7 +1670,12 @@ Apply on `main` with `git apply` from the repository root:
 +   ],
 +   "integrated_tests": [
 +    "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_p12_refuses_a_stale_manifest_after_a_requirement_change_on_the_composed_plane",
-+    "tests/dev/test_at_production_root.py"
++    "tests/dev/test_at_production_root.py::test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_owner_piece",
++    "tests/dev/test_at_production_root.py::test_at_fr_vr_36_the_production_plane_verifies_qa_attestations_against_the_protected_register",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
++    "tests/dev/test_at_production_root.py::test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs",
++    "tests/dev/test_at_production_root.py::test_the_qualified_runner_refuses_before_its_start_line_while_the_qa_register_has_no_entry",
++    "tests/dev/test_at_production_root.py::test_the_trial_maintenance_refuses_a_plane_without_data_protection"
     ]
    },
    "S1.18.2": {
@@ -1840,7 +1684,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "governance/handoffs/phase1-ws-d-batch-07.md",
      "tests/dev/test_product_runtime.py",
-@@ -8376,11 +8944,17 @@
+@@ -8376,11 +8873,15 @@
      "tests/dev/test_test_interface.py::test_undeclared_requests_never_reach_the_candidate",
      "tests/dev/test_test_interface.py::test_caller_credentials_and_host_never_reach_the_candidate",
      "tests/dev/test_test_interface.py::test_real_sample_product_behind_the_gateway",
@@ -1849,19 +1693,16 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_audit_product.py::test_at_fr_vr_39_session_records_the_product_sandbox_and_coding_agents_are_refused_and_logged"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-19",
+     "branch": "phase1/ws-d-batch-19",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-19",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "integration_pending": [
      {
-@@ -8395,10 +8969,12 @@
+@@ -8395,10 +8896,12 @@
       }
      }
     ],
@@ -1876,7 +1717,7 @@ Apply on `main` with `git apply` from the repository root:
     "evidence": [
      "governance/handoffs/phase1-ws-d-batch-08.md",
      "tests/dev/test_product_validation.py",
-@@ -8433,20 +9009,32 @@
+@@ -8433,20 +8936,30 @@
      "tests/dev/test_product_browser.py::test_every_rendered_page_needs_a_screenshot",
      "tests/dev/test_product_browser.py::test_an_unhardened_or_bridged_browser_adapter_breaks_separation",
      "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass",
@@ -1888,15 +1729,12 @@ Apply on `main` with `git apply` from the repository root:
 +    "tests/dev/test_at_audit_product.py::test_at_fr_vr_35_runtime_evidence_is_bound_and_anything_else_is_not_current"
     ],
     "candidate": {
--    "branch": "phase1/ws-d-batch-45",
+     "branch": "phase1/ws-d-batch-45",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-45.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
++    "handoff": "governance/handoffs/phase1-ws-d-batch-45.md",
 +    "commit": "8eb05768f047675888dde5a56afcb447553126de",
 +    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-45",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-45.md"
-+    }
++    "integrated_on": "phase1/ws-exit-integration (checkpoint 26)"
     },
     "note": "batch 45 (W4-D1 from phase 2 w4): pages parsed whole (was a 4,000-character prefix: rows/controls lost); stored API text is an excerpt + text_chars; IMPLEMENTED until exact-commit CI",
     "integration_pending": [
@@ -1914,23 +1752,7 @@ Apply on `main` with `git apply` from the repository root:
    },
    "S1.18.4": {
     "status": "IMPLEMENTED",
-@@ -8496,8 +9084,13 @@
-     "tests/dev/test_judged_review_human.py::test_product_validation_binds_the_port_to_its_project_and_snapshot"
-    ],
-    "candidate": {
--    "branch": "phase1/ws-d-batch-52",
--    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
-+    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "8eb05768f047675888dde5a56afcb447553126de",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50708274523",
-+    "previous": {
-+     "branch": "phase1/ws-d-batch-52",
-+     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
-+    }
-    },
-    "evidence_scope": "COMPONENT",
-    "integration_pending": [
-@@ -8513,7 +9106,15 @@
+@@ -8513,7 +9026,15 @@
        "tests": [
         "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
        ]
@@ -1947,7 +1769,7 @@ Apply on `main` with `git apply` from the repository root:
      },
      {
       "with": "A",
-@@ -8527,15 +9128,26 @@
+@@ -8527,15 +9048,26 @@
        "tests": [
         "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
        ]
