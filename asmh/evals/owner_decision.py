@@ -36,6 +36,23 @@ verifier that needs no runner state (:func:`check_request`: only the request fil
   :class:`DeliveryEscalation` (journal ESCALATED: never CONSUMED without proof, never delivered twice, never dropped).
   The output directory must be this user's and not group/other writable. The trust anchor is the journal's: the
   ledger directory (this user's, not group/other writable); no key is held on the runner, so neither carries a MAC.
+* at most once (checkpoint 27 / CP26-01). Before, PUBLISHED was written when the staged copy was complete and the
+  link followed; a publisher that died after the link and before its receipt, once the channel had consumed, moved or
+  deleted the delivered name, left exactly the state of a crash BEFORE the link, and the retry published the decision
+  again. Now the staging journal write IS the publication intent (PUBLISHED, ``intent`` n, atomic, durable before any
+  link), so a PUBLISHED journal without a receipt and without the delivered inode is AMBIGUOUS unless the journal
+  proves that intent was never linked (``unlinked``: POSIX link() failed, so no link was created, and the staged inode
+  still had one name). An ambiguous delivery is resolved only by the CONSUMER's record (asmh.evals.decision_acks: the
+  channel directory's ack store, kept by asmh.evals.requirement_review, whose state transaction acknowledges every
+  signed decision it applies, ``record:owner_decision_ack``, create-only): an outcome for this decision digest proves
+  the channel consumed it (finalised CONSUMED, the receipt names that acknowledgement; never published again); a valid
+  store with no claim and no outcome proves it was never applied (redelivered ONCE, ``redelivered`` records why);
+  anything else (no store, an invalid store or record, a claim without an outcome, an ambiguity after the one
+  redelivery, a checkpoint 26 journal) is ESCALATED as UNPROVEN, never delivered again, and listed for the owner
+  (:func:`delivery_escalations`); an UNPROVEN escalation is later finalised only by that consumer proof. Past expiry
+  nothing is delivered again (NOT_APPLIED where the store proves it was never applied). The consumer itself refuses a
+  second delivery of an acknowledged decision (DUPLICATE), so even a forged or rolled-back ack store (the same-user
+  residual: no MAC without a key on the runner) cannot make a decision apply twice.
 
 No new cryptography: signatures are ``LoadedCredential.sign`` / ``ReviewerTrust.verify`` (asmh.evals.reviewers),
 digests are ``record_digest`` (RFC 8785 + SHA-256). This module holds no key and makes none.
@@ -254,8 +271,10 @@ def _verified(request: Mapping[str, Any], decision: Any, trust: Any, *, runner: 
 
 
 # ------------------------------------------------------------------------------- durable delivery (CP24-03, CP25-02)
-JOURNAL_FORMAT = "asmh-owner-decision-journal/2"
+JOURNAL_FORMAT = "asmh-owner-decision-journal/3"
+_JOURNAL_V2 = "asmh-owner-decision-journal/2"        # checkpoint 26 journals (receipts; no publication intent)
 _JOURNAL_V1 = "asmh-owner-decision-journal/1"        # checkpoint 25 journals (no transaction id, no receipt)
+_RECEIPT_ERA = (JOURNAL_FORMAT, _JOURNAL_V2)
 RECEIPT_FORMAT = "asmh-owner-decision-receipt/1"
 RECORDED, PUBLISHED, DELIVERED, CONSUMED, ESCALATED = "RECORDED", "PUBLISHED", "DELIVERED", "CONSUMED", "ESCALATED"
 _BOUND = ("request_id", "request_digest", "envelope_digest", "decision_digest", "signer", "out", "out_digest")
@@ -266,7 +285,10 @@ ABSENT, VALID, INVALID = "ABSENT", "VALID", "INVALID"
 # this delivery's: the decision WAS delivered and a second decision must not be asked for. NOT_DELIVERED: provably
 # never published (journal RECORDED, or PUBLISHED with the staged copy holding the only name of its inode). UNPROVEN:
 # anything else (whether it was delivered cannot be proven).
+# checkpoint 27 / CP26-01: NOT_APPLIED: it may have been published, but the consumer's acknowledgement store proves it
+# was never applied (the request expired before it could be delivered again).
 ESC_DELIVERED, ESC_NOT_DELIVERED, ESC_UNPROVEN = "DELIVERED", "NOT_DELIVERED", "UNPROVEN"
+ESC_NOT_APPLIED = "NOT_APPLIED"
 _ESC_NEXT = {
     ESC_DELIVERED: "The decision WAS delivered (its journal committed the delivery); only its receipt, the proof of "
                    "that delivery, is missing or not verifiable. Do NOT ask the owner for a second decision: check "
@@ -275,6 +297,9 @@ _ESC_NEXT = {
                        "runner for a new export (a new request)",
     ESC_UNPROVEN: "Whether the decision was delivered cannot be proven. Check {out} and the channel's record by hand, "
                   "then ask the runner for a new export (a new request) only if the decision was not applied",
+    ESC_NOT_APPLIED: "The decision may have been published, but the channel's acknowledgement store shows it was "
+                     "never applied. Check {out} and the channel's record by hand, then ask the runner for a new "
+                     "export (a new request)",
 }
 
 
@@ -450,13 +475,19 @@ def _receipt_path(d: Path, rid: str) -> Path:
     return d / f"{rid}.receipt"
 
 
-def _receipt_doc(doc: Mapping[str, Any], kind: str, taken_as: str | None, now: datetime | None) -> dict:
+def _receipt_doc(doc: Mapping[str, Any], kind: str, taken_as: str | None, now: datetime | None,
+                 consumer: Mapping[str, Any] | None = None) -> dict:
     """What a receipt binds: the request (id, digest), the envelope digest, the FULL decision digest, the signer, the
     output path and the sha256 of its bytes, the channel file (decision kind, path, the delivered inode, and the name
-    the channel had already moved it to, if any) and the journal's transaction id."""
-    return {"format": RECEIPT_FORMAT, **{k: doc[k] for k in _BOUND}, "txn": doc["txn"],
-            "channel": {"kind": kind, "file": doc["out"], "inode": list(doc["staged"]), "taken_as": taken_as},
-            "delivered_at": _ts(_now(now))}
+    the channel had already moved it to, if any) and the journal's transaction id. Checkpoint 27 / CP26-01: when the
+    proof of the delivery is the consumer's own acknowledgement (its ack store recorded an outcome for exactly this
+    decision digest), the receipt says so (``consumer``: the outcome and the acknowledgement)."""
+    rec = {"format": RECEIPT_FORMAT, **{k: doc[k] for k in _BOUND}, "txn": doc["txn"],
+           "channel": {"kind": kind, "file": doc["out"], "inode": list(doc["staged"]), "taken_as": taken_as},
+           "delivered_at": _ts(_now(now))}
+    if consumer is not None:
+        rec["consumer"] = thaw(dict(consumer))
+    return rec
 
 
 def _put_receipt(d: Path, rid: str, rec: Mapping[str, Any]) -> str:
@@ -560,7 +591,7 @@ def _load_journal(d: Path, rid: str) -> dict | None:
         doc = json.loads(j.read_bytes().decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         raise PolicyDenied(f"{used}; its ledger entry is not a readable journal (fail closed)") from None
-    if not isinstance(doc, dict) or doc.get("format") not in (JOURNAL_FORMAT, _JOURNAL_V1) \
+    if not isinstance(doc, dict) or doc.get("format") not in (*_RECEIPT_ERA, _JOURNAL_V1) \
             or doc.get("request_id") != rid:
         raise PolicyDenied(used)
     return doc
@@ -576,7 +607,7 @@ def _read_journal(d: Path, rid: str) -> dict | None:
     used = f"request {rid} was already used: a decision answers one request once (replay refused)"
     state = doc.get("state")
     if state == CONSUMED:
-        if doc.get("format") != JOURNAL_FORMAT:
+        if doc.get("format") not in _RECEIPT_ERA:
             raise PolicyDenied(f"{used}; it was delivered to {doc.get('out')} (a journal from before receipts)")
         status, _, why = _check_receipt(d, rid, doc)
         if status != VALID:
@@ -589,67 +620,162 @@ def _read_journal(d: Path, rid: str) -> dict | None:
                                  f"{_escalation_next(doc)}")
     if state not in (RECORDED, PUBLISHED, DELIVERED):
         raise PolicyDenied(f"{used}; its journal state {state!r} is unknown (fail closed)")
-    if doc.get("format") != JOURNAL_FORMAT or not re.fullmatch(r"[0-9a-f]{32}", str(doc.get("txn"))):
+    if doc.get("format") not in _RECEIPT_ERA or not re.fullmatch(r"[0-9a-f]{32}", str(doc.get("txn"))):
         raise DeliveryEscalation(f"ESCALATION: request {rid} has a pending journal ({state}) from before delivery "
                                  "receipts: whether it was delivered cannot be proven; check "
                                  f"{doc.get('out')} by hand and ask the runner for a new export")
     return doc
 
 
-def _stage(d: Path, rid: str, doc: dict, partial: Path, data: bytes, now: datetime | None) -> dict:
-    """Stage the complete output (new file, fsynced, directory fsynced) and record its inode: PUBLISHED."""
+# --- checkpoint 27 / CP26-01: the publication intent and the consumer's acknowledgement
+_AMBIGUOUS = ("its publication intent was committed (journal PUBLISHED, intent {n}) but no receipt was written and "
+              "the delivered name is gone: the publisher may have died after the link and the channel consumed, moved "
+              "or deleted the file since")
+
+
+def _stage(d: Path, rid: str, doc: dict, partial: Path, data: bytes, now: datetime | None, **more: Any) -> dict:
+    """Stage the complete output (new file, fsynced, directory fsynced) and COMMIT THE PUBLICATION INTENT with its
+    inode in ONE journal write: PUBLISHED, intent n+1 (checkpoint 27 / CP26-01: nothing is ever linked to the output
+    name before this write is durable, so a PUBLISHED journal always says the publication may have happened, unless
+    the journal later proves this very intent was never linked: ``unlinked``)."""
     st = _write_file(partial, data)
     _fsync_dir(partial.parent)
-    doc = {**doc, "state": PUBLISHED, "staged": _inode(st), "published_at": _ts(_now(now))}
+    if doc.get("state") == RECORDED:
+        more = {**more, "format": JOURNAL_FORMAT}     # a checkpoint 26 RECORDED journal is staged under these rules
+    return _commit_intent(d, rid, doc, now, staged=_inode(st), published_at=_ts(_now(now)), **more)
+
+
+def _commit_intent(d: Path, rid: str, doc: Mapping[str, Any], now: datetime | None, **more: Any) -> dict:
+    """A new publication intent (n+1) for the staged copy the journal binds, committed before its link."""
+    n = int(doc.get("intent") or 0) + 1
+    doc = {**{k: v for k, v in doc.items() if k != "unlinked"}, **more, "state": PUBLISHED, "intent": n,
+           "intent_at": _ts(_now(now))}
     _put_journal(d, rid, doc, create=False)
     return doc
+
+
+def _link(d: Path, rid: str, doc: Mapping[str, Any], partial: Path, target: Path, data: bytes) -> None:
+    """The publication, only under the committed intent ``doc['intent']``: the staged copy is linked to the output name
+    (atomic, never overwrites). POSIX link(): when it fails no link is created; if then the staged inode still has
+    exactly one name, the journal records that THIS intent was never linked (``unlinked``), so the retry needs no
+    other proof. When that record cannot be written the retry treats the intent as possibly linked (fail closed)."""
+    try:
+        os.link(partial, target)
+    except OSError as e:
+        try:
+            ps = _is_staged(partial, data, doc["staged"])
+            if ps is not None and ps.st_nlink == 1:
+                _put_journal(d, rid, {**doc, "unlinked": doc["intent"]}, create=False)
+        except OSError:
+            pass
+        if isinstance(e, FileExistsError):
+            raise PolicyDenied(f"{target} exists: not overwritten (move it away and run the same import again)") \
+                from None
+        raise
+    _fsync_dir(target.parent)
+
+
+def _proven_unlinked(doc: Mapping[str, Any]) -> bool:
+    """The journal's current intent provably never linked (a failed link with the staged inode holding one name)."""
+    return doc.get("format") == JOURNAL_FORMAT and bool(doc.get("intent")) and doc.get("unlinked") == doc["intent"]
+
+
+def _consumer(target: Path, doc: Mapping[str, Any]) -> tuple[str, dict | None, str]:
+    """What the channel's consumer acknowledgement store says about this decision (asmh.evals.decision_acks)."""
+    from asmh.evals import decision_acks as DA
+    try:
+        return DA.status(target.parent, doc["decision_digest"], target.name)
+    except (OSError, ValueError) as e:
+        return DA.STORE_INVALID, None, f"the consumer ack store cannot be read ({type(e).__name__})"
+
+
+def _consumed_by_channel(st: str) -> bool:
+    from asmh.evals import decision_acks as DA
+    return st in DA.CONSUMED_BY_CHANNEL
+
+
+def _prove_or_publish(d: Path, rid: str, doc: dict, target: Path, data: bytes, now: datetime | None
+                      ) -> tuple[Path | None, dict | None, dict, bool]:
+    """A PUBLISHED journal without a receipt: (where the delivered file is, the consumer's acknowledgement, the
+    journal, published now). Proof first: the published inode itself (still linked beside the staged name) or the
+    consumer's outcome for this decision digest. A publication only where it is proven not to repeat a delivery: this
+    intent provably never linked, or (CP26-01) the consumer's ack store proves the decision was never applied, ONCE
+    (``redelivered``, with why). Anything else is ambiguous: ESCALATED, UNPROVEN, never delivered again."""
+    from asmh.evals import decision_acks as DA
+    partial = _partial(target)
+    ps = _is_staged(partial, data, doc["staged"])
+    if ps is not None and ps.st_nlink > 1:
+        at = _find_delivered(target, data, doc["staged"])
+        if at is not None:
+            return at, None, doc, False
+        st, rec, why = _consumer(target, doc)
+        if _consumed_by_channel(st):
+            return None, {"outcome": st, "why": why, "ack": rec}, doc, False
+        _escalate(d, rid, doc, f"its staged copy has a name outside the output directory (it may have been delivered "
+                               f"and moved elsewhere); {why}", now, ESC_UNPROVEN)
+    if _proven_unlinked(doc):
+        if ps is None:                    # the staged copy was removed after the failed link: stage it again
+            if os.path.lexists(target):
+                raise PolicyDenied(f"{target} exists and its staged copy is gone: not overwritten, nothing consumed "
+                                   "(move it away and run the same import again)")
+            if os.path.lexists(partial):
+                os.unlink(partial)
+            doc = _stage(d, rid, doc, partial, data, now)
+        else:
+            doc = _commit_intent(d, rid, doc, now)
+        _link(d, rid, doc, partial, target, data)
+        return target, None, doc, True
+    amb = _AMBIGUOUS.format(n=doc.get("intent", "of checkpoint 26"))
+    if doc.get("format") != JOURNAL_FORMAT:
+        _escalate(d, rid, doc, f"{amb}; the journal is from before publication intents and consumer "
+                               "acknowledgements, so nothing can prove the decision was not applied", now, ESC_UNPROVEN)
+    st, rec, why = _consumer(target, doc)
+    if _consumed_by_channel(st):
+        return None, {"outcome": st, "why": why, "ack": rec}, doc, False
+    if st != DA.NONE:
+        _escalate(d, rid, doc, f"{amb}; {why}: whether it was applied cannot be proven (not delivered again)", now,
+                  ESC_UNPROVEN)
+    if doc.get("redelivered"):
+        _escalate(d, rid, doc, f"{amb}, after its one redelivery at {doc['redelivered'].get('at')}; {why}: it is "
+                               "never delivered a third time", now, ESC_UNPROVEN)
+    if os.path.lexists(target):
+        raise PolicyDenied(f"{target} exists and is not this delivery's file: not overwritten, nothing consumed (move it "
+                           "away and run the same import again)")
+    red = {"at": _ts(_now(now)), "after_intent": doc.get("intent"),
+           "why": f"{amb}; {why}: proven never applied, so delivered once more"}
+    if ps is None:
+        if os.path.lexists(partial):
+            os.unlink(partial)
+        doc = _stage(d, rid, doc, partial, data, now, redelivered=red)
+    else:
+        doc = _commit_intent(d, rid, doc, now, redelivered=red)
+    _link(d, rid, doc, partial, target, data)
+    return target, None, doc, True
 
 
 def _deliver(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str, now: datetime | None) -> bool:
     """Advance a pending journal to CONSUMED (module docstring). Returns True when the output is in place now; False
     when the delivery was proven committed earlier and the channel has since taken the file."""
     partial = _partial(target)
-    published_now = False
+    at, consumer, published_now = None, None, False
     if doc["state"] == RECORDED:
         if os.path.lexists(target):
             raise PolicyDenied(f"{target} exists: not overwritten (move it away and run the same import again)")
         if os.path.lexists(partial):
             os.unlink(partial)                      # this journal's own interrupted staging (never published)
         doc = _stage(d, rid, doc, partial, data, now)
-    if doc["state"] == PUBLISHED:
+        _link(d, rid, doc, partial, target, data)
+        at, published_now = target, True
+    elif doc["state"] == PUBLISHED:
         status, _, why = _check_receipt(d, rid, doc)
         if status == INVALID:
             _escalate(d, rid, doc, f"something that is not its receipt is in the receipt's place ({why})", now,
                       ESC_UNPROVEN)
         if status == ABSENT:
-            # was the staged inode published? Only the inode itself can say (the receipt follows the link), and only
-            # while the staged name still holds it (then no other file can have that inode number but a hard link
-            # of it: a deleted inode's number can be reused, so without the staged name an inode proves nothing)
-            ps, at = _is_staged(partial, data, doc["staged"]), None
-            if ps is not None and ps.st_nlink > 1:
-                at = _find_delivered(target, data, doc["staged"])
-                if at is None:
-                    _escalate(d, rid, doc, "its staged copy has a name outside the output directory (it may have "
-                                           "been delivered and moved elsewhere)", now, ESC_UNPROVEN)
-            elif ps is None:
-                # the staged copy is gone or replaced; we remove it only once DELIVERED, so it was never published
-                # by this journal unless someone removed it after the link: the output name decides (never
-                # overwritten); stage the same bytes again
-                if os.path.lexists(target):
-                    raise PolicyDenied(f"{target} exists and its staged copy is gone: not overwritten, nothing "
-                                       "consumed (move it away and run the same import again)")
-                if os.path.lexists(partial):
-                    os.unlink(partial)
-                doc = _stage(d, rid, doc, partial, data, now)
-            if at is None:
-                try:
-                    os.link(partial, target)        # the publication: atomic, never overwrites
-                except FileExistsError:
-                    raise PolicyDenied(f"{target} exists: not overwritten (move it away and run the same import "
-                                       "again)") from None
-                _fsync_dir(target.parent)
-                at, published_now = target, True
-            rec = _receipt_doc(doc, kind, None if at == target else at.name, now)
+            at, consumer, doc, published_now = _prove_or_publish(d, rid, doc, target, data, now)
+    if doc["state"] == PUBLISHED:
+        if at is not None or consumer is not None:
+            rec = _receipt_doc(doc, kind, None if at in (None, target) else at.name, now, consumer)
             digest = _put_receipt(d, rid, rec)
         else:                                       # receipt written, journal not yet advanced
             digest = "sha256:" + hashlib.sha256(_receipt_path(d, rid).read_bytes()).hexdigest()
@@ -671,22 +797,32 @@ def _deliver(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str,
 def _settle_expired(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str, now: datetime | None,
                     expired: str, expired_at: str):
     """A pending journal past its request's expiry: never delivered now, never left silently pending. A delivery
-    committed before (its receipt, or the published inode itself) is finalised CONSUMED and said so; otherwise the
-    journal is ESCALATED (the staged copy, provably never published, is removed). `expired` is the refusal for an
-    undelivered request (it asks for a new export), `expired_at` the bare fact (for a delivery that happened: a second
-    decision is never asked for). Each escalation says what is known: a DELIVERED journal WAS delivered (only its
-    receipt is missing); NOT delivered only where proven (RECORDED, or the staged copy holds the only name of its
-    inode); otherwise unproven."""
+    committed or proven before (its receipt, the published inode itself, or the consumer's outcome for this decision)
+    is finalised CONSUMED and said so; otherwise the journal is ESCALATED. `expired` is the refusal for an undelivered
+    request (it asks for a new export), `expired_at` the bare fact (for a delivery that happened: a second decision is
+    never asked for). Each escalation says what is known: a DELIVERED journal WAS delivered (only its receipt is
+    missing); NOT delivered only where proven (RECORDED, or the current intent provably never linked and none before
+    it); NOT_APPLIED where it may have been published but the consumer's ack store proves it was never applied;
+    otherwise unproven."""
+    from asmh.evals import decision_acks as DA
+    partial = _partial(target)
     if doc["state"] in (PUBLISHED, DELIVERED):
         status, _, why = _check_receipt(d, rid, doc)
-        at = None
+        at = consumer = None
+        cst, cwhy = None, ""
+        unlinked = _proven_unlinked(doc)
         if status == ABSENT and doc["state"] == PUBLISHED:
-            ps = _is_staged(_partial(target), data, doc["staged"])
+            ps = _is_staged(partial, data, doc["staged"])
             if ps is not None and ps.st_nlink > 1:
                 at = _find_delivered(target, data, doc["staged"])
-        if status == VALID or at is not None:
-            if at is not None:
-                digest = _put_receipt(d, rid, _receipt_doc(doc, kind, None if at == target else at.name, now))
+            if at is None and not unlinked and doc.get("format") == JOURNAL_FORMAT:
+                cst, rec, cwhy = _consumer(target, doc)
+                if _consumed_by_channel(cst):
+                    consumer = {"outcome": cst, "why": cwhy, "ack": rec}
+        if status == VALID or at is not None or consumer is not None:
+            if at is not None or consumer is not None:
+                digest = _put_receipt(d, rid, _receipt_doc(doc, kind, None if at in (None, target) else at.name, now,
+                                                           consumer))
                 doc = {**doc, "state": DELIVERED, "receipt_digest": digest, "delivered_at": _ts(_now(now))}
                 _put_journal(d, rid, doc, create=False)
             if doc["state"] == PUBLISHED:
@@ -694,12 +830,14 @@ def _settle_expired(d: Path, rid: str, doc: dict, target: Path, data: bytes, kin
                 doc = {**doc, "state": DELIVERED, "receipt_digest": digest, "delivered_at": _ts(_now(now))}
                 _put_journal(d, rid, doc, create=False)
             if _check_receipt(d, rid, doc)[0] == VALID:
-                if _is_staged(_partial(target), data, doc["staged"]) is not None:
-                    os.unlink(_partial(target))
+                if _is_staged(partial, data, doc["staged"]) is not None:
+                    os.unlink(partial)
                     _fsync_dir(target.parent)
                 _put_journal(d, rid, {**doc, "state": CONSUMED, "consumed_at": _ts(_now(now))}, create=False)
-                raise PolicyDenied(f"{expired_at}; its delivery to {target} had been committed before (receipt "
-                                   f"verified): request {rid} is now marked used (replay refused)")
+                how = (f"the channel acknowledged it ({consumer['outcome']})" if consumer is not None
+                       else "receipt verified")
+                raise PolicyDenied(f"{expired_at}; its delivery to {target} had been committed before ({how}): "
+                                   f"request {rid} is now marked used (replay refused)")
         if doc["state"] == DELIVERED:               # committed: the receipt (the proof) is what is missing
             missing = "missing" if status == ABSENT else "not verifiable (something else is in its place)"
             _escalate(d, rid, doc, f"{expired_at} after its delivery to {target} was committed (journal DELIVERED), "
@@ -707,17 +845,60 @@ def _settle_expired(d: Path, rid: str, doc: dict, target: Path, data: bytes, kin
         if status == INVALID:
             _escalate(d, rid, doc, f"{expired_at} and something that is not its receipt is in the receipt's place "
                                    f"({why})", now, ESC_UNPROVEN)
-        ps = _is_staged(_partial(target), data, doc["staged"])
-        if ps is None or ps.st_nlink != 1:
-            # the staged copy is gone or replaced, or has another name than the output's (it may have been delivered
-            # and moved elsewhere): whether it was published cannot be proven
-            _escalate(d, rid, doc, f"{expired_at} with its journal PUBLISHED and its staged copy "
-                                   f"{'gone or replaced' if ps is None else 'holding a name outside the output'}",
-                      now, ESC_UNPROVEN)
-        os.unlink(_partial(target))                 # provably never published: no stale staged copy is left
-        _fsync_dir(target.parent)
+        ps = _is_staged(partial, data, doc["staged"])
+        if ps is not None and ps.st_nlink != 1:
+            _escalate(d, rid, doc, f"{expired_at} with its journal PUBLISHED and its staged copy holding a name "
+                                   "outside the output (it may have been delivered and moved elsewhere)", now,
+                      ESC_UNPROVEN)
+        if unlinked or cst == DA.NONE:
+            if ps is not None:
+                os.unlink(partial)                  # never delivered again: no stale staged copy is left
+                _fsync_dir(target.parent)
+            if unlinked and not doc.get("redelivered"):
+                _escalate(d, rid, doc, f"{expired} before its delivery was committed (journal PUBLISHED, its "
+                                       "publication provably never linked)", now, ESC_NOT_DELIVERED)
+            _escalate(d, rid, doc, f"{expired} before its delivery was committed: it may have been published, but "
+                                   f"{cwhy or 'the consumer ack store showed it was never applied'}", now,
+                      ESC_NOT_APPLIED)
+        amb = _AMBIGUOUS.format(n=doc.get("intent", "of checkpoint 26"))
+        _escalate(d, rid, doc, f"{expired_at}; {amb}; "
+                               f"{cwhy or 'the journal is from before consumer acknowledgements'}: whether it was "
+                               "applied cannot be proven", now, ESC_UNPROVEN)
     _escalate(d, rid, doc, f"{expired} before its delivery was committed (journal {doc['state']}: provably never "
                            "published)", now, ESC_NOT_DELIVERED)
+
+
+def _resolve_escalated(d: Path, rid: str, want: Mapping[str, Any], target: Path, data: bytes, kind: str,
+                       now: datetime | None) -> None:
+    """Checkpoint 27 / CP26-01: an UNPROVEN escalation of THIS delivery (same envelope, same output) is settled later
+    only by proof that arrived since: the channel's consumer recorded an outcome for exactly this decision digest
+    (e.g. it completed an interrupted round). Then the journal is finalised CONSUMED with a receipt naming that
+    acknowledgement, and the import is refused as already used. Nothing is ever delivered from an escalation."""
+    try:
+        doc = _load_journal(d, rid)
+    except PolicyDenied:
+        return
+    if not doc or doc.get("state") != ESCALATED or doc.get("format") != JOURNAL_FORMAT \
+            or doc.get("escalation_delivery") != ESC_UNPROVEN or doc.get("escalated_from") != PUBLISHED \
+            or any(doc.get(k) != want[k] for k in _BOUND) or _check_receipt(d, rid, doc)[0] != ABSENT:
+        return
+    st, rec, why = _consumer(target, doc)
+    if not _consumed_by_channel(st):
+        return
+    esc = {k: doc.get(k) for k in ("escalation", "escalation_delivery", "escalated_at", "escalated_from")}
+    doc = {**{k: v for k, v in doc.items() if k not in esc}, "state": PUBLISHED}
+    digest = _put_receipt(d, rid, _receipt_doc(doc, kind, None, now, {"outcome": st, "why": why, "ack": rec}))
+    doc = {**doc, "state": DELIVERED, "receipt_digest": digest, "delivered_at": _ts(_now(now)),
+           "resolved_escalation": {**esc, "resolved_at": _ts(_now(now)), "proof": why}}
+    _put_journal(d, rid, doc, create=False)
+    if _check_receipt(d, rid, doc)[0] != VALID:
+        return                                      # the next attempt escalates it as DELIVERED without its receipt
+    if _is_staged(_partial(target), data, doc["staged"]) is not None:
+        os.unlink(_partial(target))
+        _fsync_dir(target.parent)
+    _put_journal(d, rid, {**doc, "state": CONSUMED, "consumed_at": _ts(_now(now))}, create=False)
+    raise PolicyDenied(f"request {rid} was already used: its escalated delivery to {target} is now proven: {why} "
+                       "(replay refused)")
 
 
 def import_decision(request: Mapping[str, Any], decision: Any, trust: Any, *, runner: str, ledger: Any,
@@ -744,6 +925,7 @@ def import_decision(request: Mapping[str, Any], decision: Any, trust: Any, *, ru
             "signer": body.get("signer") or {}, "out": str(target),
             "out_digest": "sha256:" + hashlib.sha256(data).hexdigest()}
     with _ledger_lock(d):
+        _resolve_escalated(d, rid, want, target, data, r["kind"], now)
         doc = _read_journal(d, rid)
         if doc is None:
             if expired:
@@ -780,18 +962,49 @@ def delivery_status(ledger: Any, request_id: str) -> dict:
             return {"request_id": request_id, "state": "UNREADABLE", "receipt": ABSENT, "why": str(e)}
         if doc is None:
             return {"request_id": request_id, "state": None, "receipt": ABSENT, "why": "never recorded"}
-        if doc.get("format") != JOURNAL_FORMAT:
+        if doc.get("format") not in _RECEIPT_ERA:
             return {"request_id": request_id, "state": doc.get("state"), "out": doc.get("out"), "receipt": ABSENT,
                     "why": "a journal from before receipts"}
         status, _, why = _check_receipt(d, request_id, doc)
+        consumer = ({"consumer": _consumer(Path(str(doc["out"])), doc)[0]}
+                    if doc.get("out") and doc.get("decision_digest") else {})
         return {"request_id": request_id, "state": doc.get("state"), "out": doc.get("out"), "receipt": status,
-                "why": why, **({"escalation": doc["escalation"],
-                                "escalation_delivery": doc.get("escalation_delivery") or ESC_UNPROVEN}
-                               if doc.get("escalation") else {})}
+                "why": why, **consumer, **({"redelivered": doc["redelivered"]} if doc.get("redelivered") else {}),
+                **({"escalation": doc["escalation"],
+                    "escalation_delivery": doc.get("escalation_delivery") or ESC_UNPROVEN,
+                    "next": _escalation_next(doc)} if doc.get("escalation") else {})}
+
+
+def delivery_escalations(ledger: Any, under: Any) -> list[dict]:
+    """Checkpoint 27 / CP26-01: every ESCALATED delivery of the ledger whose output is under the directory `under`,
+    with what is known and what the owner does next (surfaced to the owner with their open steps; read only). An
+    unreadable ledger yields nothing here (the import itself refuses it)."""
+    try:
+        d = _ledger_dir(ledger)
+    except PolicyDenied:
+        return []
+    root = os.path.realpath(os.path.abspath(under))
+    out = []
+    for j in sorted(d.glob("odr-*.used")):
+        rid = j.name[:-len(".used")]
+        if not _ID.match(rid):
+            continue
+        try:
+            doc = _load_journal(d, rid)
+        except PolicyDenied:
+            continue
+        if not doc or doc.get("state") != ESCALATED or not str(doc.get("out", "")).startswith(root + os.sep):
+            continue
+        out.append({"request_id": rid, "out": doc.get("out"), "escalated_at": doc.get("escalated_at"),
+                    "escalation": doc.get("escalation"),
+                    "escalation_delivery": doc.get("escalation_delivery") or ESC_UNPROVEN,
+                    "next": _escalation_next(doc)})
+    return out
 
 
 __all__ = ["CONSUMED", "DECISION_FORMAT", "DELIVERED", "ESCALATED", "ESC_DELIVERED", "ESC_NOT_DELIVERED",
            "ESC_UNPROVEN", "JOURNAL_FORMAT", "KINDS", "MAX_TTL_S", "PUBLISHED", "RECEIPT_FORMAT", "RECORDED", "REQUEST_FORMAT",
            "REQUIREMENT_REVIEW", "STAKEHOLDER_MAP",
-           "DeliveryEscalation", "build_request", "check_request", "confirm_with_request", "delivery_status",
+           "ESC_NOT_APPLIED", "DeliveryEscalation", "build_request", "check_request", "confirm_with_request",
+           "delivery_escalations", "delivery_status",
            "import_decision", "output_bytes", "scope_of", "seal", "summary_lines"]
