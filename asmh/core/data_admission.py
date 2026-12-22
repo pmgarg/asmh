@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from asmh.core.frozen import thaw
 from asmh.core.interfaces.digests import record_digest
@@ -127,8 +129,14 @@ def data_profile(phase: int) -> DataProfile:
 
 def class_refusal(classes: Any, phase: int) -> str | None:
     """Why data of `classes` may not be used or stored in `phase` on any route, or None. Non-iterable or string input
-    counts as its own (unreadable) class set and is left to the callers' K5 checks; this check names only refused
-    classes (the phase profile's non-admitted K5 classes and the code floor)."""
+    counts as its own (unreadable) class set and is left to the callers' K5 checks.
+
+    Checkpoint 28 CP27-01 (fail closed, CR-0029): the phase profile is checked FIRST: while it is absent, empty,
+    altered, an older copy or unparseable (DataProfile.problem) EVERY named class is refused, on every route and by
+    every store (pre-fix only the code floor was, so an ordinary class such as SOURCE_CODE was stored and forwarded
+    with no usable profile). With the verified profile every named K5 class other than SECRET must be in its
+    ADMITTED set, and the code floor is refused whatever the file says. SECRET (vault only) and names that are not K5
+    classes are not named here: the stores and the router refuse them with their own distinct validation."""
     if isinstance(classes, (str, bytes)) or classes is None:
         items: tuple = (classes,) if isinstance(classes, str) else ()
     else:
@@ -140,18 +148,24 @@ def class_refusal(classes: Any, phase: int) -> str | None:
     if not named:
         return None
     prof = data_profile(phase)
-    hit = sorted(named & prof.refused_classes)
+    if prof.problem:
+        return (f"data classified {', '.join(sorted(named))} cannot be used or stored in runtime phase {phase}: no "
+                f"class is admitted while the governance phase profile is unusable (CR-0029, fail closed): "
+                f"{prof.problem}")
+    valid = named & (K5_DATA_CLASSES - {"SECRET"})
+    hit = sorted((valid - prof.admitted_classes) | (named & prof.refused_classes) | (named & _FLOOR_REFUSED))
     if not hit:
         return None
     return (f"data classified {', '.join(hit)} is not admitted in runtime phase {phase} (CR-0025; CR-0029 phase "
             f"profile) and is refused on every route and by every store, whatever the data protection status: phase "
-            f"{phase} admits only {' or '.join(sorted(prof.admitted_provenance)) or 'no'} data"
-            + (f" ({prof.problem})" if prof.problem else ""))
+            f"{phase} admits only {' or '.join(sorted(prof.admitted_provenance)) or 'no'} data")
 
 
 def store_class_refusal(tag: Any, phase: int, what: str = "write") -> None:
     """R3-a: a store write of data class `tag` in `phase`, refused (PolicyDenied) when the phase does not admit it,
-    whatever the store's protection. Only refused classes are named here: tag validity is the store's own check."""
+    whatever the store's protection: every class while the phase profile is unusable (CP27-01), otherwise every K5
+    class outside the profile's admitted set and the code floor. Tag validity (an unknown tag, SECRET) stays the
+    store's own, distinct check, which every store runs before this one."""
     why = class_refusal(tag, phase) if isinstance(tag, str) else None
     if why:
         raise PolicyDenied(f"{what} refused: {why}")
@@ -330,17 +344,125 @@ def verify_statement(signed: Any, trust: Any, *, expect: Mapping[str, Any] | Non
 
 
 # ------------------------------------------------------------------------------------- the engine's write rule
-def data_refusal(entity_type: str, data: Mapping[str, Any], previous_state: str | None, phase: int,
-                 actor: Mapping[str, Any] | None = None) -> str | None:
-    """The engine's write-time part of the phase data rule (every write, through asmh.core.enablement.refusal)."""
+# Checkpoint 28 cold review D1 (fail-safe direction): the K2 transitions that stop or clean up work (no runtime starts,
+# resumes or receives data through them): task suspension, failure, expiry, return of an unstarted lease, cancellation,
+# invalidation; the run's coupled rejection, suspension, cancellation, failure and expiry. While the phase profile is
+# unusable such a transition may still create the audit record of the stop (its escalation approval, class
+# EVIDENCE_AUDIT) in its own transaction: refusing it would leave a run that can be neither suspended nor failed.
+STOP_TRANSITIONS = frozenset({"T05", "T07", "T08", "T09", "T10", "T13", "T15", "T18", "T19", "T20", "T21",
+                              "R02", "R05", "R09", "R11", "R13", "R14", "R15", "R16"})
+STOP_AUDIT_CLASSES = frozenset({"EVIDENCE_AUDIT"})
+# The K2 outbox effects that start a runtime, a sandbox, a run or a verification job, i.e. move data into an execution
+# environment: refused at dispatch while the phase profile is unusable (asmh.core.outbox, whatever their subject). Every
+# other effect (cancel, destroy, revoke, release, escalate, ...) is cleanup and is performed.
+ADMITTING_EFFECTS = frozenset({"runtime.negotiate", "runtime.start", "runtime.resume", "sandbox.create",
+                               "run.create_or_resume", "run.create_restart", "verification.enqueue"})
+_STOP_SCOPE: ContextVar[str | None] = ContextVar("asmh_data_stop_scope", default=None)
+
+
+@contextmanager
+def stop_scope(transition_id: str) -> Iterator[None]:
+    """The data rule's stop scope for the duration of one STOP_TRANSITIONS transition (this thread/context only)."""
+    if transition_id not in STOP_TRANSITIONS:
+        raise ValueError(f"{transition_id} is not a stop transition")
+    token = _STOP_SCOPE.set(transition_id)
+    try:
+        yield
+    finally:
+        _STOP_SCOPE.reset(token)
+
+
+# The K2 transitions that lease, start or resume a runtime (T03 lease, T04 run started, the run's negotiate/start/resume
+# path): refused while the phase profile is unusable (asmh.core.transitions, for the primary and every coupled one).
+START_TRANSITIONS = frozenset({"T03", "T04", "R01", "R03", "R04", "R06", "R07"})
+
+
+def start_refusal(transition_id: str) -> str | None:
+    """Why the K2 transition `transition_id` may not be applied now (cold review D1): a START_TRANSITIONS transition
+    while the phase profile is unusable; else None."""
+    if transition_id in START_TRANSITIONS:
+        why = phase_profile_problem()
+        if why is not None:
+            return (f"{transition_id} leases, starts or resumes a runtime: refused while {why} (CR-0029, fail closed; "
+                    f"stop and cleanup transitions still commit)")
+    return None
+
+
+def effect_refusal(effect: str) -> str | None:
+    """Why the outbox effect `effect` (its name, arguments stripped) may not be performed now (cold review D1): an
+    ADMITTING_EFFECTS effect while the phase profile is unusable; else None."""
+    if effect in ADMITTING_EFFECTS:
+        why = phase_profile_problem()
+        if why is not None:
+            return f"{effect} moves data into an execution environment: refused while {why} (CR-0029, fail closed)"
+    return None
+
+
+def stop_audit_allowed(added: Any) -> bool:
+    """True when the classes a write `added` are only the stop's own audit class and a stop transition is running."""
+    return _STOP_SCOPE.get() is not None and bool(added) and set(added) <= STOP_AUDIT_CLASSES
+
+
+def _named_classes(entity_type: str, data: Any) -> tuple[set[str], set[str]]:
+    """(the classes a task record lists in `data_classes`, the record's own `data_class`) as named in `data`."""
+    listed: set[str] = set()
+    own: set[str] = set()
+    if not isinstance(data, Mapping):
+        return listed, own
     if entity_type == "task" and "data_classes" in data:
-        why = class_refusal(data.get("data_classes"), phase)
-        if why:
-            return why
-    if isinstance(data, Mapping) and isinstance(data.get("data_class"), str):
-        why = class_refusal(data["data_class"], phase)      # R3-a: the state store, whatever its protection
-        if why:
-            return f"{entity_type} write refused: {why}"
+        v = data.get("data_classes")
+        if isinstance(v, str):
+            items: tuple = (v,)
+        elif isinstance(v, (bytes, Mapping)) or v is None:
+            items = ()
+        else:
+            try:
+                items = tuple(v)
+            except TypeError:
+                items = ()
+        listed = {c for c in items if isinstance(c, str)}
+    if isinstance(data.get("data_class"), str):
+        own = {data["data_class"]}
+    return listed, own
+
+
+def data_refusal(entity_type: str, data: Mapping[str, Any], previous_state: str | None, phase: int,
+                 actor: Mapping[str, Any] | None = None, previous: Mapping[str, Any] | None = None) -> str | None:
+    """The engine's write-time part of the phase data rule (every write, through asmh.core.enablement.refusal).
+
+    `previous`: the record's data as committed before this write (None: the write creates it).
+
+    Checkpoint 28 cold review D1 (fail-safe direction of CP27-01): while the governance phase profile is unusable a
+    write that ADMITS data into the state store is refused: one that creates a record naming a class, or adds a class
+    the record did not name before (a task's `data_classes`, a record's `data_class`). A write that rewrites an
+    existing record without adding a class (a suspension T07, a failure T10, a lease renewal, revocation or expiry, a
+    cancellation, a checkpoint of the run's existing record) still commits: it moves no new data class into the
+    phase, and refusing it would leave a run that cannot be stopped (pre-fix: every write of a record naming any
+    class was refused, so a RUNNING task could be neither suspended nor failed). What a profile problem must still
+    stop is refused on its own routes: content stores (store_class_refusal), the model gateway
+    (RoutedGateway._phase_floor), a runtime start or resume (ControlPlane.run_data_admission at the adapter manager's
+    admission port) and every tool call of the run (its permission decision, ControlPlane.run_permissions). With the
+    verified profile every named class is checked as before, on every write."""
+    listed, own = _named_classes(entity_type, data)
+    problem = phase_profile_problem() if (listed or own) else None
+    if problem is not None:
+        before_listed, before_own = _named_classes(entity_type, previous) if previous is not None else (set(), set())
+        added = sorted((listed - before_listed) | (own - before_own)) if previous is not None \
+            else sorted(listed | own)
+        if added and not stop_audit_allowed(added):
+            what = "task" if entity_type == "task" and (listed - before_listed) else f"{entity_type} write"
+            return (f"{what} refused: data classified {', '.join(added)} cannot be admitted in runtime phase {phase}: "
+                    f"no class is admitted while the governance phase profile is unusable (CR-0029, fail closed; a "
+                    f"write that adds no class to an existing record still commits): {problem}")
+    else:
+        if entity_type == "task" and "data_classes" in data:
+            why = class_refusal(data.get("data_classes"), phase)
+            if why:
+                return why
+        if own:
+            why = class_refusal(data["data_class"], phase)  # R3-a: the state store, whatever its protection
+            if why:
+                return f"{entity_type} write refused: {why}"
     if entity_type == f"record:{ADMISSION_RECORD}":
         if previous_state is not None:
             return "a project's data admission is written once (record:data_admission): it is never rewritten"

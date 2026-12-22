@@ -272,10 +272,20 @@ class Platform:
     def state(self, machine, eid):
         return self.proj(machine, eid).state
 
-    def fire(self, machine, eid, tid, actor=SVC, token=None, **kw):
+    def fire(self, machine, eid, tid, actor=SVC, token=None, audit=True, **kw):
+        """A K2 transition. T06 here stands in for the B2 result endpoint (R12 couples T06), which then has D's
+        MonitorEnforcer audit the builder run (S1.9.4, asmh.adapters.runflow EngineRunSink._audit; this stand-in has no
+        trajectory: nothing requested, PASS). T12 and the merge check refuse a builder run without that audit
+        (checkpoint 28); ``audit=False`` leaves the window between the two writes open."""
         p = self.proj(machine, eid)
-        return self.eng.transition(Command(machine, eid, tid, p.version, actor, new_id("evt"), self.prj,
-                                           fencing_token=token, **kw))
+        res = self.eng.transition(Command(machine, eid, tid, p.version, actor, new_id("evt"), self.prj,
+                                          fencing_token=token, **kw))
+        if audit and machine == "task" and tid == "T06":
+            t = self.proj("task", eid)
+            if t.data.get("role") == "builder":
+                from asmh.verify.api import TaskContext
+                self.cp.monitor.audit(eid, t.data["current_run_id"], [], TaskContext())
+        return res
 
     def report_defect(self, task_id):
         """D's DefectReportDesk (S1.9.3): the controller-side failure becomes the task's sanitized defect report;
@@ -2068,7 +2078,8 @@ def test_new_increment_starts_from_the_project_verified_baseline_through_the_com
     evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
     eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
     base = VerifiedBaseline(project_id=p.prj, commit=commit, config_digest="sha256:" + "1" * 64,
-                            build_artifacts={}, evidence=(eid,), capability_register_digest="sha256:" + "4" * 64)
+                            build_artifacts={f"candidate:{commit}": ART}, evidence=(eid,),
+                            capability_register_digest="sha256:" + "4" * 64)
     s = p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws1")
     assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
     assert (tmp_path / "ws1" / "app.py").read_text().endswith("return 200\n")
@@ -2172,7 +2183,8 @@ def test_increment_workspace_warm_starts_only_from_the_integration_controllers_b
     evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
     eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
     data = {"project_id": p.prj, "commit": commit, "tree": tree, "verified_commit": commit, "target_branch": "main",
-            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64, "build_artifacts": {},
+            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64,
+            "build_artifacts": {f"candidate:{commit}": ART},     # as record_baseline: the verified candidate archive
             "evidence": [eid], "integration": None, "capability_register_digest": "sha256:" + "4" * 64, "sequence": 1}
     p.eng.put_record("verified_baseline", new_id("art"), data, project_id=p.prj, actor=SVC, idempotency_key="b0")
     with pytest.raises(PreconditionFailed, match="integration controller"):

@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.core.data_admission import data_refusal
+from asmh.core.data_admission import STOP_TRANSITIONS, data_refusal, start_refusal, stop_scope
 from asmh.core.enablement import RUNTIME_PHASE, refusal
 from asmh.core.entities import DEFAULT_DATA_CLASS, EntitySchemaViolation, Overlay, check_write, is_core_entity
 from asmh.core.evaluation import evaluation_refusal
@@ -123,6 +123,10 @@ class ReadView:
 
     def projections(self, entity_type: str) -> list[Projection]:
         return self._u.projections.list(entity_type)
+
+    def events_since(self, after_seq: int) -> list[Any]:
+        """Checkpoint 28 (CP27-02): the committed events after `after_seq`, read in the caller's transaction."""
+        return self._u.events.since(after_seq)
 
     def record_provenance(self, entity_type: str, entity_id: str) -> list[Any]:
         """Checkpoint 27 (CP26-03, trust anchor of a control-plane record): the committed events of one entity, oldest
@@ -465,8 +469,10 @@ class TransitionEngine:
                       expected_version: int, *, causation_id: str | None, note: str,
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
-        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase) or \
-            data_refusal(entity_type, data, cur.state if cur else None, self.enabled_phase, actor=cmd.actor) or \
+        before = cur.data if cur is not None else None      # cold review D1: what the write adds is what is checked
+        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase, previous=before) or \
+            data_refusal(entity_type, data, cur.state if cur else None, self.enabled_phase, actor=cmd.actor,
+                         previous=before) or \
             evaluation_refusal(entity_type, None if cur is None else cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
@@ -560,7 +566,18 @@ class TransitionEngine:
 
     def _run(self, u, cmd: Command, *, causation: str | None = None) -> dict[str, Any]:
         """Plan and apply `cmd` and its couples inside the open unit of work `u` (see the module docstring).
-        `causation` is set for a transition fired by an effect: its events are caused by that effect's event."""
+        `causation` is set for a transition fired by an effect: its events are caused by that effect's event.
+
+        Checkpoint 28 cold review D1: a K2 transition that STOPS or cleans up work (STOP_TRANSITIONS: suspension,
+        failure, expiry, cancellation, ...) runs in the data rule's stop scope, so that while the governance phase
+        profile is unusable the audit record it must create (its escalation approval, EVIDENCE_AUDIT) still commits
+        with it (asmh.core.data_admission.stop_scope); nothing else is relaxed."""
+        if cmd.transition_id in STOP_TRANSITIONS:
+            with stop_scope(cmd.transition_id):
+                return self._run_planned(u, cmd, causation=causation)
+        return self._run_planned(u, cmd, causation=causation)
+
+    def _run_planned(self, u, cmd: Command, *, causation: str | None = None) -> dict[str, Any]:
         events: list[str] = []
         queue: list[tuple[str, str, str, bool]] = [(cmd.machine, cmd.subject_id, cmd.transition_id, True)]
         touched = {(cmd.machine, cmd.subject_id)}
@@ -568,6 +585,9 @@ class TransitionEngine:
         while queue:
             machine, eid, tid, primary = queue.pop(0)
             tr = self.k2.transition(tid)
+            why = start_refusal(tid)               # cold review D1: no lease, start or resume without a usable profile
+            if why:
+                raise PolicyDenied(why, entity_type=machine, entity_id=eid, transition_id=tid)
             cur = u.projections.get(machine, eid)
             if cur is None:
                 raise NotFound(f"no {machine} {eid}")
@@ -697,7 +717,7 @@ class TransitionEngine:
             # what the recorder answers is the fact of THIS transition (e.g. the approver of this approval of the
             # current version): it replaces what an earlier transition recorded (a re-approval after a change)
             data.update(thaw(recorder(ReadView(u), cmd, cur, data) or {}))
-        why = refusal(machine, tr.to, data, cur.state, self.enabled_phase) or \
+        why = refusal(machine, tr.to, data, cur.state, self.enabled_phase, previous=cur.data) or \
             evaluation_refusal(machine, cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)

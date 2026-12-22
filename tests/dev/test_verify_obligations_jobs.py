@@ -160,7 +160,7 @@ def test_planner_task_graph_update_adding_a_job_is_rejected():
                                                        "authorization_basis": {"kind": "ASSURANCE_ORDER"}},
             {"id": "x3", "kind": "IMPLEMENTATION", "authorization_basis": {"kind": "APPROVED_REQUIREMENTS"}}]
     p = refuse_job_proposal(planner, adds)
-    assert len(p) == 2 and "x1" in p[0] and "x2" in p[1]
+    assert len(p) == 2 and "x1" in p[0] and "x2" in p[1]  # AT-FR-VR-22: NEGATIVE planner-task-graph-job-proposal-refused
     assert refuse_job_proposal(CTRL, adds[:1]) == []
 
 
@@ -174,7 +174,7 @@ def test_test_author_cannot_mount_workspace_scratch_snapshot_or_more(store):
     """Proves AT-FR-VR-22: ISO-5 on the code (the test author mounts no workspace, scratch workspace or product snapshot)."""
     p = check_mount_plan("TEST_AUTHORING", [Mount("assurance_inputs", "ro"), Mount(store, "ro")], "none_external",
                          "run-workload")
-    assert p and store in p[0]
+    assert p and store in p[0]  # AT-FR-VR-22: NEGATIVE test-author-mount-refused
 
 
 @pytest.mark.parametrize("bad", [dict(mounts=[Mount("assurance_inputs", "rw")]),

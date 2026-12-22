@@ -467,7 +467,7 @@ def test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_e
         p.join(120)
     answers = [q.get(timeout=10) for _ in procs]
     assert [a[0] for a in answers] == ["ok", "ok"], answers
-    assert answers[0][2] == answers[1][2]                       # the duplicate got the original response
+    assert answers[0][2] == answers[1][2]  # the duplicate got the original response; AT-FR-SM-09: POSITIVE duplicate-command-answered-with-original-response
     s = SqliteStateStore(path)
     with s.read() as u:
         leases = [e for e in u.events.since(0) if e.subject_id == t and e.transition_id == "T03"]

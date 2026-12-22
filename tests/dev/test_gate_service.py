@@ -137,7 +137,7 @@ def test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job(g):
     rid = waive(g)                                       # W01 -> outbox gate.evaluate (C14.evaluator)
     assert g.d.drain() == 1
     st = g.svc.status(REL)["gates"]["ARCHITECTURE"]
-    assert st["state"] == "WAIVED" and st["transitions"] == ["G06"] and st["waiver_ids"] == [rid]
+    assert st["state"] == "WAIVED" and st["transitions"] == ["G06"] and st["waiver_ids"] == [rid]  # AT-FR-GT-04: POSITIVE active-waiver-gate-waived
     assert st["trigger"] == "waiver.activated"
     jobs = MaintenanceJobs(g.w.engine, PRJ, clock=lambda: g.w.clock().timestamp())
     g.svc.register_jobs(jobs, every_s=60)
@@ -147,7 +147,7 @@ def test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job(g):
     assert g.w.svc.record(rid, "waiver")["state"] == "EXPIRED"
     assert g.d.drain() == 1
     st = g.svc.status(REL)["gates"]["ARCHITECTURE"]
-    assert st["state"] == "FAIL" and st["transitions"] == ["G08"] and st["trigger"] == "waiver.expired"
+    assert st["state"] == "FAIL" and st["transitions"] == ["G08"] and st["trigger"] == "waiver.expired"  # AT-FR-GT-04: NEGATIVE clock-advance-turns-waived-gate-fail
     # idempotent: nothing left for either expiry path; a redelivered effect changes nothing
     assert g.svc.expire_waivers() == [] and g.w.svc.expire_due() == []
     n = len(events_of(g, REL))

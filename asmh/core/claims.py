@@ -147,6 +147,12 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/policy/pep.py::known_ask_outcome": (
+        "AUTHORITY", "checkpoint 28 CR-0033 / CP27-03: the known outcome of an ASK's exact scope; GRANTED only from "
+        "approvals.find_grant, which requires the grant's binds digest to equal the ASK's current binds digest"),
+    "asmh/policy/engine.py::_ask_outcome": (
+        "AUTHORITY", "checkpoint 28 CR-0033 / CP27-03: decides an ASK by its known outcome (GRANTED -> ALLOW, DENIED/"
+        "EXPIRED -> DENY) only as answered by known_ask_outcome, whose grant binds the current binds digest"),
     "asmh/sched/trace_nodes.py::trace_node_versions": (
         "NON_AUTHORITY", "checkpoint 24 (FR-DT-02): trace node currency for queries and audits; an APPROVAL node is "
         "current only while GRANTED in its project; no decision is authorised by a trace node"),

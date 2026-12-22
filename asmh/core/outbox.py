@@ -103,7 +103,13 @@ class OutboxDispatcher:
 
     def _refused(self, item: OutboxItem) -> str | None:
         """Runtime enablement of the item's subject as it is NOW: the entity named in the args (machine/entity_id,
-        or intent_id for intent.execute), else the subject of the event that recorded the item."""
+        or intent_id for intent.execute), else the subject of the event that recorded the item. Checkpoint 28 cold
+        review D1: an effect that starts an execution environment is refused while the phase profile is unusable
+        (effect_refusal); the subject's own data classes no longer refuse cleanup effects (a run must stay stoppable)."""
+        from asmh.core.data_admission import effect_refusal
+        why = effect_refusal(item.effect.split("(", 1)[0].strip())
+        if why:
+            return why
         args = thaw(item.args) or {}
         with self.store.read() as u:
             if isinstance(args.get("machine"), str) and isinstance(args.get("entity_id"), str):

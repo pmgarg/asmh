@@ -4,7 +4,8 @@ outbox and the idempotency index.
 Callers depend only on `StateStore` and the repository protocols below. v1 ships two implementations with the same
 behaviour, proved by one shared contract suite (tests/dev/test_state_store.py):
 
-* `SqliteStateStore`: the v1 store. WAL mode, `synchronous=FULL`, one writer at a time (`BEGIN IMMEDIATE`), the
+* `SqliteStateStore`: the v1 store. WAL mode, `synchronous=FULL`, one writer at a time (`BEGIN IMMEDIATE`), each
+  read in its own WAL snapshot without waiting for other reads or the writer (checkpoint 28, NFR-PF-01), the
   event table append-only by database trigger, busy retries with jitter then `Unavailable` (503), disk full fails
   closed, and a broken chain at open puts the store in read-only mode (LLD C02.1, C02.7 step 1, C02.8).
 * `InMemoryStateStore`: same semantics in memory (tests, simulations), with an undo log for rollback.
@@ -22,6 +23,7 @@ import random
 import sqlite3
 import threading
 import time
+import urllib.parse
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -174,18 +176,33 @@ def _args_record(args: Mapping[str, Any] | None) -> tuple[dict[str, Any], str]:
 # -------------------------------------------------------------------------------------------------------- store
 
 
-def _phase_class_gate(draft: EventDraft) -> None:
+def _phase_class_gate(draft: EventDraft, current: Callable[[str, str], Any] | None = None) -> None:
     """CR-0029 R3-a (owner decision 2026-12-21: "Stores also refuse customer data in phase 1"): a new event whose
     record carries an explicit `data_class` the runtime phase does not admit (phase 1: CUSTOMER_DATA) is refused by the
     state store itself, with or without the plane's data protection (the engine refuses it first; this covers every
-    other writer of the store)."""
+    other writer of the store).
+
+    Checkpoint 28 cold review D1 (fail-safe direction of CP27-01): while the governance phase profile is unusable, the
+    record's class is refused only when the write ADMITS it: a new record, or an existing record (`current(entity_type,
+    entity_id)`, the projection committed in the writing transaction, read before this event's own projection is put)
+    that did not carry this class. An existing record rewritten with its own class (a suspension, a failure, a lease
+    expiry, a cancellation) is no admission and still commits, so a run can always be stopped. With the verified
+    profile every tag is checked as before. Without `current` every write counts as an admission (fail closed)."""
     payload = draft.payload if isinstance(draft.payload, Mapping) else {}
     after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
     data = (after or {}).get("data") if isinstance((after or {}).get("data"), Mapping) else {}
     tag = data.get("data_class")
     if isinstance(tag, str):
-        from asmh.core.data_admission import store_class_refusal
+        from asmh.core.data_admission import phase_profile_problem, stop_audit_allowed, store_class_refusal
         from asmh.core.enablement import RUNTIME_PHASE
+        if current is not None and phase_profile_problem() is not None:
+            et, eid = (after or {}).get("entity_type"), (after or {}).get("entity_id")
+            cur = current(et, eid) if isinstance(et, str) and isinstance(eid, str) else None
+            before = cur.data if cur is not None and isinstance(cur.data, Mapping) else None
+            if before is not None and before.get("data_class") == tag:
+                return                              # no class is added: not an admission (D1, fail-safe)
+            if stop_audit_allowed({tag}):
+                return                              # the stop transition's own audit record (D1, fail-safe)
         store_class_refusal(tag, RUNTIME_PHASE, f"{draft.subject_type} write")
 
 
@@ -255,8 +272,9 @@ class StateStore(ABC):
         fn = self.write_classifier
         return None if fn is None else fn(entity_type, data if isinstance(data, Mapping) else {})
 
-    def _build(self, draft: EventDraft, seq: int, prev: str | None) -> Event:
-        _phase_class_gate(draft)                    # CR-0029 R3-a: whatever the write classifier / protection
+    def _build(self, draft: EventDraft, seq: int, prev: str | None,
+               current: Callable[[str, str], Any] | None = None) -> Event:
+        _phase_class_gate(draft, current)           # CR-0029 R3-a: whatever the write classifier / protection
         if self.write_classifier is not None:
             payload = thaw(draft.payload) if draft.payload is not None else {}
             after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
@@ -442,7 +460,7 @@ class _MemEvents:
                 raise DuplicateEvent(prior)
         head = d.heads.get(draft.project_id)
         seq = (d.events[-1].seq if d.events else 0) + 1
-        ev = self._u._s._build(draft, seq, head[1] if head else None)
+        ev = self._u._s._build(draft, seq, head[1] if head else None, current=self._u.projections.get)
         if ev.id in d.by_id:
             raise Conflict("event id already used", event_id=ev.id)
         d.events.append(ev)
@@ -702,8 +720,9 @@ _OUTBOX_SELECT = "SELECT ord, event_id, effect, args, args_digest, attempts, nex
 
 
 class _SqliteUoW:
-    def __init__(self, store: "SqliteStateStore", writable: bool):
+    def __init__(self, store: "SqliteStateStore", writable: bool, conn: sqlite3.Connection | None = None):
         self._s, self._writable, self._open = store, writable, True
+        self._conn = conn                  # a read's own snapshot connection (SqliteStateStore.read); None: the main one
         self.events, self.projections, self.outbox, self.idempotency = (_SqlEvents(self), _SqlProjections(self),
                                                                         _SqlOutbox(self), _SqlIdem(self))
 
@@ -712,7 +731,7 @@ class _SqliteUoW:
             raise Conflict("unit of work is closed")
         if write and not self._writable:
             raise Conflict("read-only unit of work")
-        return self._s._exec(sql, params)
+        return self._s._exec(sql, params, conn=self._conn)
 
 
 class _SqlEvents:
@@ -727,7 +746,7 @@ class _SqlEvents:
             if prior is not None:
                 raise DuplicateEvent(prior)
         head = self.head(draft.project_id)
-        ev = u._s._build(draft, self.last_seq() + 1, head[1] if head else None)
+        ev = u._s._build(draft, self.last_seq() + 1, head[1] if head else None, current=u.projections.get)
         try:
             u._x(f"INSERT INTO events({', '.join(_EVENT_COLS)}) VALUES ({', '.join('?' * len(_EVENT_COLS))})",
                  _event_row(ev), write=True)
@@ -1041,6 +1060,7 @@ class SqliteStateStore(StateStore):
     CHECKPOINT_EVERY = 8              # commits between background checkpoint requests (_WalCheckpointer)
     WAL_BOUND_FRAMES = 4000           # automatic checkpoint while the background pass runs (16 MiB of 4 KiB pages)
     DEFAULT_AUTOCHECKPOINT = 1000     # SQLite's default, restored when the background pass stops
+    IDLE_READERS = 4                  # idle read connections kept open (checkpoint 28: reads in their own snapshot)
 
     def __init__(self, path: str | os.PathLike, *, verify_on_open: bool = True, busy_timeout_ms: int = 2000,
                  checkpoints=(), checkpoint_key: bytes | None = None, sandbox_roots=(), sandbox_uids=(),
@@ -1086,6 +1106,13 @@ class SqliteStateStore(StateStore):
         # the file this handle opened: the background checkpoint connection opens only this same file (_WalCheckpointer)
         st = os.stat(self.path)
         self._file_id = (st.st_dev, st.st_ino)
+        # checkpoint 28 (NFR-PF-01): reads run on their own read-only connections to this same file (`read`)
+        self._busy_timeout_s = busy_timeout_ms / 1000
+        self._readers: list[sqlite3.Connection] = []        # idle read connections
+        self._readers_lock = threading.Lock()
+        self._readers_closed = False
+        self._reading = threading.local()                    # .conn: this thread's open read (its snapshot)
+        self.reader_problem: str | None = None
         self._ckpt_lock = threading.Lock()
         self._ckpt_conn: sqlite3.Connection | None = None
         self._ckpt_closed = False
@@ -1196,9 +1223,9 @@ class SqliteStateStore(StateStore):
             return Conflict(str(exc))
         return None
 
-    def _exec(self, sql: str, params=()):
+    def _exec(self, sql: str, params=(), *, conn: sqlite3.Connection | None = None):
         try:
-            return self._conn.execute(sql, params)
+            return (conn or self._conn).execute(sql, params)
         except sqlite3.IntegrityError:
             raise
         except sqlite3.Error as exc:
@@ -1231,6 +1258,8 @@ class SqliteStateStore(StateStore):
     @contextmanager
     def transaction(self) -> Iterator[_SqliteUoW]:
         self._check_writable()
+        if getattr(self._reading, "conn", None) is not None:     # inside this thread's own read, as before
+            raise Conflict("nested transactions are not supported")
         with self._lock:
             if self._in_txn:
                 raise Conflict("nested transactions are not supported")
@@ -1258,6 +1287,53 @@ class SqliteStateStore(StateStore):
 
     @contextmanager
     def read(self) -> Iterator[_SqliteUoW]:
+        """A consistent read: everything committed when it starts, nothing written after (or uncommitted) by others.
+
+        Checkpoint 28 (NFR-PF-01; measured on the composed Pi runtime path: a tool call's permission decision waited
+        80-985 ms for conductor turns' long reads and missed its K1 window): a read opened by a thread that holds no
+        transaction or read of this store runs in its OWN WAL snapshot on a read-only connection to the same file
+        (BEGIN DEFERRED ... ROLLBACK), without the store's lock, so it waits for no other read and no write, and no
+        other read or write waits for it. Writes are unchanged: one at a time on the main connection under the lock.
+        A read nested in this thread's own read keeps that snapshot; a read inside this thread's own transaction runs
+        on the main connection and sees the transaction's writes; a transaction inside a read is refused (Conflict),
+        as before. Nothing is cached. Trust anchor: a read connection is opened only on the file this handle opened
+        (`_reader`); otherwise the read runs on the main connection under the lock, as before."""
+        conn = getattr(self._reading, "conn", None)
+        if conn is not None:                                  # nested in this thread's own read: the same snapshot
+            uow = _SqliteUoW(self, writable=False, conn=conn)
+            try:
+                yield uow
+            finally:
+                uow._open = False
+            return
+        conn = None if self._lock_held_here() else self._reader()
+        if conn is not None:
+            order_check = getattr(self._lock, "order_check", None)
+            if callable(order_check):                         # the composition's debug lock-order checker (N4-06)
+                order_check()
+            self._reading.conn = conn
+            uow = None
+            try:
+                try:
+                    conn.execute("BEGIN DEFERRED")
+                except sqlite3.Error as exc:
+                    mapped = self._map_error(exc)
+                    if mapped is not None:
+                        raise mapped from None
+                    raise
+                uow = _SqliteUoW(self, writable=False, conn=conn)
+                yield uow
+            finally:
+                if uow is not None:
+                    uow._open = False
+                self._reading.conn = None
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    conn = self._drop_reader(conn)
+                if conn is not None:
+                    self._release_reader(conn)
+            return
         with self._lock:
             nested = self._in_txn
             if not nested:
@@ -1271,6 +1347,65 @@ class SqliteStateStore(StateStore):
                 if not nested:
                     self._rollback()
                     self._in_txn = False
+
+    def _lock_held_here(self) -> bool:
+        """This thread holds the store's lock (its own transaction or main-connection read, or the lock itself)."""
+        owned = getattr(self._lock, "_is_owned", None)
+        return bool(owned()) if callable(owned) else True     # unknown lock: the main connection, as before
+
+    def reading_here(self) -> bool:
+        """This thread has a read of this store open on a read connection (it holds no lock; see `read`)."""
+        return getattr(self._reading, "conn", None) is not None
+
+    def _reader(self) -> sqlite3.Connection | None:
+        """An idle read connection, or a new one opened READ ONLY (`mode=ro`: never creates a file) on the file this
+        handle opened (device and inode, checked before and after the open). Anything else (the path moved, replaced,
+        retargeted or gone, not in WAL mode, an error) stops read connections for this handle (`reader_problem`) and
+        returns None: the caller reads on the main connection under the lock, as before. Never another file."""
+        if self.reader_problem is not None or self._readers_closed:
+            return None
+        with self._readers_lock:
+            if self._readers:
+                return self._readers.pop()
+        c = None
+        try:
+            if self._path_file_id() != self._file_id:
+                raise OSError("the store path no longer names the file this handle opened")
+            c = sqlite3.connect("file:" + urllib.parse.quote(os.path.abspath(self.path)) + "?mode=ro", uri=True,
+                                isolation_level=None, check_same_thread=False, timeout=self._busy_timeout_s)
+            if self._path_file_id() != self._file_id:
+                raise OSError("the store path no longer names the file this handle opened")
+            c.execute("PRAGMA query_only=ON")
+            if c.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                raise OSError("the read connection is not in WAL mode")
+            return c
+        except (OSError, sqlite3.Error) as exc:
+            self.reader_problem = f"read connections stopped: {exc}"[:300]
+            if c is not None:
+                c.close()
+            return None
+
+    def _path_file_id(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def _release_reader(self, c: sqlite3.Connection) -> None:
+        with self._readers_lock:
+            if not self._readers_closed and len(self._readers) < self.IDLE_READERS:
+                self._readers.append(c)
+                return
+        c.close()
+
+    @staticmethod
+    def _drop_reader(c: sqlite3.Connection) -> None:
+        try:
+            c.close()
+        except sqlite3.Error:
+            pass
+        return None
 
     def iter_events(self) -> Iterator[Event]:
         with self.read() as u:
@@ -1331,6 +1466,11 @@ class SqliteStateStore(StateStore):
                 if self._ckpt_conn is not None:
                     self._ckpt_conn.close()
                     self._ckpt_conn = None
+        with self._readers_lock:
+            self._readers_closed = True
+            idle, self._readers = self._readers, []
+        for c in idle:
+            c.close()
         with self._lock:
             self._conn.close()
 

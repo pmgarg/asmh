@@ -46,6 +46,8 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -118,18 +120,52 @@ def ssh_sign(private_key: Path, body: Any) -> str:
     return out.stdout.decode()
 
 
+# Checkpoint 28 cold review D2: the run data admission is now re-verified on every tool call of a run (inside the K1
+# permission window), so a signature ssh-keygen already VERIFIED is not verified again by a subprocess. The memo holds
+# only positive outcomes of the pure check (this public key, this exact signed byte string, this exact signature:
+# the same inputs give the same answer) under the digest of all three; who may sign (the register entry, ACTIVE, its
+# role and key id) is still decided on every call by the caller (ReviewerTrust._entry). Bounded; per process.
+_VERIFIED: "OrderedDict[str, bool]" = OrderedDict()
+_VERIFIED_MAX = 1024
+_VERIFIED_LOCK = threading.Lock()
+
+
+def _verified_key(key: str, message: bytes, signature: str) -> str:
+    h = hashlib.sha256()
+    for part in (key.encode(), message, signature.encode()):
+        h.update(len(part).to_bytes(8, "big"))
+        h.update(part)
+    return h.hexdigest()
+
+
 def ssh_verify(public_key: str, identity: str, body: Any, signature: str) -> bool:
     """True only if `signature` is an SSHSIG by exactly this public key over this body in SSH_NAMESPACE."""
     if not isinstance(signature, str) or "BEGIN SSH SIGNATURE" not in signature:
         return False
     key, _ = parse_ssh_public_key(public_key)
+    message = _signed_bytes(body)
+    memo = _verified_key(key, message, signature)
+    with _VERIFIED_LOCK:
+        if memo in _VERIFIED:
+            _VERIFIED.move_to_end(memo)
+            return True
+    ok = _ssh_verify_once(key, message, signature)
+    if ok:
+        with _VERIFIED_LOCK:
+            _VERIFIED[memo] = True
+            while len(_VERIFIED) > _VERIFIED_MAX:
+                _VERIFIED.popitem(last=False)
+    return ok
+
+
+def _ssh_verify_once(key: str, message: bytes, signature: str) -> bool:
     principal = "asmh-signer"                        # the identity is bound by the register entry, not the file
     with tempfile.TemporaryDirectory() as d:
         allowed, sig = Path(d) / "allowed_signers", Path(d) / "sig"
         allowed.write_text(f'{principal} namespaces="{SSH_NAMESPACE}" {key}\n', encoding="utf-8")
         sig.write_text(signature, encoding="utf-8")
         out = subprocess.run([_ssh_keygen(), "-Y", "verify", "-f", str(allowed), "-I", principal, "-n", SSH_NAMESPACE,
-                              "-s", str(sig)], input=_signed_bytes(body), capture_output=True, timeout=SSH_TIMEOUT_S)
+                              "-s", str(sig)], input=message, capture_output=True, timeout=SSH_TIMEOUT_S)
     return out.returncode == 0
 
 

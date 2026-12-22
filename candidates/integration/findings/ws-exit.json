@@ -3755,7 +3755,7 @@
     "EXIT"
    ],
    "root_cause": "Recovery read 'staged copy has one name, no receipt' as never published; a crash after the link and before the receipt, followed by the channel consuming or deleting the file, republished it; the consumer kept no record of the signed decisions it had applied.",
-   "builder_status": "CORRECTED",
+   "builder_status": "IN_PROGRESS",
    "correction": "Publication intent committed atomically before any link; an ambiguous delivery is settled only by the consumer's create-only ack store (asmh/evals/decision_acks.py) and record:owner_decision_ack in the same transaction as the application; no record in a valid store -> redeliver once with the reason journalled; anything else ESCALATED UNPROVEN to the owner; expiry never redelivers; the consumer refuses a second application (DecisionAlreadyApplied).",
    "code": [
     "asmh/evals/owner_decision.py",
@@ -3798,7 +3798,8 @@
    ],
    "pre_fix_evidence": "19f0ee5: reviewer probe republished (DID NOT RAISE DeliveryEscalation); post-link crash then read+deleted / moved-aside+cleaned: assert (0 == 2); e2e consumer cleanup: DID NOT RAISE PolicyDenied.",
    "limitations": [
-    "Checkpoint 27 (builder, not a closure): a principal running as the runner user can forge the ack store (worst case one redundant publication or a stopped redelivery; double application still refused by the create-only event-log ack). Ack keyed by signed digest only. source_review and test_review_packet decision files rely on move-aside plus record idempotency keys (unchanged)."
+    "Checkpoint 27 (builder, not a closure): a principal running as the runner user can forge the ack store (worst case one redundant publication or a stopped redelivery; double application still refused by the create-only event-log ack). Ack keyed by signed digest only. source_review and test_review_packet decision files rely on move-aside plus record idempotency keys (unchanged).",
+    "Checkpoint 27 review (2026-12-22): PARTIAL; corrected in functional test scope (post-link cleanup, duplicate application and rolled-back ack store covered). Remaining: exactly-once effect vs at-most-once file delivery (a rolled-back ack may redeliver once, the consumer refuses the duplicate); same-UID and whole-store rollback remain CP22-03; real owner-separated delivery under crash/cleanup (E02). Builder status IN_PROGRESS: no checkpoint 27/28 code addresses the remaining condition (owner infrastructure E02)."
    ],
    "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)"
@@ -3854,7 +3855,8 @@
    ],
    "pre_fix_evidence": "19f0ee5: 45 of 49 cases failed; [private-absent] and [private-proved] admitted CUSTOMER_DATA; mid-run change to CUSTOMER_DATA returned 200, 200 with 2 upstream requests.",
    "limitations": [
-    "Checkpoint 27 (builder): R1 the attesting owner is the in-process principal (not cryptographically authenticated), R2 phase profile is code not a governance file, R3 stores still accept at-rest CUSTOMER_DATA once protection is proved. CR draft cp27/CR-DRAFT-cp27-phase1-data-admission.md (owner card)."
+    "Checkpoint 27 (builder): R1 the attesting owner is the in-process principal (not cryptographically authenticated), R2 phase profile is code not a governance file, R3 stores still accept at-rest CUSTOMER_DATA once protection is proved. CR draft cp27/CR-DRAFT-cp27-phase1-data-admission.md (owner card).",
+    "Checkpoint 27 review (2026-12-22): PARTIAL; normal class floor, immutable signed admission, governance file pin and revalidation corrected (CR-0029 superseded R1-R3 above: owner-signed statement verified, pinned governance/phase-profile.json, CUSTOMER_DATA floor). Remaining: CP27-01 (invalid profile left ordinary store classes open), addressed by checkpoint 28 code 7c7d106a and 8f39bc43 (see CP27-01, awaiting review). No signing recommendation for NFR-PR-06 yet."
    ],
    "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)"
@@ -3870,7 +3872,7 @@
     "EXIT"
    ],
    "root_cause": "Only the run endpoints checked the limit; the PEP executed ALLOW/MODIFY before checking denials; the dependency controller's PEP and BudgetLedger.reserve checked nothing; bound_limit trusted any well-formed same-run projection; an ASK outcome was only acted on at the run's next decision.",
-   "builder_status": "CORRECTED",
+   "builder_status": "IN_PROGRESS",
    "correction": "One run admission barrier (asmh/sched/run_admission.py) composed in ControlPlane: checked in the decision log transaction (the limit-reaching DENY and the write-once stop flag commit together; if the flag cannot be written the DENY still counts), before deciding and before executing in the PEP, and inside the reservation transaction; write-once binding with event-hash provenance; ASK expiry maintenance job suspends a run whose last decision is the unanswered ASK (FR-POL-05).",
    "code": [
     "asmh/sched/run_admission.py",
@@ -3911,7 +3913,8 @@
    ],
    "pre_fix_evidence": "19f0ee5: 16 of 18 failed behaviourally: limit 99 accepted (reached False); PEP at limit executed; dependency and model paths DID NOT RAISE PolicyDenied; reservations committed after the threshold; task stayed RUNNING after ASK expiry.",
    "limitations": [
-    "Checkpoint 27 (builder): a store-level writer can forge a first binding or roll the store back (CP22-03 class). Egress-proxy decisions are host-level; RoutedGateway without run_budget (eval arms) is not a plane run; merge recheck does not log. Load-induced fail-closed DENYs count toward the limit (CR draft cp27/CR-DRAFT-cp27-fail-closed-denials-and-rejection-limit.md)."
+    "Checkpoint 27 (builder): a store-level writer can forge a first binding or roll the store back (CP22-03 class). Egress-proxy decisions are host-level; RoutedGateway without run_budget (eval arms) is not a plane run; merge recheck does not log. Load-induced fail-closed DENYs count toward the limit (CR draft cp27/CR-DRAFT-cp27-fail-closed-denials-and-rejection-limit.md).",
+    "Checkpoint 27 review (2026-12-22): PARTIAL; central write-once RunAdmission, reservation hook and PEP gate accepted for positive threshold, no replay, changed binding and ASK expiry suspension. Remaining: CP27-02 (PEP stop race) and CP27-03 (timeout/log conflict), addressed by checkpoint 28 code 459acfaf, ed92f032, be838135 (CR-0033) and 8f39bc43 (see CP27-02/03, awaiting review); real suspended microVM termination still unproved (KVM, E04), not addressed by checkpoint 28 code, so the builder status stays IN_PROGRESS."
    ],
    "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)"
@@ -3929,7 +3932,7 @@
     "EXIT"
    ],
    "root_cause": "The gateway settles cache writes per TTL tier, maximum-basis charges and overruns; the K5 usage record has one cache-write field priced at the profile rate, so its cost_usd was not the cost and differences under the 1% aggregate tolerance passed silently.",
-   "builder_status": "CORRECTED",
+   "builder_status": "IN_PROGRESS",
    "correction": "CR-0028 (owner decision 2026-12-21 11:07:41 UTC, option A): the K5 usage record (draft.4 overlay, governance/change-requests/CR-0028.usage-record-settlement.overlay.json, runtime copy asmh/core/overlays/) carries a required settlement and the per-tier cache-write split; cost_usd is the gateway's settled amount, estimated_cost_usd informative. One record per reserved call (MEASURED and MAXIMUM), bound to its own ledger reservation by id; the interim's record:usage_settlement is no longer written and its exact per-call rule is the CR's acceptance check (settlement_problems); unrecordable calls leave a record:usage_gap; draft.3 records are read as settlement.basis UNRECORDED; reports and the suite audit read cost_usd; paid gateways are refused while any accounting problem exists.",
    "code": [
     "asmh/api/usage.py",
@@ -3996,7 +3999,8 @@
    ],
    "pre_fix_evidence": "19f0ee5: REPORT_COST 1.25 vs GATEWAY 2.0; end-to-end report assert 1.250005 == 2.000005; 1h write inside a larger run reconciled ok (relative diff 0.00248); paid run DID NOT RAISE PolicyDenied. CR-0028 (f011efc): 1h record cost 1.250005 vs settled 2.000005; long-context record 0.00035 vs 0.0007; maximum-basis call had no record (1 == 2); a draft.3 record with its side settlement reconciled ok; a paid run after a measured 1h run was refused [ACCOUNTING].",
    "limitations": [
-    "Checkpoint 27 round 2 (builder, CR-0028): any maximum-basis (uncertain) charge, overrun, unrecorded aggregate settlement, unrecordable call, recovered or orphan reservation, or draft.3 (UNRECORDED) record still blocks later paid runs on that plane (no owner resolution mechanism in code); price_table_digest is recorded, not re-derived; a whole-store writer could rewrite a record and its ledger reservation together (CP22-03)."
+    "Checkpoint 27 round 2 (builder, CR-0028): any maximum-basis (uncertain) charge, overrun, unrecorded aggregate settlement, unrecordable call, recovered or orphan reservation, or draft.3 (UNRECORDED) record still blocks later paid runs on that plane (no owner resolution mechanism in code); price_table_digest is recorded, not re-derived; a whole-store writer could rewrite a record and its ledger reservation together (CP22-03).",
+    "Checkpoint 27 review (2026-12-22): PARTIAL (core accounting correction accepted in scripted scope; CR-0028 IMPLEMENTED in scripted scope). Remaining: real billing reconciliation (E07) and a documented owner resolution protocol for uncertain/legacy charges (E03); no checkpoint 27/28 code addresses them, so IN_PROGRESS. No paid authority."
    ],
    "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)"
@@ -4019,11 +4023,14 @@
     "asmh/core/checkpoints.py",
     "asmh/verify/regression.py",
     "asmh/sched/scheduler.py",
-    "asmh/sched/composition.py"
+    "asmh/sched/composition.py",
+    "asmh/context/warmstart.py",
+    "asmh/context/api.py"
    ],
    "commits": [
     "d2b78dc",
-    "2eafb9a"
+    "2eafb9a",
+    "8207fe8e"
    ],
    "negative_tests": [
     "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore",
@@ -4035,21 +4042,32 @@
     "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_divergent_start_is_no_start_baseline",
     "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_start_tree_written_after_the_run_started_is_refused",
     "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_task_with_several_dependencies_stays_without_a_start_baseline",
-    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_regression_whose_last_good_names_another_task_is_never_repaired_from_the_regressed_work"
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_regression_whose_last_good_names_another_task_is_never_repaired_from_the_regressed_work",
+    "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_regression_whose_start_checkpoint_cannot_be_restored_is_held_and_blocks_dependants",
+    "tests/dev/test_cp28_fr_vr_09_production_path.py::test_without_a_verified_baseline_the_production_start_is_refused_and_nothing_is_checked_out",
+    "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline"
    ],
    "positive_tests": [
     "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_tree_is_recorded_at_lease_and_binds_the_start_baseline",
-    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease"
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease",
+    "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_two_dependency_task_starts_on_the_verified_merge_tree_through_the_production_port_and_its_regression_is_restored",
+    "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_task_leased_after_an_intervening_sibling_merge_starts_on_that_merge_tree_through_the_production_port",
+    "tests/dev/test_cp28_fr_vr_09_production_path.py::test_task_evidence_is_still_judged_against_the_tasks_own_currency"
    ],
    "production_evidence": [
     {
      "kind": "COMPOSED_TEST",
      "ref": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_two_dependency_task_starts_on_the_verified_merge_tree_through_the_production_port_and_its_regression_is_restored"
     }
    ],
    "pre_fix_evidence": "19f0ee5: no-port / failing-port / missing-Git / tampered-source: assert ['TEST_FAILED'] == ['PASS_TO_PASS_FAILED']; sibling merge, divergent start and 4 probes returned VERIFIED START tests; foreign last-good DID NOT RAISE Conflict.",
    "limitations": [
-    "Checkpoint 27 (builder): multi-dependency tasks have no start baseline (CR draft cp27/cp27-CR-DRAFT-FR-VR-09-integration-baseline.md, owner card); with increment workspaces any start after a sibling merge is DIVERGENT (fail-safe, not the full clause); a held task needs the owner's reopen and is held again on a later regression-type failure. FR-VR-09 builder verdict PARTIAL."
+    "Checkpoint 27 (builder): multi-dependency tasks have no start baseline (CR draft cp27/cp27-CR-DRAFT-FR-VR-09-integration-baseline.md, owner card); with increment workspaces any start after a sibling merge is DIVERGENT (fail-safe, not the full clause); a held task needs the owner's reopen and is held again on a later regression-type failure. FR-VR-09 builder verdict PARTIAL.",
+    "Checkpoint 27 review (2026-12-22): PARTIAL; confirmed regression stays REGRESSION and held if restore fails; first lease/start tree provenance accepted. Remaining: production multi-dependency/intervening-sibling start through the normal RequestBuilder increment path (composed CR-0030 tests checked out the baseline directly). Addressed by checkpoint 28 code 8207fe8e (ControlPlane.start_increment judges a verified baseline's evidence against its own currency, asmh/context/warmstart.py baseline_currency; tests/dev/test_cp28_fr_vr_09_production_path.py through ControlPlane.increment_workspaces in the lease step, no direct checkout), awaiting review. FR-VR-09 builder verdict stays PARTIAL (trial adapter default workspace)."
    ],
    "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)"
@@ -4066,7 +4084,7 @@
     "EXIT"
    ],
    "root_cause": "requirement_map.assertions_of checked only reachability and swallowing, so a tautology beside an unrelated root call counted; the KVM inventory kept only job conclusions, so a canary failure and a failed test were indistinguishable; the recorder and runner are builder-writable.",
-   "builder_status": "CORRECTED",
+   "builder_status": "IN_PROGRESS",
    "correction": "Static refusal of constant/self-compared assertions, asserts without data flow from an asmh/ call and pytest.raises bodies calling nothing in asmh/ (EVIDENCE_LIMITS printed: narrows, not closes); KVM attempt stages PRECONDITION_FAILED / TEST_FAILED / CANCELLED / SUCCESS from authenticated steps, policy B (any failure taints the SHA) kept; governance patch and CR drafts to protect the evidence tools.",
    "code": [
     "tools/requirement_map.py",
@@ -4112,10 +4130,204 @@
    ],
    "pre_fix_evidence": "19f0ee5: reviewer tautology probe accepted both marks; canary-failed and test-failed runs rendered the same and both counted.",
    "limitations": [
-    "Checkpoint 27 (builder): data flow by name, order ignored; weak causal asserts still count; validator and protected-path guard counted as production-equivalent; assertion sufficiency stays with the independent reviewer; protection needs the owner's governance PR (patch cp27/cp27-X06-evidence-tooling-protected-paths.patch)."
+    "Checkpoint 27 (builder): data flow by name, order ignored; weak causal asserts still count; validator and protected-path guard counted as production-equivalent; assertion sufficiency stays with the independent reviewer; protection needs the owner's governance PR (patch cp27/cp27-X06-evidence-tooling-protected-paths.patch).",
+    "Checkpoint 27 review (2026-12-22): PARTIAL; the analyzer now rejects self-comparison, no data flow and unreachable marks, but the reviewer's probe still accepts an irrelevant `cp is not None` marker (acknowledged limit, semantic review). Remaining: CR-0032 protected recorder/run_tests/ingestion/verdict workflow (owner governance, E01) and independent assertion sufficiency; no checkpoint 27/28 code addresses them, so IN_PROGRESS."
    ],
    "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)"
+  },
+  {
+   "id": "CP27-01",
+   "severity": "P1",
+   "parents": [
+    "CP26-02",
+    "CP24-04"
+   ],
+   "title": "an invalid phase profile does not close the direct data-class gates for ordinary classes (NFR-PR-06 / CR-0029)",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "asmh/core/data_admission.py data_profile returned an empty admitted set but only the code floor (_FLOOR_REFUSED) as refused when governance/phase-profile.json was missing, empty or modified; class_refusal checked the requested classes only against refused_classes, not the profile's problem or admitted set, so store_class_refusal accepted SOURCE_CODE and other ordinary classes (state store, artifact/evidence stores, protected store, sealed log, engine write rule) and RoutedGateway._phase_floor forwarded (reviewer exact-function probe: missing/modified profile -> SOURCE_CODE ALLOWED, CUSTOMER_DATA DENIED).",
+   "builder_status": "CORRECTED",
+   "correction": "class_refusal checks the governance phase profile first: while it is absent, empty, altered, an older copy or unparseable every named class is refused; with the verified profile every named K5 class other than SECRET must be in the admitted set (state store _phase_class_gate, artifact/evidence/protected stores, sealed log, engine write rule data_refusal); RoutedGateway._phase_floor refuses any call while the profile is unusable (7c7d106a). Cold review D1 (8f39bc43): an unusable profile refuses only what admits or moves data (a record created with a class, a class added, content stores, the gateway, start_refusal for lease/start/resume, effect_refusal for admitting outbox effects); stop/cleanup/fail transitions (stop_scope over STOP_TRANSITIONS: T07, T10, cancel, lease expiry) still commit so a run stays stoppable. D2: a B2 permission request of a run whose data admission is refused is one logged, counted DENY [fail_closed, data_admission_refused] (asmh/policy/run_permissions.py). Invalid/SECRET tag validation and the owner-signed project admission unchanged. Trust anchor: governance/phase-profile.json at the module's repository root accepted only at its pinned sha256.",
+   "code": [
+    "asmh/core/data_admission.py",
+    "asmh/security/model_routes.py",
+    "asmh/core/store.py",
+    "asmh/core/transitions.py",
+    "asmh/core/outbox.py",
+    "asmh/policy/run_permissions.py"
+   ],
+   "commits": [
+    "7c7d106a",
+    "8f39bc43"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_store_class_refusal_refuses_an_ordinary_class_without_a_valid_profile",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_checkpoint_refused_the_t10_fallback_fails_the_task",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_reviewer_probe_c2_suspend_directly",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_cancellation_commits",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d2_admission_port_failure_is_a_logged_deny"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_positive_the_pinned_profile_admits_ordinary_classes_and_refuses_the_floor",
+    "tests/dev/test_cp28_profile_fail_closed.py::test_pinned_profile_every_direct_path_accepts_an_ordinary_class",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d1_positive_pinned_profile_and_rewrites_without_a_new_class",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d2_positive_admitted_run_is_decided_by_policy"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile"
+    }
+   ],
+   "pre_fix_evidence": "5870126 (test docstrings): store_class_refusal('SOURCE_CODE', 1) returned (ALLOWED) without a valid profile; state store appended, artifact store wrote the object, evidence store stored the row, protected store wrote, sealed log appended, RoutedGateway forwarded, engine write rule allowed. Cold review D1 on cp28i: T07/T10/lease expiry/cancel refused under a broken profile (reviewer probe C2: {'suspended': False ...}, task RUNNING); D2: 200 ALLOW ['tool_registered'] for a run whose data admission was refused.",
+   "limitations": [
+    "Checkpoint 28 (builder, not a closure): under a broken profile a stop/cleanup/fail transition may rewrite existing records with the classes they already have (no new class is admitted). No CI or KVM run of this code yet (composed tests only); the CP22-03 external rollback proof (store + profile pin) is separate (E02). NFR-PR-06 stays held for signing until independently reviewed."
+   ],
+   "equivalent_search": "State store, artifact/evidence stores (asmh/thread/stores.py), protected store (asmh/security/privacy.py), sealed log (asmh/security/project_crypto.py), engine write rule, RoutedGateway._phase_floor, transitions start/resume, outbox effects and the B2 permission route: all now refuse without a usable profile (7c7d106a, 8f39bc43).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-27-re-review-result.md (owner upload 2026-12-22 01:12 UTC, ASMH_Phase1_Checkpoint27_Independent_Review.md); closed exit list phase1-exit-plan-cp27.md gate E03 (owner approved 2026-12-22 01:25:16 UTC)"
+  },
+  {
+   "id": "CP27-02",
+   "severity": "P1",
+   "parents": [
+    "CP26-03",
+    "CP25-04"
+   ],
+   "title": "no atomic linearization between the PEP's final run-admission check and execute (FR-POL-08 / CR-0027)",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "asmh/policy/pep.py checked run admission before decided(d) and then executed (the ASK-grant path cited between check and execute); nothing ordered the final stop check and the side-effect admission against the limit-reaching DENY and its stop record, so a run stopped by another thread's DENY in that window still executed once (reviewer extracted-code probe: stopped before callback, executed 1). The dependency controller's admission record and the model reservation had the same gap.",
+   "builder_status": "CORRECTED",
+   "correction": "Linearization point: an effect of a run is admitted when its final stop check passes and it is registered in flight, as one step with every stop writer (PolicyEngine.admit_effect under the decision log's lock, where the limit-reaching DENY and the write-once stop record are written); the PEP takes it after decided and immediately before execute (ALLOW, MODIFY, granted ASK) and holds it while execute runs (settle_effect after); the dependency controller (_admitted) admits its admission record and install the same way; a model reservation counts the run's DENYs inside its own transaction (asmh/sched/run_admission.py). The stop record lists what was in flight; work admitted before the stop settles, nothing is first admitted after it, and the durable stop record refuses every path after a restart. Cold review D4 (8f39bc43): at the limit a re-send of a key settled by a non-DENY gets 409 REJECTION_LIMIT_REACHED with no decision.",
+   "code": [
+    "asmh/policy/engine.py",
+    "asmh/policy/pep.py",
+    "asmh/sched/run_admission.py",
+    "asmh/security/dep_controller.py",
+    "asmh/core/transitions.py"
+   ],
+   "commits": [
+    "459acfaf",
+    "8f39bc43"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_reviewer_probe_decided_stops_the_run_and_the_exact_pep_executes_nothing",
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_a_limit_reaching_deny_between_decide_and_execute_admits_nothing",
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_ask_grant_a_limit_reaching_deny_between_grant_and_execute_admits_nothing",
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_dependency_request_stop_between_decision_and_admission_record_admits_nothing",
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_model_reservation_stop_by_another_process_without_its_record_reserves_nothing",
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_after_a_restart_the_durable_stop_record_still_refuses_every_path",
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d4_reviewer_probe_a_at_limit_resend_of_a_settled_allow_gets_no_decision",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d4_at_limit_resend_of_a_settled_modify_gets_no_decision",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d4_engine_refusal_and_replay_never_answer_a_settled_non_deny",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d4_loop_monitor_refusal_of_a_settled_allow_is_no_decision"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_positive_control_under_the_limit_allow_and_modify_execute_once_and_settle",
+    "tests/dev/test_cp28_pep_linearization.py::test_cp28_work_admitted_before_the_stop_settles_and_the_stop_record_lists_it",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d4_positive_at_limit_an_unsettled_key_is_one_logged_deny"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp28_pep_linearization.py::test_cp28_a_limit_reaching_deny_between_decide_and_execute_admits_nothing"
+    }
+   ],
+   "pre_fix_evidence": "5870126 (test docstrings): reviewer probe 'executed: 1' after decided stopped the run; the barrier was checked before decided so the interleaved effect executed; _ask checked the barrier, cited, then executed; the dependency admission record was written after the limit-reaching DENY; the reservation transaction read only the stop flag. Cold review D4: 200 ALLOW for an at-limit re-send of a settled ALLOW.",
+   "limitations": [
+    "Checkpoint 28 (builder, not a closure): a store-level writer can forge or roll back the stop record or a platform DENY (CP22-03 class). Forced interleavings on the composed plane with real objects; real suspended microVM termination at the limit still needs the KVM run (E04). No CI or KVM run of this code yet."
+   ],
+   "equivalent_search": "PEP enforce (ALLOW/MODIFY) and ASK-grant path, dependency controller admission record and install, model reservation transaction: each admits through PolicyEngine.admit_effect or counts inside its own transaction (459acfaf); at-limit refusal paths of the PEP-B2, LoopCheckedDecider and engine replay (8f39bc43).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-27-re-review-result.md (owner upload 2026-12-22 01:12 UTC, ASMH_Phase1_Checkpoint27_Independent_Review.md); closed exit list phase1-exit-plan-cp27.md gate E03 (owner approved 2026-12-22 01:25:16 UTC)"
+  },
+  {
+   "id": "CP27-03",
+   "severity": "P1",
+   "parents": [
+    "CP26-03"
+   ],
+   "title": "policy decision timeout: unlogged local DENY returned while a late ALLOW can be logged; no deadline guard after the log write (NFR-PF-01, policy audit)",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "asmh/adapters/endpoints.py: fut.cancel() cannot cancel a running PDP thread; on timeout the endpoint returned a locally synthesized DENY with a fresh id that is in no log, while the engine could later log an ALLOW; asmh/policy/engine.py decide checked the deadline before the final log write, not after it (reviewer probe: _log 25 ms, deadline 10 ms -> ALLOW after ~25 ms).",
+   "builder_status": "CORRECTED",
+   "correction": "One request id and one deadline settle each permission request as one logged decision (ed92f032): PolicyEngine.decide re-checks the deadline inside the decision-log transaction after the append (a non-DENY past it is rolled back and logged as DENY fail_closed decision_deadline) and again after COMMIT (a non-DENY committed late is logged but never answered or replayed); request_key settlement (decision id from the key, idempotency key + replay digest; first writer settles, later writers replay; other params Conflict); settle_fail_closed logs the endpoint's DENY fail_closed endpoint_timeout / endpoint_error:*; RunEndpoints._settled_decision answers only the logged decision (503 when it cannot be settled). Cold review D3 (8f39bc43): window starts at receipt, log write bounded by the deadline, settlement waits a bounded time; server window 200 ms + settle 20 ms + margin 30 ms within the frozen 250 ms shim timeout (asmh/adapters/sdk.py PERMISSION_DECISION_WINDOW_S). Counting per owner-approved CR-0033 (be838135): a platform-only fail-closed DENY is logged and enforced but not counted toward the FR-POL-08 limit and does not trigger retry_after_deny; 5 consecutive platform DENYs stop the run (run_admission PLATFORM_DENIAL_LIMIT) and fail it via K2 T10 (rejection_limit infra_stop / fail_infra, INFRASTRUCTURE). Reference host for NFR-PF-01 per owner-approved CR-0034 (fcf172cf; run not yet ingested).",
+   "code": [
+    "asmh/policy/engine.py",
+    "asmh/adapters/endpoints.py",
+    "asmh/adapters/sdk.py",
+    "asmh/policy/run_permissions.py",
+    "asmh/sched/rejection_limit.py",
+    "asmh/sched/run_admission.py"
+   ],
+   "commits": [
+    "ed92f032",
+    "be838135",
+    "8f39bc43"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp28_decision_settlement.py::test_a_slow_evaluation_is_one_logged_fail_closed_deny_and_that_is_the_answer",
+    "tests/dev/test_cp28_decision_settlement.py::test_a_slow_log_write_never_answers_or_logs_an_allow_past_the_deadline",
+    "tests/dev/test_cp28_decision_settlement.py::test_reviewer_probe_the_engine_itself_turns_an_allow_whose_log_write_passes_the_deadline_into_deny",
+    "tests/dev/test_cp28_decision_settlement.py::test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record",
+    "tests/dev/test_cp28_decision_settlement.py::test_a_failed_log_commit_is_settled_as_one_logged_deny",
+    "tests/dev/test_cp28_decision_settlement.py::test_a_decision_log_that_stays_down_answers_no_unlogged_decision_and_the_resend_settles_once",
+    "tests/dev/test_cp28_decision_settlement.py::test_trust_anchor_a_settling_record_that_does_not_replay_exactly_answers_nothing",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d3_reviewer_probe_b_an_allow_committed_after_the_deadline_is_never_answered",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d3_the_settlement_waits_a_bounded_time_for_the_decision_log",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d3_the_window_starts_at_receipt",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d3_server_budget_fits_inside_the_shims_timeout",
+    "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_five_consecutive_platform_denials_fail_the_run_infra",
+    "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_policy_denials_still_count_to_three_and_block_their_retry",
+    "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_mixed_sequence_counts_only_policy_denials",
+    "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp28_decision_settlement.py::test_a_decision_inside_the_window_is_answered_exactly_as_logged",
+    "tests/dev/test_cp28_decision_settlement.py::test_a_lost_commit_acknowledgement_answers_the_decision_that_landed",
+    "tests/dev/test_cp28_decision_settlement.py::test_a_settled_request_whose_reply_was_not_stored_is_replayed_from_the_log_never_decided_twice",
+    "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_three_platform_denials_of_the_same_action_neither_suspend_nor_block_its_retry",
+    "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_the_consecutive_platform_count",
+    "tests/dev/test_cp28_cold_review_fixes.py::test_d3_logged_latency_includes_the_wait_for_the_log"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp28_decision_settlement.py::test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_five_consecutive_platform_denials_fail_the_run_infra"
+    }
+   ],
+   "pre_fix_evidence": "5870126 (test docstrings): the endpoint answered an unlogged DENY PDP_TIMEOUT and the engine then logged an ALLOW; the engine's public entry point returned ALLOW after ~0.4 s past its deadline; a woken decision thread logged an ALLOW after the endpoint had answered. Cold review D3 on cp28i: commit delayed 0.4 s -> 200 ALLOW after 827 ms (window 250 ms); logged latency a few ms for a decision that waited 80 ms for the log.",
+   "limitations": [
+    "Checkpoint 28 (builder, not a closure): a non-DENY whose COMMIT finished after its deadline stays in the decision log unanswered; only the engine's in-memory late set marks it, which does not survive a restart. latency_ms is measured through the append and excludes the COMMIT itself (a late COMMIT is caught only by the post-COMMIT deadline check). A store-level writer can forge a platform DENY (CP22-03 class). Under CR-0033 one interleaved ALLOW (any non-platform decision) resets the 5-in-a-row platform count. NFR-PF-01 stays unsignable until the CR-0034 reference-host run (kvm-pf01-reference on pmgarg) is ingested and reviewed; no CI or KVM run of this code yet."
+   ],
+   "equivalent_search": "PolicyEngine.decide/settle_fail_closed/_log, RunEndpoints and SerializedRunEndpoints, RunPermissionDecider, LoopCheckedDecider, the ASK outcome path and AskExpiry: each answers only the logged decision (ed92f032, be838135, 8f39bc43).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-27-re-review-result.md (owner upload 2026-12-22 01:12 UTC, ASMH_Phase1_Checkpoint27_Independent_Review.md); closed exit list phase1-exit-plan-cp27.md gate E03 (owner approved 2026-12-22 01:25:16 UTC)"
   }
  ]
 }

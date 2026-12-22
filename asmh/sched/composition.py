@@ -46,7 +46,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
+from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
 from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
@@ -56,7 +56,8 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
-from asmh.policy.api import ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, approval_operator_overlay, policy_scope_binds
+from asmh.policy.api import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, REQUEST_REFUSED, approval_operator_overlay,
+                             policy_scope_binds)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
@@ -401,7 +402,8 @@ class PlaneLock:
 class OrderCheckedLock:
     """The state store's lock under the debug lock-order checker (PlaneLock.check_order): taking it (not already held
     by this thread) inside a protected store call of this thread is a violation (order: state store before protected
-    store). Otherwise the wrapped re-entrant lock, unchanged."""
+    store), and so is opening a lock-free store read there (`order_check`). Otherwise the wrapped re-entrant lock,
+    unchanged."""
 
     __slots__ = ("_lock", "_later_held", "_plane")
 
@@ -409,9 +411,14 @@ class OrderCheckedLock:
         self._lock, self._later_held, self._plane = lock, later_held, plane
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        self.order_check()
+        return self._lock.acquire(blocking, timeout)
+
+    def order_check(self) -> None:
+        """The check of `acquire`, also run by a state-store read that takes no lock (its own snapshot, checkpoint 28):
+        the store opened inside a protected store call of this thread is out of LOCK_ORDER."""
         if not owned_by_caller(self._lock) and self._later_held():
             self._plane.violation("the state store was read or written inside a protected store call")
-        return self._lock.acquire(blocking, timeout)
 
     def release(self) -> None:
         self._lock.release()
@@ -544,6 +551,23 @@ class SerializedRunEndpoints(RunEndpoints):
             self._sink.stale_request(uow, run, endpoint, {k: body.get(k) for k in ("lease_id", "fencing_token")},
                                      REJECTION_LIMIT_REACHED)
         if endpoint == "permission":
+            if getattr(self._policy, "settles", False) is True and callable(getattr(self._policy, "refuse", None)):
+                # CR-0033 / CP27-03 (K6 section 5): the refusal is the request's one LOGGED decision, settled under the
+                # request's key (a log that cannot be written answers nothing: 503); was a decision id in no log
+                key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
+                try:
+                    d = dict(self._policy.refuse(run, dict(body), reason="rejection_limit_reached", request_key=key))
+                except Conflict as e:
+                    if e.extensions.get("reason") != REQUEST_REFUSED:
+                        raise
+                    d = None
+                if d is None or d.get("decision") != "DENY":
+                    # cold review D4: the key was settled by an ALLOW/MODIFY/ASK/DEFER before the limit: at the limit
+                    # no non-DENY is answered; the request gets no decision (409, the shim fails closed)
+                    raise Conflict(f"permission: run {run.run_id} reached its rejection limit and is suspended "
+                                   f"(FR-POL-08); the request's earlier decision is not answered",
+                                   reason=REJECTION_LIMIT_REACHED, run_id=run.run_id)
+                return Reply(200, d)
             return Reply(200, self._deny(run, body, "rejection_limit_reached"))
         if endpoint == "heartbeat":
             return Reply(200, {"run_id": run.run_id, "status": "REVOKED"})
@@ -789,7 +813,8 @@ class ControlPlane:
         self.mutations = PlaneLock(check_order=self.lock_order_check)
         # its inner locks, in LOCK_ORDER: the state store's (a store.read()/transaction() open on this thread) and every
         # persistent protected store's (a call on it open on this thread)
-        self.mutations.inner(lambda: owned_by_caller(getattr(self.store, "_lock", None)))
+        self.mutations.inner(lambda: owned_by_caller(getattr(self.store, "_lock", None))
+                             or bool(getattr(self.store, "reading_here", lambda: False)()))
         self.mutations.inner(self._protected_held)
         if self.lock_order_check and callable(getattr(getattr(self.store, "_lock", None), "_is_owned", None)):
             # the state store's lock taken inside a protected store call is an inversion (N4-06)
@@ -2638,13 +2663,20 @@ class ControlPlane:
                         task_data: Mapping | None = None) -> IncrementStart:
         """S1.17.8 / FR-CX-05 on the composed plane: a new increment starts from the project's verified baseline,
         whose evidence is read from THIS project's evidence store (B, project-scoped) and judged against the versions
-        in force now (current_versions_of), never from a conversation. No evidence store composed = refused."""
+        in force now (current_versions_of), never from a conversation. No evidence store composed = refused.
+
+        Checkpoint 28 (CP26-05, CR-0030): the evidence is judged against the BASELINE's own verification currency
+        (asmh.context.warmstart.baseline_currency: the candidate its merge verified and the build artifacts the
+        integration controller recorded with it; requirement, suite, environment and policy versions in force now),
+        never against the currency of the task about to start from it (``task_data`` no longer decides the subject:
+        a fresh task has no verified candidate, so every record of every verified baseline was STALE for it and the
+        production start of any task after the first merge was refused)."""
         if baseline.project_id != project_id:
             raise PreconditionFailed(f"baseline of {baseline.project_id} offered for {project_id}")
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
         if store is None:
             raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
-        current = self._current_versions(project_id, dict(task_data or {}))
+        current = baseline_currency(baseline, self._current_versions(project_id, {"project_id": project_id}))
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
                                approval_current=self.intake_approval_current(project_id))
 
@@ -2817,7 +2849,11 @@ class ControlPlane:
         plane's policy engine (none: refused here, never an allow-all). The context comes from committed state: the
         run's task (role, K5 task kind) and its project (profile, risk class, lifecycle state, remaining budget).
         The confinement roots of B's floor (`{"workspace_root", "outputs_root"}`, the paths as the runtime sees them)
-        come from the runtime's `confinement_of(run)`, never from tool params; without one every write is DENY."""
+        come from the runtime's `confinement_of(run)`, never from tool params; without one every write is DENY.
+        Checkpoint 28 cold review D2: every request is first checked against the run's DATA ADMISSION
+        (`run_data_admission`: the governance phase profile, the project's owner-signed admission, the task's classes,
+        the same check as a runtime start/resume and every model call): refused, the request's answer is one logged
+        DENY ["fail_closed", "data_admission_refused"] (an ordinary DENY: counted toward the run's limit)."""
         if self.policy_engine is None:
             raise ValidationError("run_permissions: no policy engine composed (K1 permission requests fail closed)")
         kw = {} if rejection_limit is None else {"rejection_limit": rejection_limit}
@@ -2829,7 +2865,8 @@ class ControlPlane:
                     ctx["confinement"] = {k: str(v) for k, v in dict(roots).items()
                                           if k in ("workspace_root", "outputs_root") and v}
             return ctx
-        return run_permission_decider(self.policy_engine, context_of=context_of, approvals=self.approvals, **kw)
+        return run_permission_decider(self.policy_engine, context_of=context_of, approvals=self.approvals,
+                                      admission_of=lambda run: self._run_admission_problem(run.run_id), **kw)
 
     def _run_permission_context(self, run: Any) -> dict[str, Any]:
         with self.store.read() as u:

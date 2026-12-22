@@ -182,7 +182,12 @@ class Shim:
 
     # --------------------------------------------------------------------------------------------- permission
     def request_permission(self, tool: str, params: Mapping[str, Any]) -> dict[str, Any]:
-        """Return the K6 decision, or a local DENY when the control plane does not answer validly in 250 ms."""
+        """Return the K6 decision, or a local DENY when the control plane does not answer validly in 250 ms.
+
+        Checkpoint 28 cold review D3: this K1 timeout (PERMISSION_TIMEOUT_S, 250 ms) is the outer bound. The control
+        plane's own window (PERMISSION_DECISION_WINDOW_S, from its receipt of the request) plus its settlement bound
+        (PERMISSION_SETTLE_WAIT_S) is shorter by PERMISSION_TRANSPORT_MARGIN_S, so a decision the server answers at
+        its edge reaches this call before the local fail-closed DENY; whatever arrives later is not waited for."""
         params = dict(params)
         pd = record_digest(params)
         body = self._header()

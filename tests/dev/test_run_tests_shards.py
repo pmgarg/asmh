@@ -3,6 +3,8 @@ exactly once, the partition is deterministic, and a skipped test still fails a s
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +16,7 @@ spec.loader.exec_module(rt)
 def test_the_shards_cover_every_test_file_exactly_once():
     files = rt.test_files()
     assert "tests/dev/test_run_tests_shards.py" in files and len(files) > 100
-    for n in (1, 2, 4, 6):
+    for n in (1, 2, 4, 6, 12, 20):
         shards = rt.plan(n)
         flat = [f for s in shards for f in s]
         assert sorted(flat) == files and len(flat) == len(set(flat)), n
@@ -29,6 +31,21 @@ def test_the_files_pytest_collects_are_the_files_the_shards_split():
                           "tests/dev/test_run_tests_shards.py"], cwd=ROOT, capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
     assert all(p.startswith(rt.TESTPATHS) for p in rt.test_files())
+
+
+def test_the_committed_timings_balance_the_ci_shards():
+    # without the timings file the shards are split by test count and one of them runs far longer than the others
+    known = json.loads(rt.TIMINGS.read_text(encoding="utf-8"))
+    files = rt.test_files()
+    timed = [f for f in files if f in known]
+    assert len(timed) >= 0.8 * len(files), "stale tools/test_timings.json: run tools/run_tests.py --update-timings"
+    wf = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    counts = {int(n) for n in re.findall(r"run_tests\.py --shard \$\{\{ matrix\.shard \}\}/([0-9]+)", wf)}
+    assert len(counts) == 1
+    n = counts.pop()
+    w = rt.weights(files)
+    loads = [sum(w[f] for f in s) for s in rt.plan(n)]
+    assert max(loads) <= max(1.25 * sum(loads) / n, max(w.values()))
 
 
 def test_timings_are_read_from_junit_reports(tmp_path, monkeypatch):

@@ -54,9 +54,71 @@ def counts(store, prj):
                 "judged": [thaw(j.data).get("status") for j in P.list("record:judged_review")],
                 "decided_by": [(thaw(j.data).get("decided_by") or {}).get("id") for j in P.list("record:judged_review")],
                 "merge_requests": [thaw(m.data).get("status") for m in P.list("record:merge_request")],
+                # checkpoint 28: what merge_invariant_problems judges (each request, its task's current candidate as
+                # the verification controller recorded it, and the commit each MERGE intent merged)
+                "merge_request_records": [{"id": m.entity_id, **{k: thaw(m.data).get(k) for k in
+                                                               ("status", "task", "requested_commit", "refusal")}}
+                                          for m in P.list("record:merge_request")],
+                "candidates": {t.entity_id: (thaw(t.data).get("verification_job") or {}).get("candidate")
+                               for t in P.list("task") if t.data.get("kind") == "IMPLEMENTATION"},
+                "merged_commits": [(thaw(i.data).get("params") or {}).get("commit")
+                                   for i in P.list("side_effect_intent")
+                                   if i.data.get("kind") == "MERGE" and i.state == "CONFIRMED"],
+                "integration_returns": [r.data.get("merge_request") for r in P.list("record:integration_return")],
                 "merges": len(P.list("side_effect_intent")),
                 "baselines": len(P.list("record:verified_baseline")),
                 "system": [x.state for x in P.list("record:system_verification")]}
+
+
+def merge_invariant_problems(a: dict, b: dict) -> list[str]:
+    """Checkpoint 28 (CI run 51006703182): what a resumed trial's merge requests must show, given the start process's
+    counts `a` and the resume's `b`. Before the human wait a builder's candidate may be replaced: a tool call that
+    missed the K1 permission window is a logged fail-closed DENY (NFR-PF-01: slower decisions time out to deny), so the
+    run commits WITHOUT that file, and then either
+    - the protected suite fails the candidate, the task retries (FR-SM-04, T13/T14) and the earlier run's request is
+      closed SUPERSEDED (N4-03: no longer for the task's current candidate), or
+    - the merge tree's product validation fails (FR-VR-37/K04, e.g. INSTALL without install.sh): the request is REFUSED
+      for a reason inherent to the candidate, its task INVALIDATED and returned to planning (integration return).
+    Only a verified, current candidate is merged (LLD merge authorisation). So: exactly one request MERGED, by one
+    confirmed MERGE intent, of its SUCCEEDED task's current candidate; every other request SUPERSEDED or REFUSED as
+    above, saying why; and no request was made, and none refused, after the decision (a replacement needs an agent
+    run). Empty: it holds."""
+    problems = []
+    recs, cand, tasks = b.get("merge_request_records") or [], b.get("candidates") or {}, b.get("tasks") or {}
+    state = {t: (v[0] if v else None) for t, v in tasks.items()}
+    merged = [r for r in recs if r["status"] == "MERGED"]
+    if len(merged) != 1 or b.get("merges") != 1 or b.get("merged_commits") != [m["requested_commit"] for m in merged]:
+        problems.append(f"not exactly one MERGED request merged by one MERGE intent: {recs} {b.get('merged_commits')}")
+    for r in merged:
+        if not r["requested_commit"] or cand.get(r["task"]) != r["requested_commit"] \
+                or state.get(r["task"]) != "SUCCEEDED":
+            problems.append(f"merged request {r['id']} is not for its SUCCEEDED task's current candidate "
+                            f"{cand.get(r['task'])}")
+    before = {r["id"]: r["status"] for r in a.get("merge_request_records") or ()}
+    for r in recs:
+        why = [str(x) for x in r.get("refusal") or ()]
+        cur, st = cand.get(r["task"]), state.get(r["task"])
+        if r["status"] == "MERGED":
+            continue
+        if r["status"] == "SUPERSEDED":
+            replaced = bool(cur) and cur != r["requested_commit"] and any(
+                f"current candidate is {cur[:12]}, not the requested commit {str(r['requested_commit'])[:12]}" in x
+                for x in why)
+            ended = st in ("CANCELLED", "INVALIDATED", "FAILED_TERMINAL") and any(
+                f"task {r['task']} is {st}" in x for x in why)
+            if not (replaced or ended):
+                problems.append(f"request {r['id']} is SUPERSEDED but neither replaced by its task's current "
+                                f"candidate nor its task ended: {r} (task {st}, candidate {cur})")
+        elif r["status"] == "REFUSED":
+            if not why or st != "INVALIDATED" or r["id"] not in (b.get("integration_returns") or ()) \
+                    or before.get(r["id"]) != "REFUSED":
+                problems.append(f"request {r['id']} is REFUSED without its task returned to planning before the "
+                                f"decision: {r} (task {st}, before {before.get(r['id'])})")
+        else:
+            problems.append(f"request {r['id']} is {r['status']}: neither merged, superseded nor refused: {r}")
+    if {r["id"] for r in recs} != set(before):
+        problems.append(f"merge requests changed after the decision: {sorted(before)} -> {[r['id'] for r in recs]}")
+    return problems
 
 
 def _port():

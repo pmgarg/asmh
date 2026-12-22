@@ -34,15 +34,20 @@ Sources, and what each one trusts (who can write it):
          names. A re-run shard is recorded from its own attempt's artifact (ci-<run>-a<attempt>-<N>). A CI record
          counts only as an execution the inventory lists as successful; every failed execution is a failed outcome of
          the nodes it names (none named: of every node of that shard), so a node that failed in any attempt and passed
-         in another is FLAKY, never a pass. An incomplete history (truncated list, unfinished run, unreadable attempt or
-         failed job log) is refused; runs of another repository or workflow in GitHub's answer are refused. Every
+         in another is FLAKY, never a pass. Checkpoint 28 (Y10): a shard job that GitHub's job listing shows CANCELLED
+         BEFORE its test step started (ci_stage: conclusion cancelled, a well-formed step list with exactly one test
+         step of its shard, skipped, nothing run after it but GitHub's post steps and the always() upload step) is
+         recorded with its step list and stage CANCELLED: listed, not a failure, not a pass. Any other non-success
+         shard job is a failure (stage FAILED, fail closed). An incomplete history (truncated list, unfinished run,
+         unreadable attempt or failed job log) is refused; runs of another repository or workflow in GitHub's answer are refused. Every
          run whose event tests the head commit (HEAD_EVENTS: push, schedule, workflow_dispatch: a nightly or
          dispatch run of the head is part of the history) is read; a pull_request / pull_request_target run (GitHub's
          merge commit) or a run of another head repository is listed as excluded with the reason; any other event
          is refused.
   KVM    `ingest-kvm RUN_ID` only (CP25-06). Through the GitHub API it checks that the run is a finished push,
          schedule or workflow_dispatch run of pmgarg/asmh (repository and head repository) of one of the KVM workflows
-         (KVM_WORKFLOWS: .github/workflows/kvm-eval-trial.yml, kvm-verify-executor.yml, kvm-role-sandbox.yml), that
+         (KVM_WORKFLOWS: .github/workflows/kvm-eval-trial.yml, kvm-verify-executor.yml, kvm-role-sandbox.yml,
+         kvm-pf01-reference.yml (CR-0034: the NFR-PF-01 reference host, runner pmgarg only)), that
          its head_sha is the candidate (or an outputs-only ancestor), that the workflow's job of the run's attempt
          concluded success on the self-hosted KVM runner class (job labels self-hosted, linux, kvm, asmh-free; runner
          name and group not GitHub-hosted), and that exactly one artifact kvm-results-<workflow> belongs to that run;
@@ -156,6 +161,11 @@ INVENTORY_KEYS = ("format", "repository", "workflow", "head_sha", "runs")
 HEAD_EVENTS = ("push", "schedule", "workflow_dispatch")
 MERGE_EVENTS = ("pull_request", "pull_request_target")
 KVM_NOT_FAILED = ("cancelled", "skipped")      # a KVM job that did not finish its tests: listed, stated, not a failure
+# Checkpoint 28 (Y10): stage of a CI python-shard execution, from the job's GitHub step list (the authenticated job
+# listing ingest-ci and verify-ci fetch; GitHub's runner writes it for the protected ci.yml). See ci_stage.
+CI_TEST_STEP = "Developer and acceptance tests, shard"     # ci.yml: "<this> ${{ matrix.shard }}/4 (...)"
+CI_UPLOAD_STEP = re.compile(r"Run actions/upload-artifact@[0-9a-f]{40}")   # ci.yml's `if: always()` report upload
+CI_STAGES = ("SUCCESS", "CANCELLED", "FAILED")
 # pytest's short test summary lines in a GitHub job log ("<timestamp> FAILED tests/x.py::test - reason")
 FAILED_LINE = re.compile(r"^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?(?:FAILED|ERROR) (tests/[^\s]+?)(?: - .*)?$")
 
@@ -568,10 +578,24 @@ def _inventory_problem(inv) -> str | None:
         for a in run["attempts"]:
             if not isinstance(a, dict) or not isinstance(a.get(jobs), list):
                 return f"run {run['run_id']}: an attempt without its {'shard ' if kind == 'CI' else 'KVM '}jobs"
-            if kind == "KVM":
-                why = _kvm_stage_problem(Path(inv["workflow"]).stem, run["run_id"], a)
-                if why:
-                    return why
+            why = _kvm_stage_problem(Path(inv["workflow"]).stem, run["run_id"], a) if kind == "KVM" else \
+                _ci_stage_problem(run["run_id"], a)
+            if why:
+                return why
+    return None
+
+
+def _ci_stage_problem(rid, a: dict) -> str | None:
+    """A recorded CI shard stage label that is not a CI stage, or CANCELLED that the recorded conclusion / steps do not
+    give (an edited inventory; Y10). Only CANCELLED changes what an execution counts as; an entry without a stage
+    (written before checkpoint 28) or labelled otherwise is a failure unless its conclusion is success, as before."""
+    for sh in a["shards"]:
+        if not isinstance(sh, dict):
+            return f"run {rid} attempt {a.get('attempt')}: a shard job that is not an object"
+        if "stage" in sh and (sh["stage"] not in CI_STAGES
+                              or (sh["stage"] == "CANCELLED" and ci_stage(sh) != "CANCELLED")):
+            return (f"run {rid} attempt {a.get('attempt')} shard {sh.get('shard')} job {sh.get('job_id')}: recorded "
+                    f"stage {sh['stage']} is not what its conclusion and steps give ({ci_stage(sh)})")
     return None
 
 
@@ -657,7 +681,8 @@ def _not_covered(rec: dict, inventories: dict[str, dict]) -> str | None:
 def _attempt_failures(inventories: dict[str, dict], records: list, passed: dict[str, list[dict]], root: Path) -> None:
     """Every failed shard job of a candidate-equivalent inventory is a failed outcome of the nodes its GitHub log names
     (a file-level ERROR: every recorded node of that file). A failure naming no test is a failure of every node that
-    shard index ran in the candidate's CI records (unattributed): never dropped."""
+    shard index ran in the candidate's CI records (unattributed): never dropped. A job CANCELLED before its test step
+    started (`ci_cancelled`: recorded stage and recorded steps agree) is not a failure (Y10)."""
     candidate = git(root, "rev-parse", "HEAD") or ""
     for head, inv in inventories.items():
         if candidate_equivalent(head, candidate, root):
@@ -669,7 +694,7 @@ def _attempt_failures(inventories: dict[str, dict], records: list, passed: dict[
             if r.get("source") == "CI" and ci.get("head_sha") == head and isinstance(r.get("nodes"), dict):
                 shard_nodes.setdefault(ci.get("shard"), set()).update(r["nodes"])
         for run, a, sh in _executions(inv):
-            if sh.get("conclusion") == "success":
+            if sh.get("conclusion") == "success" or ci_cancelled(sh):
                 continue
             named = [n for n in sh.get("failed_nodes") or [] if isinstance(n, str)]
             targets: set[str] = set()
@@ -770,13 +795,71 @@ def _inventory(fmt: str, workflow: str, head: str, runs: list[dict]) -> dict:
     return inv
 
 
+def ci_stage(sh: dict) -> str:
+    """Stage of one python-shard job execution of the CI attempt inventory (checkpoint 28, Y10; mirrors kvm_stage):
+      SUCCESS    conclusion success
+      CANCELLED  conclusion `cancelled` AND the job's GitHub step list (sh["steps"], as the authenticated job listing
+                 returns it) shows the shard's tests never started: a well-formed list (objects with distinct int
+                 numbers, str names and statuses), exactly one step named CI_TEST_STEP..., that one of THIS shard
+                 ("... shard N/"), completed and `skipped`; every step before it completed and success / skipped /
+                 cancelled (none failed); every step after it skipped, or GitHub's own post steps ("Complete job",
+                 "Post Run ...") or the workflow's `if: always()` upload-artifact step (it uploads the report, runs no
+                 test)
+      FAILED     anything else, fail closed: any other conclusion (failure, timed_out, skipped, ...), the steps absent /
+                 empty / malformed, the test step missing, renamed, of another shard or listed twice, a test step that
+                 started (in progress, cancelled, failure, success), a failed step before it, a step run after it
+    A CANCELLED execution is listed (inventory, ingest-ci, verify-ci, the checklist's execution summary), not a failure
+    and not a pass; a FAILED one is a failed outcome of the nodes its log names (none named: of every node of the
+    shard)."""
+    c = sh.get("conclusion")
+    if c == "success":
+        return "SUCCESS"
+    steps, k = sh.get("steps"), sh.get("shard")
+    if c != "cancelled" or not isinstance(steps, list) or not steps or type(k) is not int:
+        return "FAILED"
+    if any(not isinstance(x, dict) or type(x.get("number")) is not int or not isinstance(x.get("name"), str)
+           or not isinstance(x.get("status"), str) for x in steps):
+        return "FAILED"
+    if len({x["number"] for x in steps}) != len(steps):
+        return "FAILED"
+    steps = sorted(steps, key=lambda x: x["number"])
+    at = [i for i, x in enumerate(steps) if x["name"].startswith(CI_TEST_STEP)]
+    if len(at) != 1:
+        return "FAILED"                                     # the test step is not (exactly once) in the list
+    test, before, after = steps[at[0]], steps[:at[0]], steps[at[0] + 1:]
+    if not test["name"].startswith(f"{CI_TEST_STEP} {k}/") or test["status"] != "completed" \
+            or test.get("conclusion") != "skipped":
+        return "FAILED"                                     # another shard's step, or the tests started
+    if any(x["status"] != "completed" or x.get("conclusion") not in ("success", "skipped", "cancelled")
+           for x in before):
+        return "FAILED"
+    if any(x.get("conclusion") != "skipped" and not (x["name"] in KVM_POST_STEPS or x["name"].startswith("Post Run ")
+                                                     or CI_UPLOAD_STEP.fullmatch(x["name"])) for x in after):
+        return "FAILED"                                     # something ran after the test step
+    return "CANCELLED"
+
+
+def ci_cancelled(sh: dict) -> bool:
+    """A recorded shard execution that counts as CANCELLED (not a failure): its recorded stage says so AND its recorded
+    conclusion and steps give it (an entry without a stage, or with a stage its steps do not give, is a failure)."""
+    return isinstance(sh, dict) and sh.get("stage") == "CANCELLED" and ci_stage(sh) == "CANCELLED"
+
+
+def ci_cancelled_executions(inv: dict) -> list[dict]:
+    """The CANCELLED shard executions of a CI attempt inventory (listed, not a failure, not a pass)."""
+    return [{"run_id": run["run_id"], "attempt": a.get("attempt"), "shard": sh.get("shard"), "job_id": sh.get("job_id"),
+             "conclusion": sh.get("conclusion"), "stage": "CANCELLED"}
+            for run, a, sh in _executions(inv) if ci_cancelled(sh)]
+
+
 def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
     """The candidate's CI attempt history as GitHub lists it (CP25-05): every run of CI_REPO's CI_WORKFLOW for the
     exact head SHA whose event tests the head commit (push, schedule, workflow_dispatch: `_head_runs`), every attempt
     1..run_attempt of each, each attempt's python-shard jobs (a job of an earlier attempt listed again by a re-run, same
     name and timestamps, is `carried_from` that attempt), and for every failed shard job that ran, the failing nodes its
-    GitHub job log names. Refused (CIRefused) when the answer is incomplete (a truncated listing, an unfinished run, an
-    attempt or a failed job's log that cannot be read) or not this repository's workflow. A pull-request run (GitHub's
+    GitHub job log names, with its GitHub step list and stage (`ci_stage`, Y10). Refused (CIRefused) when the answer
+    is incomplete (a truncated listing, an unfinished run, an attempt or a failed job's log that cannot be read) or not
+    this repository's workflow. A pull-request run (GitHub's
     merge commit) or a run of another head repository is listed as excluded with the reason, never as evidence."""
     out = []
     for run, excluded in _head_runs(CI_WORKFLOW, head, fetch):
@@ -808,7 +891,9 @@ def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
                     except Exception as ex:   # noqa: BLE001 - an unreadable failure is a missing attempt record
                         raise CIRefused(f"run {rid} attempt {n}: the log of failed job {j.get('id')} cannot be read "
                                         f"({str(ex)[:200]}): its failing tests would be unknown") from None
-                    entry.update(failed_nodes=failing_nodes(log), log_sha256=hashlib.sha256(log).hexdigest())
+                    entry.update(failed_nodes=failing_nodes(log), log_sha256=hashlib.sha256(log).hexdigest(),
+                                 steps=_kvm_steps(j.get("steps")))
+                    entry["stage"] = ci_stage(entry)       # Y10: from GitHub's step list; inside the digest
                 shards[k] = entry
             for e in shards.values():
                 if e["carried_from"] is None:
@@ -1090,7 +1175,9 @@ def ingest_ci(run_id: int | str, root: Path = ROOT, record_path: Path | None = N
                           "failed_executions": [{"run_id": r["run_id"], "attempt": a["attempt"], "shard": sh["shard"],
                                                  "failed_nodes": sh["failed_nodes"]}
                                                 for r in inv["runs"] for a in r["attempts"] for sh in a["shards"]
-                                                if sh["carried_from"] is None and sh["conclusion"] != "success"]}}
+                                                if sh["carried_from"] is None and sh["conclusion"] != "success"
+                                                and not ci_cancelled(sh)],
+                          "cancelled_executions": ci_cancelled_executions(inv)}}
 
 
 def _ingest_shard(n: int, attempt: int, job: dict, arts: list[dict], executions: int, run: dict, ci_base: dict,
@@ -1201,6 +1288,7 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
     problems += inv_problems
     heads = sorted({(r.get("ci") or {}).get("head_sha") for r in recs if (r.get("ci") or {}).get("head_sha")}
                    | set(inventories))
+    cancelled: list[dict] = []
     for head in heads:
         mine = inventories.get(head)
         if mine is None:
@@ -1214,6 +1302,9 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
         if theirs["digest"] != mine["digest"]:
             problems.append(f"CI attempt inventory {head[:12]} differs from GitHub's: "
                             + "; ".join(_inventory_diff(mine, theirs))[:1500])
+            continue
+        # Y10: GitHub's own answer re-derived every stage (attempt_inventory -> ci_stage) and equals the record
+        cancelled += [{"head_sha": head, **x} for x in ci_cancelled_executions(theirs)]
     for rec in recs:
         name = rec.get("junit")
         why = _check_record(rec, root, candidate)
@@ -1256,6 +1347,8 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
         except CIRefused as ex:
             problems.append(f"{name}: {ex}")
     out = {"checked": len(recs), "problems": problems}
+    if cancelled:
+        out["cancelled_executions"] = cancelled
     if kvm:
         out["checked_kvm"] = kvm
     return out
@@ -1272,6 +1365,11 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
 #                        (receipt microvm-selftest.json verdict MICROVM_VERIFICATION_EXECUTOR_OK)
 #   kvm-role-sandbox     kvm:kvm-role-sandbox:<AT id> (summary.json acceptance_tests[AT].verdict PASS over all Z4
 #                        roles; a partial run's cells are `skipped`) + kvm:kvm-role-sandbox:verdict (receipt summary.json)
+#   kvm-pf01-reference   (CR-0034) kvm:kvm-pf01-reference:AT-NFR-PF-01 + kvm:kvm-pf01-reference:verdict, re-derived by
+#                        pf01_cells from receipt pf01-reference.json (tools/pf01_reference.py: verdict PASS, the one
+#                        test node, n 600, p95 < 50 ms, p99 < 250 ms, the controlled-load precondition held, host facts
+#                        recorded, runner pmgarg) and its JUnit pf01-reference.xml (that node passed, nothing else);
+#                        the job must have run on the runner named `runner_name` (GitHub's job listing)
 KVM_WORKFLOWS: dict[str, dict] = {
     "kvm-eval-trial": {"job": "eval-trial", "junit": "kvm-eval-trial.xml",
                        "receipt": ("kvm-eval-trial.json", "KVM_EVAL_TRIAL_MICROVM_OK"),
@@ -1284,7 +1382,30 @@ KVM_WORKFLOWS: dict[str, dict] = {
     "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS"),
                          "first_test_step": "One microVM per Z4 role, role probe inside each (no model spend)",
                          "report_steps": ("Role sandbox report", "KVM evidence artifact")},
+    "kvm-pf01-reference": {"job": "pf01-reference", "junit": "pf01-reference.xml",
+                           "receipt": ("pf01-reference.json", "PASS"),
+                           "first_test_step": "NFR-PF-01 load test on the reference host under controlled load "
+                                              "(CR-0034; no model spend)",
+                           "report_steps": ("PF-01 reference report", "KVM evidence artifact"),
+                           "runner_name": "pmgarg"},
 }
+# CR-0034 (owner decision 2026-12-22 01:25:29 UTC, "Your runner pmgarg"): the NFR-PF-01 reference host is the runner
+# pmgarg and the measurement is exactly PF01_NODE run there by tools/pf01_reference.py under its controlled-load
+# precondition (1-minute load average at start <= PF01_LOAD_FACTOR x nproc; no other Runner.Worker, no firecracker /
+# jailer; process table visible). The values below are CR-0034's; tests/dev/test_cp28_pf01_reference.py checks that
+# tools/pf01_reference.py uses the same ones. GitHub-hosted CI results of PF01_NODE are regression signals only.
+PF01_CR = "CR-0034"
+PF01_FORMAT = "asmh-pf01-reference/1"
+PF01_AT = "AT-NFR-PF-01"
+PF01_NODE = ("tests/dev/test_at_policy_runtime.py::"
+             "test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99")
+PF01_BOUNDS_MS = {"p95": 50.0, "p99": 250.0}
+PF01_N = 600
+PF01_LOAD_FACTOR = 0.5
+PF01_HOST_FACTS = ("cpu_model", "nproc", "mem_total_kb", "os_release", "kernel", "python", "runner_name")
+# CR-0031's allow-list covers exactly these workflows (its normative text names them); a failed execution of any other
+# KVM workflow (kvm-pf01-reference included) is never excluded: it always counts against the workflow's cells.
+KVM_PRECONDITION_WORKFLOWS = ("kvm-eval-trial", "kvm-verify-executor", "kvm-role-sandbox")
 # Checkpoint 26 re-review (section 1, plan item 3): stage-specific KVM outcomes, from the step list of the job as the
 # GitHub API returns it (the authenticated job listing that verify-ci re-fetches; the runner writes the steps of the
 # protected workflow file). Per job execution (kvm_stage):
@@ -1540,8 +1661,9 @@ def kvm_precondition_allow_list() -> tuple[dict | None, str | None]:
     except (ValueError, UnicodeDecodeError):
         return None, f"{over.name} is not JSON"
     if not isinstance(d, dict) or set(d) != set(KVM_OVERLAY_KEYS) or d.get("cr") != cr or d.get("policy") != "A" \
-            or not isinstance(d.get("workflows"), dict) or set(d["workflows"]) != set(KVM_WORKFLOWS):
-        return None, f"{over.name} is not the {cr} allow-list of every KVM workflow"
+            or not isinstance(d.get("workflows"), dict) or set(d["workflows"]) != set(KVM_PRECONDITION_WORKFLOWS) \
+            or not set(KVM_PRECONDITION_WORKFLOWS) <= set(KVM_WORKFLOWS):
+        return None, f"{over.name} is not the {cr} allow-list of every {cr} KVM workflow"
     for wf, spec in d["workflows"].items():
         ws = KVM_WORKFLOWS[wf]
         if not isinstance(spec, dict) or set(spec) != set(KVM_OVERLAY_WF_KEYS) \
@@ -1812,7 +1934,7 @@ def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) 
             if not kvm_node(node) or name == "verdict":
                 raise KVMRefused(f"{wf}: cell name {name!r} is not a plain cell name")
             cells[node] = "passed" if isinstance(v, dict) and v.get("ok") is True else "failed"
-    else:
+    elif wf == "kvm-role-sandbox":
         ats = rec.get("acceptance_tests")
         if not isinstance(ats, dict) or not ats:
             raise KVMRefused(f"{wf}: receipt {rname} names no acceptance test")
@@ -1823,8 +1945,72 @@ def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) 
             ok = isinstance(v, dict) and v.get("verdict") == "PASS"
             cells[f"kvm:{wf}:{at}"] = ("passed" if ok else "failed") if full else "skipped"
         verdict = "passed" if full else "skipped"
+    elif wf == "kvm-pf01-reference":
+        cells = pf01_cells(wf, rec, members, head, root)
+    else:
+        raise KVMRefused(f"{wf}: no cell derivation for this KVM workflow")
     cells[f"kvm:{wf}:verdict"] = verdict
     return dict(sorted(cells.items())), receipts
+
+
+def _num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and x not in (float("inf"),
+                                                                                           float("-inf"))
+
+
+def pf01_cells(wf: str, rec: dict, members: dict[str, bytes], head: str, root: Path = ROOT) -> dict[str, str]:
+    """CR-0034: the cell kvm:kvm-pf01-reference:AT-NFR-PF-01 (passed) re-derived from the receipt and the JUnit report
+    of tools/pf01_reference.py; KVMRefused (nothing recorded) unless every condition of the CR holds: the receipt is
+    of this commit and PF01_NODE, the controlled-load precondition held (no refusal, no contention found, the start
+    load within PF01_LOAD_FACTOR x nproc), every host fact recorded and the runner the reference runner, n == 600,
+    p95 < 50 ms and p99 < 250 ms, and the JUnit report holds exactly PF01_NODE, passed."""
+    spec = KVM_WORKFLOWS[wf]
+    tag = f"{wf} ({PF01_CR})"
+    if rec.get("format") != PF01_FORMAT or rec.get("cr") != PF01_CR or rec.get("commit") != head:
+        raise KVMRefused(f"{tag}: the receipt is not a {PF01_FORMAT} receipt of the run's head_sha")
+    if rec.get("test_node") != PF01_NODE:
+        raise KVMRefused(f"{tag}: the receipt measures {rec.get('test_node')!r}, not {PF01_NODE}")
+    host = rec.get("host")
+    if not isinstance(host, dict) or any(host.get(k) in (None, "", {}) for k in PF01_HOST_FACTS):
+        raise KVMRefused(f"{tag}: the receipt does not record every host fact ({', '.join(PF01_HOST_FACTS)})")
+    if host.get("runner_name") != spec["runner_name"] or rec.get("reference_runner") != spec["runner_name"]:
+        raise KVMRefused(f"{tag}: measured on runner {host.get('runner_name')!r}, not the reference host "
+                         f"{spec['runner_name']!r}")
+    nproc, load, ctl = host.get("nproc"), rec.get("load_before"), rec.get("controlled_load")
+    if not isinstance(nproc, int) or isinstance(nproc, bool) or nproc < 1 or not isinstance(load, dict) \
+            or not _num(load.get("load1")) or not isinstance(ctl, dict):
+        raise KVMRefused(f"{tag}: the receipt does not record the start load and CPU count")
+    if ctl.get("load_factor") != PF01_LOAD_FACTOR or ctl.get("refusals") != [] or ctl.get("contention_found") != [] \
+            or load["load1"] > PF01_LOAD_FACTOR * nproc:
+        raise KVMRefused(f"{tag}: the host was not under controlled load (1-minute load {load.get('load1')} with "
+                         f"{nproc} CPUs, limit {PF01_LOAD_FACTOR} x nproc; refusals {ctl.get('refusals')}, contention "
+                         f"{ctl.get('contention_found')})")
+    if rec.get("bounds_ms") != PF01_BOUNDS_MS or rec.get("n") != PF01_N or not all(
+            _num(rec.get(k)) for k in ("p50", "p95", "p99")):
+        raise KVMRefused(f"{tag}: the receipt does not hold {PF01_N} decisions with p50/p95/p99 and the bounds "
+                         f"{PF01_BOUNDS_MS}")
+    if not (rec["p95"] < PF01_BOUNDS_MS["p95"] and rec["p99"] < PF01_BOUNDS_MS["p99"]) or rec.get("pytest_rc") != 0 \
+            or rec.get("junit_outcome") != "passed":
+        raise KVMRefused(f"{tag}: p95 {rec['p95']} ms / p99 {rec['p99']} ms (pytest {rec.get('pytest_rc')}, "
+                         f"{rec.get('junit_outcome')}) do not meet the bounds; the receipt verdict PASS is not its own")
+    if spec["junit"] not in members:
+        raise KVMRefused(f"{tag}: the artifact has no member {spec['junit']} (missing member {spec['junit']})")
+    try:
+        el = ET.fromstring(members[spec["junit"]])
+    except ET.ParseError:
+        raise KVMRefused(f"{tag}: member {spec['junit']} is not a JUnit report") from None
+    got = _outcomes(el, root)
+    if got != {PF01_NODE: "passed"} or len(list(el.iter("testcase"))) != 1:
+        raise KVMRefused(f"{tag}: the JUnit report holds {dict(list(got.items())[:3])}, not exactly {PF01_NODE} passed")
+    return {f"kvm:{wf}:{PF01_AT}": "passed"}
+
+
+def kvm_reference_runner_problem(wf: str, runner_name) -> str | None:
+    """CR-0034: a workflow bound to one named runner (KVM_WORKFLOWS `runner_name`) counts only from that runner."""
+    want = (KVM_WORKFLOWS.get(wf) or {}).get("runner_name")
+    if want and runner_name != want:
+        return f"the job ran on runner {runner_name!r}, not the {wf} reference host {want!r} ({PF01_CR})"
+    return None
 
 
 def _kvm_provenance(members: dict[str, bytes], wf: str, b: dict, tree_of_commit: str | None) -> dict:
@@ -1872,7 +2058,7 @@ def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = 
                          f"({kvm_outcome(j.get('conclusion'))})")
     if j.get("run_id") != run_id or j.get("head_sha") != head or j.get("run_attempt") != attempt:
         raise KVMRefused(f"{tag}: job {j.get('id')} is not a job of run {run_id} attempt {attempt} at {head[:12]}")
-    rwhy = _kvm_runner_problem(j)
+    rwhy = _kvm_runner_problem(j) or kvm_reference_runner_problem(wf, j.get("runner_name"))
     if rwhy:
         raise KVMRefused(f"{tag}: {rwhy}")
     arts = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts") or []
@@ -1982,7 +2168,7 @@ def _check_kvm_offline(rec: dict, root: Path, candidate: str) -> str | None:
         return f"a KVM record of a {b['event']} run"
     if b["runner_class"] != KVM_RUNNER_CLASS:
         return f"runner class {b['runner_class']} is not {KVM_RUNNER_CLASS}"
-    why = _kvm_runner_problem(b)
+    why = _kvm_runner_problem(b) or kvm_reference_runner_problem(wf, b["runner_name"])
     if why:
         return why
     zip_rel = _kvm_zip_path(b["run_id"], wf)
@@ -2027,7 +2213,7 @@ def _verify_kvm_online(rec: dict, root: Path, fetch: Callable[[str], bytes], dow
     j = next((x for x in jobs if x.get("id") == b["job_id"]), None)
     if j is None or j.get("name") != b["job_name"] or j.get("conclusion") != "success":
         raise KVMRefused(f"job {b['job_id']} is not a successful {b['job_name']} of the recorded attempt")
-    why = _kvm_runner_problem(j)
+    why = _kvm_runner_problem(j) or kvm_reference_runner_problem(b["workflow_name"], j.get("runner_name"))
     if why or sorted(j.get("labels") or []) != b["runner_labels"] or j.get("runner_name") != b["runner_name"]:
         raise KVMRefused(f"job {b['job_id']} ran on another runner than recorded ({why or j.get('runner_name')})")
     a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{b['artifact_id']}")

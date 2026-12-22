@@ -1621,7 +1621,7 @@
       },
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_effect",
-       "scenario": null,
+       "scenario": "duplicate-command-answered-with-original-response",
        "case": null
       }
      ],
@@ -2189,8 +2189,8 @@
       },
       {
        "node": "tests/dev/test_planner_admission.py::test_pre_specification_tasks_need_the_accepted_request",
-       "scenario": null,
-       "case": null
+       "scenario": "pre-spec-task-with-accepted-request-committed",
+       "case": "sqlite"
       }
      ],
      "negative": [
@@ -2386,11 +2386,6 @@
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased",
        "scenario": "dependant-leased-after-dependency-succeeds",
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
-       "scenario": null,
        "case": null
       }
      ],
@@ -3489,6 +3484,12 @@
        "id": "tests/dev/test_cp27_run_admission.py::test_cp27_fr_pol_05_a_granted_ask_is_not_suspended",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_audit_a_granted_ask_allow_names_its_grant_in_the_log",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The ALLOW an ASK's GRANTED approval decides is logged with the grant's id. Pre-fix: the record held only the reason ask_approval_granted."
       }
      ],
      "positive": [
@@ -3538,6 +3539,11 @@
        "node": "tests/dev/test_cp27_run_admission.py::test_cp27_fr_pol_05_ask_expiry_with_no_further_decision_suspends_the_run",
        "scenario": "expiry-counts-as-deny-without-a-next-decision",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_audit_a_granted_ask_allow_names_its_grant_in_the_log",
+       "scenario": "granted-allow-names-its-grant",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -3546,12 +3552,13 @@
       "asmh/policy/contracts/approval.cr-0012.schema.json",
       "asmh/policy/engine.py",
       "asmh/policy/pep.py",
+      "asmh/policy/run_permissions.py",
       "asmh/policy/waiver_authority.py",
       "asmh/sched/ask_waits.py",
       "asmh/sched/composition.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "ask flow on the PEP: grant, deny and expiry (expiry denies; an expired ask cannot be granted) Checkpoint 27 (independent re-review section 6 withdrew FR-POL-05 until the cannot-continue case is shown, SRS line 780): the plane's maintenance job ask_expiry (asmh/sched/ask_waits.py AskExpiry, ControlPlane.suspend_expired_asks) acts on an ASK's outcome independently of the run's next decision: an EXPIRED or DENIED request is logged as the run's DENY at once (expiry counts as deny, toward the rejection limit), and a run still WAITING for it at expiry (its last own decision is that unanswered ASK: it cannot continue) is SUSPENDED by K2 T07 (cause approval.ask, reason ASK_EXPIRED, lease released, owner escalation; a human resume ends it). Composed evidence on the run API (scheduler-leased run, SQLite store, ask bundle): an unanswered ASK with heartbeats only -> SUSPENDED and the expiry DENY logged; positive controls: a run that went on is not suspended but the expiry still counts once, a granted ASK runs on, the owner's resume. Builder verdict only.",
+     "verdict_reason": "ask flow on the PEP: grant, deny and expiry (expiry denies; an expired ask cannot be granted) Checkpoint 27 (independent re-review section 6 withdrew FR-POL-05 until the cannot-continue case is shown, SRS line 780): the plane's maintenance job ask_expiry (asmh/sched/ask_waits.py AskExpiry, ControlPlane.suspend_expired_asks) acts on an ASK's outcome independently of the run's next decision: an EXPIRED or DENIED request is logged as the run's DENY at once (expiry counts as deny, toward the rejection limit), and a run still WAITING for it at expiry (its last own decision is that unanswered ASK: it cannot continue) is SUSPENDED by K2 T07 (cause approval.ask, reason ASK_EXPIRED, lease released, owner escalation; a human resume ends it). Composed evidence on the run API (scheduler-leased run, SQLite store, ask bundle): an unanswered ASK with heartbeats only -> SUSPENDED and the expiry DENY logged; positive controls: a run that went on is not suspended but the expiry still counts once, a granted ASK runs on, the owner's resume. Builder verdict only. Checkpoint 28 cold review (audit gap): the ALLOW an ASK's GRANTED approval decides is logged with ask_approval {approval_id, outcome} (also for a DENIED/EXPIRED outcome).",
      "independent_verdict": null,
      "limitations": [
       "'cannot continue' is decided from the decision log: the run's last own decision is the unanswered ASK when the request expires (a run that keeps only heartbeating is waiting); a run that waits but keeps deciding other actions is treated as able to continue (not suspended; the expiry still counts as its DENY)",
@@ -4092,6 +4099,121 @@
        "id": "tests/dev/test_cp27_run_admission.py::test_cp27_limit_binding_positive_control_and_alternate_root",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_positive_control_under_the_limit_allow_and_modify_execute_once_and_settle",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_a_limit_reaching_deny_between_decide_and_execute_admits_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_ask_grant_a_limit_reaching_deny_between_grant_and_execute_admits_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_work_admitted_before_the_stop_settles_and_the_stop_record_lists_it",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_dependency_request_stop_between_decision_and_admission_record_admits_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_model_reservation_stop_by_another_process_without_its_record_reserves_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_after_a_restart_the_durable_stop_record_still_refuses_every_path",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_three_platform_denials_of_the_same_action_neither_suspend_nor_block_its_retry",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_five_consecutive_platform_denials_fail_the_run_infra",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_a_timed_out_decision_is_a_platform_denial",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_any_other_decision_resets_the_consecutive_count",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_policy_denials_still_count_to_three_and_block_their_retry",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_mixed_sequence_counts_only_policy_denials",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_both_counts_from_the_decision_log",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_the_consecutive_platform_count",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_reviewer_probe_a_at_limit_resend_of_a_settled_allow_gets_no_decision",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: Reviewer probe A: the run at its limit re-sends an ALLOWed request key. Answer: 409 REJECTION_LIMIT_REACHED with no decision body; nothing new is logged for the key; the refusal is recorded (request.rejected). Pre-fix: 200 ALLOW (the settled ALLOW replayed by the refusal) beside request.rejected REJ"
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_positive_at_limit_an_unsettled_key_is_one_logged_deny",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: POSITIVE control: at the limit, a request key nothing settled is answered with its one logged DENY rejection_limit_reached (CP27-03, unchanged)."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_at_limit_resend_of_a_settled_modify_gets_no_decision",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The same for a settled MODIFY (the shell call's network narrowed): 409, no decision."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_engine_refusal_and_replay_never_answer_a_settled_non_deny",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The engine itself: `refuse` under a key a non-DENY settled raises Conflict REQUEST_REFUSED (pre-fix: returned the ALLOW); a replay of that key for a run that is now stopped raises it too (pre-fix: the ALLOW)."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_loop_monitor_refusal_of_a_settled_allow_is_no_decision",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: LoopCheckedDecider: the loop monitor suspends on a request whose key an ALLOW settled: no decision (409 REQUEST_REFUSED at the endpoint), never the ALLOW."
       }
      ],
      "positive": [
@@ -4183,6 +4305,56 @@
       {
        "node": "tests/dev/test_cp27_run_admission.py::test_cp27_limit_binding_positive_control_and_alternate_root",
        "scenario": "untouched-binding-trusted-across-restarts",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_positive_control_under_the_limit_allow_and_modify_execute_once_and_settle",
+       "scenario": "under-the-limit-allow-and-modify-execute",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_work_admitted_before_the_stop_settles_and_the_stop_record_lists_it",
+       "scenario": "in-flight-effect-settles-after-the-stop",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+       "scenario": "another-runs-stop-record-does-not-stop-this-run",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_three_platform_denials_of_the_same_action_neither_suspend_nor_block_its_retry",
+       "scenario": "platform-denials-do-not-suspend",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_three_platform_denials_of_the_same_action_neither_suspend_nor_block_its_retry",
+       "scenario": "platform-deny-does-not-block-the-retry",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_a_timed_out_decision_is_a_platform_denial",
+       "scenario": "timeout-denials-do-not-suspend",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_any_other_decision_resets_the_consecutive_count",
+       "scenario": "a-non-platform-decision-resets-the-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_mixed_sequence_counts_only_policy_denials",
+       "scenario": "mixed-sequence-counts-only-policy-denials",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_both_counts_from_the_decision_log",
+       "scenario": "restart-platform-denied-action-retried",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_positive_at_limit_an_unsettled_key_is_one_logged_deny",
+       "scenario": "at-limit-unsettled-key-logged-deny",
        "case": null
       }
      ],
@@ -4461,11 +4633,157 @@
        "node": "tests/dev/test_cp27_run_admission.py::test_cp27_limit_binding_trust_anchor_probes_fail_closed",
        "scenario": "limit-binding-tampered-stops-the-run",
        "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_a_limit_reaching_deny_between_decide_and_execute_admits_nothing",
+       "scenario": "stop-between-decide-and-execute-executes-nothing",
+       "case": "ALLOW"
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_a_limit_reaching_deny_between_decide_and_execute_admits_nothing",
+       "scenario": "stop-between-decide-and-execute-executes-nothing",
+       "case": "MODIFY"
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_ask_grant_a_limit_reaching_deny_between_grant_and_execute_admits_nothing",
+       "scenario": "ask-grant-stop-before-execute-executes-nothing",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_work_admitted_before_the_stop_settles_and_the_stop_record_lists_it",
+       "scenario": "model-call-after-the-stop-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_dependency_request_stop_between_decision_and_admission_record_admits_nothing",
+       "scenario": "dependency-record-after-the-stop-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_model_reservation_stop_by_another_process_without_its_record_reserves_nothing",
+       "scenario": "reservation-after-another-process-stop-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_after_a_restart_the_durable_stop_record_still_refuses_every_path",
+       "scenario": "restart-durable-stop-refuses-the-pep",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+       "scenario": "tampered-stop-record-still-refuses-at-the-linearization-point",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+       "scenario": "tampered-stop-record-still-refuses-at-the-linearization-point",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+       "scenario": "tampered-stop-record-still-refuses-at-the-linearization-point",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+       "scenario": "tampered-stop-record-still-refuses-at-the-linearization-point",
+       "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
+       "scenario": "tampered-stop-record-still-refuses-at-the-linearization-point",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_five_consecutive_platform_denials_fail_the_run_infra",
+       "scenario": "five-consecutive-platform-denials-fail-the-run-infra",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_policy_denials_still_count_to_three_and_block_their_retry",
+       "scenario": "policy-denials-still-suspend-at-three",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_mixed_sequence_counts_only_policy_denials",
+       "scenario": "mixed-sequence-third-policy-denial-suspends",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_both_counts_from_the_decision_log",
+       "scenario": "restart-keeps-the-policy-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_the_consecutive_platform_count",
+       "scenario": "restart-keeps-the-consecutive-platform-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "request_body"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_reviewer_probe_a_at_limit_resend_of_a_settled_allow_gets_no_decision",
+       "scenario": "at-limit-settled-allow-not-answered",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_at_limit_resend_of_a_settled_modify_gets_no_decision",
+       "scenario": "at-limit-settled-modify-not-answered",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_engine_refusal_and_replay_never_answer_a_settled_non_deny",
+       "scenario": "refusal-never-answers-settled-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_engine_refusal_and_replay_never_answer_a_settled_non_deny",
+       "scenario": "replay-for-stopped-run-not-answered",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_loop_monitor_refusal_of_a_settled_allow_is_no_decision",
+       "scenario": "loop-refusal-never-answers-settled-allow",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/endpoints.py",
+      "asmh/adapters/runflow.py",
       "asmh/api/server.py",
       "asmh/core/budget.py",
       "asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml",
@@ -4477,6 +4795,7 @@
       "asmh/policy/pep.py",
       "asmh/policy/run_permissions.py",
       "asmh/policy/waiver_authority.py",
+      "asmh/sched/ask_waits.py",
       "asmh/sched/budget.py",
       "asmh/sched/cancellation.py",
       "asmh/sched/composition.py",
@@ -4487,10 +4806,11 @@
       "asmh/security/dep_controller.py",
       "asmh/security/model_routes.py",
       "asmh/security/run_effects.py",
+      "governance/change-requests/CR-0033.md",
       "tools/gen_k2_tables.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: Option A with the complete T10 fail-safe addendum; the no-retry key retained) is implemented: K2 T07's trigger names policy.rejection_limit (overlay asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py; the baseline copy stays verbatim; a stale, altered or misdirected overlay is refused) and the rejection limit applies T07 with that cause only when K2 names it, else T10. Evidence for each owner item on the composed run API (scheduler-leased run, ControlPlane.run_endpoints, B's policy engine over the signed base bundle, SQLite store, B's SandboxManager, C's AdapterManager, the K4 API): scope and retry-after-deny (test_approvals.py, component); actual suspension: the third DENY applies T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, cause policy.rejection_limit, the DENY decision ids); lease handling: the lease is released and the old fencing token is refused by lease renewal, the run-token issuer and the run API; sandbox termination: R05 destroys the sandbox, and on the T10 fail-safe path R09's runtime.cancel reaches the adapter and R11 destroys it, or, when the cancel is never answered, the cancellation job destroys it at the cancel deadline and applies R11 cancel.timeout (fixed in checkpoint 26: the run stayed CANCELLING with its sandbox alive); persistent recovery: suspension, escalation and refusals survive reopening the store, and the run's configured limit is recorded for the run (record:rejection_limit) so a restarted reaper judges it by that limit, not the default 3 (fixed: both directions); prevention of unauthorized restart: an agent (also one with the owner role in the directory), a service, a human without owner/operator and the run's own token cannot resume or reopen; the scheduler never leases a SUSPENDED or FAILED_TERMINAL task; the owner's K4 resume (fixed: K4 resume never carried the human session, so even the owner was refused) starts a RESTART run with a zero count, and T17 reopens only on the owner's GRANTED escalation. CR approval is not requirement acceptance: builder verdict only, for independent re-review. Checkpoint 27 (independent re-review CP26-03, FR-POL-08 held): ONE common fail-closed run admission barrier (asmh/sched/run_admission.py RunAdmission, composed by ControlPlane) is evaluated INSIDE B's decision-log transaction (PolicyEngine._log: a stopped run gets no ALLOW/MODIFY/ASK/DEFER logged, and the DENY that reaches the run's limit commits together with the run's write-once stop flag record:run_admission_stop), by B's PEP before deciding and immediately before executing (pre-fix: 'PEP at limit EXECUTED'), inside every budget reservation's transaction (BudgetLedger.reserve: the model gateway forwards nothing), and by the run endpoints; settlement, release and cancel of in-flight work are never refused. The run's limit binding is trusted only as the control plane's write-once first version whose event matches its own hash and the next event's link and whose run/task/project are the committed run's; anything else stops the run (pre-fix: a well-formed same-run binding of 99 left a run with three denials admitted). Composed evidence: dependency controller and model channel (offline upstream) refused in the pre-T07 window and after a crash before T07, a same-run valid rewrite to 99, the denial and stop flag under an injected failure, a 12-thread race at the threshold, five trust-anchor probes. Checkpoint 27 cold review: record:run_admission_stop is classified (it was refused on every data-protected plane, which rolled the limit-reaching DENY back so the run never reached its limit), and a stop record that cannot be written fails CLOSED: the decision is logged again without it, the DENY counts and the count alone stops the run (was: the DENY rolled back with it and the next distinct action ALLOWED); the barrier's record reads use the events_subject index (NFR-PF-01: per-decision cost independent of the log size). Builder verdict only, for independent re-review.",
+     "verdict_reason": "CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: Option A with the complete T10 fail-safe addendum; the no-retry key retained) is implemented: K2 T07's trigger names policy.rejection_limit (overlay asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py; the baseline copy stays verbatim; a stale, altered or misdirected overlay is refused) and the rejection limit applies T07 with that cause only when K2 names it, else T10. Evidence for each owner item on the composed run API (scheduler-leased run, ControlPlane.run_endpoints, B's policy engine over the signed base bundle, SQLite store, B's SandboxManager, C's AdapterManager, the K4 API): scope and retry-after-deny (test_approvals.py, component); actual suspension: the third DENY applies T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, cause policy.rejection_limit, the DENY decision ids); lease handling: the lease is released and the old fencing token is refused by lease renewal, the run-token issuer and the run API; sandbox termination: R05 destroys the sandbox, and on the T10 fail-safe path R09's runtime.cancel reaches the adapter and R11 destroys it, or, when the cancel is never answered, the cancellation job destroys it at the cancel deadline and applies R11 cancel.timeout (fixed in checkpoint 26: the run stayed CANCELLING with its sandbox alive); persistent recovery: suspension, escalation and refusals survive reopening the store, and the run's configured limit is recorded for the run (record:rejection_limit) so a restarted reaper judges it by that limit, not the default 3 (fixed: both directions); prevention of unauthorized restart: an agent (also one with the owner role in the directory), a service, a human without owner/operator and the run's own token cannot resume or reopen; the scheduler never leases a SUSPENDED or FAILED_TERMINAL task; the owner's K4 resume (fixed: K4 resume never carried the human session, so even the owner was refused) starts a RESTART run with a zero count, and T17 reopens only on the owner's GRANTED escalation. CR approval is not requirement acceptance: builder verdict only, for independent re-review. Checkpoint 27 (independent re-review CP26-03, FR-POL-08 held): ONE common fail-closed run admission barrier (asmh/sched/run_admission.py RunAdmission, composed by ControlPlane) is evaluated INSIDE B's decision-log transaction (PolicyEngine._log: a stopped run gets no ALLOW/MODIFY/ASK/DEFER logged, and the DENY that reaches the run's limit commits together with the run's write-once stop flag record:run_admission_stop), by B's PEP before deciding and immediately before executing (pre-fix: 'PEP at limit EXECUTED'), inside every budget reservation's transaction (BudgetLedger.reserve: the model gateway forwards nothing), and by the run endpoints; settlement, release and cancel of in-flight work are never refused. The run's limit binding is trusted only as the control plane's write-once first version whose event matches its own hash and the next event's link and whose run/task/project are the committed run's; anything else stops the run (pre-fix: a well-formed same-run binding of 99 left a run with three denials admitted). Composed evidence: dependency controller and model channel (offline upstream) refused in the pre-T07 window and after a crash before T07, a same-run valid rewrite to 99, the denial and stop flag under an injected failure, a 12-thread race at the threshold, five trust-anchor probes. Checkpoint 27 cold review: record:run_admission_stop is classified (it was refused on every data-protected plane, which rolled the limit-reaching DENY back so the run never reached its limit), and a stop record that cannot be written fails CLOSED: the decision is logged again without it, the DENY counts and the count alone stops the run (was: the DENY rolled back with it and the next distinct action ALLOWED); the barrier's record reads use the events_subject index (NFR-PF-01: per-decision cost independent of the log size). Builder verdict only, for independent re-review. Checkpoint 28 (CP27-02): the run's admission linearization point is defined and implemented: an effect is admitted when its final stop check passes and it is registered in flight, as one step with every stop writer (PolicyEngine.admit_effect under the decision log's lock; PEP ALLOW, MODIFY and granted ASK after `decided` and immediately before execute; the dependency controller's admission record and install), model reservations in their committing transaction with an exact durable denial count; work admitted before the stop settles and is listed in the run's one stop record; forced interleavings with real objects in test_cp28_pep_linearization.py (failing before the fix: executed after the stop, ADMITTED, forwarded). CR-0033 (owner decision 2026-12-22 01:25:23 UTC on the decision card 'Decide whether policy timeouts count toward a run's 3-denial limit': 'Separate infra count'; governance/change-requests/CR-0033.md) is implemented: a DENY whose only cause is the platform (reasons exactly ['fail_closed', decision_deadline | pdp_error:* | no_verified_bundle | endpoint_timeout | endpoint_error:*] with the enforcement the engine logs for that cause) is enforced and logged exactly once but is not counted toward the rejection limit (PolicyEngine run_denials, run_denials_in, the no-retry index, the run admission barrier and its stop record, RejectionLimitSuspension, the reservation path, AskExpiry) and does not trigger retry_after_deny; 5 consecutive platform DENYs of a run (any other decision resets the count, counted from the hash-chained decision log, so a restart keeps it) stop the run (stop reason PLATFORM_DENIAL_LIMIT) and fail it through K2 T10 (trigger infra.limit, guard INFRA_LIMIT, last_failure_class INFRASTRUCTURE). The platform cause is trusted only from the engine's record (first event of its decision id, own hash, payload digest and next link intact; settlement id derived from its key); forged causes in the request body, runtime-written records, copies, altered records and other shapes count as ordinary DENYs (seven probes). Also (CP27-03 items): the loop monitor's DENY and the run endpoints' at-limit refusal are logged once (stage control_plane, counted), and an ASK with a known approval outcome is ONE logged decision equal to the answer (ALLOW ask_approval_granted, or DENY ask_approval_denied_or_expired). Evidence: test_cp28_cr0033_platform_denials.py (composed run endpoints over a durable SQLite plane; failing before the change: SUSPENDED at the third platform DENY, retry refused). Builder verdict only. Checkpoint 28 cold review D4 (tests/dev/test_cp28_cold_review_fixes.py): a refusal never answers a settled non-DENY: at the rejection limit a re-send of an ALLOWed or MODIFYed request key is 409 REJECTION_LIMIT_REACHED with no decision (pre-fix 200 ALLOW beside request.rejected); PolicyEngine.refuse, an engine replay of a settled non-DENY for a stopped run and the loop monitor's refusal raise Conflict REQUEST_REFUSED (no decision); an unsettled key at the limit is still one logged DENY rejection_limit_reached.",
      "independent_verdict": null,
      "limitations": [
       "the run's start transitions R01/R03/T04 are fired by the test platform (the adapter manager is composed only for the cancel path); the sandbox backend is a recording stand-in behind B's real SandboxManager",
@@ -4500,10 +4820,12 @@
       "the limit bound to a run is the instance limit of the plane at the run's first decision (the run endpoints' configured limit when composed, else the default 3), recorded in that decision's transaction or by the endpoints just before it; write-once, never raised afterwards (also not on restart)",
       "trust anchor residual (checkpoint 27): a store-level writer holding the database file can write a well-formed FIRST binding under the control plane's service identity before the run's first decision, or roll the whole store back to before the denials (or rewrite the chain suffix consistently); that is the whole-store rollback / external log anchor class (CP22-03), not provable by a record",
       "the barrier's count inside a reservation's transaction is the decision-log index of the plane's engine (refreshed just before the reservation); a DENY logged by a policy engine composed WITHOUT the plane's barrier (not a phase 1 path) is seen at the next refresh, not in the same transaction",
-      "RoutedGateway instances without a run budget (evaluation arm sessions, asmh/evals/arm_runner.py) are not runs of the plane and are not gated by the plane's run barrier"
+      "RoutedGateway instances without a run budget (evaluation arm sessions, asmh/evals/arm_runner.py) are not runs of the plane and are not gated by the plane's run barrier",
+      "checkpoint 28 (CP27-02): the in-flight registry is per process (PolicyEngine object); a stop written by another process is ordered against an admission by the store (no effect is admitted after it) but its stop record lists only that process's own in-flight effects; tool calls and proposal commits are admitted by their logged decision (in_decision_log), the runtime's tool execution after an ALLOW logged before the stop settles as in-flight work",
+      "CR-0033: the platform-cause trust anchor is the decision log's own integrity (first event of its decision id, own hash, payload digest and the next event's link); a store-level writer holding the database file can append a well-formed platform DENY (uncounting one denial) or rewrite the chain suffix consistently: the whole-store rollback / external log anchor class (CP22-03). A run can provoke platform DENYs (e.g. a request slow to evaluate): each is still a DENY and 5 in a row fail the run, but platform DENYs interleaved with other decisions never stop it (as the owner decided)"
      ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked); cp26-c1: the T07-refused fallback tests read against the pass condition (all assertions marked); CR-0027 (cp26-d2): test_cp26_pol08_cr0027.py read against the pass condition and the five owner items (all assertions marked); CP27: test_cp27_run_admission.py read against the pass condition and CP26-03 (all assertions marked)",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked); cp26-c1: the T07-refused fallback tests read against the pass condition (all assertions marked); CR-0027 (cp26-d2): test_cp26_pol08_cr0027.py read against the pass condition and the five owner items (all assertions marked); CP27: test_cp27_run_admission.py read against the pass condition and CP26-03 (all assertions marked); CP28: test_cp28_pep_linearization.py read against the pass condition and CP27-02 (all assertions marked); CR-0033 (cp28 Y06): test_cp28_cr0033_platform_denials.py read against the pass condition and CR-0033 (all mapped assertions marked)",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
@@ -5325,8 +5647,13 @@
       },
       {
        "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace",
-       "scenario": null,
-       "case": null
+       "scenario": "ended-run-never-resumed",
+       "case": "RESUME_IMPOSSIBLE"
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace",
+       "scenario": "ended-run-never-resumed",
+       "case": "LEASE_EXPIRY"
       }
      ],
      "artefacts": [],
@@ -8275,6 +8602,42 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "CR-0030 single baseline untrusted: the only verified baseline before the no-dependency task's lease rewritten after the lease (OLDER COPY, named by the start tree) or before it (C02 names none; the raw record names exactly the start tree's merge commit and tree: UNPROVEN START) -> T10 hold, never an ordinary repair (before the fix: NO_INTEGRATION, T13)"
+      },
+      {
+       "id": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_two_dependency_task_starts_on_the_verified_merge_tree_through_the_production_port_and_its_regression_is_restored",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 (CP26-05, production start path): every work tree comes from ControlPlane.increment_workspaces (RequestBuilder's workspace port) located through PiTrial.run_workspace_path in the scheduler's lease step (no direct checkout); A starts on baseline 0 (owner intake), B and C (two dependencies) on the verified merge trees b1, b2: C02's start tree names b2; C's seeded regression is confirmed against the INTEGRATION baseline, restored from C02's start checkpoint (the K1 RESTART start names its seq and commit), D blocked until the repair's T12"
+      },
+      {
+       "id": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_task_leased_after_an_intervening_sibling_merge_starts_on_that_merge_tree_through_the_production_port",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28: a task leased after an intervening sibling merge starts (production port, lease step) on that merge tree (the sibling's work present), its regression is confirmed against it and restored from C02's start checkpoint"
+      },
+      {
+       "id": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_regression_whose_start_checkpoint_cannot_be_restored_is_held_and_blocks_dependants",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 negative: the start tree C02 recorded at the lease is pruned before routing: the confirmed regression is held (T10, escalated, no defect report), nothing restored, the dependant BLOCKED"
+      },
+      {
+       "id": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_without_a_verified_baseline_the_production_start_is_refused_and_nothing_is_checked_out",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 negative: no verified baseline (no intake baseline 0): RequestBuilder's start is refused by the increment port, nothing is checked out or recorded"
+      },
+      {
+       "id": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 trust-anchor probes of the baseline the production port starts from: control (start tree names b1); OLDER COPY (rewritten), ALTERED (other writer), EMPTY (no evidence), ABSENT (no build artifacts: evidence STALE artifact_digests), ALTERNATE ROOT (foreign project's evidence; evidence of another candidate), K3 suite changed (STALE test_suite), ALTERNATE PATH (planted workspace): start refused, no start tree, dependants not leased"
+      },
+      {
+       "id": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_task_evidence_is_still_judged_against_the_tasks_own_currency",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 guard (K3 not weakened for task evidence): the baseline's gate evidence is STALE (source_commit, artifact_digests) against a fresh task's currency and CURRENT against the merged task's own"
       }
      ],
      "positive": [
@@ -8407,6 +8770,31 @@
        "node": "tests/dev/test_cp27_cold_review_2_fixes.py::test_a_task_without_dependency_leased_after_the_first_merge_regresses_against_that_baseline",
        "scenario": "no-dependency-single-baseline-regression-confirmed",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_two_dependency_task_starts_on_the_verified_merge_tree_through_the_production_port_and_its_regression_is_restored",
+       "scenario": "production-start-tree-is-the-verified-merge-tree",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_two_dependency_task_starts_on_the_verified_merge_tree_through_the_production_port_and_its_regression_is_restored",
+       "scenario": "production-two-dependency-regression-confirmed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_two_dependency_task_starts_on_the_verified_merge_tree_through_the_production_port_and_its_regression_is_restored",
+       "scenario": "production-restart-names-the-exact-c02-start-checkpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_task_leased_after_an_intervening_sibling_merge_starts_on_that_merge_tree_through_the_production_port",
+       "scenario": "production-intervening-sibling-merge-regression-confirmed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-probe-control",
+       "case": "control"
       }
      ],
      "negative": [
@@ -8659,10 +9047,71 @@
        "node": "tests/dev/test_cp27_cold_review_2_fixes.py::test_a_task_without_dependency_whose_sole_baseline_is_untrusted_is_held",
        "scenario": "sole-baseline-untrusted-held",
        "case": "before-lease"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_two_dependency_task_starts_on_the_verified_merge_tree_through_the_production_port_and_its_regression_is_restored",
+       "scenario": "production-dependant-blocked-while-repaired",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_a_regression_whose_start_checkpoint_cannot_be_restored_is_held_and_blocks_dependants",
+       "scenario": "production-unrestorable-regression-held",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_without_a_verified_baseline_the_production_start_is_refused_and_nothing_is_checked_out",
+       "scenario": "production-no-verified-baseline-no-start",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "absent-artifacts"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "altered"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "foreign"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "other-candidate"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "planted-workspace"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
+       "scenario": "production-start-untrusted-baseline-refused",
+       "case": "stale-suite"
+      },
+      {
+       "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_task_evidence_is_still_judged_against_the_tasks_own_currency",
+       "scenario": "task-currency-not-weakened-fresh-task",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/context/warmstart.py",
       "asmh/core/api.py",
       "asmh/core/checkpoints.py",
       "asmh/evals/conductor.py",
@@ -8682,11 +9131,11 @@
       "asmh/verify/regression.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Checkpoint 27 (independent review CP26-05; FR-VR-09 held by the reviewer): builder verdict lowered to PARTIAL. Fixed in this checkpoint, for the approved scope (CR-0026 + addendum: own last-good, else the ONE dependency's verified start tree): (1) a regression confirmed from the controller's verified history keeps its diagnosis when its restore cannot be recorded (no port, a refusing port, a pruned Git object, a tampered restore source): no ordinary repair from the regressed work; T10 holds it (escalation, dependants blocked); reopened by the owner it is leased only once C02 has recorded the verified start checkpoint (scheduler lease step) and RESTARTs from it; a crash mid-record converges on the next controller turn. (2) the start baseline is bound to the tree the task ACTUALLY started on: C02 records record:start_tree (snapshot of the first lease's run work tree) in the scheduler's lease step, and the start baseline requires it to equal the dependency's verified tree (the signed tests' candidate tree); an intervening sibling merge or any divergent start give no confirmed regression (ordinary failure, refusal recorded as last_failure.regression_unconfirmed) and nothing is restored; checkpoint 27 cold review: an UNPROVEN start tree (absent, also when the lease step's port failed and the scheduler swallowed it, empty, rewritten, foreign, late) whose failing protected tests passed on the dependency's verified tree is held (T10 START_TREE_UNPROVEN, escalation, dependants blocked; last_failure.start_tree_unproven), never repaired by T13 from the possibly regressed work (was: LOCAL_DEFECT and T13), and nothing is restored. Checkpoint 27 round 2 (CR-0030, owner decision 'Verified integration baseline', APPROVED): (a) and (b) closed: a task with no own last-good whose start tree (C02, lease step) names a record:verified_baseline (written once by the integration controller) regresses against the INTEGRATION baseline: a protected test counts as passed there only with the integration verification's signed, unrevoked PASS evidence (per test handle + body digest, attempt of the merge request bound to the merge commit's tree, re-verified with the baseline's gate evidence); restore target is C02's start checkpoint from that merge tree; covers two-dependency tasks and intervening sibling merges (composed, real Git, Docker). Still PARTIAL: (c) the production ControlPlane.increment_workspace refuses a fresh task ('baseline evidence does not verify ... evidence is STALE': the baseline's evidence is judged against the new task's verification currency), and the trial adapter defaults to a shared project workspace, so on production compositions a multi-dependency task's start tree is not a verified-baseline checkout and no regression is confirmed (fail-safe); the composed CR-0030 tests check out the verified baseline directly (IncrementWorkspaces.checkout_baseline) in the workspace port; (d) independent re-review required. Builder verdict only; CR approval is not requirement acceptance. Checkpoint 27 cold review 2: whether the INTEGRATION rule applies is decided from the RAW record:verified_baseline records logged before the lease (any writer, rewritten or not) or a start tree naming one, never from the trusted ones only: rewriting every earlier baseline (OLDER COPY / ALTERED) no longer switches the rule off (it gave NO_INTEGRATION and an ordinary T13 repair); untrusted ones go to the unproven (T10 hold) path, also for a task with no dependency leased after the first merge (single baseline), whose trusted case is confirmed and restored.",
+     "verdict_reason": "Checkpoint 27 (independent review CP26-05; FR-VR-09 held by the reviewer): builder verdict lowered to PARTIAL. Fixed in this checkpoint, for the approved scope (CR-0026 + addendum: own last-good, else the ONE dependency's verified start tree): (1) a regression confirmed from the controller's verified history keeps its diagnosis when its restore cannot be recorded (no port, a refusing port, a pruned Git object, a tampered restore source): no ordinary repair from the regressed work; T10 holds it (escalation, dependants blocked); reopened by the owner it is leased only once C02 has recorded the verified start checkpoint (scheduler lease step) and RESTARTs from it; a crash mid-record converges on the next controller turn. (2) the start baseline is bound to the tree the task ACTUALLY started on: C02 records record:start_tree (snapshot of the first lease's run work tree) in the scheduler's lease step, and the start baseline requires it to equal the dependency's verified tree (the signed tests' candidate tree); an intervening sibling merge or any divergent start give no confirmed regression (ordinary failure, refusal recorded as last_failure.regression_unconfirmed) and nothing is restored; checkpoint 27 cold review: an UNPROVEN start tree (absent, also when the lease step's port failed and the scheduler swallowed it, empty, rewritten, foreign, late) whose failing protected tests passed on the dependency's verified tree is held (T10 START_TREE_UNPROVEN, escalation, dependants blocked; last_failure.start_tree_unproven), never repaired by T13 from the possibly regressed work (was: LOCAL_DEFECT and T13), and nothing is restored. Checkpoint 27 round 2 (CR-0030, owner decision 'Verified integration baseline', APPROVED): (a) and (b) closed: a task with no own last-good whose start tree (C02, lease step) names a record:verified_baseline (written once by the integration controller) regresses against the INTEGRATION baseline: a protected test counts as passed there only with the integration verification's signed, unrevoked PASS evidence (per test handle + body digest, attempt of the merge request bound to the merge commit's tree, re-verified with the baseline's gate evidence); restore target is C02's start checkpoint from that merge tree; covers two-dependency tasks and intervening sibling merges (composed, real Git, Docker). Checkpoint 28 (CP26-05 PARTIAL, exit plan E03): (c1) closed: ControlPlane.start_increment judged the baseline's signed evidence against the NEW task's verification currency (its verification job's candidate: none for a fresh task), so every record of a verified baseline was STALE and the production increment port refused every start after the first merge; it now judges it against the baseline's own currency (asmh.context.warmstart.baseline_currency: the candidate the merge verified and the build artifacts the integration controller recorded with the baseline; requirement, suite, environment and policy versions in force now, K3 otherwise unchanged; task evidence still judged against the task's own currency). tests/dev/test_cp28_fr_vr_09_production_path.py proves AT-FR-VR-09 for two dependencies and an intervening sibling merge with NO direct checkout: RequestBuilder's workspace port is ControlPlane.increment_workspaces, the lease step locates the work tree through PiTrial.run_workspace_path, so C02's start tree is the production port's checkout of the verified merge tree; seeded regression confirmed, the K1 RESTART names C02's exact start checkpoint, dependants blocked; unrestorable start checkpoint held (T10); no verified baseline, rewritten/other-writer/empty/artifact-less/foreign/other-candidate/stale-suite baselines and a planted workspace refuse the start. Still PARTIAL: (c2) the trial runtime composition (PiTrial.bind) still defaults to the shared per-project workspace (PiTrial._project_workspace) unless the deployment binds workspace=cp.increment_workspaces(...) (with D's repo_of/candidate_source_of on the task's increment work tree and an intake baseline 0): on that default a multi-dependency task's start tree is no verified-baseline checkout and its regression stays unconfirmed (fail-safe hold/ordinary repair); changing the trial default changes every trial flow (E05) and is left for triage; (d) independent re-review required. Builder verdict only; CR approval is not requirement acceptance. Checkpoint 27 cold review 2: whether the INTEGRATION rule applies is decided from the RAW record:verified_baseline records logged before the lease (any writer, rewritten or not) or a start tree naming one, never from the trusted ones only: rewriting every earlier baseline (OLDER COPY / ALTERED) no longer switches the rule off (it gave NO_INTEGRATION and an ordinary T13 repair); untrusted ones go to the unproven (T10 hold) path, also for a task with no dependency leased after the first merge (single baseline), whose trusted case is confirmed and restored.",
      "independent_verdict": null,
      "limitations": [
       "START baseline only for a task with exactly ONE dependency (addendum); since CR-0030 a task with several dependencies (or leased after an intervening sibling merge) uses the INTEGRATION baseline only when its recorded start tree names a record:verified_baseline of the integration controller whose merge request carries a signed per-test integration verification attempt; any other start stays without a confirmed regression",
-      "the INTEGRATION baseline needs the task's work tree to be a checkout of the verified baseline at lease; the production increment-workspace port currently refuses a fresh task (baseline evidence judged STALE against the new task's currency) and the trial adapter's default is a shared project workspace, so on production compositions such starts are not verified-baseline checkouts and their regressions stay unconfirmed (fail-safe; ordinary repair, or T10 hold when the merge request's integration verification shows the failing test passed)",
+      "the INTEGRATION baseline needs the task's work tree to be a checkout of the verified baseline at lease: proven through ControlPlane.increment_workspaces as RequestBuilder's workspace port (checkpoint 28: the port no longer refuses a fresh task); the trial adapter's DEFAULT workspace (PiTrial.bind without workspace=) is still a shared project workspace, so on that composition such starts are not verified-baseline checkouts and their regressions stay unconfirmed (fail-safe; ordinary repair, or T10 hold when the merge request's integration verification shows the failing test passed)",
       "the task's OWN last-good baseline is kept but unreachable on the frozen lifecycle (one T12 per task, SUCCEEDED -> INVALIDATED only); it is no longer exercised by a fixture write",
       "only protected (level 2) tests with a body digest are classified; the builder's own level 1 tests have no stable identity and stay TEST_FAILED",
       "the trust anchor is the controller and checkpoints identities in the hash-chained event log plus the controller's evidence signing key: a self-consistent forgery under those identities is not detectable here; the scheduler's restore reads the start checkpoint projection cross-checked against the dependency's last-good projection (no event-log writer check inside the lease transaction)",
@@ -8942,23 +9391,108 @@
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 (CI run 51048268537 shard 15): a builder task VERIFYING on its current run with PASS signed evidence but no trajectory monitor audit yet (the result endpoint writes it after R12/T06): T12 is refused by no_unresolved_gap (T12 guard text 'no monitor match') and the merge check trajectory_open reports it open (WAIT); after the controller's PASS audit both pass"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_a_match_recorded_after_verifying_still_fails_the_task_by_t10",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28: a match audited while the task is VERIFYING still ends the task by T10 (POLICY_DENIAL, escalation) and stays an open merge finding"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_the_verification_worker_waits_for_the_audit_instead_of_deciding_the_run",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28: the verification worker's refused T12 on an unaudited builder run is a counted WAIT, never the failure route (no defect report, no T13/T10); after the PASS audit the next turn passes T12"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28: on the real B2 result path (EngineRunSink) the audit write is delayed: in the window T12 is refused and the merge check is open; once D's MonitorEnforcer recorded PASS, T12 passes"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 trust anchor of the current run's audit (written only by the verification controller, event provenance checked): ABSENT, EMPTY, OLDER COPY (earlier run's audit), ALTERED WITH ITS OWN METADATA (event rewritten, hash recomputed), projection-only, ALTERNATE PATH (another writer), ALTERNATE ROOT (another task's audit) all keep T12 refused and the merge check open"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_control_the_controllers_audit_of_the_current_run_is_accepted",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 trust anchor control: the controller's own audit of the current run, carried forward unchanged by a later write, is accepted by T12 and the merge check"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "scenario": "t12-after-the-controllers-pass-audit",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-t12-once-the-audit-is-written",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_control_the_controllers_audit_of_the_current_run_is_accepted",
+       "scenario": "controllers-audit-of-the-current-run-trusted",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
        "scenario": null,
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "scenario": "t12-refused-while-the-builder-run-is-unaudited",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "scenario": "merge-check-open-while-the-builder-run-is-unaudited",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_a_match_recorded_after_verifying_still_fails_the_task_by_t10",
+       "scenario": "late-match-still-terminal-t10",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_the_verification_worker_waits_for_the_audit_instead_of_deciding_the_run",
+       "scenario": "worker-waits-for-the-unaudited-run",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-window-t12-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "altered_with_metadata"
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/verify/enforcement.py",
-      "asmh/verify/monitor.py"
+      "asmh/verify/monitor.py",
+      "asmh/verify/flow.py",
+      "asmh/sched/integration/worker.py",
+      "asmh/adapters/runflow.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; no positive control (a clean trajectory passing) mapped",
+     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -9512,17 +10046,7 @@
       },
       {
        "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_verify_protected_store.py::test_append_only",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
-       "scenario": null,
+       "scenario": "iso5-chk12-validator-passes",
        "case": null
       }
      ],
@@ -9559,13 +10083,28 @@
       },
       {
        "node": "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
-       "scenario": null,
+       "scenario": "planner-task-graph-job-proposal-refused",
        "case": null
       },
       {
        "node": "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
-       "scenario": null,
+       "scenario": "test-author-mount-refused",
+       "case": "workspace"
+      },
+      {
+       "node": "tests/dev/test_verify_protected_store.py::test_append_only",
+       "scenario": "admitted-protected-test-overwrite-refused",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
+       "scenario": "test-author-mount-refused",
+       "case": "scratch_workspace"
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
+       "scenario": "test-author-mount-refused",
+       "case": "product_snapshot"
       }
      ],
      "artefacts": [],
@@ -9615,7 +10154,7 @@
       {
        "id": "tests/dev/test_verify_obligations_jobs.py::test_missing_evidence_variant_fails_verification",
        "basis": "REFERENCES_AT",
-       "level": "COMPOSED"
+       "level": "COMPONENT"
       },
       {
        "id": "tests/dev/test_verify_obligations_jobs.py::test_obligations_property_matches_reference_kernel",
@@ -10650,6 +11189,12 @@
        "basis": "HAND_CHECKED",
        "level": "COMPONENT",
        "reason": "the exact AT clause: a clock advance turns the WAIVED gate into FAIL at expiry (G08)"
+      },
+      {
+       "id": "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "the AT clause through B's ApprovalService and C14's GateService on one engine: an enabled waiver turns the FAIL gate WAIVED (G06); a clock advance past expiry runs the expiry job (W03) and the re-evaluation turns the gate FAIL (G08)"
       }
      ],
      "positive": [
@@ -10662,6 +11207,11 @@
        "node": "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
        "scenario": "enabled-waiver-active-with-record",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
+       "scenario": "active-waiver-gate-waived",
+       "case": null
       }
      ],
      "negative": [
@@ -10671,8 +11221,8 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
-       "scenario": null,
+       "node": "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
+       "scenario": "clock-advance-turns-waived-gate-fail",
        "case": null
       }
      ],
@@ -10753,7 +11303,6 @@
       "tests/dev/test_eval_operator.py::test_refused_without_complete_evaluation_data",
       "tests/dev/test_eval_operator.py::test_service_records_operator_decisions_against_the_cr_0012_overlay",
       "tests/dev/test_gate_service.py::test_each_gate_state_change_is_logged_with_gate_state_changed_semantics",
-      "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
       "tests/dev/test_gate_waivers.py::test_a_forged_active_waiver_on_a_non_waivable_item_never_waives",
       "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
       "tests/dev/test_gate_waivers.py::test_config_non_waivable_items_only_tighten",
@@ -12924,13 +13473,13 @@
       {
        "id": "tests/dev/test_cp27_phase1_data_admission.py::test_direct_routed_gateway_refuses_customer_data_on_its_private_route",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "alternate route: B's RoutedGateway composed by any caller refuses the class"
       },
       {
        "id": "tests/dev/test_cp27_phase1_data_admission.py::test_arm_session_gateway_refuses_customer_data",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "alternate route: the comparison-arm session gateway refuses the class"
       },
       {
@@ -13033,18 +13582,18 @@
        "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "trust anchor: governance/phase-profile.json absent, empty, altered, older copy, alternate: every admission and use refused"
+       "reason": "trust anchor: governance/phase-profile.json absent, empty, altered, older copy, alternate: every admission and use refused; checkpoint 28: the second project is committed before the profile is broken, and committing a project (SPEC record) with the broken profile is itself refused"
       },
       {
        "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_governance_profile_is_the_pinned_one_and_names_its_cr",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "the governance profile in force is the pinned CR-0029 profile"
       },
       {
        "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_class_the_profile_does_not_admit_is_refused_by_the_stores",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "R3-a: a class the profile drops is refused by the stores; CUSTOMER_DATA stays refused (code floor)"
       },
       {
@@ -13064,6 +13613,132 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "equivalent-defect audit: dependency controller and run admission re-verify the stored signature; no register: refused"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_store_class_refusal_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01 reviewer probe on the public entry points: missing or {} profile: PUBLIC provenance, CUSTOMER_DATA and now every ordinary class (SOURCE_CODE ...) refused; the engine write rule too"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_positive_the_pinned_profile_admits_ordinary_classes_and_refuses_the_floor",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control: the exact pinned profile admits every ordinary class, refuses CUSTOMER_DATA; SECRET/unknown tags left to the stores' distinct validation"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_pinned_profile_every_direct_path_accepts_an_ordinary_class",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control: with the pinned profile the state, artifact, evidence, protected store and sealed log write an ordinary class and the direct RoutedGateway forwards one request"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: state store refuses a SOURCE_CODE record with an absent/empty/altered/older/alternate-path/alternate-root profile; no event appended"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: artifact store refuses SOURCE_CODE without a usable profile; no object file; invalid/SECRET tags keep their own refusal"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: evidence store refuses signed EVIDENCE_AUDIT evidence without a usable profile; no row"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: protected store refuses TEST_DATA without a usable profile; no record; invalid/SECRET tags keep their own refusal"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: sealed log refuses an EVIDENCE_AUDIT line without a usable profile; no log file"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: direct RoutedGateway refuses the next SOURCE_CODE call and any new gateway without a usable profile; zero upstream requests"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01 equivalent-defect audit: the engine's write rule (data_refusal) refuses a task naming SOURCE_CODE and a SPEC-tagged record without a usable profile"
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: Reviewer probe C on the real path, every profile probe: the run reaches its rejection limit while the profile is unusable; the deferred T07 (checkpoint of the run's EXISTING record, its escalation approval) commits. Pre-fix: the task stayed RUNNING (every write of a record naming a class refused)."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_checkpoint_refused_the_t10_fallback_fails_the_task",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The T10 fallback: the plane's production checkpoint port refuses (no context bundle), T07 is impossible; with no usable profile T10 (FAILED_TERMINAL, owner escalation, the run cancelled) still commits. Pre-fix: refused (\"task write refused: data classified SPEC ...\"), the task stayed RUNNING."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_reviewer_probe_c2_suspend_directly",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: Reviewer probe C2: RejectionLimitSuspension.suspend with no usable profile. Pre-fix: {'suspended': False, 'failed': False, 'state': 'RUNNING'} (checkpoint: execution_run write refused; T10: task write refused)."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: Lease expiry (R14 + T08) is a stop: it commits with no usable profile; the restart it would lead to is a NEW run (a record created with its class): refused, so the task is not leased to a new runtime."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_cancellation_commits",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: An owner's cancel request, R09 and (the adapter never answering) the controller's forced R11 + T19 commit while the profile is unusable: the lease is revoked and the task is CANCELLED."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: What ADMITS data stays refused with no usable profile, every probe: a class added to an existing task, a record created with a class (engine and direct store), an existing record re-tagged with another class, a stop scope creating anything but its own audit class, and an audit record created outside"
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The outbox re-check at dispatch (asmh.core.outbox OutboxDispatcher._refused): with no usable profile an effect that starts an execution environment (runtime.start, sandbox.create, runtime.resume, ...) is refused, a cleanup effect of the same run (sandbox.destroy, credentials.revoke, runtime.cancel) "
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_positive_pinned_profile_and_rewrites_without_a_new_class",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: POSITIVE: with the pinned profile everything is as before (a class added and a record created are admitted); with a broken profile an existing record rewritten with its own classes commits (no admission)."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: Reviewer probe D, every profile probe: the run's task names SOURCE_CODE, the profile is unusable. The tool call is answered with ONE logged DENY [\"fail_closed\", \"data_admission_refused\"] (engine-written, stage control_plane, settled under the request key: a re-send replays it), counted toward the ru"
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_admission_port_failure_is_a_logged_deny",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: An admission port that cannot answer counts as a refusal (fail closed), logged once."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_positive_admitted_run_is_decided_by_policy",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: POSITIVE: the run's admission holds (pinned profile, admitted project): the bundle decides (ALLOW)."
       }
      ],
      "positive": [
@@ -13100,6 +13775,31 @@
       {
        "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_owner_signed_statement_admits_and_its_signature_is_stored",
        "scenario": "owner-signed-admission-runs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_positive_the_pinned_profile_admits_ordinary_classes_and_refuses_the_floor",
+       "scenario": "pinned-profile-admits-ordinary-class",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_pinned_profile_every_direct_path_accepts_an_ordinary_class",
+       "scenario": "pinned-profile-direct-paths-accept-ordinary-class",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_positive_pinned_profile_and_rewrites_without_a_new_class",
+       "scenario": "pinned-profile-admits-class",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_positive_pinned_profile_and_rewrites_without_a_new_class",
+       "scenario": "profile-problem-rewrite-without-new-class-commits",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_positive_admitted_run_is_decided_by_policy",
+       "scenario": "admitted-run-tool-call-decided-by-bundle",
        "case": null
       }
      ],
@@ -13343,6 +14043,516 @@
        "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
        "scenario": "phase-profile-file-absent-or-altered-refuses-use",
        "case": "alternate"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_store_class_refusal_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-refuses-ordinary-class",
+       "case": "missing"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_store_class_refusal_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-refuses-ordinary-class",
+       "case": "modified-{}"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+       "scenario": "profile-problem-run-at-limit-still-suspended",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+       "scenario": "profile-problem-run-at-limit-still-suspended",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+       "scenario": "profile-problem-run-at-limit-still-suspended",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+       "scenario": "profile-problem-run-at-limit-still-suspended",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+       "scenario": "profile-problem-run-at-limit-still-suspended",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_run_at_its_limit_is_suspended_by_t07",
+       "scenario": "profile-problem-run-at-limit-still-suspended",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_checkpoint_refused_the_t10_fallback_fails_the_task",
+       "scenario": "profile-problem-t10-fallback-still-commits",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_reviewer_probe_c2_suspend_directly",
+       "scenario": "profile-problem-suspend-commits",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+       "scenario": "profile-problem-lease-expiry-commits",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+       "scenario": "profile-problem-lease-expiry-commits",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+       "scenario": "profile-problem-lease-expiry-commits",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+       "scenario": "profile-problem-no-new-runtime-start",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+       "scenario": "profile-problem-no-new-runtime-start",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_lease_expiry_commits_and_no_new_run_starts",
+       "scenario": "profile-problem-no-new-runtime-start",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_broken_profile_cancellation_commits",
+       "scenario": "profile-problem-cancel-commits",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-class-added-to-task-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-class-added-to-task-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-class-added-to-task-refused",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-class-added-to-task-refused",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-class-added-to-task-refused",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-class-added-to-task-refused",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-record-created-with-class-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-record-created-with-class-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-record-created-with-class-refused",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-record-created-with-class-refused",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-record-created-with-class-refused",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-record-created-with-class-refused",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-retag-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-retag-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-retag-refused",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-retag-refused",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-retag-refused",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-retag-refused",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-stop-scope-admits-no-data-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-stop-scope-admits-no-data-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-stop-scope-admits-no-data-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-stop-scope-admits-no-data-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-stop-scope-admits-no-data-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-stop-scope-admits-no-data-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-start-transitions-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-start-transitions-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-start-transitions-refused",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-start-transitions-refused",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-start-transitions-refused",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_a_new_class_is_still_refused_on_every_write_path",
+       "scenario": "profile-problem-start-transitions-refused",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+       "scenario": "profile-problem-cleanup-effects-performed",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+       "scenario": "profile-problem-cleanup-effects-performed",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+       "scenario": "profile-problem-cleanup-effects-performed",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+       "scenario": "profile-problem-starting-effects-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+       "scenario": "profile-problem-starting-effects-refused",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d1_outbox_refuses_starting_effects_and_performs_cleanup",
+       "scenario": "profile-problem-starting-effects-refused",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+       "scenario": "profile-problem-tool-call-denied",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+       "scenario": "profile-problem-tool-call-denied",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+       "scenario": "profile-problem-tool-call-denied",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+       "scenario": "profile-problem-tool-call-denied",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+       "scenario": "profile-problem-tool-call-denied",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_tool_call_of_a_run_without_data_admission_is_one_logged_counted_deny",
+       "scenario": "profile-problem-tool-call-denied",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d2_admission_port_failure_is_a_logged_deny",
+       "scenario": "admission-port-failure-denied",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -13350,11 +14560,15 @@
       "asmh/adapters/manager.py",
       "asmh/core/data_admission.py",
       "asmh/core/enablement.py",
+      "asmh/core/outbox.py",
       "asmh/core/store.py",
       "asmh/core/transitions.py",
       "asmh/evals/arm_runner.py",
       "asmh/evals/owner_decision.py",
+      "asmh/evals/reviewers.py",
+      "asmh/policy/run_permissions.py",
       "asmh/sched/composition.py",
+      "asmh/security/arm_sessions.py",
       "asmh/security/data_protection.py",
       "asmh/security/gateway.py",
       "asmh/security/model_routes.py",
@@ -13365,7 +14579,7 @@
       "tools/reviewer_cli.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance.",
+     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance. Checkpoint 28 (CP27-01): a phase profile PROBLEM (absent, empty, altered with its own metadata, older copy, alternate path or root) refuses EVERY class, ordinary classes included, on every direct path (class_refusal checks the profile first, then requires each named K5 class in the admitted set): state store, artifact store, evidence store, protected store, sealed log, the engine write rule and the direct RoutedGateway (which also refuses any call while the profile is unusable); no byte written or forwarded; the pinned profile still admits the ordinary classes. Checkpoint 28 cold review D1/D2 (tests/dev/test_cp28_cold_review_fixes.py): a phase profile problem refuses only what ADMITS or MOVES data. The engine write rule (data_refusal, with the record's committed data as `previous`) and the state store's class gate refuse a record created with a class or a class added to an existing record, but commit a rewrite of an existing record that adds no class; a K2 stop transition (STOP_TRANSITIONS: T05/T07/T08/T09/T10/T13/T15/T18-T21, R02/R05/R09/R11/R13-R16) may create its own audit record (escalation approval, EVIDENCE_AUDIT) in its transaction (stop_scope); the outbox refuses effects that start an execution environment (runtime.negotiate/start/resume, sandbox.create, run.create_*, verification.enqueue) and performs cleanup, and the transition engine refuses the K2 lease/start/resume transitions (T03, T04, R01, R03, R04, R06, R07). So a run at its limit with no usable profile is SUSPENDED (T07) or FAILED_TERMINAL (T10), lease expiry and cancellation commit, no new run starts, and a new class is still refused on every probe (absent, empty, altered with its own metadata, older copy, alternate path, alternate root). D2: every B2 tool call is first checked against the run's data admission (ControlPlane.run_data_admission; arm sessions: profile + session classes): refused, one logged DENY [fail_closed, data_admission_refused] (ordinary, counted; not a CR-0033 platform cause), settled under the request key.",
      "independent_verdict": null,
      "limitations": [
       "CR-0025: no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run of an admitted project reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted); the owner's provenance attestation is the phase 1 control",
@@ -13376,7 +14590,7 @@
       "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models is supporting unit evidence only"
      ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition; checkpoint 27 (CP26-02): test_cp27_phase1_data_admission.py (18 functions) read against the owner's phase 1 restriction; the CUSTOMER_DATA private-route positives of test_cp25/test_cp26/test_model_routes changed to the required phase 1 refusal; CR-0029: test_cp27_cr0029_data_attestation.py (14 functions) read against the owner's decision (signed attestation, governance profile, store refusal); the data-protection tests' CUSTOMER_DATA canaries moved to TEST_DATA with the store refusal asserted",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition; checkpoint 27 (CP26-02): test_cp27_phase1_data_admission.py (18 functions) read against the owner's phase 1 restriction; the CUSTOMER_DATA private-route positives of test_cp25/test_cp26/test_model_routes changed to the required phase 1 refusal; CR-0029: test_cp27_cr0029_data_attestation.py (14 functions) read against the owner's decision (signed attestation, governance profile, store refusal); the data-protection tests' CUSTOMER_DATA canaries moved to TEST_DATA with the store refusal asserted; checkpoint 28 (CP27-01): test_cp28_profile_fail_closed.py (10 functions) read against the reviewer's required correction; test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use builds its second project before breaking the profile and asserts that a project cannot be committed with a broken profile",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
@@ -13613,12 +14827,80 @@
        "id": "tests/dev/test_cp27_policy_latency.py::test_a_decision_that_waited_past_the_deadline_for_the_log_is_denied",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp28_decision_settlement.py::test_reviewer_probe_the_engine_itself_turns_an_allow_whose_log_write_passes_the_deadline_into_deny",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp28_decision_settlement.py::test_a_slow_log_write_never_answers_or_logs_an_allow_past_the_deadline",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp28_decision_settlement.py::test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-pf01-reference:AT-NFR-PF-01",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "CR-0034 reference-host measurement: tests/dev/test_at_policy_runtime.py::test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99 run by tools/pf01_reference.py in .github/workflows/kvm-pf01-reference.yml on the owner's runner pmgarg under the controlled-load precondition (1-minute load <= 0.5 x nproc, no other Runner.Worker or firecracker/jailer, process table visible); the cell passes only when ingest-kvm re-derives from pf01-reference.json and pf01-reference.xml n 600, p95 < 50 ms, p99 < 250 ms, the node passed, host facts recorded and GitHub's job runner name pmgarg"
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_reviewer_probe_b_an_allow_committed_after_the_deadline_is_never_answered",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: Reviewer probe B on the real path: the decision's COMMIT takes 0.4 s. The answer is no decision (503) within the server's budget, never the ALLOW; the log holds the late ALLOW, which this engine never replays (a re-send is 503 too). Pre-fix: 200 ALLOW after 827 ms (window 250 ms)."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The engine's own entry point: a decision whose COMMIT ends after its deadline raises Unavailable (logged, not answered); with a fast commit the same decision is ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_the_settlement_waits_a_bounded_time_for_the_decision_log",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The decision log is held (a decision still writing): the fail-closed settlement gives up after its bound with Unavailable (nothing answered) instead of waiting without limit and replaying whatever settled meanwhile."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_the_window_starts_at_receipt",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: The time the request spends before the decision is asked (authentication, the run view, the limit check) is part of its window: a request that reaches `_decide` with its window gone is never answered ALLOW. Pre-fix: the window started at `_decide`: ALLOW answered 0.3 s after receipt."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_server_budget_fits_inside_the_shims_timeout",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "checkpoint 28 cold review: K1 s2 / NFR-PF-01 (frozen 250 ms, unchanged): the server's decision window plus its settlement bound plus the transport margin fits inside the shim's timeout; an endpoint configured otherwise is refused. Pre-fix: server window == shim timeout == 250 ms."
+      },
+      {
+       "id": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_logged_latency_includes_the_wait_for_the_log",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 cold review: latency_ms is measured through the append (the lock wait and BEGIN included), not before the log write. Pre-fix: a decision that waited 80 ms for the decision log logged a latency of a few ms."
+      },
+      {
+       "id": "tests/dev/test_cp28_decision_store_contention.py::test_tool_calls_are_decided_inside_their_window_while_a_conductor_turn_holds_a_long_store_read",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 (NFR-PF-01 on the composed Pi path): the production composition (durable SQLite plane, ControlPlane.run_permissions, SerializedRunEndpoints) answers 5 tool calls with their logged ALLOW inside the 200 ms server window while another thread holds a store read open for seconds (a conductor turn's long read). Pre-fix: the request waited for that read (the store's one lock) and was answered DENY fail_closed endpoint_timeout after 10.0 s."
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_at_policy_runtime.py::test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99",
        "scenario": "p95-and-p99-under-concurrent-load",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline",
+       "scenario": "engine-fast-commit-allow",
        "case": null
       }
      ],
@@ -13647,10 +14929,73 @@
        "node": "tests/dev/test_cp27_policy_latency.py::test_a_decision_that_waited_past_the_deadline_for_the_log_is_denied",
        "scenario": "history-wait-times-out-to-deny",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_decision_settlement.py::test_reviewer_probe_the_engine_itself_turns_an_allow_whose_log_write_passes_the_deadline_into_deny",
+       "scenario": "slow-log-write-times-out-to-deny",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_decision_settlement.py::test_a_slow_log_write_never_answers_or_logs_an_allow_past_the_deadline",
+       "scenario": "endpoint-slow-log-no-late-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_decision_settlement.py::test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record",
+       "scenario": "endpoint-hung-decision-no-late-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_reviewer_probe_b_an_allow_committed_after_the_deadline_is_never_answered",
+       "scenario": "late-commit-never-answered-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_reviewer_probe_b_an_allow_committed_after_the_deadline_is_never_answered",
+       "scenario": "late-commit-never-replayed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline",
+       "scenario": "engine-late-commit-raises",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_the_settlement_waits_a_bounded_time_for_the_decision_log",
+       "scenario": "settlement-wait-is-bounded",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_the_window_starts_at_receipt",
+       "scenario": "window-starts-at-receipt",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_server_budget_fits_inside_the_shims_timeout",
+       "scenario": "server-window-equal-to-shim-timeout-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_server_budget_fits_inside_the_shims_timeout",
+       "scenario": "server-window-inside-shim-timeout",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_logged_latency_includes_the_wait_for_the_log",
+       "scenario": "latency-measured-through-the-write",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_decision_store_contention.py::test_tool_calls_are_decided_inside_their_window_while_a_conductor_turn_holds_a_long_store_read",
+       "scenario": "decision-waits-for-store-read",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/endpoints.py",
+      "asmh/adapters/sdk.py",
+      "asmh/adapters/shim.py",
       "asmh/core/store.py",
       "asmh/policy/engine.py",
       "asmh/policy/floor.py",
@@ -13659,11 +15004,12 @@
       "asmh/policy/run_permissions.py",
       "asmh/security/observed_controls.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27)",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); held PARTIAL until such a run on pmgarg is ingested (GitHub-hosted CI results of the load test are regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW Checkpoint 28 cold review D3 (tests/dev/test_cp28_cold_review_fixes.py): the decision's deadline bounds its WRITE: a non-DENY waits for the decision log's lock only until its deadline, is checked after the append and again after COMMIT (a non-DENY committed late is logged but never answered or replayed by the engine: Unavailable, 503); the endpoint's fail-closed settlement waits a bounded time (PERMISSION_SETTLE_WAIT_S, then 503); the window starts at the request's receipt; the server budget (PERMISSION_DECISION_WINDOW_S 200 ms + 20 ms settlement) is shorter than the shim's frozen 250 ms K1 timeout by PERMISSION_TRANSPORT_MARGIN_S (30 ms); logged latency_ms is measured through the append. Reviewer probe B (commit delayed 0.4 s): pre-fix 200 ALLOW after 827 ms, now 503 within the budget and never replayed. Checkpoint 28 (Y12, composed Pi path, tests/dev/test_cp28_decision_store_contention.py): a decision no longer waits for unrelated store READS: SqliteStateStore.read runs each read in its own WAL snapshot on a read-only connection to the same file (writes still one at a time). Measured on test_cp19_durable_human_wait[pi-runtime] (unloaded host): over 3 runs before, 7 DENY endpoint_timeout, 2 DENY decision_deadline, 3 no-decision (503) answers and 2 ALLOWs answered after the shim's 250 ms; over 5 runs after, none (max 194 ms receipt to answer). A decision whose log write coincides with another write transaction longer than its window (transition guards P10/T12/I01 measured up to 1.26 s) is still settled fail-closed (logged DENY or no decision, never an ALLOW).",
      "independent_verdict": null,
      "limitations": [
-      "the SRS 'reference host' is not defined in the baseline; measured on the CI runner (ubuntu-24.04) and a 2-core pinned local host"
+      "the reference host is the runner pmgarg (CR-0034); no kvm-pf01-reference run of the candidate is ingested yet, so the p95/p99 bound is not yet shown on the reference host; CI (ubuntu-24.04, GitHub-hosted) and local measurements are regression signals only",
+      "the controlled-load precondition sees this host's process table and load average only: steal time from other VMs on a hypervisor, processes in other PID namespaces and CPU frequency/thermal state are not checked (CR-0034 residuals)"
      ],
      "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition",

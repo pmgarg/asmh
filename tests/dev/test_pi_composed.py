@@ -34,7 +34,7 @@ from asmh.security.model_routes import ScriptedTransport  # B cp45: a test doubl
 from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
-from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
+from tests.dev.test_integration_flow import ART, Clock, _workspace, to_implementation
 from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
 from tests.dev.test_runflow import AllowAll, RunPlatform
 
@@ -203,6 +203,9 @@ def test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_contro
     traj = p.trajectory.events(run)
     assert [(e["kind"], e["value"][:10]) for e in traj] == [("FILE_READ", "calc.py"), ("FILE_WRITE", "calc.py"),
                                                            ("COMMAND", "git add -A")], traj   # propose: no K6
+    # the result endpoint writes the audit AFTER R12/T06 committed VERIFYING, as a separate write: wait for it (T12 and
+    # the merge check refuse until it is there; tests/dev/test_cp28_monitor_audit_order.py)
+    assert wait_for(lambda: "monitor_audit" in p.proj("task", impl).data, timeout=60), p.proj("task", impl).data.keys()
     audit = thaw(p.proj("task", impl).data["monitor_audit"])
     assert [(a["run_id"], a["outcome"]) for a in audit] == [(run, "PASS")]   # D's MonitorEnforcer audited the run
     # telemetry arrived through the composed endpoint into the collector: one complete trace tree for the task
@@ -288,7 +291,8 @@ def test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline(tmp
         eid = ev.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
         p.eng.put_record("verified_baseline", new_id("art"), {
             "project_id": p.prj, "commit": commit, "tree": tree, "verified_commit": commit, "target_branch": "main",
-            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64, "build_artifacts": {},
+            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64,
+            "build_artifacts": {f"candidate:{commit}": ART},     # as record_baseline: the verified candidate archive
             "evidence": [eid], "integration": None, "capability_register_digest": "sha256:" + "4" * 64,
             "sequence": 1}, project_id=p.prj, actor=INTEGRATION_CONTROLLER, idempotency_key="b1")
         p.tick()

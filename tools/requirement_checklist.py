@@ -577,7 +577,9 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
                  f"{k} {v}" for k, v in sorted(Counter(a["builder_verdict"] for r in rows
                                                        for a in r["acceptance_tests"]).items())) + ".", ""]
     if execution:
-        lines += ["## Execution provenance", "", f"Candidate commit {execution['candidate']}.", ""]
+        lines += ["## Execution provenance", "",
+                  f"Candidate commit {execution['candidate']} (the code commit the execution records bind); "
+                  f"checked at {execution.get('checked_at', execution['candidate'])}.", ""]
         by = execution.get("records_by_source") or {}
         lines += [f"Records: CI {by.get('CI', 0)}, KVM {by.get('KVM', 0)}, LOCAL {by.get('LOCAL', 0)}. A KVM record is "
                   "the kvm-results artifact of a KVM workflow run of the candidate on the self-hosted KVM runner "
@@ -743,7 +745,13 @@ def execution_summary() -> dict:
             for r in d.get("records") or []]
     invs = [i for i in d.get("ci_inventories") or [] if isinstance(i, dict)]
     kinvs = [i for i in d.get("kvm_inventories") or [] if isinstance(i, dict)]
-    return {"candidate": cand, "records": recs, "problems": problems,
+    # checkpoint 27 review: `candidate` names the CODE commit the execution records bind (the commit CI and KVM ran
+    # on), not the hand-off commit the checklist is regenerated at (which may differ only in the checklist outputs and
+    # hand-off documents; RE.verify checks that). `checked_at` is that HEAD. Records on more than one commit (or none):
+    # no single code candidate, so `candidate` stays the HEAD and `code_commits` lists them.
+    code = sorted({r["commit"] for r in recs if isinstance(r.get("commit"), str) and r["commit"]})
+    return {"candidate": code[0] if len(code) == 1 else cand, "checked_at": cand, "code_commits": code,
+            "records": recs, "problems": problems,
             "ci_inventories": invs, "kvm_inventories": kinvs, "flaky": flaky,
             "records_by_source": dict(Counter(r["source"] for r in recs)),
             "local_only": bool(recs) and all(r["source"] == "LOCAL" for r in recs)}

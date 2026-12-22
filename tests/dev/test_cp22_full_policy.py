@@ -209,8 +209,10 @@ def test_human_denied_ask_counts_toward_the_rejection_limit(ask_world):
     assert dec.engine.run_denials(run_view().run_id) == 4
     assert "rejection_limit_reached" in answers[2]["reasons"]
     logged = [e.payload for e in w.store.iter_events() if e.type == "policy.decided"]
-    assert [x["decision"] for x in logged] == ["ASK", "ASK", "DENY", "DENY", "DENY", "DENY"]
-    assert logged[2]["decision_id"] == answers[0]["decision_id"]           # the answer is the logged decision
+    # CR-0033 / CP27-03: each request is ONE logged decision equal to its answer (was: the second request logged an
+    # ASK and then a derived DENY, two records for one request)
+    assert [x["decision"] for x in logged] == ["ASK", "DENY", "DENY", "DENY", "DENY"]
+    assert [x["decision_id"] for x in logged[1:]] == [a["decision_id"] for a in answers]  # the answers are the log
 
 
 def test_denials_are_counted_per_run_across_engine_objects(base_registry):

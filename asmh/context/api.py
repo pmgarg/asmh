@@ -13,13 +13,13 @@ from asmh.context.protected_inputs import (FORMAT as PROTECTED_INPUTS_FORMAT, SC
                                            context_scan_problems, declaration_problems,
                                            declare_protected_inputs_from_records, hidden_criteria_digest,
                                            hidden_suite_digest, resolve_protected_inputs)
-from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, checkout_baseline,
-                                   start_increment, verify_baseline_evidence)
+from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseline, baseline_currency,
+                                   checkout_baseline, start_increment, verify_baseline_evidence)
 
 __all__ = ["REWORK_RECORDS", "BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
            "SECRET_PATTERNS", "contains_secret", "STRATEGIES", "Compaction", "ContextGuard", "Message", "compact", "estimate_tokens",
            "handoff_summary", "select_strategy", "LoopDetector", "LoopVerdict", "RunLoopMonitor", "fingerprint", "IncrementStart",
-           "VerifiedBaseline", "start_increment", "checkout_baseline", "verify_baseline_evidence", "INTAKE_BASIS",
+           "VerifiedBaseline", "baseline_currency", "start_increment", "checkout_baseline", "verify_baseline_evidence", "INTAKE_BASIS",
            "ADR_RULE", "CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks",
            "plane_protected_of", "PROTECTED_INPUTS", "ProtectedSources", "PROTECTED_DECLARATION",
            "declare_protected_inputs",

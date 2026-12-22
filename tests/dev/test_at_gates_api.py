@@ -391,6 +391,8 @@ def test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests(tmp_p
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
     res = json.loads(out.read_text())
     assert {c["id"]: c["status"] for c in res["checks"]} == {c: "PASS" for c in AT_CHECKS}  # AT-FR-RT-16: POSITIVE design-checks-pass
+    # AT-FR-VR-22 "ISO-5 in CHK-12 passes": the frozen validator's CHK-12 result on the baseline, by itself
+    assert [c["status"] for c in res["checks"] if c["id"] == "CHK-12"] == ["PASS"]  # AT-FR-VR-22: POSITIVE iso5-chk12-validator-passes
     assert {n["id"]: n["detected"] for n in res["negative_tests"]} == {n: True for n in AT_NEGATIVES}  # AT-FR-RT-16: NEGATIVE nt-g09b-and-nt-g09c-detected
 
 

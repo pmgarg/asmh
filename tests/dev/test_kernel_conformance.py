@@ -31,6 +31,14 @@ from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, TransitionEngine
 from tests.dev.k5_fixtures import k5_entity
+from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
+
+
+@pytest.fixture(autouse=True)
+def _later_phase_machines_use_phase1_data(monkeypatch):
+    """Later-phase machines run under the verified phase 1 data profile (tests/dev/later_phase_data.py, CP27-01)."""
+    use_phase1_data_profile_for_later_phases(monkeypatch)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
