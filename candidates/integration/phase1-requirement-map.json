@@ -9427,6 +9427,12 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "checkpoint 28 trust anchor control: the controller's own audit of the current run, carried forward unchanged by a later write, is accepted by T12 and the merge check"
+      },
+      {
+       "id": "tests/dev/test_cp29_audit_crash_escalation.py::test_an_audit_crash_stays_fail_closed_escalates_at_the_bound_and_the_owner_resolves_it",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (E04 audit-crash owner route): the real B2 result endpoint commits R12/T06 and the process dies before the monitor audit; on SQLite with process restarts and the production-composed verification plane the task stays VERIFYING (no T12/T13/T10, no defect report, merge check open, nothing merged); the verification worker's counted wait continues across the restart and at the plane-clock bound escalates to the owner (project hold + one ESCALATION of the persistent wait); held afterwards; the owner's cancel (K4 cancel_requested, maintenance cancellation job: VerificationController.stop then T19) and decision (GRANT or DENY, hold released) resolve it with nothing merged and no re-ask"
       }
      ],
      "positive": [
@@ -9444,6 +9450,11 @@
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_control_the_controllers_audit_of_the_current_run_is_accepted",
        "scenario": "controllers-audit-of-the-current-run-trusted",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_audit_crash_escalation.py::test_an_audit_crash_stays_fail_closed_escalates_at_the_bound_and_the_owner_resolves_it",
+       "scenario": "audit-crash-owner-cancel-resolves",
+       "case": "GRANT"
       }
      ],
      "negative": [
@@ -9481,6 +9492,21 @@
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
        "scenario": "monitor-audit-trust-anchor-probe",
        "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp29_audit_crash_escalation.py::test_an_audit_crash_stays_fail_closed_escalates_at_the_bound_and_the_owner_resolves_it",
+       "scenario": "audit-crash-worker-counted-wait",
+       "case": "GRANT"
+      },
+      {
+       "node": "tests/dev/test_cp29_audit_crash_escalation.py::test_an_audit_crash_stays_fail_closed_escalates_at_the_bound_and_the_owner_resolves_it",
+       "scenario": "audit-crash-wait-escalates-to-the-owner",
+       "case": "GRANT"
+      },
+      {
+       "node": "tests/dev/test_cp29_audit_crash_escalation.py::test_an_audit_crash_stays_fail_closed_escalates_at_the_bound_and_the_owner_resolves_it",
+       "scenario": "audit-crash-merge-check-open",
+       "case": "GRANT"
       }
      ],
      "artefacts": [],
@@ -9492,7 +9518,7 @@
       "asmh/adapters/runflow.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped",
+     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped; checkpoint 29 (E04): a crash between the run result and its audit stays fail closed across restarts on the composed plane, the counted wait escalates to the owner at its bound, and the owner's cancel plus escalation decision resolve it (the maintenance cancellation job now stops the VERIFYING task's verification job); no automatic re-audit (phase 2 CR)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,

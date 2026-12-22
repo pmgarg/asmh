@@ -942,6 +942,10 @@ class ControlPlane:
         # maintenance runs the cancellation controller, so an owner's cancel request ends the run (R09 -> adapter ->
         # R11, or at the timeout: lease revoked, sandbox destroyed, cancel.timeout) without a caller ticking it
         self.run_sandbox: Any = None
+        # checkpoint 29 (E04, FR-VR-13 audit-crash owner route): the plane's one VerificationController, set by
+        # `verification()`; the maintenance cancellation job stops a VERIFYING task's verification job through it (K2
+        # T19 guard run_cancelled), so an owner's cancel of a VERIFYING task (K4 :cancel, P17 tasks.cancel_all) ends it
+        self.verification_controller: Any = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
@@ -3007,6 +3011,7 @@ class ControlPlane:
         # start tree is repaired from (asmh.verify.regression start_history; restored by run.create_or_resume)
         vc.start_checkpoint = self.checkpoints.tag_start
         vc.register(self.dispatcher)
+        self.verification_controller = vc        # checkpoint 29: the maintenance cancellation job's stop port
         return vc
 
     def _run_tree_of_run(self, run: Mapping[str, Any]) -> Any:
@@ -3182,8 +3187,12 @@ class ControlPlane:
                                          log=logging.getLogger("asmh.requirement_review").warning)
             jobs.register("signed_requirement_review", HEARTBEAT, lambda: rr.step(project_id))
         if self.run_sandbox is not None:          # checkpoint 24 round 2 (FR-RT-06): cancel requests are acted on
+            # checkpoint 29 (E04): with the plane's verification controller as the stop port of a VERIFYING task
+            # (before, none was composed here: its verification_stop was never recorded and T19 stayed refused, so the
+            # owner's cancel of a VERIFYING task, e.g. one escalated after a crash lost its monitor audit, never ended)
             jobs.register("cancellation", HEARTBEAT,
-                          lambda: self.cancellation(project_id, sandbox=self.run_sandbox).tick(),
+                          lambda: self.cancellation(project_id, sandbox=self.run_sandbox,
+                                                    verification=self.verification_controller).tick(),
                           due=lambda now: self._cancel_pending(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
