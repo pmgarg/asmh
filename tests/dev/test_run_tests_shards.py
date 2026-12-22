@@ -16,7 +16,7 @@ spec.loader.exec_module(rt)
 def test_the_shards_cover_every_test_file_exactly_once():
     files = rt.test_files()
     assert "tests/dev/test_run_tests_shards.py" in files and len(files) > 100
-    for n in (1, 2, 4, 6, 12):
+    for n in (1, 2, 4, 6, 12, 20):
         shards = rt.plan(n)
         flat = [f for s in shards for f in s]
         assert sorted(flat) == files and len(flat) == len(set(flat)), n
