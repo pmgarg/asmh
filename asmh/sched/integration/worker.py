@@ -8,7 +8,8 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
   every observation re-resolved in B's signed evidence store against the versions in force (review A08);
 * ``evidence``: the signed records the obligation set cites, as {id, outcome, current, candidate, obligation_id};
   unreadable records are reported with ``current`` False and their reason;
-* ``trajectory_open``: non-PASS trajectory-monitor verdicts the controller recorded on the task (``monitor_audit``);
+* ``trajectory_open``: non-PASS trajectory-monitor verdicts the controller recorded on the task (``monitor_audit``), and
+  for a builder task a current run without the controller's trusted audit (D's ``monitor_open``; a WAIT);
 * ``undeclared_dependencies``: the port ``undeclared_dependencies_of(task_id, candidate)`` (C19.5 dependency admission);
   without it, every dependency manifest the candidate changed against its merge base with the target counts as never
   admitted (fail closed; nothing changed = nothing undeclared);
@@ -50,7 +51,7 @@ from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
 from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
                              verify_merge_tree)
-from asmh.verify.api import Reason, j03_undecided
+from asmh.verify.api import Reason, j03_undecided, monitor_open
 from asmh.verify.api import design_compilation as _compilation
 
 CHECK_ERROR = "DEPENDENCY_CHECK_ERROR"      # checkpoint 24: the check could not run (a wait), not an undeclared package
@@ -170,10 +171,12 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         return out
 
     def trajectory_open(task_id: str) -> list:
-        d = data(task_id)
-        if d is None:
-            return [f"unknown task {task_id}"]
-        return monitor_findings(d)
+        # checkpoint 28: D's monitor_open also counts a builder task's CURRENT run without the verification
+        # controller's trusted audit as open (the audit is written after T06; a missing one is never "no match")
+        with engine.store.read() as u:
+            view = ReadView(u)
+            p = view.projection("task", task_id)
+            return [f"unknown task {task_id}"] if p is None else monitor_open(view, p)
 
     def undeclared(task_id: str) -> list:
         t = task(task_id)

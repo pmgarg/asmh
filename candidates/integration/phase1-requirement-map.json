@@ -9391,23 +9391,108 @@
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 (CI run 51048268537 shard 15): a builder task VERIFYING on its current run with PASS signed evidence but no trajectory monitor audit yet (the result endpoint writes it after R12/T06): T12 is refused by no_unresolved_gap (T12 guard text 'no monitor match') and the merge check trajectory_open reports it open (WAIT); after the controller's PASS audit both pass"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_a_match_recorded_after_verifying_still_fails_the_task_by_t10",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28: a match audited while the task is VERIFYING still ends the task by T10 (POLICY_DENIAL, escalation) and stays an open merge finding"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_the_verification_worker_waits_for_the_audit_instead_of_deciding_the_run",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28: the verification worker's refused T12 on an unaudited builder run is a counted WAIT, never the failure route (no defect report, no T13/T10); after the PASS audit the next turn passes T12"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28: on the real B2 result path (EngineRunSink) the audit write is delayed: in the window T12 is refused and the merge check is open; once D's MonitorEnforcer recorded PASS, T12 passes"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 trust anchor of the current run's audit (written only by the verification controller, event provenance checked): ABSENT, EMPTY, OLDER COPY (earlier run's audit), ALTERED WITH ITS OWN METADATA (event rewritten, hash recomputed), projection-only, ALTERNATE PATH (another writer), ALTERNATE ROOT (another task's audit) all keep T12 refused and the merge check open"
+      },
+      {
+       "id": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_control_the_controllers_audit_of_the_current_run_is_accepted",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 28 trust anchor control: the controller's own audit of the current run, carried forward unchanged by a later write, is accepted by T12 and the merge check"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "scenario": "t12-after-the-controllers-pass-audit",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-t12-once-the-audit-is-written",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_control_the_controllers_audit_of_the_current_run_is_accepted",
+       "scenario": "controllers-audit-of-the-current-run-trusted",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
        "scenario": null,
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "scenario": "t12-refused-while-the-builder-run-is-unaudited",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
+       "scenario": "merge-check-open-while-the-builder-run-is-unaudited",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_a_match_recorded_after_verifying_still_fails_the_task_by_t10",
+       "scenario": "late-match-still-terminal-t10",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_the_verification_worker_waits_for_the_audit_instead_of_deciding_the_run",
+       "scenario": "worker-waits-for-the-unaudited-run",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-window-t12-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "altered_with_metadata"
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/verify/enforcement.py",
-      "asmh/verify/monitor.py"
+      "asmh/verify/monitor.py",
+      "asmh/verify/flow.py",
+      "asmh/sched/integration/worker.py",
+      "asmh/adapters/runflow.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; no positive control (a clean trajectory passing) mapped",
+     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,

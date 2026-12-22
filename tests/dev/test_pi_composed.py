@@ -203,6 +203,9 @@ def test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_contro
     traj = p.trajectory.events(run)
     assert [(e["kind"], e["value"][:10]) for e in traj] == [("FILE_READ", "calc.py"), ("FILE_WRITE", "calc.py"),
                                                            ("COMMAND", "git add -A")], traj   # propose: no K6
+    # the result endpoint writes the audit AFTER R12/T06 committed VERIFYING, as a separate write: wait for it (T12 and
+    # the merge check refuse until it is there; tests/dev/test_cp28_monitor_audit_order.py)
+    assert wait_for(lambda: "monitor_audit" in p.proj("task", impl).data, timeout=60), p.proj("task", impl).data.keys()
     audit = thaw(p.proj("task", impl).data["monitor_audit"])
     assert [(a["run_id"], a["outcome"]) for a in audit] == [(run, "PASS")]   # D's MonitorEnforcer audited the run
     # telemetry arrived through the composed endpoint into the collector: one complete trace tree for the task
