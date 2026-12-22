@@ -2068,7 +2068,8 @@ def test_new_increment_starts_from_the_project_verified_baseline_through_the_com
     evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
     eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
     base = VerifiedBaseline(project_id=p.prj, commit=commit, config_digest="sha256:" + "1" * 64,
-                            build_artifacts={}, evidence=(eid,), capability_register_digest="sha256:" + "4" * 64)
+                            build_artifacts={f"candidate:{commit}": ART}, evidence=(eid,),
+                            capability_register_digest="sha256:" + "4" * 64)
     s = p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws1")
     assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
     assert (tmp_path / "ws1" / "app.py").read_text().endswith("return 200\n")
@@ -2172,7 +2173,8 @@ def test_increment_workspace_warm_starts_only_from_the_integration_controllers_b
     evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
     eid = evidence.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
     data = {"project_id": p.prj, "commit": commit, "tree": tree, "verified_commit": commit, "target_branch": "main",
-            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64, "build_artifacts": {},
+            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64,
+            "build_artifacts": {f"candidate:{commit}": ART},     # as record_baseline: the verified candidate archive
             "evidence": [eid], "integration": None, "capability_register_digest": "sha256:" + "4" * 64, "sequence": 1}
     p.eng.put_record("verified_baseline", new_id("art"), data, project_id=p.prj, actor=SVC, idempotency_key="b0")
     with pytest.raises(PreconditionFailed, match="integration controller"):

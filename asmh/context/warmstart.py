@@ -109,12 +109,23 @@ def _check_shape(b: VerifiedBaseline) -> None:
         raise PreconditionFailed("baseline has no evidence: it is not verified")
 
 
+def baseline_currency(b: VerifiedBaseline, current: Any) -> Any:
+    """Checkpoint 28 (CP26-05, CR-0030): the verification currency a baseline's evidence is judged against: the
+    versions in force NOW (`current`: requirement, suite, environment and policy versions, asmh.thread CurrentVersions)
+    with the baseline's OWN subject: the candidate its merge verified (`evidence_commit`) and the build artifacts the
+    integration controller recorded with it. Never the subject of the task that is about to start from it (a fresh task
+    has no candidate, a later one another: its currency would make every record of a verified baseline STALE)."""
+    import dataclasses
+    return dataclasses.replace(current, source_commit=b.evidence_commit,
+                               artifact_digests=frozenset(b.build_artifacts.values()))
+
+
 def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, current: Any) -> list[str]:
     """Each named record is read from B's append-only evidence store, which re-verifies its DSSE signature against
     the trust policy on every read (a tampered or unsigned row is not served). It must belong to this project,
     bind exactly the baseline commit, be CURRENT against the versions in force (K3 s4: not STALE, not REVOKED) and
     PASS. Returns the problems; empty = verified. `current` is asmh.thread CurrentVersions."""
-    from asmh.thread.api import evidence_status   # control-plane only: the runtime image imports this package
+    from asmh.thread.api import evidence_status, stale_reasons   # control-plane only: the runtime image imports it
     if not b.evidence:                            # nothing signed: never "verified" by evidence (CR-0010 is separate)
         return ["baseline has no signed evidence"]
     problems: list[str] = []
@@ -131,7 +142,9 @@ def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, curren
             problems.append(f"{eid}: evidence for commit {rec['subject']['source_commit']}, not the verified "
                             f"candidate {b.evidence_commit}")
         status = evidence_status(rec, current, revoked)
-        if status != "CURRENT":
+        if status == "STALE":
+            problems.append(f"{eid}: evidence is STALE ({', '.join(stale_reasons(rec, current))})")
+        elif status != "CURRENT":
             problems.append(f"{eid}: evidence is {status}")
         if rec["result"]["outcome"] != "PASS":
             problems.append(f"{eid}: outcome {rec['result']['outcome']}")

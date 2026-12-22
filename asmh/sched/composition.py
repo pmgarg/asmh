@@ -46,7 +46,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
+from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
 from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
@@ -2638,13 +2638,20 @@ class ControlPlane:
                         task_data: Mapping | None = None) -> IncrementStart:
         """S1.17.8 / FR-CX-05 on the composed plane: a new increment starts from the project's verified baseline,
         whose evidence is read from THIS project's evidence store (B, project-scoped) and judged against the versions
-        in force now (current_versions_of), never from a conversation. No evidence store composed = refused."""
+        in force now (current_versions_of), never from a conversation. No evidence store composed = refused.
+
+        Checkpoint 28 (CP26-05, CR-0030): the evidence is judged against the BASELINE's own verification currency
+        (asmh.context.warmstart.baseline_currency: the candidate its merge verified and the build artifacts the
+        integration controller recorded with it; requirement, suite, environment and policy versions in force now),
+        never against the currency of the task about to start from it (``task_data`` no longer decides the subject:
+        a fresh task has no verified candidate, so every record of every verified baseline was STALE for it and the
+        production start of any task after the first merge was refused)."""
         if baseline.project_id != project_id:
             raise PreconditionFailed(f"baseline of {baseline.project_id} offered for {project_id}")
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
         if store is None:
             raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
-        current = self._current_versions(project_id, dict(task_data or {}))
+        current = baseline_currency(baseline, self._current_versions(project_id, {"project_id": project_id}))
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
                                approval_current=self.intake_approval_current(project_id))
 

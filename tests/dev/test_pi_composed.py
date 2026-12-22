@@ -34,7 +34,7 @@ from asmh.security.model_routes import ScriptedTransport  # B cp45: a test doubl
 from asmh.security.api import RunRequirements, SandboxManager, sandbox_effects, sandbox_plan
 from tests.dev.scripted_model import ScriptedModel
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
-from tests.dev.test_integration_flow import Clock, _workspace, to_implementation
+from tests.dev.test_integration_flow import ART, Clock, _workspace, to_implementation
 from tests.dev.test_pi_adapter import ROOT, LEDGER, LEDGER_RUN, MANIFEST, MREF, PROFILE, ROUTE
 from tests.dev.test_runflow import AllowAll, RunPlatform
 
@@ -288,7 +288,8 @@ def test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline(tmp
         eid = ev.append(p.prj, rid, commit, "PASS", CONTROLLER_OBSERVED)
         p.eng.put_record("verified_baseline", new_id("art"), {
             "project_id": p.prj, "commit": commit, "tree": tree, "verified_commit": commit, "target_branch": "main",
-            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64, "build_artifacts": {},
+            "merge_request": "mr-1", "intent": "int_1", "config_digest": "sha256:" + "1" * 64,
+            "build_artifacts": {f"candidate:{commit}": ART},     # as record_baseline: the verified candidate archive
             "evidence": [eid], "integration": None, "capability_register_digest": "sha256:" + "4" * 64,
             "sequence": 1}, project_id=p.prj, actor=INTEGRATION_CONTROLLER, idempotency_key="b1")
         p.tick()
