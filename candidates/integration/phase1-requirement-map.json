@@ -3832,7 +3832,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-POL-07, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
+     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-POL-07, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-POL-07 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -5745,17 +5745,23 @@
        "id": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-role-sandbox:AT-FR-RT-06",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "checkpoint 29 (E04 KVM mapping): the role sandbox's agent-VM exercise (tools/agent_vm_exercise.py cancel_timeout_destroy) on a real Firecracker microVM: a forced destroy with a cancel reason reaps the VMM before destroy returns, the isolation record is FAILED (never BOOTING) and no guest-exit grace is given; passed in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked)"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/kvm_eval_trial.py::test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_the_lease",
-       "scenario": null,
+       "scenario": "missed-timeout-destroys-the-microvm",
        "case": null
       },
       {
        "node": "tests/dev/kvm_eval_trial.py::test_at_fr_rt_06_cancel_stops_the_microvm_run_within_the_timeout_and_releases_the_lease",
-       "scenario": null,
+       "scenario": "microvm-cancel-completes-within-the-timeout",
        "case": null
       },
       {
@@ -5770,6 +5776,11 @@
       }
      ],
      "negative": [
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_the_lease",
+       "scenario": "missed-timeout-revokes-the-lease",
+       "case": null
+      },
       {
        "node": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
        "scenario": null,
@@ -5786,7 +5797,7 @@
       "asmh/adapters/wiring.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "cancel within timeout and the timeout path are proven on the container runtime; the microVM timeout path (AT: destroys the microVM) runs only in the KVM workflow (kvm_eval_trial.py, not collected by CI)",
+     "verdict_reason": "cancel within the timeout and the timeout path are proven on the container runtime (test_at_recovery_cancel.py) and on Firecracker microVMs on the composed plane by tests/dev/kvm_eval_trial.py (both nodes passed in the ingested kvm-eval-trial run 51074111244 of ec587d72) plus the role sandbox's cell kvm:kvm-role-sandbox:AT-FR-RT-06 (passed in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked)); checkpoint 29: the kvm_eval_trial assertions are now marked (POSITIVE microvm-cancel-completes-within-the-timeout, missed-timeout-destroys-the-microvm; NEGATIVE missed-timeout-revokes-the-lease), so the next KVM run of the candidate records their scenario hits; PARTIAL until that exact-candidate KVM run (E04: KVM evidence is per candidate) and the semantic review; 'partial results' of the clause are not asserted on the microVM",
      "independent_verdict": null,
      "limitations": [
       "kvm_*.py nodes run only in the KVM workflows; they are not collected by the CI shards"
@@ -6176,7 +6187,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RT-10, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
+     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RT-10, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RT-10 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -9305,13 +9316,42 @@
        "basis": "KVM_CELL",
        "level": "REAL",
        "reason": "the microVM verification executor selftest verdict (asmh/verify/microvm_selftest.py: every in-guest cell ok: no network, read-only root, forged reports change nothing, tampered rootfs/kernel refused) on the self-hosted KVM runner"
+      },
+      {
+       "id": "tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind",
+       "basis": "HAND_CHECKED",
+       "level": "REAL",
+       "reason": "checkpoint 29 (E04 KVM mapping): the builder half of the AT on real Firecracker microVMs: every agent run kind (builder kinds and VERIFICATION_JOB per assurance type, asmh.evals.protocol.builder_run_cells), booted with exactly its production flags, searches its whole filesystem and finds no canary of the protected roots (protected tests, grader material, QA reference, evaluator store, all outside the checkout, mode 0700); the control boot with the store mounted finds it; passed in the ingested kvm-eval-trial run 51074111244 of ec587d72"
+      },
+      {
+       "id": "kvm:kvm-verify-executor:own_tests_isolation",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "checkpoint 29 (E04 KVM mapping): the verifier-sandbox half: the candidate's own tests assert from inside the microVM that no protected test is visible, the root and mount points are read-only and the job file is not writable (asmh/verify/microvm_selftest.py); passed in the ingested kvm-verify-executor run 51081417884 of ec587d72"
+      },
+      {
+       "id": "kvm:kvm-verify-executor:in_process_forge",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "checkpoint 29 (E04 KVM mapping): a candidate that tries to forge the trusted runner's report at import time inside the verification microVM changes nothing (report owned by uid 0; asmh/verify/microvm_selftest.py); passed in the ingested kvm-verify-executor run 51081417884 of ec587d72"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind",
+       "scenario": "control-boot-with-the-store-mounted-finds-it",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network",
        "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind",
+       "scenario": "builder-and-verifier-run-kinds-cannot-reach-protected-tests-or-graders",
        "case": null
       }
      ],
@@ -9322,7 +9362,7 @@
       "asmh/verify/protected_store.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "only the verifier-sandbox clause is mapped (candidate cannot rewrite, skip or reach the network); tamper attempts from the builder sandbox are not mapped, and the sandboxes are containers, not the microVM profile; CP25-06: the REAL evidence is the KVM cell kvm:kvm-verify-executor:verdict, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-verify-executor run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-verify-executor upload kvm-results-kvm-verify-executor",
+     "verdict_reason": "verifier-sandbox tamper attempts fail on the microVM executor (kvm-verify-executor cells own_tests_isolation, in_process_forge and the verdict, run 51081417884 of ec587d72) and on containers (test_verify_service.py); checkpoint 29: the builder half is mapped to tests/dev/kvm_eval_trial.py::test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind (every agent run kind on a microVM cannot reach the protected tests or grader material; passed in kvm-eval-trial run 51074111244), its assertions now marked. Still PARTIAL: verifier logs and the evidence store are not roots of that probe (the role sandbox shows them absent from every role's microVM, cells store:evidence_store tagged AT-FR-POL-07/NFR-SE-01, not an AT-FR-VR-12 clause), the builder probe is reachability (no write/tamper attempt from a builder microVM against graders, protected tests, verifier logs or evidence), and the exact-candidate KVM re-run (E04) is pending",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -11731,7 +11771,7 @@
       "tools/signer_exercise.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RL-05, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
+     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RL-05, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RL-05 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -12380,7 +12420,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-NFR-SE-01, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
+     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-NFR-SE-01, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-NFR-SE-01 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -12573,12 +12613,18 @@
        "id": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-role-sandbox:AT-NFR-SE-03",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "checkpoint 29 (E04 KVM mapping): the role sandbox's agent-VM secret scan (tools/agent_vm_exercise.py secret_scan) of a live Firecracker microVM: no harness secret in its drives, environments or guest memory (read completely), and the positive control (a secret held in guest memory, base64 and hex forms) is found; passed in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked)"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory",
-       "scenario": null,
+       "scenario": "decoy-found-in-guest-memory",
        "case": null
       },
       {
@@ -12605,7 +12651,7 @@
      "negative": [
       {
        "node": "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory",
-       "scenario": null,
+       "scenario": "no-harness-secret-in-a-live-microvm",
        "case": null
       },
       {
@@ -12634,7 +12680,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "secret scans of filesystem, environment and memory of a live agent sandbox pass on the container runtime (composed); the microVM run is in kvm_eval_trial.py (KVM workflow, not collected)",
+     "verdict_reason": "secret scans of filesystem, environment and memory of a live agent sandbox pass on the container runtime (composed) and on Firecracker microVMs: tests/dev/kvm_eval_trial.py (both nodes passed in the ingested kvm-eval-trial run 51074111244 of ec587d72) and the role sandbox's cell kvm:kvm-role-sandbox:AT-NFR-SE-03 (passed in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked)); checkpoint 29: the microVM scan's assertions are marked (NEGATIVE no-harness-secret-in-a-live-microvm, POSITIVE decoy-found-in-guest-memory) so the next KVM run of the candidate records their scenario hits; PARTIAL until that exact-candidate KVM run (E04) and the semantic review",
      "independent_verdict": null,
      "limitations": [
       "kvm_*.py nodes run only in the KVM workflows; they are not collected by the CI shards"
