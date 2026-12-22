@@ -191,7 +191,10 @@ def test_stale_or_old_requirement_versions_are_untraced(w):
 
 def test_pre_specification_tasks_need_the_accepted_request(w):
     """Proves AT-FR-TG-01: a pre-specification task without the accepted project request is rejected with a validation error."""
-    w.submit([w.item("e", kind="ELICITATION", requirement_refs=[])])
+    (e,) = w.submit([w.item("e", kind="ELICITATION", requirement_refs=[])])
+    request_ref = thaw(w.proj("project", w.prj).data["request_ref"])
+    # the accepted pre-specification task is committed and links the project's accepted request (FR-TG-01 clause)
+    assert thaw(w.tasks()[e].data["authorization_basis"]) == {"kind": "PROJECT_REQUEST", "request_ref": request_ref}  # AT-FR-TG-01: POSITIVE pre-spec-task-with-accepted-request-committed
     w.set("project", w.prj, request_accepted=False)
     assert "accepted project request" in rejected(w, [w.item("e", kind="ELICITATION", requirement_refs=[])])  # AT-FR-TG-01: NEGATIVE pre-spec-task-without-request-rejected
 

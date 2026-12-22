@@ -220,7 +220,7 @@ def test_append_only():
     """Proves AT-FR-VR-22 (variant unauthorized_changes): an admitted protected test is never overwritten (append-only)."""
     s = store()
     admit(s)
-    with pytest.raises(Conflict):
+    with pytest.raises(Conflict):  # AT-FR-VR-22: NEGATIVE admitted-protected-test-overwrite-refused
         admit(s)
 
 
