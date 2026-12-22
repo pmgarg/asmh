@@ -128,6 +128,14 @@ class ReadView:
         """Checkpoint 28 (CP27-02): the committed events after `after_seq`, read in the caller's transaction."""
         return self._u.events.since(after_seq)
 
+    def event_by_key(self, subject_id: str, idempotency_key: str) -> Any:
+        """Checkpoint 29 (CP27-03 R2): the committed event of `subject_id` written under `idempotency_key`, or None."""
+        return self._u.events.find(subject_id, idempotency_key)
+
+    def idempotency_record(self, scope: str, key: str) -> Any:
+        """Checkpoint 29 (CP27-03 R2): the store's immutable idempotency record (scope, key), or None."""
+        return self._u.idempotency.get(scope, key)
+
     def record_provenance(self, entity_type: str, entity_id: str) -> list[Any]:
         """Checkpoint 27 (CP26-03, trust anchor of a control-plane record): the committed events of one entity, oldest
         first, read in the caller's transaction, each checked against its own hash and payload digest and against the

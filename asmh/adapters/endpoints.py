@@ -146,12 +146,31 @@ class RunEndpoints:
         if outer is None:                           # cold review D3: the window starts at the request's receipt
             self._received.t = time.perf_counter()
         try:
-            return self._handle(endpoint, run_id, token, idempotency_key, body)
+            reply = self._handle(endpoint, run_id, token, idempotency_key, body)
+            if endpoint == "permission" and outer is None:
+                self._in_budget_reply(reply)
+            return reply
         except AsmhError as e:
             return Reply(e.status, e.problem())
         finally:
             if outer is None:
                 self._received.t = None
+
+    def _in_budget_reply(self, reply: Reply) -> None:
+        """Checkpoint 29 (CP27-03 R2): the LAST check before a permission answer leaves the server, after the reply
+        cache's COMMIT and every post-check of a composed endpoint: no non-DENY is answered once the server's budget
+        (window + settlement bound, from receipt; D3) has passed (Unavailable, 503: the runtime fails closed and
+        re-sends the same key). The decision itself is unchanged: a reply is cached only for what the decider answered
+        (a RELEASED decision, final inside its deadline), which the re-send gets; a decision that was not final in time
+        is superseded in the decision log and never reaches the cache."""
+        body = reply.body if isinstance(reply.body, Mapping) else None
+        if reply.status != 200 or body is None or body.get("decision") in (None, "DENY"):
+            return
+        start = getattr(self._received, "t", None)
+        if start is not None and time.perf_counter() > start + self._permission_timeout + self._settle_wait:
+            raise Unavailable("the permission answer was ready only after the server's budget: it is not answered "
+                              "(the runtime fails closed and re-sends; NFR-PF-01, K1 s2)",
+                              decision_id=body.get("decision_id"))
 
     def _handle(self, endpoint, run_id, token, idem_header, body) -> Reply:
         op = OP_BY_ENDPOINT.get(endpoint)

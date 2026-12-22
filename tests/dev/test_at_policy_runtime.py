@@ -370,8 +370,14 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
     assert len(lat) == 600 and p95 < 50 and p99 < 250  # AT-NFR-PF-01: POSITIVE p95-and-p99-under-concurrent-load
     store.close()
     logged = _on_disk(path)
-    assert len(logged) == 600 and all(e["enforcement"]["pdp"] or _timed_out(e["reasons"]) for e in logged)
-    assert len(late_ids) == len(eng._late) and len(late_ids) <= len(lat) - int(len(lat) * 0.99)   # unanswered, < 1%
+    # checkpoint 29 (CP27-03 R2): each decision committed after its deadline is superseded DURABLY by one logged platform
+    # DENY fail_closed decision_deadline naming it (was: remembered only in the engine's process-local `_late` set)
+    superseding = [e for e in logged if (e.get("supersedes") or {}).get("cause") == "late"]
+    assert len(logged) == 600 + len(superseding) and all(e["enforcement"]["pdp"] or _timed_out(e["reasons"])
+                                                         for e in logged)
+    assert sorted(e["supersedes"]["decision_id"] for e in superseding) == sorted(
+        str(x.extensions.get("decision_id")) for x in late_ids)
+    assert len(late_ids) <= len(lat) - int(len(lat) * 0.99)                                       # unanswered, < 1%
     # slower than the deadline: DENY fail_closed, within the deadline (no hang)
     store = SqliteStateStore(str(tmp_path / "slow.db"))
     try:

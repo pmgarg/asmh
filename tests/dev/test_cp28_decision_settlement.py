@@ -61,11 +61,13 @@ class _Replies:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._idem, name)
 
-    def put(self, *a: Any, **kw: Any) -> Any:
-        if self._log.fail_reply_puts:                             # the endpoint's stored reply is lost (rolled back)
+    def put(self, scope: str, *a: Any, **kw: Any) -> Any:
+        # checkpoint 29: only the B2 endpoint's reply (scope b2:<run>:<endpoint>); the policy engine's own release
+        # facts (asmh.policy.engine RELEASE_SCOPE) in the same table are not the reply this fault loses
+        if self._log.fail_reply_puts and scope.startswith("b2:"):  # the endpoint's stored reply is lost (rolled back)
             self._log.fail_reply_puts -= 1
             raise Unavailable("injected: the reply could not be stored")
-        return self._idem.put(*a, **kw)
+        return self._idem.put(scope, *a, **kw)
 
 
 class _Uow:
@@ -382,8 +384,18 @@ def test_trust_anchor_a_settling_record_that_does_not_replay_exactly_answers_not
     _plant(w, "key-planted-1", **change)
     r = w.ask("key-planted-1")
     w.wait_decisions()
-    assert r.status == 503 and executed(r) == 0, r                  # no decision rebuilt from a record it cannot trust
-    assert len(w.logged()) == 1                                      # and nothing decided beside it
+    if case == "empty":
+        assert r.status == 503 and executed(r) == 0, r              # no decision rebuilt from a record it cannot trust
+        assert len(w.logged()) == 1                                  # and nothing decided beside it
+        return
+    # checkpoint 29 (CP27-03 R2): a non-DENY record without its engine's release fact is never the request's decision
+    # (was: 503, the request left without a terminal outcome); it is superseded by ONE logged platform DENY, answered
+    assert executed(r) == 0 and r.status == 200, r                  # no decision rebuilt from a record it cannot trust
+    assert r.body["decision"] == "DENY" and r.body["reasons"] == ["fail_closed", "decision_deadline"], r.body
+    (planted, superseding) = w.logged()
+    assert superseding["decision_id"] == r.body["decision_id"]
+    assert superseding["supersedes"]["decision_id"] == planted["decision_id"]
+    assert w.ask("key-planted-1").body == r.body and len(w.logged()) == 2
 
 
 def test_trust_anchor_a_planted_record_settles_its_request_exactly_as_logged(world):

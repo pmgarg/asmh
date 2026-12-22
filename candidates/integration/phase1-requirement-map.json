@@ -4214,6 +4214,12 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "checkpoint 28 cold review: LoopCheckedDecider: the loop monitor suspends on a request whose key an ALLOW settled: no decision (409 REQUEST_REFUSED at the endpoint), never the ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_five_consecutive_platform_denials_ending_with_a_late_decision_fail_the_run_infra_counted_once",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): CR-0033: four platform DENYs then a late-committed ALLOW: its superseding platform DENY is the fifth consecutive one and fails the run INFRA (T10); replays and a restart add no record and no count. Pre-fix: the late ALLOW reset the count (RUNNING) and was answered ALLOW after a restart."
       }
      ],
      "positive": [
@@ -4778,6 +4784,11 @@
        "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d4_loop_monitor_refusal_of_a_settled_allow_is_no_decision",
        "scenario": "loop-refusal-never-answers-settled-allow",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_five_consecutive_platform_denials_ending_with_a_late_decision_fail_the_run_infra_counted_once",
+       "scenario": "late-decision-is-the-fifth-platform-denial",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -4810,7 +4821,7 @@
       "tools/gen_k2_tables.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: Option A with the complete T10 fail-safe addendum; the no-retry key retained) is implemented: K2 T07's trigger names policy.rejection_limit (overlay asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py; the baseline copy stays verbatim; a stale, altered or misdirected overlay is refused) and the rejection limit applies T07 with that cause only when K2 names it, else T10. Evidence for each owner item on the composed run API (scheduler-leased run, ControlPlane.run_endpoints, B's policy engine over the signed base bundle, SQLite store, B's SandboxManager, C's AdapterManager, the K4 API): scope and retry-after-deny (test_approvals.py, component); actual suspension: the third DENY applies T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, cause policy.rejection_limit, the DENY decision ids); lease handling: the lease is released and the old fencing token is refused by lease renewal, the run-token issuer and the run API; sandbox termination: R05 destroys the sandbox, and on the T10 fail-safe path R09's runtime.cancel reaches the adapter and R11 destroys it, or, when the cancel is never answered, the cancellation job destroys it at the cancel deadline and applies R11 cancel.timeout (fixed in checkpoint 26: the run stayed CANCELLING with its sandbox alive); persistent recovery: suspension, escalation and refusals survive reopening the store, and the run's configured limit is recorded for the run (record:rejection_limit) so a restarted reaper judges it by that limit, not the default 3 (fixed: both directions); prevention of unauthorized restart: an agent (also one with the owner role in the directory), a service, a human without owner/operator and the run's own token cannot resume or reopen; the scheduler never leases a SUSPENDED or FAILED_TERMINAL task; the owner's K4 resume (fixed: K4 resume never carried the human session, so even the owner was refused) starts a RESTART run with a zero count, and T17 reopens only on the owner's GRANTED escalation. CR approval is not requirement acceptance: builder verdict only, for independent re-review. Checkpoint 27 (independent re-review CP26-03, FR-POL-08 held): ONE common fail-closed run admission barrier (asmh/sched/run_admission.py RunAdmission, composed by ControlPlane) is evaluated INSIDE B's decision-log transaction (PolicyEngine._log: a stopped run gets no ALLOW/MODIFY/ASK/DEFER logged, and the DENY that reaches the run's limit commits together with the run's write-once stop flag record:run_admission_stop), by B's PEP before deciding and immediately before executing (pre-fix: 'PEP at limit EXECUTED'), inside every budget reservation's transaction (BudgetLedger.reserve: the model gateway forwards nothing), and by the run endpoints; settlement, release and cancel of in-flight work are never refused. The run's limit binding is trusted only as the control plane's write-once first version whose event matches its own hash and the next event's link and whose run/task/project are the committed run's; anything else stops the run (pre-fix: a well-formed same-run binding of 99 left a run with three denials admitted). Composed evidence: dependency controller and model channel (offline upstream) refused in the pre-T07 window and after a crash before T07, a same-run valid rewrite to 99, the denial and stop flag under an injected failure, a 12-thread race at the threshold, five trust-anchor probes. Checkpoint 27 cold review: record:run_admission_stop is classified (it was refused on every data-protected plane, which rolled the limit-reaching DENY back so the run never reached its limit), and a stop record that cannot be written fails CLOSED: the decision is logged again without it, the DENY counts and the count alone stops the run (was: the DENY rolled back with it and the next distinct action ALLOWED); the barrier's record reads use the events_subject index (NFR-PF-01: per-decision cost independent of the log size). Builder verdict only, for independent re-review. Checkpoint 28 (CP27-02): the run's admission linearization point is defined and implemented: an effect is admitted when its final stop check passes and it is registered in flight, as one step with every stop writer (PolicyEngine.admit_effect under the decision log's lock; PEP ALLOW, MODIFY and granted ASK after `decided` and immediately before execute; the dependency controller's admission record and install), model reservations in their committing transaction with an exact durable denial count; work admitted before the stop settles and is listed in the run's one stop record; forced interleavings with real objects in test_cp28_pep_linearization.py (failing before the fix: executed after the stop, ADMITTED, forwarded). CR-0033 (owner decision 2026-12-22 01:25:23 UTC on the decision card 'Decide whether policy timeouts count toward a run's 3-denial limit': 'Separate infra count'; governance/change-requests/CR-0033.md) is implemented: a DENY whose only cause is the platform (reasons exactly ['fail_closed', decision_deadline | pdp_error:* | no_verified_bundle | endpoint_timeout | endpoint_error:*] with the enforcement the engine logs for that cause) is enforced and logged exactly once but is not counted toward the rejection limit (PolicyEngine run_denials, run_denials_in, the no-retry index, the run admission barrier and its stop record, RejectionLimitSuspension, the reservation path, AskExpiry) and does not trigger retry_after_deny; 5 consecutive platform DENYs of a run (any other decision resets the count, counted from the hash-chained decision log, so a restart keeps it) stop the run (stop reason PLATFORM_DENIAL_LIMIT) and fail it through K2 T10 (trigger infra.limit, guard INFRA_LIMIT, last_failure_class INFRASTRUCTURE). The platform cause is trusted only from the engine's record (first event of its decision id, own hash, payload digest and next link intact; settlement id derived from its key); forged causes in the request body, runtime-written records, copies, altered records and other shapes count as ordinary DENYs (seven probes). Also (CP27-03 items): the loop monitor's DENY and the run endpoints' at-limit refusal are logged once (stage control_plane, counted), and an ASK with a known approval outcome is ONE logged decision equal to the answer (ALLOW ask_approval_granted, or DENY ask_approval_denied_or_expired). Evidence: test_cp28_cr0033_platform_denials.py (composed run endpoints over a durable SQLite plane; failing before the change: SUSPENDED at the third platform DENY, retry refused). Builder verdict only. Checkpoint 28 cold review D4 (tests/dev/test_cp28_cold_review_fixes.py): a refusal never answers a settled non-DENY: at the rejection limit a re-send of an ALLOWed or MODIFYed request key is 409 REJECTION_LIMIT_REACHED with no decision (pre-fix 200 ALLOW beside request.rejected); PolicyEngine.refuse, an engine replay of a settled non-DENY for a stopped run and the loop monitor's refusal raise Conflict REQUEST_REFUSED (no decision); an unsettled key at the limit is still one logged DENY rejection_limit_reached.",
+     "verdict_reason": "CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: Option A with the complete T10 fail-safe addendum; the no-retry key retained) is implemented: K2 T07's trigger names policy.rejection_limit (overlay asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py; the baseline copy stays verbatim; a stale, altered or misdirected overlay is refused) and the rejection limit applies T07 with that cause only when K2 names it, else T10. Evidence for each owner item on the composed run API (scheduler-leased run, ControlPlane.run_endpoints, B's policy engine over the signed base bundle, SQLite store, B's SandboxManager, C's AdapterManager, the K4 API): scope and retry-after-deny (test_approvals.py, component); actual suspension: the third DENY applies T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, cause policy.rejection_limit, the DENY decision ids); lease handling: the lease is released and the old fencing token is refused by lease renewal, the run-token issuer and the run API; sandbox termination: R05 destroys the sandbox, and on the T10 fail-safe path R09's runtime.cancel reaches the adapter and R11 destroys it, or, when the cancel is never answered, the cancellation job destroys it at the cancel deadline and applies R11 cancel.timeout (fixed in checkpoint 26: the run stayed CANCELLING with its sandbox alive); persistent recovery: suspension, escalation and refusals survive reopening the store, and the run's configured limit is recorded for the run (record:rejection_limit) so a restarted reaper judges it by that limit, not the default 3 (fixed: both directions); prevention of unauthorized restart: an agent (also one with the owner role in the directory), a service, a human without owner/operator and the run's own token cannot resume or reopen; the scheduler never leases a SUSPENDED or FAILED_TERMINAL task; the owner's K4 resume (fixed: K4 resume never carried the human session, so even the owner was refused) starts a RESTART run with a zero count, and T17 reopens only on the owner's GRANTED escalation. CR approval is not requirement acceptance: builder verdict only, for independent re-review. Checkpoint 27 (independent re-review CP26-03, FR-POL-08 held): ONE common fail-closed run admission barrier (asmh/sched/run_admission.py RunAdmission, composed by ControlPlane) is evaluated INSIDE B's decision-log transaction (PolicyEngine._log: a stopped run gets no ALLOW/MODIFY/ASK/DEFER logged, and the DENY that reaches the run's limit commits together with the run's write-once stop flag record:run_admission_stop), by B's PEP before deciding and immediately before executing (pre-fix: 'PEP at limit EXECUTED'), inside every budget reservation's transaction (BudgetLedger.reserve: the model gateway forwards nothing), and by the run endpoints; settlement, release and cancel of in-flight work are never refused. The run's limit binding is trusted only as the control plane's write-once first version whose event matches its own hash and the next event's link and whose run/task/project are the committed run's; anything else stops the run (pre-fix: a well-formed same-run binding of 99 left a run with three denials admitted). Composed evidence: dependency controller and model channel (offline upstream) refused in the pre-T07 window and after a crash before T07, a same-run valid rewrite to 99, the denial and stop flag under an injected failure, a 12-thread race at the threshold, five trust-anchor probes. Checkpoint 27 cold review: record:run_admission_stop is classified (it was refused on every data-protected plane, which rolled the limit-reaching DENY back so the run never reached its limit), and a stop record that cannot be written fails CLOSED: the decision is logged again without it, the DENY counts and the count alone stops the run (was: the DENY rolled back with it and the next distinct action ALLOWED); the barrier's record reads use the events_subject index (NFR-PF-01: per-decision cost independent of the log size). Builder verdict only, for independent re-review. Checkpoint 28 (CP27-02): the run's admission linearization point is defined and implemented: an effect is admitted when its final stop check passes and it is registered in flight, as one step with every stop writer (PolicyEngine.admit_effect under the decision log's lock; PEP ALLOW, MODIFY and granted ASK after `decided` and immediately before execute; the dependency controller's admission record and install), model reservations in their committing transaction with an exact durable denial count; work admitted before the stop settles and is listed in the run's one stop record; forced interleavings with real objects in test_cp28_pep_linearization.py (failing before the fix: executed after the stop, ADMITTED, forwarded). CR-0033 (owner decision 2026-12-22 01:25:23 UTC on the decision card 'Decide whether policy timeouts count toward a run's 3-denial limit': 'Separate infra count'; governance/change-requests/CR-0033.md) is implemented: a DENY whose only cause is the platform (reasons exactly ['fail_closed', decision_deadline | pdp_error:* | no_verified_bundle | endpoint_timeout | endpoint_error:*] with the enforcement the engine logs for that cause) is enforced and logged exactly once but is not counted toward the rejection limit (PolicyEngine run_denials, run_denials_in, the no-retry index, the run admission barrier and its stop record, RejectionLimitSuspension, the reservation path, AskExpiry) and does not trigger retry_after_deny; 5 consecutive platform DENYs of a run (any other decision resets the count, counted from the hash-chained decision log, so a restart keeps it) stop the run (stop reason PLATFORM_DENIAL_LIMIT) and fail it through K2 T10 (trigger infra.limit, guard INFRA_LIMIT, last_failure_class INFRASTRUCTURE). The platform cause is trusted only from the engine's record (first event of its decision id, own hash, payload digest and next link intact; settlement id derived from its key); forged causes in the request body, runtime-written records, copies, altered records and other shapes count as ordinary DENYs (seven probes). Also (CP27-03 items): the loop monitor's DENY and the run endpoints' at-limit refusal are logged once (stage control_plane, counted), and an ASK with a known approval outcome is ONE logged decision equal to the answer (ALLOW ask_approval_granted, or DENY ask_approval_denied_or_expired). Evidence: test_cp28_cr0033_platform_denials.py (composed run endpoints over a durable SQLite plane; failing before the change: SUSPENDED at the third platform DENY, retry refused). Builder verdict only. Checkpoint 28 cold review D4 (tests/dev/test_cp28_cold_review_fixes.py): a refusal never answers a settled non-DENY: at the rejection limit a re-send of an ALLOWed or MODIFYed request key is 409 REJECTION_LIMIT_REACHED with no decision (pre-fix 200 ALLOW beside request.rejected); PolicyEngine.refuse, an engine replay of a settled non-DENY for a stopped run and the loop monitor's refusal raise Conflict REQUEST_REFUSED (no decision); an unsettled key at the limit is still one logged DENY rejection_limit_reached. Checkpoint 29 (CP27-03 R2): a decision not final by its deadline is durably superseded by one logged platform DENY (decision_deadline), folded once (the superseded record is no decision of the run), also after a restart and on replay.",
      "independent_verdict": null,
      "limitations": [
       "the run's start transitions R01/R03/T04 are fired by the test platform (the adapter manager is composed only for the cancel path); the sandbox backend is a recording stand-in behind B's real SandboxManager",
@@ -14890,6 +14901,60 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "checkpoint 28 (NFR-PF-01 on the composed Pi path): the production composition (durable SQLite plane, ControlPlane.run_permissions, SerializedRunEndpoints) answers 5 tool calls with their logged ALLOW inside the 200 ms server window while another thread holds a store read open for seconds (a conductor turn's long read). Pre-fix: the request waited for that read (the store's one lock) and was answered DENY fail_closed endpoint_timeout after 10.0 s."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_control_a_timely_allow_is_answered_and_replays_identically_after_every_restart",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): positive control on the composed B2 path: a decision inside its window is answered, released, logged once and replayed identically by the same endpoints, restarted endpoints, a restarted plane and a new engine."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_not_final_by_its_deadline_never_authorizes_on_any_replay_or_restart",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): the reviewer's R2 probe on the real path: the decision-log COMMIT ends after the deadline (or the writer stalls past it after an in-time COMMIT); every later delivery (same endpoints, restarted endpoints, restarted plane) and a new engine answer the request's ONE logged platform DENY that durably supersedes the late record. Pre-fix: the new engine and the restarted plane answered ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_late_reply_commit_is_never_answered_past_the_budget",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): the endpoint's reply transaction COMMIT ends past the server's budget: no ALLOW is answered past it (503); the timely released decision is the one re-sent (exactly once). Pre-fix: 200 ALLOW after ~0.4 s."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_a_writer_that_dies_between_its_decision_record_and_its_release_fails_closed",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): crash between the decision record and its release: the restarted plane supersedes the record with one logged platform DENY (fail closed). Pre-fix (late): ALLOW after the restart."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_same_key_repeated_and_concurrent_retries_on_restarted_planes_get_one_settlement",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): two restarted planes resolve the same unreleased request concurrently: six identical DENY answers, one superseding record, counted once. Pre-fix: ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_the_runtime_shim_re_sending_across_a_control_plane_restart_executes_nothing",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): the K1 shim re-sends a late request (same key) to a restarted control plane: it gets the logged platform DENY and runs nothing. Pre-fix: ALLOW, the tool ran."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_the_release_fact",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): trust anchor probes of the release fact: absent, empty, older copy, alternate scope and alternate key are no release (superseded, DENY); a forged consistent release is the named store-writer residual (control and altered cases answer ALLOW)."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_a_forged_release_never_revives_a_superseded_decision",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): a release forged after supersession never revives the late record: the superseding DENY stays the outcome."
+      },
+      {
+       "id": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_without_a_request_key_committed_late_is_superseded_in_the_log",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP27-03 R2): equivalent defect on the PEP's own path (no request key): a late COMMIT is not answered and is durably superseded, so a restarted engine's run index sees a platform DENY, not the ALLOW. Pre-fix: ALLOW in the index."
       }
      ],
      "positive": [
@@ -14901,6 +14966,11 @@
       {
        "node": "tests/dev/test_cp28_cold_review_fixes.py::test_d3_engine_never_returns_a_non_deny_committed_after_its_deadline",
        "scenario": "engine-fast-commit-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_control_a_timely_allow_is_answered_and_replays_identically_after_every_restart",
+       "scenario": "timely-allow-replays-after-restart",
        "case": null
       }
      ],
@@ -14989,6 +15059,91 @@
        "node": "tests/dev/test_cp28_decision_store_contention.py::test_tool_calls_are_decided_inside_their_window_while_a_conductor_turn_holds_a_long_store_read",
        "scenario": "decision-waits-for-store-read",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_not_final_by_its_deadline_never_authorizes_on_any_replay_or_restart",
+       "scenario": "late-decision-never-allow-after-engine-restart",
+       "case": "late_commit"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_not_final_by_its_deadline_never_authorizes_on_any_replay_or_restart",
+       "scenario": "late-decision-never-allow-after-engine-restart",
+       "case": "stalled_after_commit"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_not_final_by_its_deadline_never_authorizes_on_any_replay_or_restart",
+       "scenario": "late-decision-never-allow-after-plane-restart",
+       "case": "late_commit"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_not_final_by_its_deadline_never_authorizes_on_any_replay_or_restart",
+       "scenario": "late-decision-never-allow-after-plane-restart",
+       "case": "stalled_after_commit"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_late_reply_commit_is_never_answered_past_the_budget",
+       "scenario": "late-reply-commit-no-allow-past-budget",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_writer_that_dies_between_its_decision_record_and_its_release_fails_closed",
+       "scenario": "crash-between-record-and-release-fails-closed",
+       "case": "True"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_writer_that_dies_between_its_decision_record_and_its_release_fails_closed",
+       "scenario": "crash-between-record-and-release-fails-closed",
+       "case": "False"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_same_key_repeated_and_concurrent_retries_on_restarted_planes_get_one_settlement",
+       "scenario": "concurrent-retry-no-late-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_the_runtime_shim_re_sending_across_a_control_plane_restart_executes_nothing",
+       "scenario": "shim-resend-after-restart-executes-nothing",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_the_release_fact",
+       "scenario": "release-fact-probe-never-allow",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_the_release_fact",
+       "scenario": "release-fact-probe-never-allow",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_the_release_fact",
+       "scenario": "release-fact-probe-never-allow",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_the_release_fact",
+       "scenario": "release-fact-probe-never-allow",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_the_release_fact",
+       "scenario": "release-fact-probe-never-allow",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_a_forged_release_never_revives_a_superseded_decision",
+       "scenario": "forged-release-never-revives",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_without_a_request_key_committed_late_is_superseded_in_the_log",
+       "scenario": "pep-late-commit-not-answered",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_without_a_request_key_committed_late_is_superseded_in_the_log",
+       "scenario": "late-unkeyed-decision-is-no-allow-after-restart",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -14997,6 +15152,7 @@
       "asmh/adapters/sdk.py",
       "asmh/adapters/shim.py",
       "asmh/core/store.py",
+      "asmh/core/transitions.py",
       "asmh/policy/engine.py",
       "asmh/policy/floor.py",
       "asmh/policy/pdp.py",
@@ -15005,11 +15161,12 @@
       "asmh/security/observed_controls.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); held PARTIAL until such a run on pmgarg is ingested (GitHub-hosted CI results of the load test are regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW Checkpoint 28 cold review D3 (tests/dev/test_cp28_cold_review_fixes.py): the decision's deadline bounds its WRITE: a non-DENY waits for the decision log's lock only until its deadline, is checked after the append and again after COMMIT (a non-DENY committed late is logged but never answered or replayed by the engine: Unavailable, 503); the endpoint's fail-closed settlement waits a bounded time (PERMISSION_SETTLE_WAIT_S, then 503); the window starts at the request's receipt; the server budget (PERMISSION_DECISION_WINDOW_S 200 ms + 20 ms settlement) is shorter than the shim's frozen 250 ms K1 timeout by PERMISSION_TRANSPORT_MARGIN_S (30 ms); logged latency_ms is measured through the append. Reviewer probe B (commit delayed 0.4 s): pre-fix 200 ALLOW after 827 ms, now 503 within the budget and never replayed. Checkpoint 28 (Y12, composed Pi path, tests/dev/test_cp28_decision_store_contention.py): a decision no longer waits for unrelated store READS: SqliteStateStore.read runs each read in its own WAL snapshot on a read-only connection to the same file (writes still one at a time). Measured on test_cp19_durable_human_wait[pi-runtime] (unloaded host): over 3 runs before, 7 DENY endpoint_timeout, 2 DENY decision_deadline, 3 no-decision (503) answers and 2 ALLOWs answered after the shim's 250 ms; over 5 runs after, none (max 194 ms receipt to answer). A decision whose log write coincides with another write transaction longer than its window (transition guards P10/T12/I01 measured up to 1.26 s) is still settled fail-closed (logged DENY or no decision, never an ALLOW).",
+     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); held PARTIAL until such a run on pmgarg is ingested (GitHub-hosted CI results of the load test are regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW Checkpoint 28 cold review D3 (tests/dev/test_cp28_cold_review_fixes.py): the decision's deadline bounds its WRITE: a non-DENY waits for the decision log's lock only until its deadline, is checked after the append and again after COMMIT (a non-DENY committed late is logged but never answered or replayed by the engine: Unavailable, 503); the endpoint's fail-closed settlement waits a bounded time (PERMISSION_SETTLE_WAIT_S, then 503); the window starts at the request's receipt; the server budget (PERMISSION_DECISION_WINDOW_S 200 ms + 20 ms settlement) is shorter than the shim's frozen 250 ms K1 timeout by PERMISSION_TRANSPORT_MARGIN_S (30 ms); logged latency_ms is measured through the append. Reviewer probe B (commit delayed 0.4 s): pre-fix 200 ALLOW after 827 ms, now 503 within the budget and never replayed. Checkpoint 28 (Y12, composed Pi path, tests/dev/test_cp28_decision_store_contention.py): a decision no longer waits for unrelated store READS: SqliteStateStore.read runs each read in its own WAL snapshot on a read-only connection to the same file (writes still one at a time). Measured on test_cp19_durable_human_wait[pi-runtime] (unloaded host): over 3 runs before, 7 DENY endpoint_timeout, 2 DENY decision_deadline, 3 no-decision (503) answers and 2 ALLOWs answered after the shim's 250 ms; over 5 runs after, none (max 194 ms receipt to answer). A decision whose log write coincides with another write transaction longer than its window (transition guards P10/T12/I01 measured up to 1.26 s) is still settled fail-closed (logged DENY or no decision, never an ALLOW). Checkpoint 29 (CP27-03 R2): the deadline outcome of a settled request is durable: a non-DENY record is the request's decision only with its engine's release fact (written after its COMMIT, before the deadline); otherwise it is superseded by ONE logged platform DENY fail_closed decision_deadline that every reader (engine replay after any restart, run counts, B2 endpoints and reply cache) answers; no non-DENY permission answer leaves the server past its budget (tests/dev/test_cp29_durable_late_settlement.py). Builder verdict unchanged (held for the reference-host run).",
      "independent_verdict": null,
      "limitations": [
       "the reference host is the runner pmgarg (CR-0034); no kvm-pf01-reference run of the candidate is ingested yet, so the p95/p99 bound is not yet shown on the reference host; CI (ubuntu-24.04, GitHub-hosted) and local measurements are regression signals only",
-      "the controlled-load precondition sees this host's process table and load average only: steal time from other VMs on a hypervisor, processes in other PID namespaces and CPU frequency/thermal state are not checked (CR-0034 residuals)"
+      "the controlled-load precondition sees this host's process table and load average only: steal time from other VMs on a hypervisor, processes in other PID namespaces and CPU frequency/thermal state are not checked (CR-0034 residuals)",
+      "checkpoint 29: the release fact (store idempotency table, scope asmh.policy.release) is trusted as the policy engine's; a holder of the store's write access can forge a consistent release for an unreleased late record (the CP22-03 whole-store class); a release whose own COMMIT ends after the deadline makes an in-time decision whose answer is not given past the server's budget (503) and is replayed to the runtime's re-send (a lost delivery)"
      ],
      "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition",
