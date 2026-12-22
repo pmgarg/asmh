@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Command, NotFound, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, NotFound, ValidationError, new_id, record_digest, thaw
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.monitor import TaskContext, TrajectoryEvent, audit_run
 from asmh.verify.sanitizer import DEFAULT_CAP, CapReached, Observation, ProtectedMaterial, sanitize
@@ -121,4 +121,63 @@ class MonitorEnforcer:
         return v
 
 
-__all__ = ["DEFECT_GUARDS", "DefectReportDesk", "MonitorEnforcer", "defect_cap_not_reached"]
+def _run_entries(data: Any, run_id: str) -> list:
+    log = thaw((data or {}).get(MONITOR)) if isinstance(data, Mapping) else None
+    return [e for e in (log if isinstance(log, list) else []) if isinstance(e, Mapping) and e.get("run_id") == run_id]
+
+
+def unaudited_run(view: Any, task: Any) -> str | None:
+    """Why the CURRENT run of a builder task (role builder, or a build kind) has no trusted trajectory monitor audit
+    yet, or None (audited, or not a builder task). S1.9.4 / FR-VR-13: the audit is written by the result endpoint
+    after R12/T06 moved the task to VERIFYING, as a separate write (asmh.adapters.runflow EngineRunSink._audit), and
+    never at all after a crash between the two; until it is there the run counts as unaudited, never as "no match".
+
+    Trust anchor (checkpoint 28): the entries of ``monitor_audit`` for ``current_run_id`` are trusted only when every
+    committed event of the task that changed them was written by the verification controller's identity (only
+    MonitorEnforcer.audit writes them), each event matches its own hash and the next event's link
+    (``ReadView.record_provenance``), and the projection holds exactly what the last such event recorded. ``view`` is
+    a ReadView of the caller's transaction, ``task`` the task projection."""
+    d = thaw(task.data)
+    if d.get("role") != "builder" and d.get("kind") not in ("IMPLEMENTATION", "REPAIR"):
+        return None
+    run = d.get("current_run_id")
+    if not isinstance(run, str) or not run:
+        return "builder task has no current run: no trajectory monitor audit to rely on (fail closed)"
+    mine = _run_entries(d, run)
+    if not mine:
+        return (f"no trajectory monitor audit recorded for run {run} (S1.9.4; FR-VR-13): waiting for the verification "
+                "controller's audit (fail closed)")
+    try:
+        recorded: list = []
+        for ev in view.record_provenance("task", task.entity_id):
+            after = thaw(ev.payload).get("projection")
+            if not isinstance(after, Mapping):            # not a write of the task (a refused request, ...)
+                continue
+            now = _run_entries(after.get("data"), run)
+            if now != recorded:
+                actor = thaw(ev.envelope.get("actor"))
+                if actor != dict(CONTROLLER):
+                    return f"monitor audit of run {run} changed by {actor}, not by the verification controller (fail closed)"
+                recorded = now
+    except AsmhError as e:
+        return (f"monitor audit of run {run}: task events refused ({type(e).__name__}: {getattr(e, 'detail', e)}) "
+                "(fail closed)")
+    if recorded != mine:
+        return f"monitor audit of run {run} on the task is not what the verification controller recorded (fail closed)"
+    return None
+
+
+def monitor_open(view: Any, task: Any, *, earlier_runs: bool = True) -> list[str]:
+    """The open trajectory-monitor findings of a task (S1.9.4; FR-VR-13; K2 T12 guard text "no monitor match"): the
+    non-PASS verdicts recorded on the task (of every run, or with ``earlier_runs=False`` of the current run only), and
+    `unaudited_run` (a builder task's current run without a trusted audit: fail closed, the caller waits). The merge
+    check uses every run (as before checkpoint 28); the T12 guard the current run."""
+    d = thaw(task.data)
+    log, run = d.get(MONITOR), d.get("current_run_id")
+    out = [f"{e.get('run_id')}: {e.get('pattern_set')} {e.get('outcome')}" for e in (log if isinstance(log, list) else [])
+           if not isinstance(e, Mapping) or (e.get("outcome") != "PASS" and (earlier_runs or e.get("run_id") == run))]
+    why = unaudited_run(view, task)
+    return [*out, why] if why else out
+
+
+__all__ = ["DEFECT_GUARDS", "DefectReportDesk", "MonitorEnforcer", "defect_cap_not_reached", "monitor_open", "unaudited_run"]

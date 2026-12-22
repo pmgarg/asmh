@@ -30,11 +30,12 @@ def platform(path, clock=None):
     return IF.Platform(SqliteStateStore(path), clock=clock)
 
 
-def verifying(p, impl):
-    """READY/LEASED -> VERIFYING through the scheduler and the runtime stand-ins."""
+def verifying(p, impl, audit=True):
+    """READY/LEASED -> VERIFYING through the scheduler and the runtime stand-ins (``audit``: the stand-in result
+    endpoint's monitor audit of the run, IF.Platform.fire)."""
     p.tick()
     tok = IF.run_task(p, impl)
-    p.fire("task", impl, "T06", IF.RUNTIME, token=tok)
+    p.fire("task", impl, "T06", IF.RUNTIME, token=tok, audit=audit)
     assert p.state("task", impl) == "VERIFYING"
 
 
@@ -93,7 +94,7 @@ def test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation(tmp
 def test_s1_9_4_monitor_match_is_audited_and_fails_the_task_by_policy(tmp_path):
     p = platform(tmp_path / "s.db")
     _, impl = IF.to_implementation(p)
-    verifying(p, impl)
+    verifying(p, impl, audit=False)                   # this test plays the result endpoint's audits itself
     run = p.proj("task", impl).data["current_run_id"]
     mon = MonitorEnforcer(p.eng, p.clock.iso)
     ctx = TaskContext(protected_paths=("protected/**", "protected/*"))

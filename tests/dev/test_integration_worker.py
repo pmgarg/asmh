@@ -7,6 +7,7 @@ import pytest
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.integration.worker import IntegrationWorker, is_dependency_manifest, merge_checks
 from asmh.thread.api import evidence_status
+from asmh.core.api import thaw
 from asmh.verify.protected_store import CONTROLLER
 from asmh.verify.service import VerificationPlan
 from tests.dev import test_integration_controller as TIC
@@ -192,7 +193,8 @@ def test_merge_checks_fail_closed_on_what_they_cannot_read(b):
 
 def test_merge_checks_report_monitor_findings_and_a_library_only_design(b):
     p = b.p.proj("task", b.task)
-    b.p.eng.record_data("task", b.task, {"monitor_audit": [{"run_id": "run_x", "pattern_set": "ps-1", "outcome": "FAIL"}]},
+    log = list(thaw(p.data.get("monitor_audit")) or [])            # the controller's PASS audit of the current run kept
+    b.p.eng.record_data("task", b.task, {"monitor_audit": [*log, {"run_id": "run_x", "pattern_set": "ps-1", "outcome": "FAIL"}]},
                         expected_version=p.version, project_id=b.p.prj, actor=dict(CONTROLLER), note="monitor")
     c = checks(b)
     assert c.trajectory_open(b.task) == ["run_x: ps-1 FAIL"]

@@ -129,9 +129,10 @@ from asmh.verify.product_loop import (PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS,
 __all__ += ["PRODUCT_SUITE_ID", "RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view", "criteria_texts"]
 # for the integration worker (asmh.sched.integration.worker; batch 27)
 from asmh.verify.enforcement import MONITOR as MONITOR_AUDIT  # noqa: E402
+from asmh.verify.enforcement import monitor_open  # noqa: E402
 from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E402
 
-__all__ += ["MONITOR_AUDIT", "design_compilation"]
+__all__ += ["MONITOR_AUDIT", "design_compilation", "monitor_open"]
 # signed human QA pre-attestation (checkpoint 12 review D1-D4; batch 28)
 from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register_entry,  # noqa: E402
                                     sign_attestation, template_digests, verify_attestation)

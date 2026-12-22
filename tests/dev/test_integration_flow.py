@@ -272,10 +272,20 @@ class Platform:
     def state(self, machine, eid):
         return self.proj(machine, eid).state
 
-    def fire(self, machine, eid, tid, actor=SVC, token=None, **kw):
+    def fire(self, machine, eid, tid, actor=SVC, token=None, audit=True, **kw):
+        """A K2 transition. T06 here stands in for the B2 result endpoint (R12 couples T06), which then has D's
+        MonitorEnforcer audit the builder run (S1.9.4, asmh.adapters.runflow EngineRunSink._audit; this stand-in has no
+        trajectory: nothing requested, PASS). T12 and the merge check refuse a builder run without that audit
+        (checkpoint 28); ``audit=False`` leaves the window between the two writes open."""
         p = self.proj(machine, eid)
-        return self.eng.transition(Command(machine, eid, tid, p.version, actor, new_id("evt"), self.prj,
-                                           fencing_token=token, **kw))
+        res = self.eng.transition(Command(machine, eid, tid, p.version, actor, new_id("evt"), self.prj,
+                                          fencing_token=token, **kw))
+        if audit and machine == "task" and tid == "T06":
+            t = self.proj("task", eid)
+            if t.data.get("role") == "builder":
+                from asmh.verify.api import TaskContext
+                self.cp.monitor.audit(eid, t.data["current_run_id"], [], TaskContext())
+        return res
 
     def report_defect(self, task_id):
         """D's DefectReportDesk (S1.9.3): the controller-side failure becomes the task's sanitized defect report;

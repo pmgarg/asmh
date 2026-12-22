@@ -30,8 +30,9 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable,
                            ValidationError, new_id, record_digest, thaw)
+from asmh.verify.enforcement import monitor_open, unaudited_run
 from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
                                    start_attempt)
 from asmh.verify.environments import record_environment
@@ -107,6 +108,9 @@ def task_verification_guards(*, evidence_store_of: Callable[[str], Any], current
     * ``no_unresolved_gap`` (T12): false while the controller's obligation set carries run gaps, or any CURRENT
       evidence record it cites for the frozen candidate carries non-empty ``result.gaps`` (C13.2 unsupported claims).
       No obligation set, no store, or an unreadable record: false (fail closed).
+      The builder run's trajectory monitor audit is part of it (T12 guard text "no monitor match"): a builder task
+      whose current run has no trusted audit by the controller, or with a non-PASS verdict, has an unresolved gap
+      (``asmh.verify.enforcement.monitor_open``; checkpoint 28).
     * ``candidate_current`` (T22): the SUSPENDED task came from VERIFYING, its verification job was started by the
       controller for the task's current run, and that frozen candidate is still the source commit in force (not
       superseded) per ``current_versions_of``; otherwise false.
@@ -136,7 +140,15 @@ def task_verification_guards(*, evidence_store_of: Callable[[str], Any], current
             if (rec["subject"].get("source_commit") == obs.get("candidate")
                     and evidence_status(rec, current, revoked) == "CURRENT" and (rec["result"].get("gaps") or [])):
                 open_.append(eid)
-        return (not open_), (f"unresolved gaps in current evidence {open_}" if open_ else "no unresolved gap")
+        if open_:
+            return False, f"unresolved gaps in current evidence {open_}"
+        # T12 guard text "no monitor match" (FR-VR-13, S1.9.4): the builder run's trajectory audit is written after
+        # T06, as a separate write; until the controller's audit of the CURRENT run is there, or while its recorded
+        # verdict is not PASS, the verification is not complete (fail closed; checkpoint 28)
+        monitor = monitor_open(ctx.view, ctx.entity, earlier_runs=False)
+        if monitor:
+            return False, f"trajectory monitor: {monitor[:3]}"
+        return True, "no unresolved gap"
 
     def candidate_current(ctx):
         d = thaw(ctx.entity.data)
@@ -565,6 +577,15 @@ class VerificationController:
         if why:
             return dict(res, action="WAITING", environment=why,
                         reason=f"T12 refused while the verification environment is not current: {why}")
+        # checkpoint 28 (S1.9.4): the builder run's trajectory audit is written after T06; until the controller's audit
+        # of the current run is there nothing about the run is decided (no defect report, no T13/T10 from here): a
+        # match must still be able to end the task by T10 from VERIFYING. A counted wait (escalated at the bound).
+        with self.engine.store.read() as u:
+            p = u.projections.get("task", task_id)
+            unaudited = unaudited_run(ReadView(u), p) if p is not None and p.state == "VERIFYING" else None
+        if unaudited:
+            return dict(res, action="WAITING", monitor=unaudited,
+                        reason=f"T12 refused while the builder run has no trusted trajectory audit: {unaudited}")
         res["route"] = self.route_failure(task_id, f"{res.get('reason')}: {res.get('failed')}")
         return res
 
