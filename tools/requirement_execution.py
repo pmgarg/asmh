@@ -1379,7 +1379,8 @@ KVM_WORKFLOWS: dict[str, dict] = {
                             "receipt": ("microvm-selftest.json", "MICROVM_VERIFICATION_EXECUTOR_OK"),
                             "first_test_step": "MicroVM verification executor selftest (in-guest cells)",
                             "report_steps": ("Executor reports", "KVM evidence artifact")},
-    "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS"),
+    "kvm-role-sandbox": {"job": "role-sandbox", "junit": "kvm-role-sandbox.xml",
+                         "receipt": ("role-sandbox/summary.json", "PASS"),
                          "first_test_step": "One microVM per Z4 role, role probe inside each (no model spend)",
                          "report_steps": ("Role sandbox report", "KVM evidence artifact")},
     "kvm-pf01-reference": {"job": "pf01-reference", "junit": "pf01-reference.xml",
@@ -1450,6 +1451,15 @@ KVM_EVENTS = HEAD_EVENTS                         # a pull_request run tests GitH
 HOSTED_RUNNER = ("GitHub Actions", "Hosted Agent")   # the runner name / group prefixes of a GitHub-hosted runner
 KVM_PROVENANCE = "provenance.json"
 KVM_TEST_PREFIX = "tests/dev/kvm_"                # pytest files only a KVM workflow runs (CI does not collect them)
+# checkpoint 29 (cp29-Z06): the KVM workflow that runs each KVM-only pytest file (default: kvm-eval-trial)
+KVM_TEST_WORKFLOW = {"tests/dev/kvm_role_sandbox_at.py": "kvm-role-sandbox"}
+
+
+def kvm_test_workflow(node: str) -> str | None:
+    """The KVM workflow whose JUnit report executes the KVM-only pytest node ``node`` (None: not a KVM test)."""
+    if not str(node).startswith(KVM_TEST_PREFIX):
+        return None
+    return KVM_TEST_WORKFLOW.get(str(node).split("::", 1)[0], "kvm-eval-trial")
 KVM_NODE = re.compile(r"kvm:(kvm-[a-z0-9-]+):([A-Za-z0-9][A-Za-z0-9_.:/-]{0,200})")
 KVM_FIELDS = ("repository", "workflow", "workflow_name", "run_id", "run_attempt", "head_sha", "event", "job_id",
               "job_name", "job_conclusion", "runner_id", "runner_name", "runner_group_name", "runner_labels",
@@ -1479,7 +1489,7 @@ def kvm_node(node: str) -> tuple[str, str] | None:
 def kvm_hint(node: str) -> str:
     """How a KVM-only node gets its record (for the checklist's reasons)."""
     k = kvm_node(node)
-    wfs = [k[0]] if k else ["kvm-eval-trial"] if node.startswith(KVM_TEST_PREFIX) else sorted(KVM_WORKFLOWS)
+    wfs = [k[0]] if k else [kvm_test_workflow(node)] if node.startswith(KVM_TEST_PREFIX) else sorted(KVM_WORKFLOWS)
     return (f"a passing KVM record of the candidate: a {' or '.join(kvm_workflow_path(w) for w in wfs)} run on the "
             f"self-hosted KVM runner that uploads {' / '.join(kvm_artifact_name(w) for w in wfs)}, ingested with "
             "`tools/requirement_execution.py ingest-kvm RUN_ID`")
@@ -1922,7 +1932,7 @@ def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) 
             got = _outcomes(ET.fromstring(members[spec["junit"]]), root)
         except ET.ParseError:
             raise KVMRefused(f"{wf}: member {spec['junit']} is not a JUnit report") from None
-        cells = {n: v for n, v in got.items() if n.startswith(KVM_TEST_PREFIX)}
+        cells = {n: v for n, v in got.items() if kvm_test_workflow(n) == wf}
         if not cells:
             raise KVMRefused(f"{wf}: the JUnit report names no test of {KVM_TEST_PREFIX}*.py")
     elif wf == "kvm-verify-executor":
@@ -1945,6 +1955,16 @@ def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) 
             ok = isinstance(v, dict) and v.get("verdict") == "PASS"
             cells[f"kvm:{wf}:{at}"] = ("passed" if ok else "failed") if full else "skipped"
         verdict = "passed" if full else "skipped"
+        # checkpoint 29 (cp29-Z06): the job's per-AT assertions (tests/dev/kvm_role_sandbox_at.py), when reported
+        if spec["junit"] in members:
+            try:
+                got = _outcomes(ET.fromstring(members[spec["junit"]]), root)
+            except ET.ParseError:
+                raise KVMRefused(f"{wf}: member {spec['junit']} is not a JUnit report") from None
+            mine = {n: v for n, v in got.items() if kvm_test_workflow(n) == wf}
+            if not mine:
+                raise KVMRefused(f"{wf}: the JUnit report names no test of this workflow")
+            cells.update(mine if full else {n: "skipped" for n in mine})
     elif wf == "kvm-pf01-reference":
         cells = pf01_cells(wf, rec, members, head, root)
     else:
