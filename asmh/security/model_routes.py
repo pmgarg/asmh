@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, class_refusal
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, class_refusal, phase_profile_problem
 from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport, reaches_provider
 from asmh.security import reservation_registry
 from asmh.security.reservation_rules import Purpose, allowance, evaluate
@@ -281,7 +281,9 @@ class RoutedGateway:
         refused on EVERY route of every composer (the plane's runs, the arm sessions, the benchmark tools), whatever a
         route names and whatever the data protection status. Pre-fix a private route naming CUSTOMER_DATA received
         such prompts on a development plane and on a plane whose data protection was proved."""
-        why = class_refusal(getattr(self.requirements, "data_classes", ()), RUNTIME_PHASE)
+        # checkpoint 28 CP27-01 (CR-0029, fail closed): no usable governance phase profile, no call at all (whatever
+        # classes the requirements name, none included); then every named class must be one the profile admits
+        why = phase_profile_problem() or class_refusal(getattr(self.requirements, "data_classes", ()), RUNTIME_PHASE)
         if why:
             raise PolicyDenied(why)
 
