@@ -398,6 +398,23 @@ def effect_refusal(effect: str) -> str | None:
     return None
 
 
+# Checkpoint 29 (review R1, the D1 boundary): the K2 lifecycle entities whose rewrites are the control plane's own
+# bookkeeping of a run's stop and cleanup (a task's suspension, failure, expiry, lease renewal or revocation and
+# cancellation request; the run's coupled transitions; an approval's resolution; a project's hold). While the phase
+# profile is unusable such an entity may still be REWRITTEN without adding a class; every other record that names a class
+# (a product record: an ADR, a design or elicitation record, a memory entry, a requirement, evidence, ...) is rewritten
+# only inside a stop transition's scope (stop_scope): new product content is not written into a phase without a usable
+# profile, whatever class it keeps. Was: any rewrite that added no class committed (a run's proposal or any writer could
+# replace an existing SPEC record's content while nothing was admitted).
+LIFECYCLE_ENTITIES = frozenset({"task", "execution_run", "approval", "project"})
+
+
+def rewrite_allowed(entity_type: Any) -> bool:
+    """True when an existing record of `entity_type` may be rewritten without adding a class while the phase profile is
+    unusable: a K2 lifecycle entity (LIFECYCLE_ENTITIES), or any entity inside a stop transition's scope."""
+    return _STOP_SCOPE.get() is not None or entity_type in LIFECYCLE_ENTITIES
+
+
 def stop_audit_allowed(added: Any) -> bool:
     """True when the classes a write `added` are only the stop's own audit class and a stop transition is running."""
     return _STOP_SCOPE.get() is not None and bool(added) and set(added) <= STOP_AUDIT_CLASSES
@@ -436,8 +453,9 @@ def data_refusal(entity_type: str, data: Mapping[str, Any], previous_state: str 
     write that ADMITS data into the state store is refused: one that creates a record naming a class, or adds a class
     the record did not name before (a task's `data_classes`, a record's `data_class`). A write that rewrites an
     existing record without adding a class (a suspension T07, a failure T10, a lease renewal, revocation or expiry, a
-    cancellation, a checkpoint of the run's existing record) still commits: it moves no new data class into the
-    phase, and refusing it would leave a run that cannot be stopped (pre-fix: every write of a record naming any
+    cancellation, a checkpoint of the run's existing record) still commits when it is a K2 lifecycle record
+    (LIFECYCLE_ENTITIES) or runs inside a stop transition (checkpoint 29 R1: a product record is not rewritten):
+    it moves no new data class into the phase, and refusing it would leave a run that cannot be stopped (pre-fix: every write of a record naming any
     class was refused, so a RUNNING task could be neither suspended nor failed). What a profile problem must still
     stop is refused on its own routes: content stores (store_class_refusal), the model gateway
     (RoutedGateway._phase_floor), a runtime start or resume (ControlPlane.run_data_admission at the adapter manager's
@@ -454,6 +472,11 @@ def data_refusal(entity_type: str, data: Mapping[str, Any], previous_state: str 
             return (f"{what} refused: data classified {', '.join(added)} cannot be admitted in runtime phase {phase}: "
                     f"no class is admitted while the governance phase profile is unusable (CR-0029, fail closed; a "
                     f"write that adds no class to an existing record still commits): {problem}")
+        if not added and not rewrite_allowed(entity_type):      # checkpoint 29 R1: no product content rewrite
+            return (f"{entity_type} write refused: an existing record classified {', '.join(sorted(listed | own))} "
+                    f"is not rewritten in runtime phase {phase} while the governance phase profile is unusable "
+                    f"(CR-0029, fail closed): only the K2 lifecycle records of a stop or cleanup "
+                    f"({', '.join(sorted(LIFECYCLE_ENTITIES))}) and a stop transition's own writes commit: {problem}")
     else:
         if entity_type == "task" and "data_classes" in data:
             why = class_refusal(data.get("data_classes"), phase)

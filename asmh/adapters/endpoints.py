@@ -13,7 +13,10 @@ permission, proposals and result. For every request, in this order:
  6. a repeated idempotency key replays the stored response; the same key with a different body is 409 (FR-SM-09).
     A duplicate that arrives while the first delivery is still being applied (the shim re-sends after its delivery
     timeout) waits for it and replays its answer: deliveries of one key are applied one at a time. Every 409 names
-    its `reason`; only LEASE_REASONS mean the run's lease is gone (the shim stops only on those);
+    its `reason`; only LEASE_REASONS mean the run's lease is gone (the shim stops only on those). Checkpoint 29
+    (review R1): a stored permission answer other than DENY is replayed only while the run's current admission holds
+    and the decision log settled that decision for the key (the decider's `replay_refusal`); otherwise 409
+    REQUEST_REFUSED with no decision (`_replay`);
  7. the endpoint's effect is recorded through the `RunSink` port inside one state-store transaction together with
     the idempotency record, so a crash cannot record the effect without the replayable answer or the reverse.
     A sink whose heartbeat (lease renewal) / proposal / result effect is a write of the core engine (which opens its
@@ -250,7 +253,7 @@ class RunEndpoints:
         if prior is not None:
             if prior.request_digest != digest:
                 raise Conflict("idempotency key reused with a different request", reason="IDEMPOTENCY_KEY_REUSED")
-            return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
+            return self._replay(endpoint, run, body, prior)
         if endpoint == "result" and body.get("task_id") != run.task_id:
             self._fail_output(run, endpoint, body, [OTHER_TASK_ISSUE])
 
@@ -265,22 +268,62 @@ class RunEndpoints:
                     if prior.request_digest != digest:
                         raise Conflict("idempotency key reused with a different request",
                                        reason="IDEMPOTENCY_KEY_REUSED")
-                    return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
-                reply = self._effect(endpoint, uow, run, body, decision, pre)
-                uow.idempotency.put(scope, body["idempotency_key"], digest,
-                                    {"status": reply.status, "body": reply.body})
+                    won = prior
+                else:
+                    won = None
+                    reply = self._effect(endpoint, uow, run, body, decision, pre)
+                    uow.idempotency.put(scope, body["idempotency_key"], digest,
+                                        {"status": reply.status, "body": reply.body})
+            if won is not None:                       # checkpoint 29 R1: replayed outside the transaction
+                return self._replay(endpoint, run, body, won)
             return reply
         except Conflict as e:
+            if e.extensions.get("reason") == REQUEST_REFUSED:
+                raise                                 # refused (a replay, or the decider): never a stored answer
             # another process applied the same delivery first: its stored answer is the answer (idempotent)
             with self._store.read() as r:
                 prior = r.idempotency.get(scope, body["idempotency_key"])
             if prior is not None and prior.request_digest == digest:
-                return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
+                return self._replay(endpoint, run, body, prior)
             if e.extensions.get("reason") is None:
                 # an effect's own conflict (a stale version, an append-only refusal) is not a lost lease: it is
                 # named so the shim tells the two apart (only LEASE_REASONS stop a run)
                 raise Conflict(e.detail, **{**e.extensions, "reason": "STATE_CONFLICT"}) from e
             raise
+
+    # ------------------------------------------------------------------- checkpoint 29 R1: replay under admission
+    def _replay(self, endpoint: str, run: RunView, body: Mapping[str, Any], prior: Any) -> Reply:
+        """The stored answer of an already applied delivery (step 6). Checkpoint 29 (review R1, CP27-01 class): a
+        stored permission answer that AUTHORIZES something (200 with a decision other than DENY: ALLOW, MODIFY, ASK,
+        DEFER) is replayed only when the run's CURRENT admission still holds and the decision log settled exactly that
+        decision for the request (`_replay_refusal`); otherwise the request gets NO decision (409 REQUEST_REFUSED, the
+        shim fails closed: K1 s2) and nothing is logged, settled or executed for it. Was: replayed before anything was
+        checked, so an ALLOW whose answer was lost was answered again after the data admission was revoked."""
+        reply = Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
+        if endpoint != "permission" or reply.status != 200 or not isinstance(reply.body, Mapping) \
+                or reply.body.get("decision") == "DENY":
+            return reply                    # a DENY or a refusal authorizes nothing; other endpoints: no authority
+        why = self._replay_refusal(run, body, reply.body)
+        if why is not None:
+            raise Conflict(f"permission: the request's stored {reply.body.get('decision')} is not answered: {why}",
+                           reason=REQUEST_REFUSED, decision_id=reply.body.get("decision_id"))
+        return reply
+
+    def _replay_refusal(self, run: RunView, body: Mapping[str, Any], answered: Mapping[str, Any]) -> str | None:
+        """Why a stored affirmative permission answer may not be replayed now, or None. A settling decider (one with
+        the decision log) must offer `replay_refusal(run, request, request_key=..., answered=...)`; one that does not
+        refuses every replay (fail closed). A decider without a log has no admission to re-check (as before)."""
+        check = getattr(self._policy, "replay_refusal", None)
+        if not callable(check):
+            if getattr(self._policy, "settles", False) is True:
+                return "the decider offers no replay check (fail closed)"
+            return None
+        key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
+        try:
+            why = check(run, dict(body), request_key=key, answered=dict(answered))
+        except Exception as e:                      # noqa: BLE001 - a check that cannot be made refuses the replay
+            return f"the replay check failed ({type(e).__name__}: {e})"
+        return None if why is None else str(why)
 
     # -------------------------------------------------------------------------------------------------- checks
     @staticmethod
