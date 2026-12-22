@@ -128,6 +128,26 @@ def k1_workspace_of(store: Any, *, workspace: Callable[[Mapping[str, Any]], Mapp
     return of
 
 
+def increment_record(engine: Any, task_id: str) -> dict[str, Any] | None:
+    """The task's recorded checkout (record:increment_workspace), or None. Checkpoint 29 (trust anchor of a reused
+    checkout): the record must be the one IncrementWorkspaces wrote once, as the adapter manager, naming the task's own
+    ref; a record rewritten later, written by anyone else or naming another path names a tree nobody checked out from a
+    verified baseline: PreconditionFailed, the tree is never handed out."""
+    with engine.store.read() as u:
+        p = u.projections.get(f"record:{RECORD}", task_id)
+        ev = None if p is None else next(iter(u.events.since(p.last_seq - 1, limit=1)), None)
+    if p is None:
+        return None
+    writer = dict((ev.envelope.get("actor") if ev is not None else None) or {})
+    if p.version != 1 or ev is None or ev.seq != p.last_seq or writer.get("id") != ACTOR["id"]:
+        raise PreconditionFailed(f"increment workspace record of {task_id} was not written once by the adapter "
+                                 f"manager (writer {writer.get('id')!r}, version {p.version}): not handed out")
+    data = thaw(p.data)
+    if data.get("ref") != f"inc/{task_id}" or data.get("task_id") != task_id:
+        raise PreconditionFailed(f"increment workspace record of {task_id} names another task or ref: not handed out")
+    return data
+
+
 class IncrementWorkspaces:
     """`workspace(task) -> {ref, mode}` for RequestBuilder. `increment(task_id, *, repo, workspace)` is the control
     plane's increment port (returns an IncrementStart); `engine.put_record` / `store.read` persist the per-task
@@ -153,9 +173,7 @@ class IncrementWorkspaces:
         return self.ref_of(run.data.get("task_id"))
 
     def record(self, task_id: str) -> dict[str, Any] | None:
-        with self.engine.store.read() as u:
-            p = u.projections.get(f"record:{RECORD}", task_id)
-        return None if p is None else thaw(p.data)
+        return increment_record(self.engine, task_id)
 
     def __call__(self, task: Mapping[str, Any]) -> dict[str, str]:
         task_id = task.get("id")
@@ -197,7 +215,8 @@ class IncrementWorkspaces:
                                      f"verified baseline {rec['workspace_commit']}")
 
 
-__all__ = ["AGENT_RUN_KINDS", "agent_run_launch", "ACTOR", "RECORD", "IncrementWorkspaces", "workspace_mode"]
+__all__ = ["AGENT_RUN_KINDS", "agent_run_launch", "ACTOR", "RECORD", "IncrementWorkspaces", "increment_record",
+           "workspace_mode"]
 
 
 def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | None]:

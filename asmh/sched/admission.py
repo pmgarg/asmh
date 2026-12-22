@@ -149,6 +149,11 @@ def _policies() -> tuple[str, ...]:
     return tuple(item["properties"]["required_policies"]["items"]["enum"])
 
 
+def _intake(d: Mapping[str, Any]) -> bool:
+    """Baseline 0 (CR-0010): the owner-accepted intake record (sequence exactly 0), never a merged increment."""
+    return type(d.get("sequence")) is int and d.get("sequence") == 0
+
+
 def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], existing: Mapping[str, Any],
                            live: set[str], edges: list[tuple[str, str]]) -> list[str]:
     """CR-0019 (owner card 2026-12-16 07:19 UTC, "Complete first build task"; run 31 found it): every merge of a runnable
@@ -162,7 +167,10 @@ def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], ex
     from asmh.verify.api import RUNTIME_INTERFACE_KINDS, requirements_view
     if not any(a["kind"] == "IMPLEMENTATION" for a in add_tasks):
         return []
-    if any(p.data.get("project_id") == pid for p in view.projections(f"record:{VERIFIED_BASELINE}")):
+    # a merged increment is a verified baseline of sequence >= 1 (checkpoint 29: baseline 0, the owner-accepted intake
+    # of CR-0010, is recorded before the first build and is no merge)
+    if any(p.data.get("project_id") == pid and not _intake(p.data)
+           for p in view.projections(f"record:{VERIFIED_BASELINE}")):
         return []
     comp, _ = compilation_of(current_design_record(view, pid))
     if not comp or not any(i.get("kind") in RUNTIME_INTERFACE_KINDS for i in comp.get("interfaces", []) or ()):

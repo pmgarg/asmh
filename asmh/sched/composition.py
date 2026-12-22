@@ -2963,9 +2963,35 @@ class ControlPlane:
     def intake_baseline(self, controller: Any, approval_id: str, *, target_branch: str = "main") -> dict:
         """CR-0010 (owner card 2026-12-13): baseline 0 of the controller's project is the owner-accepted intake
         commit, recorded by D's integration controller from the project's DISCOVERY approval, judged current by B."""
+        # checkpoint 29: on an evaluation project the CR-0012 operator decides DISCOVERY as owner (item 3, B's
+        # approver_authorised under operator_allowed); only there is its decision the owner's for baseline 0
+        delegate = dict(EVAL_OPERATOR) if self.operator_allowed(controller.project_id) else None
         return controller.record_intake_baseline(approval_id, approvals=self.approvals,
                                                  approval_problems=self.approval_problems,
-                                                 target_branch=target_branch)
+                                                 target_branch=target_branch, delegate=delegate)
+
+    def integrates(self, project_id: str) -> bool:
+        """Whether the project's merges go through this plane's integration controller (composed once per project by
+        ``integration_controller``): its build tasks then start from its verified baselines (C's PiTrial, S1.17.8)."""
+        return isinstance(project_id, str) and project_id in self._integration
+
+    def intake_baseline_due(self, project_id: str) -> dict | None:
+        """CR-0010 item 2 on the production path (checkpoint 29): "when the owner's DISCOVERY approval is GRANTED and
+        current, the integration controller records" baseline 0. Called by the trial runtime before a build task's
+        first checkout: a project with a composed integration controller, no verified baseline yet and a GRANTED
+        DISCOVERY approval gets its sequence-0 baseline through ``intake_baseline`` (D's controller: a human decision
+        binding the current discovery report, B's currency check; any problem refuses, PolicyDenied). Otherwise
+        nothing is written (None): no controller, a baseline exists, or no granted DISCOVERY approval."""
+        ctl = self._integration.get(project_id) if isinstance(project_id, str) else None
+        if ctl is None or latest_verified_baseline(self.engine, project_id) is not None:
+            return None
+        with self.store.read() as u:
+            granted = sorted(a.entity_id for a in u.projections.list("approval")
+                             if a.data.get("project_id") == project_id and a.data.get("kind") == "DISCOVERY"
+                             and a.state == "GRANTED")
+        if not granted:
+            return None
+        return self.intake_baseline(ctl, granted[-1])
 
     def intake_approval_current(self, project_id: str) -> Callable[[str, str], bool]:
         """C's warm-start port for baseline 0 (CR-0010 item 3): approval_current(approval_id, commit) holds only if the

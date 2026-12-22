@@ -16,12 +16,18 @@ budgeted model gateway. Two steps, because the plane needs the runtime choice wh
                gateway_allows=<route data-class policy>, state_dirs=(<the plane's state dirs>,))
     Conductor(cp, pid, human=..., launcher=trial, ...).run()
 
-Workspaces: each project gets one git repository under `<root>/projects/<project id>` (an empty initial commit, or a
-clone of `repo_of(project)`); planner runs mount it read-only (K5: pre-spec kinds are ro), builder runs read-write,
-as B's role matrix says. CR-0014: a profile with no workspace mount (research; a VERIFICATION_JOB's assurance profile,
-e.g. test_author) works in its own read-only input store (K1 workspace.ref = the store name), and the adapter enforces it.
-The run's profile comes from committed state: the run's `profile`, else D's assurance table for a VERIFICATION_JOB,
-else the task's role. A builder trial that needs an increment of a verified baseline passes `workspace=`.
+Workspaces: a BUILD task (IMPLEMENTATION, REPAIR) of a project whose merges go through the plane's integration
+controller (always, in an evaluation trial) works in its OWN checkout of the project's verified integration baseline,
+`<root>/inc/<task id>` (checkpoint 29, CP26-05 / CR-0030 / S1.17.8: C's IncrementWorkspaces over
+ControlPlane.increment_workspace; the evidence re-verified at use; baseline 0 is the owner-accepted intake, CR-0010;
+no baseline: the start is refused, never a shared or fresh checkout). Every other run of a project shares one git
+repository under `<root>/projects/<project id>` (an empty initial commit, or a clone of `repo_of(project)`): planner
+runs mount it read-only (K5: pre-spec kinds are ro), and the builders of a project WITHOUT an integration controller (a
+development trial with no merges, so no verified baseline) read-write, as B's role matrix says. CR-0014: a profile with no
+workspace mount (research; a VERIFICATION_JOB's assurance profile, e.g. test_author) works in its own read-only input
+store (K1 workspace.ref = the store name), and the adapter enforces it. The run's profile comes from committed state:
+the run's `profile`, else D's assurance table for a VERIFICATION_JOB, else the task's role. `workspace=` replaces the
+whole port.
 """
 from __future__ import annotations
 
@@ -49,6 +55,7 @@ from asmh.core.api import thaw
 from asmh.core.interfaces import Conflict, PolicyDenied, ValidationError, new_id, record_digest
 
 AUDIENCE = "control_plane_run_api"
+BUILD_KINDS = ("IMPLEMENTATION", "REPAIR")      # the tasks C02 records a start tree for (CR-0030)
 TRIAL_PRINCIPAL = {"principal": {"id": "asmh-trial-runtime", "kind": "service"}}
 
 
@@ -154,6 +161,9 @@ class PiTrial:
         self.bundles = BundleStore(directory=self.root / "context-bundles")
         self._manifests: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._checkout_lock = threading.RLock()         # one task checkout at a time (checkpoint 29)
+        self._increment_ports: dict[str, Any] = {}       # project id -> IncrementWorkspaces
+        self._opened: set[str] = set()                   # increment work trees made writable for the run's user
         self.cp: Any = None
         self.adapter = PiAdapter(workspace_root=self.root, model_profiles=list(model_profiles),
                                  bundle_resolver=self.bundles.resolve, endpoints=None, token_for=self._token,
@@ -338,12 +348,17 @@ class PiTrial:
         composed = frozenset(committers or ()) if pipeline is not None else frozenset()
         self.adapter.composed_kinds = lambda: composed
         self.adapter.sandbox_plan = lambda run_id: sandbox_plan(cp.engine, run_id)
-        self._workspace = workspace or self._project_workspace
+        # checkpoint 29 (CP26-05 remainder, CR-0030, S1.17.8): the default port gives a build task of an integrated
+        # project its own checkout of the verified baseline (_task_workspace); before, every task of a project shared
+        # one clone, so a dependant was handed another task's candidate and uncommitted files, never the merge tree
+        self._workspace = workspace or self._task_workspace
         self._repo_of = repo_of          # project id -> the project's (bare) repository; the workspace is its clone
         import inspect
         # CR-0014: B's manager checks the K1 workspace independently, and that no test-author mount reaches a
         # project workspace. A plane whose cp.sandboxes predates those ports gets them set on the manager B built.
-        wanted = {"workspace_of": self.workspace_of, "candidate_roots": (str(self.root / "projects"),)}
+        # Checkpoint 29: the task checkouts under <root>/inc are candidate roots too.
+        wanted = {"workspace_of": self.workspace_of,
+                  "candidate_roots": (str(self.root / "projects"), str(self.root / "inc"))}
         params = inspect.signature(cp.sandboxes).parameters
         extra = {k: v for k, v in wanted.items() if k in params}
         backend = self.sandbox_backend(self.adapter, workspace_ref_of=self._ref_of_run)
@@ -532,10 +547,86 @@ class PiTrial:
                 subprocess.run(["chmod", "-R", "a+rwX", str(ws)], check=True)
         return {"ref": f"projects/{pid}", "mode": mode}
 
+    def verified_starts(self, project_id: str) -> bool:
+        """Whether a build task of the project starts in its own checkout of the verified baseline: always in an
+        evaluation trial, else when the plane composes the project's integration controller (its merges, and so its
+        verified baselines, go through it). Composition only, never task or agent data."""
+        if self.evaluation:
+            return True
+        integrates = getattr(self.cp, "integrates", None)
+        return bool(callable(integrates) and integrates(project_id))
+
+    def _increments(self, project_id: str) -> Any:
+        """The project's IncrementWorkspaces (C's RequestBuilder workspace port over A's increment_workspace)."""
+        inc = self._increment_ports.get(project_id)
+        if inc is not None:
+            return inc
+        repo = self._repo_of(project_id) if self._repo_of is not None else None
+        make = getattr(self.cp, "increment_workspaces", None)
+        if repo is None or not callable(make):
+            raise PolicyDenied(f"project {project_id}: no project repository or no increment workspace port composed: "
+                               "a build task gets no checkout of the verified baseline (fail closed)")
+        inc = make(repo=repo, root=self.root)
+        self._increment_ports[project_id] = inc
+        return inc
+
+    def _increment_record(self, task_id: Any) -> Mapping[str, Any] | None:
+        from asmh.adapters.workspaces import increment_record
+        if not isinstance(task_id, str) or self.cp is None:
+            return None
+        return increment_record(self.cp.engine, task_id)
+
+    def _task_workspace(self, task: Mapping[str, Any]) -> dict[str, str]:
+        """The trial's RequestBuilder workspace port (checkpoint 29, CP26-05 remainder; CR-0030, CR-0026 addendum,
+        S1.17.8). A build task (IMPLEMENTATION, REPAIR) whose project starts from verified baselines
+        (`verified_starts`), or that already has its checkout recorded, gets ITS OWN checkout `inc/<task id>` of the
+        project's latest record:verified_baseline (IncrementWorkspaces: written once by the integration controller, its
+        evidence re-verified against B's store, the merge commit checked out fresh with the integration-verified
+        tree; reused only while it descends from the recorded commit). Before the first verified merge, baseline 0 is
+        recorded by the integration controller from the owner's GRANTED, current DISCOVERY approval
+        (ControlPlane.intake_baseline_due, CR-0010 item 2). No current baseline, a forged record, a planted path:
+        refused, never the shared project tree. Every other task: the project workspace (_project_workspace)."""
+        if task.get("kind") not in BUILD_KINDS:
+            return self._project_workspace(task)
+        pid, tid = task["project_id"], task.get("id")
+        if not self.verified_starts(pid) and self._increment_record(tid) is None:
+            return self._project_workspace(task)      # a development plane without merges: no verified baseline
+        with self._checkout_lock:
+            inc = self._increments(pid)
+            if self._increment_record(tid) is None:
+                due = getattr(self.cp, "intake_baseline_due", None)
+                if callable(due):
+                    due(pid)
+            got = dict(inc(task))
+            path = self.root / got["ref"]
+            if got["ref"] not in self._opened and (path / ".git").is_dir() and not path.is_symlink():
+                # the run's user in the sandbox writes the tree, as the project workspace (_project_workspace)
+                subprocess.run(["chmod", "-R", "a+rwX", str(path)], check=True)
+                self._opened.add(got["ref"])
+        return got
+
+    def task_workspace_path(self, task_id: str) -> Path | None:
+        """Host path of a task's work tree WITHOUT making one: its recorded checkout `<root>/inc/<task id>`, else (a
+        task that does not work in a checkout of its own) its project's workspace; None while it has none. The
+        integration side fetches a build task's candidate commit from here (`git fetch <this path> <commit>`)."""
+        rec = self._increment_record(task_id)
+        if rec is not None:
+            path = self.root / str(rec.get("ref"))
+            return path if (path / ".git").is_dir() and not path.is_symlink() else None
+        with self.cp.store.read() as u:
+            t = u.projections.get("task", task_id)
+        if t is None:
+            return None
+        if t.data.get("kind") in BUILD_KINDS and self.verified_starts(t.data.get("project_id")):
+            return None                                   # its checkout is made at its start, not here
+        ws = self.workspace_path(t.data.get("project_id"))
+        return ws if (ws / ".git").is_dir() else None
+
     def workspace_path(self, project_id: str) -> Path:
-        """Host path of the project's run workspace (with `repo_of`, a clone of the project repository). The sandbox
-        has no network and no mount of the project repository, so a run never pushes: the integration side fetches a
-        candidate commit from here (`git fetch <this path> <commit>`)."""
+        """Host path of the project's shared run workspace (with `repo_of`, a clone of the project repository). The
+        sandbox has no network and no mount of the project repository, so a run never pushes: the integration side
+        fetches a candidate commit from the task's work tree (`task_workspace_path`; a build task that starts from
+        verified baselines never works here)."""
         return self.root / "projects" / project_id
 
     def run_workspace_path(self, run_id: str) -> Path | None:
@@ -579,4 +670,4 @@ def manifest_digest_of(manifest: Mapping[str, Any]) -> str:
     return record_digest(manifest)
 
 
-__all__ = ["AUDIENCE", "PiTrial"]
+__all__ = ["AUDIENCE", "BUILD_KINDS", "PiTrial"]

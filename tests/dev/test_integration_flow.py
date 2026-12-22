@@ -2922,8 +2922,17 @@ def _trial_drafts(p):
             for t, ids, c, pro in rows]
 
 
+def _trial_discovery_report(pid):
+    """The trial project's discovery report: GREENFIELD (the product starts from the empty intake commit of
+    _product_repo, CR-0010 greenfield baseline 0), so it names no brownfield repository baseline (the schema example
+    names a placeholder commit no repository holds)."""
+    r = discovery_report(pid)
+    r["report"].pop("brownfield_baseline", None)
+    return r
+
+
 TRIAL_SCRIPT = {
-    "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
+    "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", _trial_discovery_report(p.prj))],
     "ELICITATION": lambda p, t: [("requirement.draft", "artifact", d) for d in _trial_drafts(p)]
                                 + [("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
     "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
@@ -3176,13 +3185,13 @@ class PiRuntime:
 
     # ---------------------------------------------------------------- ports for the owners' workers
     def repo_of(self, task_data):
-        """D's build_jobs: the builder's workspace (a clone of the project repository holding the run's commit)."""
-        return self.trial.workspace_path(task_data["project_id"])
+        """D's build_jobs: the builder's work tree holding the run's commit (checkpoint 29: the task's own checkout of
+        the verified baseline when the project's merges are composed, PiTrial.task_workspace_path)."""
+        return self.trial.run_workspace_path(task_data["current_run_id"])
 
     def candidate_source_of(self, task_id):
-        """D's IntegrationWorker fetches the requested commit from here (the sandbox never pushes)."""
-        ws = self.trial.workspace_path(self.p.prj)
-        return ws if (ws / ".git").is_dir() else None
+        """D's IntegrationWorker fetches the requested commit from the task's work tree (the sandbox never pushes)."""
+        return self.trial.task_workspace_path(task_id)
 
     def test_body_of(self, ctx, digest):
         """D's committer port: the bytes the proposing run uploaded under that digest (C's authenticated outputs)."""

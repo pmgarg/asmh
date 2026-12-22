@@ -239,8 +239,13 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/composition.py::approval_problems": (
         "AUTHORITY", "A's CR-0010 intake check (composed B currency): the stored record, GRANTED, unexpired, "
         "binds_digest == the subject's CURRENT binds digest, no revoked bound evidence"),
+    "asmh/sched/composition.py::intake_baseline_due": (
+        "NON_AUTHORITY", "candidate selection only (checkpoint 29): the newest GRANTED DISCOVERY approval of a project "
+        "with a composed integration controller and no verified baseline is offered to D's record_intake_baseline, "
+        "which decides (human or composed CR-0012 delegate, current report binds, A/B currency); nothing else reads it"),
     "asmh/sched/integration/controller.py::record_intake_baseline": (
-        "AUTHORITY", "D's CR-0010 baseline 0: GRANTED DISCOVERY of this project by a human, binds hold the CURRENT "
+        "AUTHORITY", "D's CR-0010 baseline 0: GRANTED DISCOVERY of this project by a human (or, checkpoint 29, by the "
+        "CR-0012 operator only as the delegate the plane passes where operator_allowed holds), binds hold the CURRENT "
         "discovery report digest, binds_digest == digest(binds), and approval_problems (A/B currency) empty"),
     "asmh/gates/approvals.py::approval_current": (
         "AUTHORITY", "D's release-gate readiness: GRANTED, kind, target release, binding_problems(record, current)"),

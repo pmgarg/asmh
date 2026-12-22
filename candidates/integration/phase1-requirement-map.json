@@ -8649,6 +8649,54 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "checkpoint 28 guard (K3 not weakened for task evidence): the baseline's gate evidence is STALE (source_commit, artifact_digests) against a fresh task's currency and CURRENT against the merged task's own"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_a_sibling_leased_before_the_other_merges_never_sees_its_unmerged_candidate_or_uncommitted_work",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (CP26-05 remainder), PiTrial BOUND (no workspace=): a sibling leased while the other is verified but unmerged gets its own checkout inc/<task> of the verified baseline; the other's uncommitted file and unmerged candidate are not in it; C02 start tree names the baseline"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_a_task_leased_after_a_sibling_merge_gets_the_merged_tree_without_the_siblings_unverified_leftovers",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trial path: a task leased after a sibling merge starts on that merge tree (sibling's merged file present) and never sees the sibling's unverified leftover"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_a_two_dependency_task_on_the_trial_path_starts_on_the_merge_of_both_and_its_seeded_regression_is_restored",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trial path, real DAG (C depends on A and B, both merged): C's work tree from the bound trial is the checkout of the verified merge of both; seeded regression beside a concurrent ordinary failure (PASS_TO_PASS_FAILED + TEST_FAILED) is REGRESSION, restored from C02's exact start checkpoint; the repair's K1 RESTART built by the trial's RequestBuilder names it; dependant D blocked until the repair"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_on_the_trial_path_an_unrestorable_regression_is_held_and_its_dependant_stays_blocked",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trial path: the start checkpoint's objects pruned from the task's checkout: confirmed regression held (T10, escalation), no ordinary repair, dependant BLOCKED"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_the_trial_checkout_trusts_only_a_current_verified_baseline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "trust-anchor probes of the trial's checkout: control; ABSENT (latest baseline's evidence in no store), EMPTY (empty dir planted at inc/<task>), OLDER COPY (baseline rolled back), ALTERNATE PATH (inc/<task> a link to a sibling's tree): start refused, no start tree, never the shared project tree, dependants unleased"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_a_swapped_task_tree_with_a_rewritten_record_is_never_handed_out_again",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "ALTERED with own metadata: task tree swapped for a self-consistent repository and record:increment_workspace rewritten by another writer: refused (record not written once by the adapter manager)"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_the_pi_trial_build_runs_in_its_own_checkout_of_the_verified_baseline",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the whole phase 1 trial on C's real Pi runtime (real containers, scripted model): the IMPLEMENTATION sandbox mounted inc/<task>, a checkout of baseline 0 recorded by the integration controller; merged candidate descends from it; nothing built in the shared clone"
+      },
+      {
+       "id": "tests/dev/test_cp29_trial_task_checkout.py::test_baseline_0_accepts_the_operators_discovery_decision_only_as_the_composed_delegate",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CR-0010 x CR-0012: baseline 0 from the evaluation operator's DISCOVERY decision only when the plane composes it as delegate; another service or no delegate: refused"
       }
      ],
      "positive": [
@@ -8806,6 +8854,56 @@
        "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_the_production_start_trusts_only_a_current_verified_baseline",
        "scenario": "production-start-probe-control",
        "case": "control"
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_sibling_leased_before_the_other_merges_never_sees_its_unmerged_candidate_or_uncommitted_work",
+       "scenario": "trial-sibling-starts-on-verified-baseline",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_task_leased_after_a_sibling_merge_gets_the_merged_tree_without_the_siblings_unverified_leftovers",
+       "scenario": "trial-start-after-sibling-merge-is-merge-tree",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_two_dependency_task_on_the_trial_path_starts_on_the_merge_of_both_and_its_seeded_regression_is_restored",
+       "scenario": "trial-two-dependency-start-contains-both",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_two_dependency_task_on_the_trial_path_starts_on_the_merge_of_both_and_its_seeded_regression_is_restored",
+       "scenario": "trial-regression-not-masked-by-concurrent-failure",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_two_dependency_task_on_the_trial_path_starts_on_the_merge_of_both_and_its_seeded_regression_is_restored",
+       "scenario": "trial-two-dependency-regression-confirmed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_two_dependency_task_on_the_trial_path_starts_on_the_merge_of_both_and_its_seeded_regression_is_restored",
+       "scenario": "trial-restore-is-the-exact-c02-start-checkpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_two_dependency_task_on_the_trial_path_starts_on_the_merge_of_both_and_its_seeded_regression_is_restored",
+       "scenario": "trial-restart-request-names-the-exact-c02-start-checkpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_the_trial_checkout_trusts_only_a_current_verified_baseline",
+       "scenario": "trial-checkout-probe-control",
+       "case": "control"
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_the_pi_trial_build_runs_in_its_own_checkout_of_the_verified_baseline",
+       "scenario": "trial-pi-build-sandbox-mounts-its-own-checkout",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_baseline_0_accepts_the_operators_discovery_decision_only_as_the_composed_delegate",
+       "scenario": "trial-baseline-0-from-composed-delegate",
+       "case": "memory-operator-delegate"
       }
      ],
      "negative": [
@@ -9118,10 +9216,67 @@
        "node": "tests/dev/test_cp28_fr_vr_09_production_path.py::test_task_evidence_is_still_judged_against_the_tasks_own_currency",
        "scenario": "task-currency-not-weakened-fresh-task",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_sibling_leased_before_the_other_merges_never_sees_its_unmerged_candidate_or_uncommitted_work",
+       "scenario": "trial-sibling-uncommitted-or-unmerged-work-not-visible",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_task_leased_after_a_sibling_merge_gets_the_merged_tree_without_the_siblings_unverified_leftovers",
+       "scenario": "trial-sibling-leftover-not-visible",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_two_dependency_task_on_the_trial_path_starts_on_the_merge_of_both_and_its_seeded_regression_is_restored",
+       "scenario": "trial-dependant-held-while-repaired",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_on_the_trial_path_an_unrestorable_regression_is_held_and_its_dependant_stays_blocked",
+       "scenario": "trial-unrestorable-regression-held",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_the_trial_checkout_trusts_only_a_current_verified_baseline",
+       "scenario": "trial-checkout-untrusted-baseline-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_the_trial_checkout_trusts_only_a_current_verified_baseline",
+       "scenario": "trial-checkout-untrusted-baseline-refused",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_the_trial_checkout_trusts_only_a_current_verified_baseline",
+       "scenario": "trial-checkout-untrusted-baseline-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_the_trial_checkout_trusts_only_a_current_verified_baseline",
+       "scenario": "trial-checkout-untrusted-baseline-refused",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_a_swapped_task_tree_with_a_rewritten_record_is_never_handed_out_again",
+       "scenario": "trial-checkout-altered-record-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_baseline_0_accepts_the_operators_discovery_decision_only_as_the_composed_delegate",
+       "scenario": "trial-baseline-0-only-from-owner-or-composed-delegate",
+       "case": "memory-operator-no-delegate"
+      },
+      {
+       "node": "tests/dev/test_cp29_trial_task_checkout.py::test_baseline_0_accepts_the_operators_discovery_decision_only_as_the_composed_delegate",
+       "scenario": "trial-baseline-0-only-from-owner-or-composed-delegate",
+       "case": "memory-other-service"
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/trial.py",
+      "asmh/adapters/workspaces.py",
       "asmh/context/warmstart.py",
       "asmh/core/api.py",
       "asmh/core/checkpoints.py",
@@ -9142,18 +9297,20 @@
       "asmh/verify/regression.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Checkpoint 27 (independent review CP26-05; FR-VR-09 held by the reviewer): builder verdict lowered to PARTIAL. Fixed in this checkpoint, for the approved scope (CR-0026 + addendum: own last-good, else the ONE dependency's verified start tree): (1) a regression confirmed from the controller's verified history keeps its diagnosis when its restore cannot be recorded (no port, a refusing port, a pruned Git object, a tampered restore source): no ordinary repair from the regressed work; T10 holds it (escalation, dependants blocked); reopened by the owner it is leased only once C02 has recorded the verified start checkpoint (scheduler lease step) and RESTARTs from it; a crash mid-record converges on the next controller turn. (2) the start baseline is bound to the tree the task ACTUALLY started on: C02 records record:start_tree (snapshot of the first lease's run work tree) in the scheduler's lease step, and the start baseline requires it to equal the dependency's verified tree (the signed tests' candidate tree); an intervening sibling merge or any divergent start give no confirmed regression (ordinary failure, refusal recorded as last_failure.regression_unconfirmed) and nothing is restored; checkpoint 27 cold review: an UNPROVEN start tree (absent, also when the lease step's port failed and the scheduler swallowed it, empty, rewritten, foreign, late) whose failing protected tests passed on the dependency's verified tree is held (T10 START_TREE_UNPROVEN, escalation, dependants blocked; last_failure.start_tree_unproven), never repaired by T13 from the possibly regressed work (was: LOCAL_DEFECT and T13), and nothing is restored. Checkpoint 27 round 2 (CR-0030, owner decision 'Verified integration baseline', APPROVED): (a) and (b) closed: a task with no own last-good whose start tree (C02, lease step) names a record:verified_baseline (written once by the integration controller) regresses against the INTEGRATION baseline: a protected test counts as passed there only with the integration verification's signed, unrevoked PASS evidence (per test handle + body digest, attempt of the merge request bound to the merge commit's tree, re-verified with the baseline's gate evidence); restore target is C02's start checkpoint from that merge tree; covers two-dependency tasks and intervening sibling merges (composed, real Git, Docker). Checkpoint 28 (CP26-05 PARTIAL, exit plan E03): (c1) closed: ControlPlane.start_increment judged the baseline's signed evidence against the NEW task's verification currency (its verification job's candidate: none for a fresh task), so every record of a verified baseline was STALE and the production increment port refused every start after the first merge; it now judges it against the baseline's own currency (asmh.context.warmstart.baseline_currency: the candidate the merge verified and the build artifacts the integration controller recorded with the baseline; requirement, suite, environment and policy versions in force now, K3 otherwise unchanged; task evidence still judged against the task's own currency). tests/dev/test_cp28_fr_vr_09_production_path.py proves AT-FR-VR-09 for two dependencies and an intervening sibling merge with NO direct checkout: RequestBuilder's workspace port is ControlPlane.increment_workspaces, the lease step locates the work tree through PiTrial.run_workspace_path, so C02's start tree is the production port's checkout of the verified merge tree; seeded regression confirmed, the K1 RESTART names C02's exact start checkpoint, dependants blocked; unrestorable start checkpoint held (T10); no verified baseline, rewritten/other-writer/empty/artifact-less/foreign/other-candidate/stale-suite baselines and a planted workspace refuse the start. Still PARTIAL: (c2) the trial runtime composition (PiTrial.bind) still defaults to the shared per-project workspace (PiTrial._project_workspace) unless the deployment binds workspace=cp.increment_workspaces(...) (with D's repo_of/candidate_source_of on the task's increment work tree and an intake baseline 0): on that default a multi-dependency task's start tree is no verified-baseline checkout and its regression stays unconfirmed (fail-safe hold/ordinary repair); changing the trial default changes every trial flow (E05) and is left for triage; (d) independent re-review required. Builder verdict only; CR approval is not requirement acceptance. Checkpoint 27 cold review 2: whether the INTEGRATION rule applies is decided from the RAW record:verified_baseline records logged before the lease (any writer, rewritten or not) or a start tree naming one, never from the trusted ones only: rewriting every earlier baseline (OLDER COPY / ALTERED) no longer switches the rule off (it gave NO_INTEGRATION and an ordinary T13 repair); untrusted ones go to the unproven (T10 hold) path, also for a task with no dependency leased after the first merge (single baseline), whose trusted case is confirmed and restored.",
+     "verdict_reason": "Checkpoint 27 (independent review CP26-05; FR-VR-09 held by the reviewer): builder verdict lowered to PARTIAL. Fixed in this checkpoint, for the approved scope (CR-0026 + addendum: own last-good, else the ONE dependency's verified start tree): (1) a regression confirmed from the controller's verified history keeps its diagnosis when its restore cannot be recorded (no port, a refusing port, a pruned Git object, a tampered restore source): no ordinary repair from the regressed work; T10 holds it (escalation, dependants blocked); reopened by the owner it is leased only once C02 has recorded the verified start checkpoint (scheduler lease step) and RESTARTs from it; a crash mid-record converges on the next controller turn. (2) the start baseline is bound to the tree the task ACTUALLY started on: C02 records record:start_tree (snapshot of the first lease's run work tree) in the scheduler's lease step, and the start baseline requires it to equal the dependency's verified tree (the signed tests' candidate tree); an intervening sibling merge or any divergent start give no confirmed regression (ordinary failure, refusal recorded as last_failure.regression_unconfirmed) and nothing is restored; checkpoint 27 cold review: an UNPROVEN start tree (absent, also when the lease step's port failed and the scheduler swallowed it, empty, rewritten, foreign, late) whose failing protected tests passed on the dependency's verified tree is held (T10 START_TREE_UNPROVEN, escalation, dependants blocked; last_failure.start_tree_unproven), never repaired by T13 from the possibly regressed work (was: LOCAL_DEFECT and T13), and nothing is restored. Checkpoint 27 round 2 (CR-0030, owner decision 'Verified integration baseline', APPROVED): (a) and (b) closed: a task with no own last-good whose start tree (C02, lease step) names a record:verified_baseline (written once by the integration controller) regresses against the INTEGRATION baseline: a protected test counts as passed there only with the integration verification's signed, unrevoked PASS evidence (per test handle + body digest, attempt of the merge request bound to the merge commit's tree, re-verified with the baseline's gate evidence); restore target is C02's start checkpoint from that merge tree; covers two-dependency tasks and intervening sibling merges (composed, real Git, Docker). Checkpoint 28 (CP26-05 PARTIAL, exit plan E03): (c1) closed: ControlPlane.start_increment judged the baseline's signed evidence against the NEW task's verification currency (its verification job's candidate: none for a fresh task), so every record of a verified baseline was STALE and the production increment port refused every start after the first merge; it now judges it against the baseline's own currency (asmh.context.warmstart.baseline_currency: the candidate the merge verified and the build artifacts the integration controller recorded with the baseline; requirement, suite, environment and policy versions in force now, K3 otherwise unchanged; task evidence still judged against the task's own currency). tests/dev/test_cp28_fr_vr_09_production_path.py proves AT-FR-VR-09 for two dependencies and an intervening sibling merge with NO direct checkout: RequestBuilder's workspace port is ControlPlane.increment_workspaces, the lease step locates the work tree through PiTrial.run_workspace_path, so C02's start tree is the production port's checkout of the verified merge tree; seeded regression confirmed, the K1 RESTART names C02's exact start checkpoint, dependants blocked; unrestorable start checkpoint held (T10); no verified baseline, rewritten/other-writer/empty/artifact-less/foreign/other-candidate/stale-suite baselines and a planted workspace refuse the start. Still PARTIAL: (c2) the trial runtime composition (PiTrial.bind) still defaults to the shared per-project workspace (PiTrial._project_workspace) unless the deployment binds workspace=cp.increment_workspaces(...) (with D's repo_of/candidate_source_of on the task's increment work tree and an intake baseline 0): on that default a multi-dependency task's start tree is no verified-baseline checkout and its regression stays unconfirmed (fail-safe hold/ordinary repair); changing the trial default changes every trial flow (E05) and is left for triage; (d) independent re-review required. Builder verdict only; CR approval is not requirement acceptance. Checkpoint 27 cold review 2: whether the INTEGRATION rule applies is decided from the RAW record:verified_baseline records logged before the lease (any writer, rewritten or not) or a start tree naming one, never from the trusted ones only: rewriting every earlier baseline (OLDER COPY / ALTERED) no longer switches the rule off (it gave NO_INTEGRATION and an ordinary T13 repair); untrusted ones go to the unproven (T10 hold) path, also for a task with no dependency leased after the first merge (single baseline), whose trusted case is confirmed and restored. Checkpoint 29 (CP26-05 remainder, E03): (c2) closed: PiTrial.bind's default workspace port gives every build task of an integrated project its OWN checkout of the latest verified baseline (IncrementWorkspaces over ControlPlane.increment_workspace; baseline 0 recorded by the integration controller before the first build from the owner's, or on an evaluation project the CR-0012 operator's, GRANTED current DISCOVERY approval, ControlPlane.intake_baseline_due); no current baseline refuses the start (never the shared clone); a reused checkout is handed out only under the record the adapter manager wrote once; the trial's candidate roots include inc/. tests/dev/test_cp29_trial_task_checkout.py proves on the bound trial: a sibling's uncommitted, unmerged or leftover work is never in another task's tree; a two-dependency task starts on the verified merge of both; its seeded regression (beside a concurrent ordinary failure) is confirmed, restored from C02's exact start checkpoint, the trial RequestBuilder's RESTART names it, the dependant stays blocked; an unrestorable one is held; probes ABSENT, EMPTY, OLDER COPY, ALTERED with own metadata, ALTERNATE PATH refuse; the real-container Pi trial's build sandbox mounts inc/<task>. Failing before on unchanged code (shared projects/<project> tree: sibling files visible, regression unconfirmed). Still PARTIAL: the multi-task DAG regression on the trial path is driven with test-written agent edits and stand-in runtime transitions, not real Pi containers (limitations); independent re-review required.",
      "independent_verdict": null,
      "limitations": [
       "START baseline only for a task with exactly ONE dependency (addendum); since CR-0030 a task with several dependencies (or leased after an intervening sibling merge) uses the INTEGRATION baseline only when its recorded start tree names a record:verified_baseline of the integration controller whose merge request carries a signed per-test integration verification attempt; any other start stays without a confirmed regression",
-      "the INTEGRATION baseline needs the task's work tree to be a checkout of the verified baseline at lease: proven through ControlPlane.increment_workspaces as RequestBuilder's workspace port (checkpoint 28: the port no longer refuses a fresh task); the trial adapter's DEFAULT workspace (PiTrial.bind without workspace=) is still a shared project workspace, so on that composition such starts are not verified-baseline checkouts and their regressions stay unconfirmed (fail-safe; ordinary repair, or T10 hold when the merge request's integration verification shows the failing test passed)",
+      "the INTEGRATION baseline needs the task's work tree to be a checkout of the verified baseline at lease: proven through ControlPlane.increment_workspaces (checkpoint 28) and, since checkpoint 29, through the trial runtime's DEFAULT port (PiTrial.bind without workspace=): a build task (IMPLEMENTATION, REPAIR) of a project whose merges go through the plane's integration controller (always in an evaluation trial) gets its own checkout inc/<task>; a development PiTrial on a plane WITHOUT an integration controller (no merges, no verified baselines) still shares the per-project clone (no INTEGRATION baseline exists there; fail-safe: no confirmed regression)",
       "the task's OWN last-good baseline is kept but unreachable on the frozen lifecycle (one T12 per task, SUCCEEDED -> INVALIDATED only); it is no longer exercised by a fixture write",
       "only protected (level 2) tests with a body digest are classified; the builder's own level 1 tests have no stable identity and stay TEST_FAILED",
       "the trust anchor is the controller and checkpoints identities in the hash-chained event log plus the controller's evidence signing key: a self-consistent forgery under those identities is not detectable here; the scheduler's restore reads the start checkpoint projection cross-checked against the dependency's last-good projection (no event-log writer check inside the lease transaction)",
       "a held unrestorable regression (T10) needs the owner's reopen (T17) and a recordable start checkpoint; until then the task and its dependants stay blocked (fail-safe, no automatic retry)",
       "the start tree is recorded only by a plane whose scheduler is ControlPlane.scheduler (the lease-step port); a bare Scheduler records none (UNBOUND START: no start baseline, fail closed)",
       "integration verification evidence is bound to the prospective merge commit (same tree and parents as the merge commit); task-currency readers that compare evidence source_commit with a task's current commit see it as STALE, which is intended: it proves only the merge tree",
-      "an IntegrationWorker built without an evidence publisher records no per-test integration attempt; its merges give no INTEGRATION baseline (fail closed); ControlPlane's integration plane passes the publisher"
+      "an IntegrationWorker built without an evidence publisher records no per-test integration attempt; its merges give no INTEGRATION baseline (fail closed); ControlPlane's integration plane passes the publisher",
+      "checkpoint 29: on the trial path the DAG regression scenario (two dependencies, sibling merges, restore, hold) runs with the BOUND PiTrial's workspace port, its RequestBuilder (START and RESTART requests) and C02, but the agent's edits are written by the test into the trial-provided tree with the integration-flow stand-ins for the runtime transitions (R01/R03/T04/T06); the real-container trial (scripted model) shows the build's sandbox mounting its own checkout for ONE build task, not a seeded regression in a multi-task DAG",
+      "checkpoint 29: baseline 0 of an evaluation project comes from the CR-0012 operator's DISCOVERY decision (as owner, item 3) only where the plane's CR-0012 check (operator_allowed) holds; this reading of CR-0010 'the owner's DISCOVERY approval' under CR-0012 is a builder interpretation for independent review"
      ],
      "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",

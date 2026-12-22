@@ -1332,7 +1332,9 @@ class TaskContext:
         view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
                 "planning_task_budget": task.get("budget"),
                 # CR-0019: no record:verified_baseline yet = no merged increment (the first-increment rule applies)
+                # (checkpoint 29: baseline 0, the owner-accepted intake of CR-0010, is no merged increment)
                 "first_increment": not any(b.data.get("project_id") == pid
+                                           and not (type(b.data.get("sequence")) is int and b.data.get("sequence") == 0)
                                            for b in u.projections.list("record:verified_baseline")),
                 **self._policies_view(),
                 **_spend_view(u, pid, self._profile_of(task))}
