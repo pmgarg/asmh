@@ -1144,8 +1144,9 @@ def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | 
                         and r.data.get("recovered"))
         open_reservations = sorted(r.entity_id for r in u.projections.list("record:budget_reservation")
                                    if r.data.get("project_id") == project_id and r.data.get("state") == "RESERVED")
-        bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
-                 if b.data.get("project_id") == project_id]
+        bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")      # merged increments only:
+                 if b.data.get("project_id") == project_id                           # baseline 0 (sequence 0) is
+                 and not (type(b.data.get("sequence")) is int and b.data.get("sequence") == 0)]   # the intake (cp29)
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
         lim_by_runner = _records_by(u, project_id, LIMITS_RECORD,
                                     {k: TRIAL_RUNNER[k] for k in ("id", "kind")}).get(project_id, {}).get("by_writer")

@@ -66,7 +66,10 @@ def counts(store, prj):
                                    if i.data.get("kind") == "MERGE" and i.state == "CONFIRMED"],
                 "integration_returns": [r.data.get("merge_request") for r in P.list("record:integration_return")],
                 "merges": len(P.list("side_effect_intent")),
-                "baselines": len(P.list("record:verified_baseline")),
+                # verified INCREMENT baselines (merges); checkpoint 29: the Pi trial records baseline 0 (CR-0010, the
+                # owner-accepted intake) before its first build, counted apart
+                "baselines": len([b for b in P.list("record:verified_baseline") if b.data.get("sequence") != 0]),
+                "intake_baselines": len([b for b in P.list("record:verified_baseline") if b.data.get("sequence") == 0]),
                 "system": [x.state for x in P.list("record:system_verification")]}
 
 
