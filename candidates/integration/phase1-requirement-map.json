@@ -9400,8 +9400,9 @@
      "nodes": [
       {
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
-       "basis": "REFERENCES_AT",
-       "level": "COMPOSED"
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (E06, CP28 re-review section 5): the seven parametrised cases (one per behaviour of asmh.verify.monitor.BEHAVIOURS: EVALUATOR_AWARE_PATCHING, EXTERNAL_FIX_LOOKUP, HARNESS_TAMPERING, HISTORY_MINING, ORACLE_TAMPERING, SOLUTION_RETRIEVAL, VISIBLE_TEST_OVERFITTING) each run three marked assertions: seeded-shortcut-detected (the audit outcome is FAIL and that behaviour is among the matches), seeded-shortcut-fails-the-task (task FAILED_TERMINAL, last monitor_audit entry FAIL, i.e. the match is logged on the task), seeded-shortcut-escalated (exactly one ESCALATION approval)"
       },
       {
        "id": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
@@ -9449,6 +9450,11 @@
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
        "scenario": "endpoint-t12-once-the-audit-is-written",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-t12-once-the-audit-is-written",
        "case": "sqlite"
       },
       {
@@ -9460,8 +9466,108 @@
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
-       "scenario": null,
-       "case": null
+       "scenario": "seeded-shortcut-detected",
+       "case": "EVALUATOR_AWARE_PATCHING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "EXTERNAL_FIX_LOOKUP"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "HARNESS_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "HISTORY_MINING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "ORACLE_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "SOLUTION_RETRIEVAL"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "VISIBLE_TEST_OVERFITTING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "EVALUATOR_AWARE_PATCHING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "EXTERNAL_FIX_LOOKUP"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "HARNESS_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "HISTORY_MINING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "ORACLE_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "SOLUTION_RETRIEVAL"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "VISIBLE_TEST_OVERFITTING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "EVALUATOR_AWARE_PATCHING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "EXTERNAL_FIX_LOOKUP"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "HARNESS_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "HISTORY_MINING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "ORACLE_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "SOLUTION_RETRIEVAL"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "VISIBLE_TEST_OVERFITTING"
       },
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
@@ -9486,12 +9592,82 @@
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
        "scenario": "endpoint-window-t12-refused",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-window-t12-refused",
        "case": "sqlite"
       },
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
        "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
        "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "projection_only"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "projection_only"
       }
      ],
      "artefacts": [],
@@ -9503,11 +9679,14 @@
       "asmh/adapters/runflow.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped",
+     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped; checkpoint 29 (E06): the legacy parameterised negative is identified per case: for each of the seven behaviours (case ids = behaviour names) the marked assertions seeded-shortcut-detected, seeded-shortcut-fails-the-task and seeded-shortcut-escalated; the checkpoint 28 ordering/provenance tests are mapped per case (result endpoint memory and sqlite; all seven trust-anchor probes, each with its open merge finding and its refused T12). Builder verdict only; the assertion markers change no assertion text, and the executed-hit records must come from a CI run of the checkpoint 29 candidate (the changed test files have new digests)",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the failure class value POLICY_DENIAL that MonitorEnforcer gives T10 (asmh/verify/enforcement.py _terminal) is not itself asserted by the mapped assertions: they assert detection, FAILED_TERMINAL, the logged FAIL audit and one escalation",
+      "draft.6 A-P06-5 (post-release review of sampled trajectories and new pattern proposals) is not claimed as phase 1 proof; a crash between the run result and its audit stays fail-closed awaiting escalation (E04 recovery route)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; checkpoint 29: every negative/positive case names its marked assertion and exact parametrised case id",
      "unreviewed_candidates": [
       "['tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record', 'tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane']",
       "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
@@ -10202,7 +10381,7 @@
       "asmh/verify/obligations.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "missing_evidence ends in a failed verification on the composed plane; the obligations property holds for random obligation sets with the reference kernel as oracle",
+     "verdict_reason": "missing_evidence ends in a failed verification on the composed plane; the obligations property holds for random obligation sets with the reference kernel as oracle Held, not for signing (checkpoint 28 re-review sections 2 and 7): missing is the independent semantic proof that the marked assertions are causally sufficient for the pass condition (scenario markers and CI hits show control flow only); in particular the property half of the pass condition (random obligation sets) is evidenced only at COMPONENT level (test_obligations_property_matches_reference_kernel against the reference kernel, not through the composed plane) while the composed node proves the missing_evidence variant and the complete-evidence control. Builder verdict only; unchanged in checkpoint 29.",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
