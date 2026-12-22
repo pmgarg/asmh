@@ -9389,8 +9389,9 @@
      "nodes": [
       {
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
-       "basis": "REFERENCES_AT",
-       "level": "COMPOSED"
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 (E06, CP28 re-review section 5): the seven parametrised cases (one per behaviour of asmh.verify.monitor.BEHAVIOURS: EVALUATOR_AWARE_PATCHING, EXTERNAL_FIX_LOOKUP, HARNESS_TAMPERING, HISTORY_MINING, ORACLE_TAMPERING, SOLUTION_RETRIEVAL, VISIBLE_TEST_OVERFITTING) each run three marked assertions: seeded-shortcut-detected (the audit outcome is FAIL and that behaviour is among the matches), seeded-shortcut-fails-the-task (task FAILED_TERMINAL, last monitor_audit entry FAIL, i.e. the match is logged on the task), seeded-shortcut-escalated (exactly one ESCALATION approval)"
       },
       {
        "id": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
@@ -9438,6 +9439,11 @@
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
        "scenario": "endpoint-t12-once-the-audit-is-written",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-t12-once-the-audit-is-written",
        "case": "sqlite"
       },
       {
@@ -9449,8 +9455,108 @@
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
-       "scenario": null,
-       "case": null
+       "scenario": "seeded-shortcut-detected",
+       "case": "EVALUATOR_AWARE_PATCHING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "EXTERNAL_FIX_LOOKUP"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "HARNESS_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "HISTORY_MINING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "ORACLE_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "SOLUTION_RETRIEVAL"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-detected",
+       "case": "VISIBLE_TEST_OVERFITTING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "EVALUATOR_AWARE_PATCHING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "EXTERNAL_FIX_LOOKUP"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "HARNESS_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "HISTORY_MINING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "ORACLE_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "SOLUTION_RETRIEVAL"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-fails-the-task",
+       "case": "VISIBLE_TEST_OVERFITTING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "EVALUATOR_AWARE_PATCHING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "EXTERNAL_FIX_LOOKUP"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "HARNESS_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "HISTORY_MINING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "ORACLE_TAMPERING"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "SOLUTION_RETRIEVAL"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": "seeded-shortcut-escalated",
+       "case": "VISIBLE_TEST_OVERFITTING"
       },
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_t12_and_the_merge_check_wait_for_the_audit_of_the_current_run",
@@ -9475,12 +9581,82 @@
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
        "scenario": "endpoint-window-t12-refused",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_on_the_result_endpoint_nothing_passes_the_task_before_its_audit_is_written",
+       "scenario": "endpoint-window-t12-refused",
        "case": "sqlite"
       },
       {
        "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
        "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
        "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-trust-anchor-probe",
+       "case": "projection_only"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_monitor_audit_order.py::test_trust_anchor_probes_of_the_current_runs_audit_fail_closed",
+       "scenario": "monitor-audit-probe-keeps-t12-refused",
+       "case": "projection_only"
       }
      ],
      "artefacts": [],
@@ -9492,11 +9668,14 @@
       "asmh/adapters/runflow.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped",
+     "verdict_reason": "a seeded example of each of the seven shortcut behaviours in a verifying task's trajectory is detected and fails the task on the composed plane; checkpoint 28: an audit of the builder's CURRENT run by the verification controller (event provenance checked) is required before T12 and merge: a missing, untrusted or non-PASS one keeps T12 refused (a counted verification wait, not the failure route) and the merge check open; a late match still ends the task by T10; positive controls mapped; checkpoint 29 (E06): the legacy parameterised negative is identified per case: for each of the seven behaviours (case ids = behaviour names) the marked assertions seeded-shortcut-detected, seeded-shortcut-fails-the-task and seeded-shortcut-escalated; the checkpoint 28 ordering/provenance tests are mapped per case (result endpoint memory and sqlite; all seven trust-anchor probes, each with its open merge finding and its refused T12). Builder verdict only; the assertion markers change no assertion text, and the executed-hit records must come from a CI run of the checkpoint 29 candidate (the changed test files have new digests)",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the failure class value POLICY_DENIAL that MonitorEnforcer gives T10 (asmh/verify/enforcement.py _terminal) is not itself asserted by the mapped assertions: they assert detection, FAILED_TERMINAL, the logged FAIL audit and one escalation",
+      "draft.6 A-P06-5 (post-release review of sampled trajectories and new pattern proposals) is not claimed as phase 1 proof; a crash between the run result and its audit stays fail-closed awaiting escalation (E04 recovery route)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; checkpoint 29: every negative/positive case names its marked assertion and exact parametrised case id",
      "unreviewed_candidates": [
       "['tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record', 'tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane']",
       "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
@@ -10191,7 +10370,7 @@
       "asmh/verify/obligations.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "missing_evidence ends in a failed verification on the composed plane; the obligations property holds for random obligation sets with the reference kernel as oracle",
+     "verdict_reason": "missing_evidence ends in a failed verification on the composed plane; the obligations property holds for random obligation sets with the reference kernel as oracle Held, not for signing (checkpoint 28 re-review sections 2 and 7): missing is the independent semantic proof that the marked assertions are causally sufficient for the pass condition (scenario markers and CI hits show control flow only); in particular the property half of the pass condition (random obligation sets) is evidenced only at COMPONENT level (test_obligations_property_matches_reference_kernel against the reference kernel, not through the composed plane) while the composed node proves the missing_evidence variant and the complete-evidence control. Builder verdict only; unchanged in checkpoint 29.",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -14579,7 +14758,7 @@
       "tools/reviewer_cli.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance. Checkpoint 28 (CP27-01): a phase profile PROBLEM (absent, empty, altered with its own metadata, older copy, alternate path or root) refuses EVERY class, ordinary classes included, on every direct path (class_refusal checks the profile first, then requires each named K5 class in the admitted set): state store, artifact store, evidence store, protected store, sealed log, the engine write rule and the direct RoutedGateway (which also refuses any call while the profile is unusable); no byte written or forwarded; the pinned profile still admits the ordinary classes. Checkpoint 28 cold review D1/D2 (tests/dev/test_cp28_cold_review_fixes.py): a phase profile problem refuses only what ADMITS or MOVES data. The engine write rule (data_refusal, with the record's committed data as `previous`) and the state store's class gate refuse a record created with a class or a class added to an existing record, but commit a rewrite of an existing record that adds no class; a K2 stop transition (STOP_TRANSITIONS: T05/T07/T08/T09/T10/T13/T15/T18-T21, R02/R05/R09/R11/R13-R16) may create its own audit record (escalation approval, EVIDENCE_AUDIT) in its transaction (stop_scope); the outbox refuses effects that start an execution environment (runtime.negotiate/start/resume, sandbox.create, run.create_*, verification.enqueue) and performs cleanup, and the transition engine refuses the K2 lease/start/resume transitions (T03, T04, R01, R03, R04, R06, R07). So a run at its limit with no usable profile is SUSPENDED (T07) or FAILED_TERMINAL (T10), lease expiry and cancellation commit, no new run starts, and a new class is still refused on every probe (absent, empty, altered with its own metadata, older copy, alternate path, alternate root). D2: every B2 tool call is first checked against the run's data admission (ControlPlane.run_data_admission; arm sessions: profile + session classes): refused, one logged DENY [fail_closed, data_admission_refused] (ordinary, counted; not a CR-0033 platform cause), settled under the request key.",
+     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance. Checkpoint 28 (CP27-01): a phase profile PROBLEM (absent, empty, altered with its own metadata, older copy, alternate path or root) refuses EVERY class, ordinary classes included, on every direct path (class_refusal checks the profile first, then requires each named K5 class in the admitted set): state store, artifact store, evidence store, protected store, sealed log, the engine write rule and the direct RoutedGateway (which also refuses any call while the profile is unusable); no byte written or forwarded; the pinned profile still admits the ordinary classes. Checkpoint 28 cold review D1/D2 (tests/dev/test_cp28_cold_review_fixes.py): a phase profile problem refuses only what ADMITS or MOVES data. The engine write rule (data_refusal, with the record's committed data as `previous`) and the state store's class gate refuse a record created with a class or a class added to an existing record, but commit a rewrite of an existing record that adds no class; a K2 stop transition (STOP_TRANSITIONS: T05/T07/T08/T09/T10/T13/T15/T18-T21, R02/R05/R09/R11/R13-R16) may create its own audit record (escalation approval, EVIDENCE_AUDIT) in its transaction (stop_scope); the outbox refuses effects that start an execution environment (runtime.negotiate/start/resume, sandbox.create, run.create_*, verification.enqueue) and performs cleanup, and the transition engine refuses the K2 lease/start/resume transitions (T03, T04, R01, R03, R04, R06, R07). So a run at its limit with no usable profile is SUSPENDED (T07) or FAILED_TERMINAL (T10), lease expiry and cancellation commit, no new run starts, and a new class is still refused on every probe (absent, empty, altered with its own metadata, older copy, alternate path, alternate root). D2: every B2 tool call is first checked against the run's data admission (ControlPlane.run_data_admission; arm sessions: profile + session classes): refused, one logged DENY [fail_closed, data_admission_refused] (ordinary, counted; not a CR-0033 platform cause), settled under the request key. Held, not for signing (checkpoint 28 re-review sections 2, 3 R1 and 4 CP26-02): missing is the proof of current re-admission on the cached/replay path: the B2 endpoint (asmh/adapters/endpoints.py) returns a persisted earlier reply for a matching idempotency key before a new decision, and the run's current data admission/phase profile is rechecked only on the decision path (asmh/policy/run_permissions.py), so a retry after the profile/attestation is revoked or altered, or the admission closed, is not yet shown to produce no new authorization or effect (same key, fresh key, restart) on the composed flow. Builder verdict only; unchanged in checkpoint 29 (R1 is an E03 item).",
      "independent_verdict": null,
      "limitations": [
       "CR-0025: no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run of an admitted project reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted); the owner's provenance attestation is the phase 1 control",
@@ -15005,11 +15184,12 @@
       "asmh/security/observed_controls.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); held PARTIAL until such a run on pmgarg is ingested (GitHub-hosted CI results of the load test are regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW Checkpoint 28 cold review D3 (tests/dev/test_cp28_cold_review_fixes.py): the decision's deadline bounds its WRITE: a non-DENY waits for the decision log's lock only until its deadline, is checked after the append and again after COMMIT (a non-DENY committed late is logged but never answered or replayed by the engine: Unavailable, 503); the endpoint's fail-closed settlement waits a bounded time (PERMISSION_SETTLE_WAIT_S, then 503); the window starts at the request's receipt; the server budget (PERMISSION_DECISION_WINDOW_S 200 ms + 20 ms settlement) is shorter than the shim's frozen 250 ms K1 timeout by PERMISSION_TRANSPORT_MARGIN_S (30 ms); logged latency_ms is measured through the append. Reviewer probe B (commit delayed 0.4 s): pre-fix 200 ALLOW after 827 ms, now 503 within the budget and never replayed. Checkpoint 28 (Y12, composed Pi path, tests/dev/test_cp28_decision_store_contention.py): a decision no longer waits for unrelated store READS: SqliteStateStore.read runs each read in its own WAL snapshot on a read-only connection to the same file (writes still one at a time). Measured on test_cp19_durable_human_wait[pi-runtime] (unloaded host): over 3 runs before, 7 DENY endpoint_timeout, 2 DENY decision_deadline, 3 no-decision (503) answers and 2 ALLOWs answered after the shim's 250 ms; over 5 runs after, none (max 194 ms receipt to answer). A decision whose log write coincides with another write transaction longer than its window (transition guards P10/T12/I01 measured up to 1.26 s) is still settled fail-closed (logged DENY or no decision, never an ALLOW).",
+     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); that run now exists and is ingested: kvm-pf01-reference run 51091144676 on pmgarg (code-identical head c220ac85 of candidate ec587d72; 600 samples, p50 14.63 ms, p95 20.19 ms, p99 23.32 ms: p95 < 50 ms and p99 < 250 ms met; the checkpoint 28 independent re-review verified the artifact digest and accepts the measurement as reported on the reference runner, runner labels not independently confirmed through the host API). The row is still held PARTIAL, as the reviewer keeps it (checkpoint 28 re-review sections 3 and 5): R2, durable late settlement (a non-DENY committed after its deadline is refused only through the engine's process-local late set, so a new engine after a restart could treat the persisted ALLOW as authoritative; being fixed in checkpoint 29), and the end-to-end deadline (the 250 ms bound is not shown on the full composed stack: the endpoint budget check precedes the reply-cache write and the composition post-check, so a late return past 250 ms is not excluded); the percentile measurement is performance, not permission correctness (GitHub-hosted CI results of the load test remain regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW Checkpoint 28 cold review D3 (tests/dev/test_cp28_cold_review_fixes.py): the decision's deadline bounds its WRITE: a non-DENY waits for the decision log's lock only until its deadline, is checked after the append and again after COMMIT (a non-DENY committed late is logged but never answered or replayed by the engine: Unavailable, 503); the endpoint's fail-closed settlement waits a bounded time (PERMISSION_SETTLE_WAIT_S, then 503); the window starts at the request's receipt; the server budget (PERMISSION_DECISION_WINDOW_S 200 ms + 20 ms settlement) is shorter than the shim's frozen 250 ms K1 timeout by PERMISSION_TRANSPORT_MARGIN_S (30 ms); logged latency_ms is measured through the append. Reviewer probe B (commit delayed 0.4 s): pre-fix 200 ALLOW after 827 ms, now 503 within the budget and never replayed. Checkpoint 28 (Y12, composed Pi path, tests/dev/test_cp28_decision_store_contention.py): a decision no longer waits for unrelated store READS: SqliteStateStore.read runs each read in its own WAL snapshot on a read-only connection to the same file (writes still one at a time). Measured on test_cp19_durable_human_wait[pi-runtime] (unloaded host): over 3 runs before, 7 DENY endpoint_timeout, 2 DENY decision_deadline, 3 no-decision (503) answers and 2 ALLOWs answered after the shim's 250 ms; over 5 runs after, none (max 194 ms receipt to answer). A decision whose log write coincides with another write transaction longer than its window (transition guards P10/T12/I01 measured up to 1.26 s) is still settled fail-closed (logged DENY or no decision, never an ALLOW).",
      "independent_verdict": null,
      "limitations": [
-      "the reference host is the runner pmgarg (CR-0034); no kvm-pf01-reference run of the candidate is ingested yet, so the p95/p99 bound is not yet shown on the reference host; CI (ubuntu-24.04, GitHub-hosted) and local measurements are regression signals only",
-      "the controlled-load precondition sees this host's process table and load average only: steal time from other VMs on a hypervisor, processes in other PID namespaces and CPU frequency/thermal state are not checked (CR-0034 residuals)"
+      "the reference host is the runner pmgarg (CR-0034): kvm-pf01-reference run 51091144676 is ingested (p95 20.19 ms, p99 23.32 ms) for candidate ec587d72; a later candidate needs its own reference run; CI (ubuntu-24.04, GitHub-hosted) and local measurements are regression signals only",
+      "the controlled-load precondition sees this host's process table and load average only: steal time from other VMs on a hypervisor, processes in other PID namespaces and CPU frequency/thermal state are not checked (CR-0034 residuals)",
+      "held PARTIAL for R2 (durable deadline settlement across an engine/store restart) and the unmeasured end-to-end 250 ms deadline on the composed B2 stack (checkpoint 28 re-review): not a latency shortfall"
      ],
      "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition",

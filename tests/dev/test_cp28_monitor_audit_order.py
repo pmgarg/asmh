@@ -280,7 +280,7 @@ def test_trust_anchor_probes_of_the_current_runs_audit_fail_closed(p, tmp_path, 
     found = _open(p, impl)
     assert found and why in " ".join(found), found      # AT-FR-VR-13: NEGATIVE monitor-audit-trust-anchor-probe
     assert p.state("task", impl) == "VERIFYING"
-    with pytest.raises(PreconditionFailed) as exc:
+    with pytest.raises(PreconditionFailed) as exc:  # AT-FR-VR-13: NEGATIVE monitor-audit-probe-keeps-t12-refused
         _t12(p, impl)
     assert "no_unresolved_gap" in failed_guards(exc) and why in str(exc.value.extensions["failed"])
 

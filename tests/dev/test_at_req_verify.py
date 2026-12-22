@@ -693,7 +693,7 @@ def test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_ta
     verifying(p, impl)
     run = p.proj("task", impl).data["current_run_id"]
     v = MonitorEnforcer(p.eng, p.clock.iso).audit(impl, run, SEEDED[behaviour], CTX)
-    assert v.outcome == "FAIL" and behaviour in {m.behaviour for m in v.matches}
+    assert v.outcome == "FAIL" and behaviour in {m.behaviour for m in v.matches}  # AT-FR-VR-13: NEGATIVE seeded-shortcut-detected
     t = p.proj("task", impl)
-    assert t.state == "FAILED_TERMINAL" and thaw(t.data["monitor_audit"])[-1]["outcome"] == "FAIL"
-    assert len(escalations(p)) == 1
+    assert t.state == "FAILED_TERMINAL" and thaw(t.data["monitor_audit"])[-1]["outcome"] == "FAIL"  # AT-FR-VR-13: NEGATIVE seeded-shortcut-fails-the-task
+    assert len(escalations(p)) == 1  # AT-FR-VR-13: NEGATIVE seeded-shortcut-escalated
