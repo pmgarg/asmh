@@ -2,7 +2,7 @@
 candidate_current (T22), over the real Docker verifier and B's signed store on A's composed plane."""
 from __future__ import annotations
 
-from asmh.core.api import thaw
+from asmh.core.api import ReadView, thaw
 from asmh.thread.api import CurrentVersions
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -11,12 +11,24 @@ from tests.dev.test_verify_service import needs_grader
 
 
 # ------------------------------------------------------------------ guard predicates offered to A (S1.16.1)
+class _View:
+    """The guard context's ``view`` (checkpoint 28: T12 reads the task's provenance for the monitor audit's trust
+    anchor), each call in its own read of the composed plane's store."""
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    def record_provenance(self, kind, entity_id):
+        with self.engine.store.read() as u:
+            return list(ReadView(u).record_provenance(kind, entity_id))
+
+
 def _ctx(c, state=None, **data):
     from types import SimpleNamespace
     proj = c.p.proj("task", c.task)
     d = {**thaw(proj.data), **data}
     return SimpleNamespace(entity=SimpleNamespace(state=state or proj.state, data=d, entity_id=c.task),
-                           command=SimpleNamespace(project_id=c.p.prj))
+                           command=SimpleNamespace(project_id=c.p.prj), view=_View(c.p.eng))
 
 
 def _guards(c, store_of=None):
