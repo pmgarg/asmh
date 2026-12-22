@@ -101,7 +101,8 @@ class ScriptedModel:
 
     def _next(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """The next turn. A `{"retry": tool_call, "on": text, "max": k}` entry re-issues the tool call (as a real model
-        would after a transient refusal) while the last tool result contains `on`, at most k times, then is skipped.
+        would after a transient refusal) while the last tool result contains `on` (a text, or a list of texts: any of
+        them), at most k times, then is skipped.
         A turn with `"fill_sha": true` has `{{sha}}` replaced by the 40-hex commit id in the last tool result."""
         while True:
             n = self._n
@@ -115,7 +116,8 @@ class ScriptedModel:
                                       .replace("{{sha}}", m.group(0) if m else "{{sha}}"))
                 return turn, n
             last = _last_tool_result(body)
-            if turn["on"] in last and turn.setdefault("_tries", 0) < turn["max"]:
+            on = (turn["on"],) if isinstance(turn["on"], str) else tuple(turn["on"])
+            if any(t in last for t in on) and turn.setdefault("_tries", 0) < turn["max"]:
                 turn["_tries"] += 1
                 self.retries.append(last)
                 return {"tools": [turn["retry"]]}, n

@@ -45,7 +45,11 @@ import requirement_map as M  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUEST_FORMAT = "asmh-requirement-verdict-request/1"
-RECORDER_FILES = ("tests/dev/scenario_hits.py", "tools/run_tests.py")
+# CP25-03 the runtime recorder and the runner; CP26-06 also the static checker that decides which marked assertions
+# count (requirement_map), the ingestion of the CI/KVM records (requirement_execution) and the tiering
+# (requirement_checklist): builder-writable, so a verdict binds their digests (protection: governance patch, cp27)
+RECORDER_FILES = ("tests/dev/scenario_hits.py", "tools/run_tests.py", "tools/requirement_map.py",
+                  "tools/requirement_execution.py", "tools/requirement_checklist.py")
 VERDICT_FORMAT = "asmh-requirement-verdict/1"
 VERDICT_DIR = "candidates/integration/phase1-requirement-verdicts"
 REGISTER = "governance/reviewers/register.json"
@@ -151,7 +155,20 @@ def request(root: Path, rid: str, a: dict, frozen_req: dict, frozen_at: dict, co
         "candidate": candidate, "ci_records": ci_records(a, results),
         # CP25-03: the code that produced the runtime scenario evidence inside those CI reports (builder-writable: the
         # verdict binds its digests, so a changed recorder needs a new independent verdict)
-        "evidence_recorder": {f: _file_digest(root, f) for f in RECORDER_FILES}}
+        "evidence_recorder": {f: _file_digest(root, f) for f in RECORDER_FILES},
+        # CP26-06: what the builder's evidence does NOT establish (the reviewer judges assertion sufficiency)
+        "evidence_limits": M.EVIDENCE_LIMITS,
+        # CR-0031: the failed KVM executions of the candidate that would have failed this AT's cells and are excluded
+        # as allow-listed pre-test failures (stage, failed step, CR-0031, allow-list digest): listed for the reviewer
+        "kvm_precondition_exclusions": kvm_exclusions(root, ids)}
+
+
+def kvm_exclusions(root: Path, ids: list[str]) -> list[dict]:
+    """The CR-0031 exclusions whose cells are among the AT's nodes (none read when the AT has no KVM node)."""
+    if not any(RE.kvm_node(i) or i.startswith(RE.KVM_TEST_PREFIX) for i in ids):
+        return []
+    return [{k: v for k, v in x.items() if k != "cells"} for x in RE.kvm_precondition_exclusions(root)
+            if any(c == i or c.startswith(i + "[") for c in x["cells"] for i in ids)]
 
 
 def confirmation_phrase(body: dict) -> str:

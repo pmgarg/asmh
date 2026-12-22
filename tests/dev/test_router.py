@@ -189,6 +189,7 @@ def test_no_control_plane_module_branches_on_a_provider_name():
 
 from asmh.api.api import (call_cost_usd, cost_report, input_breakdown, pareto_frontier,  # noqa: E402
                           reconcile, usage_record)
+from asmh.security.api import USAGE_PROTOCOL_VERSION  # noqa: E402
 
 PRICED = dict(PROFILE, pricing={"input_per_mtok": 1.0, "cached_input_per_mtok": 0.1, "cache_write_per_mtok": 1.25,
                                 "output_per_mtok": 5.0})
@@ -196,23 +197,38 @@ PRINCIPAL = {"id": "svc-gateway", "kind": "service"}
 TS = "2026-12-12T09:00:00Z"
 
 
+def settlement(toks, charged=None):
+    """CR-0028: the gateway settlement a usage record carries (measured; by default settled at the profile figure)."""
+    charged = round(call_cost_usd(PRICED, toks), 9) if charged is None else charged
+    return {"basis": "MEASURED", "usage_status": "COMPLETE", "usage_protocol": USAGE_PROTOCOL_VERSION,
+            "reserved_usd": 1.0, "charged_usd": charged, "uncertain_usd": 0.0, "over_reservation": False,
+            "aggregate_settlement_recorded": True,
+            "pricing": {"profile_ref": new_id("art"), "profile_digest": validate_profile(PRICED),
+                        "price_table_digest": "sha256:" + "b" * 64},
+            "ledger_reservation_ref": new_id("art")}
+
+
 def _call(n, *, component="C11", role="builder", purpose="MAIN_TURN", account="PROJECT", unc=1000, read=0, write=0,
-          out=100, reasoning=0, **pos):
+          out=100, reasoning=0, charged=None, **pos):
     toks = {"input_uncached": unc, "input_cache_read": read, "input_cache_write": write, "output": out,
             "reasoning": reasoning}
     return usage_record(project_id=new_id("prj"), call_id=f"call-{n}", component=component, role=role,
                         purpose=purpose, account=account, principal=PRINCIPAL, profile=PRICED, tokens=toks,
                         breakdown=input_breakdown(unc + read + write, **pos), ts=TS, run_id=new_id("run"),
-                        task_id=new_id("tsk"))
+                        task_id=new_id("tsk"), settlement=settlement(toks, charged))
 
 
 def test_usage_record_is_valid_and_costed_from_the_profile():
+    """CR-0028: the record's cost IS the gateway's settled amount (here deliberately not the profile figure); the
+    profile pricing gives the informative estimate (`estimated_cost_usd`). Name kept for the registers."""
     r = _call(1, unc=2000, read=10_000, write=500, out=300, reasoning=200, system_prompt=1500, tool_schemas=800,
-              task_and_spec=700, repeated_context=9000, new_tool_output=400)
+              task_and_spec=700, repeated_context=9000, new_tool_output=400, charged=0.0123)
     assert r["model"] == {k: PRICED[k] for k in ("provider", "model_id", "model_version")}
-    assert r["cost_usd"] == pytest.approx((2000 * 1 + 10_000 * 0.1 + 500 * 1.25 + 500 * 5) / 1e6)
+    assert r["cost_usd"] == r["settlement"]["charged_usd"] == 0.0123
+    assert r["estimated_cost_usd"] == pytest.approx((2000 * 1 + 10_000 * 0.1 + 500 * 1.25 + 500 * 5) / 1e6)
     assert r["input_breakdown"]["other"] == 100 and r["produced_by"]["run_id"] == r["run_id"]
-    assert call_cost_usd(PRICED, r["tokens"]) == pytest.approx(r["cost_usd"])
+    assert call_cost_usd(PRICED, r["tokens"]) == pytest.approx(r["estimated_cost_usd"])
+    assert r["tokens"]["input_cache_write_unsplit"] == 500                  # no TTL split given: all unsplit
 
 
 @pytest.mark.parametrize("bad", [
@@ -223,7 +239,9 @@ def test_usage_record_is_valid_and_costed_from_the_profile():
     lambda: usage_record(project_id=new_id("prj"), call_id="c", component="C11", role="builder", purpose="MAIN_TURN",
                          account="PROJECT", principal=PRINCIPAL, profile=PRICED,
                          tokens={"input_uncached": 10, "input_cache_read": 0, "input_cache_write": 0, "output": 1,
-                                 "reasoning": 0}, breakdown=input_breakdown(9), ts=TS),
+                                 "reasoning": 0}, breakdown=input_breakdown(9), ts=TS, settlement=settlement({
+                                     "input_uncached": 10, "input_cache_read": 0, "input_cache_write": 0,
+                                     "output": 1, "reasoning": 0})),
 ])
 def test_invalid_usage_is_refused(bad):
     with pytest.raises(ValidationError):

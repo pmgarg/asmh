@@ -47,7 +47,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
                            AHEAD_OF_LOG, projection_divergence)
@@ -74,6 +74,7 @@ from asmh.sched.design_stage import (DesignStageController, DesignStagePredicate
                                     approved_criterion_texts, artifact_binds, compilation_of)
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
+from asmh.sched.run_admission import RunAdmission
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
@@ -665,6 +666,12 @@ def _mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: 
         raise PolicyDenied(f"{assurance_type} sandbox plan refused (FR-VR-22)", issues=list(problems))
 
 
+def class_refusal_of(req: Any) -> str | None:
+    """CP26-02: why the composer's requirements `req` carry a class the runtime phase refuses, or None."""
+    from asmh.core.api import RUNTIME_PHASE, class_refusal
+    return class_refusal(getattr(req, "data_classes", None), RUNTIME_PHASE)
+
+
 def _run_profile(task_data: Mapping[str, Any]) -> str | None:
     """CR-0014: a VERIFICATION_JOB run's Z4 execution profile from D's C13.14 assurance table (TEST_AUTHORING ->
     test_author, ...), recorded on the run for B's sandbox manager; an unknown assurance type has none ("": the lease
@@ -689,6 +696,10 @@ class ControlPlane:
     # project -> active profiles (threat model rule, K6 project.profile). None (default): the project's committed
     # profile_ids, read from the same view as the decision (cp22 Fe2e-05: never "no profile" by default)
     profiles_of: Callable[[str], Any] | None = None
+    # CR-0028 rule 2 (checkpoint 27 cold review 2): the model-profile store (LLD C05.2, asmh.router.api.ModelProfiles:
+    # profile ref -> digest-pinned K5 profile) the plane's usage-record readers resolve each record's pinned profile
+    # from (require_paid_accounting). Set by runtime_path(profiles=). None: every usage record is reported (fail closed)
+    model_profiles: Any = None
     trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
@@ -769,6 +780,10 @@ class ControlPlane:
         self._anchored_at: float | None = None  # F-core-01 (cp23): plane-clock time of this process's last anchor
         self._placement_checked = False         # Fcore-07: the state store's placement was audited
         self._require_store_placement()
+        # CR-0029: the governance phase profile is checked when the plane starts (and again at every admission and
+        # use): a profile that is absent, altered or an older copy refuses every data admission of this plane
+        from asmh.core.api import phase_profile_problem
+        self.phase_profile_problem_at_start = phase_profile_problem()
         # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
         # thread and every conductor turn runs under (PlaneLock)
         self.mutations = PlaneLock(check_order=self.lock_order_check)
@@ -911,6 +926,18 @@ class ControlPlane:
         # escalation) instead of restarting it with a fresh run whose denial count starts at zero
         self.rejection: RejectionLimitSuspension | None = None
         self.leases.at_expiry = self._rejection_limit_at_expiry
+        # checkpoint 27 (CP26-03, FR-POL-08): ONE run admission barrier for every new action and every model
+        # reservation of a run: evaluated inside B's decision-log transaction (no ALLOW/MODIFY/ASK logged for a stopped
+        # run; the DENY that reaches the limit commits with the run's stop flag), by B's PEP before deciding and before
+        # executing (the dependency controller's PEP included), inside every budget reservation's transaction (the
+        # model gateway), and by the run endpoints. Its instance limit is the run endpoints' (else the default 3)
+        self.run_admission: RunAdmission | None = None
+        if self.policy_engine is not None and getattr(self.policy_engine, "store", None) is self.store:
+            self.run_admission = RunAdmission(
+                self.engine, self.policy_engine,
+                limit_of=lambda: self.rejection.limit if self.rejection is not None else DEFAULT_REJECTION_LIMIT)
+            self.policy_engine.run_admission = self.run_admission
+            self.budget.compose_admission(self.run_admission, stopped=self._suspend_stopped_run)
         self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
@@ -2117,7 +2144,8 @@ class ControlPlane:
         a current passing $0 replay gate bound to `ledger_run` (B's require_paid_composition -> the evals replay
         gate), here, before any run starts; every gateway it builds re-checks it (RoutedGateway)."""
         routes = tuple(routes)
-        if any(transport_paid(transports.get(r.name)) for r in routes):
+        paid_route = any(transport_paid(transports.get(r.name)) for r in routes)
+        if paid_route:
             require_paid_composition(ledger_run, "the control plane's paid model gateway builder (model_gateway_for)")
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
@@ -2145,15 +2173,26 @@ class ControlPlane:
              "observed": callable(observed_version)})
 
         def build(start_request: Mapping) -> RoutedGateway:
+            # checkpoint 27 CP26-04: no PAID run is authorized while the plane's model spend does not reconcile
+            # exactly with what its K5 usage records can represent (before any gateway, ledger or credential)
+            if paid_route:
+                self.require_paid_accounting(start_request.get("run_id"))
             # cp22 Fpolicy-07: the run's committed terms are a floor under the caller's: the project's risk class
             # (the stricter one wins) and the task's recorded data classes (added to the run's requirements)
-            req, risk = self._run_model_terms(start_request.get("run_id"), requirements_of(start_request), risk_class)
+            declared = requirements_of(start_request)
+            req, risk = self._run_model_terms(start_request.get("run_id"), declared, risk_class)
+            # checkpoint 27 CP26-02 (CR-0025): the run's data admission (its project's owner-attested synthetic or
+            # public provenance, no class the phase refuses) on EVERY plane, development and qualified alike, at
+            # build and before every call (the port compares the committed state with this binding)
+            bound = self._bind_run_admission(start_request.get("run_id"), req)
             gate = self.model_inventory(self._run_project(start_request.get("run_id"))) if plane_inventory \
                 else inventory
             g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
                               inventory=gate, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
-                              reservation_purpose=reservation_purpose)
+                              reservation_purpose=reservation_purpose,
+                              admission=self._run_admission_port(start_request["run_id"], req, risk_class, declared,
+                                                                 bound))
             cap = process_budget
             if cap is None and g.paid():
                 with shared_lock:
@@ -2162,6 +2201,23 @@ class ControlPlane:
                 g.gateway.budget = cap
             return g
         return build
+
+    def require_paid_accounting(self, run_id: Any = None) -> None:
+        """CR-0028 (LLD C17.4 as amended; the checkpoint 27 CP26-04 interim's paid-run check, kept): the K5 usage
+        record carries the gateway's settlement and its cost IS the settled amount. A PAID run's gateway is composed
+        only while every usage record on this plane is a clean settlement (not UNRECORDED, uncertain, overrun, with
+        its aggregate settlement recorded, under the pinned protocol, write-once and bound to its run), no reserved
+        call went unrecorded (record:usage_gap), every ended run reconciles exactly with its ledger reservations and
+        every record was priced by the profile it pins in the plane's model-profile store (`model_profiles`, CR-0028
+        rule 2; none composed while a record exists: refused) (asmh.api.usage.paid_accounting_problems);
+        PolicyDenied `[ACCOUNTING]` otherwise, until the owner resolves it."""
+        from asmh.api.api import paid_accounting_problems
+        with self.store.read() as u:
+            problems = paid_accounting_problems(ReadView(u), profiles=self.model_profiles)
+        if problems:
+            raise PolicyDenied(f"[ACCOUNTING] no paid run is authorized (run {run_id!r}): the plane's model spend does "
+                               f"not reconcile exactly with its K5 usage records (CR-0028) ({len(problems)} problem(s)): "
+                               + "; ".join(problems[:5])[:2000])
 
     def model_inventory(self, project_id: str) -> Any:
         """S1.17.3 (FR-POL-12) + S1.17.5 (FR-POL-13): B's ModelInventory over this plane's engine under the plane's AI
@@ -2213,7 +2269,6 @@ class ControlPlane:
             raise PolicyDenied(f"run {run_id}: the composer declared no data-class requirements for its prompts "
                                f"(fail closed, NFR-PR-06)")
         if run is None:
-            self._sensitive_prompt_gate(run_id, req)
             return req, risk_class
         committed_risk = (project.data.get("risk_class") if project is not None else None)
         if committed_risk not in RISK_ORDER:
@@ -2232,27 +2287,225 @@ class ControlPlane:
         classes = frozenset(recorded or ())
         if classes - frozenset(req.data_classes):
             req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
-        self._sensitive_prompt_gate(run_id, req)
         return req, risk
 
-    def _sensitive_prompt_gate(self, run_id: Any, req: Any) -> None:
-        """CR-0025 (owner decision 2026-12-20, NFR-PR-06 Option A; phase 1 restricted to synthetic or public data,
-        owner decision 2026-12-18 / Fpolicy-08): a run whose prompts are classified with a sensitive class
-        (SENSITIVE_CLASSES: CUSTOMER_DATA) gets no model gateway on a plane whose data protection is composed but not
-        proved (`data_protection_problems()` not checked or non-empty), exactly as the plane's stores refuse such a
-        write (compose_data_protection's sensitive_gate). Before, the store refused a CUSTOMER_DATA record while the
-        same class still reached a model through a route that names it. A plane without composed data protection is a
-        development plane (qualified trials refuse it, asmh.evals.production); it is not gated here."""
-        if self._data_protection is None:
-            return
-        from asmh.security.api import SENSITIVE_CLASSES
-        sensitive = sorted(frozenset(getattr(req, "data_classes", ()) or ()) & SENSITIVE_CLASSES)
-        problems = self.__dict__.get("_dp_problems")
-        if sensitive and problems != []:
-            why = (problems or ["data protection not checked yet (data_protection_problems)"])[0]
-            raise PolicyDenied(f"run {run_id}: prompts classified {', '.join(sensitive)} refused: data protection is "
-                               f"not proved on this plane ({why}); phase 1 runs on synthetic or public data only "
-                               f"(CR-0025, Fpolicy-08)")
+    # ------------------------------------------------------------------ CP26-02 / CR-0029: phase data admission
+    def data_admission_packet(self, project_id: str, *, provenance: str, dataset: Mapping[str, Any]) -> dict:
+        """CR-0029: what the project's owner signs to admit its data (asmh-data-admission-packet/1), built from the
+        COMMITTED project (its id, the digest of its request_ref, its repository), the provenance and the dataset
+        description the owner states, the runtime phase and the governance phase profile's pinned digest. Writes
+        nothing and holds no key: the owner signs it offline (tools/reviewer_cli.py data-admission or sign-offline)
+        and the plane admits only the signed statement (admit_project_data)."""
+        from asmh.core.api import RUNTIME_PHASE, data_admission_packet, data_statement_of, phase_profile_problem
+        why = phase_profile_problem()
+        if why:
+            raise PolicyDenied(f"project {project_id}: {why}")
+        with self.store.read() as u:
+            project = u.projections.get("project", project_id) if isinstance(project_id, str) else None
+        if project is None:
+            raise PolicyDenied(f"no committed project {project_id}: nothing to admit")
+        return data_admission_packet(data_statement_of(
+            project_id=project_id, request_ref=project.data.get("request_ref"),
+            repository=project.data.get("repository"), provenance=provenance, dataset=dataset, phase=RUNTIME_PHASE))
+
+    def _statement_expect(self, project: Any) -> dict[str, Any]:
+        """The statement fields this plane derives itself from the committed project and the runtime phase."""
+        from asmh.core.api import RUNTIME_PHASE, phase_profile_digest, request_ref_digest
+        return {"project_id": project.entity_id,
+                "request_ref_digest": request_ref_digest(project.data.get("request_ref")),
+                "repository": project.data.get("repository"), "phase": RUNTIME_PHASE,
+                "phase_profile_digest": phase_profile_digest()}
+
+    def _verified_statement(self, project: Any, signed: Any) -> tuple[dict, dict]:
+        """(verified statement body, the signer as a principal) of the owner's signed statement for `project`, or
+        PolicyDenied: no register composed, unsigned, another role, an unregistered, revoked or HMAC key, an altered
+        statement, a statement for another project, request, repository, phase or profile; a signer that is not a
+        human owner of this plane's directory AND a committed owner of the project."""
+        from asmh.core.api import phase_profile_problem, verify_data_statement
+        why = phase_profile_problem()
+        if why:
+            raise PolicyDenied(f"project {project.entity_id}: {why}")
+        body = verify_data_statement(signed, self.reviewer_trust, expect=self._statement_expect(project))
+        sid = body["attested_by"]["identity"]
+        if not self.directory.is_human(sid) or "owner" not in self.directory.human_roles(sid) \
+                or sid not in self._project_owner_ids(project):
+            raise PolicyDenied(f"project {project.entity_id}: the statement's signer {sid!r} is not a human owner of "
+                               f"this project (CR-0029)")
+        return body, {"id": sid, "kind": "human"}
+
+    def admit_project_data(self, project_id: str, signed: Any = None, **unsigned: Any) -> dict[str, Any]:
+        """CR-0025 (owner decision 2026-12-20: "Maintain the synthetic/public-data-only restriction throughout Phase
+        1"), CR-0029 (owner decision 2026-12-21: "You sign a data statement per project with your owner key"): the
+        project's data are admitted to the runtime phase ONLY by the owner's signed data-admission statement (`signed`: what
+        tools/reviewer_cli.py data-admission or sign-offline + import-decision produced from data_admission_packet),
+        verified against this plane's reviewer register (ReviewerTrust: ACTIVE OWNER_APPROVER SSH-ED25519 key) and
+        the committed project: id, request_ref digest, repository, runtime phase and governance phase profile digest
+        must be the plane's own; the signer must be a human owner of the directory and of the project. The record
+        stores the signed statement (re-verified at every use, data_admission) and binds the subject; it is written
+        ONCE (the engine refuses a second version, and an unsigned record) with the signer as the event's actor.
+
+        Refused: no signed statement (a caller-named principal, `provenance=`/`dataset=`/`by=`: the checkpoint 27
+        interim's unsigned path, CR-0029 R1), every refusal of _verified_statement, a project already admitted, a
+        phase profile problem. No agent reaches this method: agents act only through the run endpoints."""
+        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE
+        if signed is None or unsigned:
+            raise PolicyDenied(f"project {project_id}: data are admitted only by the owner's signed data-admission "
+                               f"statement (CR-0029); a caller-named principal attests nothing")
+        with self.store.read() as u:
+            project = u.projections.get("project", project_id) if isinstance(project_id, str) else None
+        if project is None:
+            raise PolicyDenied(f"no committed project {project_id}: nothing to admit")
+        body, who = self._verified_statement(project, signed)
+        with self.store.read() as u:
+            if u.projections.get(f"record:{ADMISSION_RECORD}", project_id) is not None:
+                raise PolicyDenied(f"project {project_id}: its data were already admitted; an admission is written "
+                                   f"once (a different dataset or provenance needs a new project)")
+        rec = {"phase": RUNTIME_PHASE, "provenance": body["provenance"], "dataset": dict(body["dataset"]),
+               "subject": self._admission_subject(project), "attested_by": who,
+               "statement": {"body": body, "signature": signed["signature"]}}
+        rec["binding_digest"] = record_digest(rec)
+        self.engine.put_record(ADMISSION_RECORD, project_id, rec, project_id=project_id, actor=who,
+                               idempotency_key=f"data-admission:{project_id}", expected_version=0)
+        return {**{k: v for k, v in rec.items() if k != "statement"}, "project_id": project_id}
+
+    @staticmethod
+    def _project_owner_ids(project: Any) -> set[str]:
+        return {o.get("id") for o in (project.data.get("owners") or ()) if isinstance(o, Mapping)
+                and o.get("kind") == "human" and isinstance(o.get("id"), str)}
+
+    @staticmethod
+    def _admission_subject(project: Any) -> dict[str, Any]:
+        """What an admission binds: the project, its committed request (K5 request_ref) and repository."""
+        return {"project_id": project.entity_id, "request_ref": thaw(project.data.get("request_ref")),
+                "repository": project.data.get("repository")}
+
+    def data_admission(self, project_id: Any) -> dict[str, Any]:
+        """The project's VERIFIED data admission in the runtime phase, or PolicyDenied (fail closed). Trusted: the
+        governance phase profile (governance/phase-profile.json at its pinned digest, CR-0029), this plane's reviewer
+        register (the owner's ACTIVE OWNER_APPROVER key), its directory and the project's write-once
+        record:data_admission as its own hash-chained event committed it. Re-checked at EVERY use: the profile; the
+        stored owner-signed statement against the register NOW (a key revoked or removed since the admission stops
+        every use) and against the committed project (another project, request or repository: OLDER COPY); the record
+        equal to the after-state of its single event (ALTERED in the store, even with a recomputed digest), naming this
+        project (ALTERNATE ROOT), version 1, written by the statement's signer; the record's fields equal to the
+        statement's."""
+        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE, phase_profile_problem, provenance_refusal
+        etype = f"record:{ADMISSION_RECORD}"
+        with self.store.read() as u:
+            project = u.projections.get("project", project_id) if isinstance(project_id, str) else None
+            rec = u.projections.get(etype, project_id) if project is not None else None
+            evs = u.events.since(rec.last_seq - 1, limit=1) if rec is not None and isinstance(rec.last_seq, int) \
+                else []
+            ev = evs[0] if evs else None
+            env = thaw(ev.envelope) if ev is not None else {}
+            try:
+                after = thaw((ev.payload or {}).get("projection") or {}) if ev is not None else {}
+            except Exception as e:                                    # noqa: BLE001 - a payload that cannot be read
+                after = {"unreadable": type(e).__name__}
+        if project is None:
+            raise PolicyDenied(f"no project {project_id!r} committed on this plane: no data admission (CR-0025, "
+                               f"phase 1)")
+        why = phase_profile_problem()
+        if why:
+            raise PolicyDenied(f"project {project_id}: no data admission is valid: {why}")
+        if rec is None:
+            raise PolicyDenied(f"project {project_id}: no data admission recorded (phase {RUNTIME_PHASE} admits only "
+                               f"data its owner attested as synthetic or public in a signed statement; CR-0025, "
+                               f"CR-0029)")
+        data = thaw(rec.data)
+
+        def refused(why: str) -> PolicyDenied:
+            return PolicyDenied(f"project {project_id}: its data admission is not valid: {why} (CR-0025, fail closed)")
+        if rec.version != 1:
+            raise refused(f"version {rec.version} (an admission is written once)")
+        if ev is None or ev.seq != rec.last_seq or env.get("project_id") != project_id \
+                or after.get("entity_type") != etype or after.get("entity_id") != project_id \
+                or after.get("version") != 1:
+            raise refused("the record is not the one its committed event wrote")
+        if after.get("data") != data:
+            raise refused("the record differs from the after-state of its committed event")
+        if data.get("subject") != self._admission_subject(project):
+            raise refused("the project's request or repository changed since the admission (re-admission needs a "
+                          "new project)")
+        try:
+            body, who = self._verified_statement(project, data.get("statement"))
+        except PolicyDenied as e:
+            raise refused(f"its owner-signed statement does not verify now: {e}") from None
+        writer = env.get("actor") or {}
+        if writer != who or data.get("attested_by") != who:
+            raise refused(f"written by {writer.get('id') if isinstance(writer, Mapping) else writer!r}, not by the "
+                          f"statement's signer {who['id']}")
+        if data.get("phase") != RUNTIME_PHASE or data.get("phase") != body["phase"]:
+            raise refused(f"admitted for phase {data.get('phase')!r}, the runtime phase is {RUNTIME_PHASE}")
+        if data.get("provenance") != body["provenance"] or data.get("dataset") != body["dataset"]:
+            raise refused("its provenance or dataset is not the signed statement's")
+        why = provenance_refusal(data.get("provenance"), RUNTIME_PHASE)
+        if why:
+            raise refused(why)
+        rest = {k: v for k, v in data.items() if k not in ("binding_digest", "project_id")}
+        if data.get("project_id") != project_id or data.get("binding_digest") != record_digest(rest):
+            raise refused("its binding digest or project is inconsistent")
+        return {"project_id": project_id, "provenance": data["provenance"], "binding_digest": data["binding_digest"],
+                "seq": rec.last_seq, "signer": dict(body["attested_by"])}
+
+    def data_admission_problems(self, project_id: Any) -> list[str]:
+        """Why `project_id`'s data are not admitted in the runtime phase ([] = admitted)."""
+        try:
+            self.data_admission(project_id)
+        except PolicyDenied as e:
+            return [str(e)]
+        return []
+
+    def run_data_admission(self, run_id: Any, req: Any = None) -> dict[str, Any]:
+        """The data admission a run is bound to (its committed project's verified admission plus the run's committed
+        classes), or PolicyDenied: no committed run; a project not admitted; a class the phase refuses on the run's
+        task record or in the requirements `req` the composer declared. Checked at every runtime start/resume, every
+        gateway build and every model call of the run."""
+        from asmh.core.api import RUNTIME_PHASE, class_refusal
+        with self.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if run is None:
+            raise PolicyDenied(f"run {run_id!r} is not a committed run: no data admission (CR-0025, phase 1)")
+        recorded = thaw(task.data.get("data_classes")) if task is not None else None
+        for classes in (recorded, getattr(req, "data_classes", None)):
+            why = class_refusal(classes, RUNTIME_PHASE)
+            if why:
+                raise PolicyDenied(f"run {run_id}: {why}")
+        bound = self.data_admission(run.data.get("project_id"))
+        return {**bound, "run_id": run_id, "task_id": run.data.get("task_id")}
+
+    def _bind_run_admission(self, run_id: Any, req: Any) -> Mapping[str, Any] | None:
+        """The run's admission at gateway build: refused (PolicyDenied) for a committed run whose data are not
+        admitted; None for an id that names no committed run (no binding: the gateway's admission port then refuses
+        EVERY call, as the run budget does, which reserves only for a committed run)."""
+        try:
+            return self.run_data_admission(run_id, req)
+        except PolicyDenied:
+            with self.store.read() as u:
+                committed = isinstance(run_id, str) and u.projections.get("execution_run", run_id) is not None
+            if committed or class_refusal_of(req):
+                raise
+            return None
+
+    def _run_admission_port(self, run_id: str, req: Any, risk_class: str, requirements_of_req: Any,
+                            bound: Mapping[str, Any] | None) -> Callable[[], None]:
+        """The gateway's per-call admission port (CP26-02: each use, against the run's binding at gateway build)."""
+        def admitted() -> None:
+            now = self.run_data_admission(run_id, req)
+            if bound is None:
+                raise PolicyDenied(f"run {run_id}: no data admission was bound when its gateway was built (fail "
+                                   f"closed, CR-0025)")
+            if (now["project_id"], now["binding_digest"], now["seq"]) != \
+                    (bound["project_id"], bound["binding_digest"], bound["seq"]):
+                raise PolicyDenied(f"run {run_id}: its project's data admission changed since its model gateway "
+                                   f"was built (CR-0025, fail closed)")
+            cur, _ = self._run_model_terms(run_id, requirements_of_req, risk_class)
+            if frozenset(cur.data_classes) != frozenset(req.data_classes):
+                raise PolicyDenied(f"run {run_id}: its committed data classes changed mid-run "
+                                   f"({sorted(req.data_classes)} -> {sorted(cur.data_classes)}): the gateway's route "
+                                   f"was chosen for the classes it was built with (fail closed, NFR-PR-06)")
+        return admitted
 
     def model_inventory_problems(self) -> list[str]:
         """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
@@ -2276,7 +2529,42 @@ class ControlPlane:
 
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
-        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng)
+        """C03.scheduler with C02.checkpoints in its lease step (checkpoint 27, CP26-05, FR-VR-09): the tree a build
+        task is leased on (record:start_tree; CR-0030: naming the verified integration baseline it was checked out
+        from) and the restore target of a held start-tree regression once the owner reopened it (tag_start; the lease
+        waits for it)."""
+        return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng,
+                         before_lease=self._restore_before_lease, on_leased=self._record_start_tree)
+
+    def _record_start_tree(self, task_id: str) -> Any:
+        """The scheduler's ``on_leased`` port: C02 records the tree a build task was leased on (the CR-0026 addendum's
+        start baseline for a single dependency; CR-0030: for any number of dependencies, naming the verified
+        integration baseline the work tree was checked out from). Recorded once, at the first lease only (C02 refuses
+        any other)."""
+        with self.store.read() as u:
+            t = u.projections.get("task", task_id)
+            have = u.projections.get(f"record:{START_TREE}", task_id) is not None
+        if t is None or have or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR"):
+            return None
+        return self.checkpoints.record_start_tree(task_id)
+
+    def _restore_before_lease(self, task_id: str) -> Any:
+        """The scheduler's ``before_lease`` port: a READY task whose confirmed start-tree regression was held for want
+        of a restore (asmh.verify.failure_route) gets its start checkpoint recorded by C02 now, if it can be; if not,
+        the lease is refused (asmh.sched.task_effects) and the task waits, its dependants blocked."""
+        with self.store.read() as u:
+            t = u.projections.get("task", task_id)
+        d = thaw(t.data) if t is not None else {}
+        base = (d.get("last_failure") or {}).get("regression_baseline") or {}
+        diag = (d.get("current_diagnosis") or {}).get("result") or {}
+        if t is None or t.state != "READY" or diag.get("recovery_class") != "REGRESSION" or base.get("restore"):
+            return None
+        if base.get("kind") == "INTEGRATION" and isinstance(base.get("verified_baseline"), str):
+            # CR-0030: the held regression against the verified integration baseline the task was leased on
+            return self.checkpoints.tag_start(task_id, verified_baseline=base["verified_baseline"])
+        if base.get("kind") != "START" or not isinstance(base.get("task_id"), str):
+            return None
+        return self.checkpoints.tag_start(task_id, base["task_id"])
 
     def sandboxes(self, backend: Any, *, state_dirs: tuple[str, ...], mount_plan_check: Callable | None = None,
                   workspace_of: Callable[[str], Any] | None = None, candidate_roots: tuple[str, ...] = ()
@@ -2565,11 +2853,15 @@ class ControlPlane:
         no policy engine: refused (never an allow-all)."""
         if self.policy_engine is None:
             raise ValidationError("dependency_controller: no policy engine composed (dependency requests fail closed)")
+        # checkpoint 27 CP26-02 (CR-0025): a project whose data are not admitted in the runtime phase gets no dependency
+        # path (packages enter its workspace through it); re-checked for every request (policy_input below)
+        self.data_admission(project_id)
         if project_id in self._dependencies:
             raise Conflict(f"project {project_id} already has a dependency controller")
 
         def policy_input(subject: Mapping[str, Any], action_type: str, target: str,
                          params: Mapping[str, Any]) -> dict[str, Any]:
+            self.data_admission(project_id)                    # each use (CP26-02)
             with self.store.read() as u:
                 part = self._project_decision_part(ReadView(u), project_id)
             if part is None:
@@ -2716,6 +3008,29 @@ class ControlPlane:
                                          "denials": lim.denials(run_id)})
             return True
 
+    def _suspend_stopped_run(self, run_id: str) -> Any:
+        """Checkpoint 27 (CP26-03): a run refused by the admission barrier on a path other than its endpoints (a model
+        reservation) is suspended at once, as the endpoints do (RejectionLimitSuspension.suspend: K2 T07, else the
+        T10 fail-safe); the caller holds the plane lock (BudgetControl.serial)."""
+        lim = self.rejection or RejectionLimitSuspension(self.engine, self.policy_engine,
+                                                         limit=DEFAULT_REJECTION_LIMIT, checkpoint=self._checkpoint_run)
+        return lim.suspend(run_id)
+
+    def suspend_expired_asks(self, project_id: str) -> list[str]:
+        """Checkpoint 27 (FR-POL-05, SRS: "the action shall wait (the run SUSPENDED if it cannot continue) until the
+        request is granted, denied or expires; expiry shall count as deny"): the plane's maintenance job ask_expiry
+        (asmh.sched.ask_waits.AskExpiry): an ASK of a RUNNING run of the project whose approval request EXPIRED or
+        was DENIED is logged as the run's DENY at once (counted toward its rejection limit), without waiting for the
+        run's next decision; a run still WAITING for it (its last own decision is that ASK, never answered) when it
+        expires cannot continue and is SUSPENDED (K2 T07, cause approval.ask, reason ASK_EXPIRED; a human resume
+        ends it), or, at its rejection limit, suspended by the limit. Returns the runs suspended."""
+        if self.policy_engine is None:
+            return []
+        from asmh.sched.ask_waits import AskExpiry
+        return AskExpiry(self.engine, self.policy_engine, self.approvals, checkpoint=self._checkpoint_run,
+                         stopped=lambda r: self._suspend_stopped_run(r) if self.run_admission is not None
+                         and self.run_admission.refusal_now(r) is not None else None).tick(project_id)
+
     def _checkpoint_run(self, run_id: str) -> Any:
         """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the
         port the requirements consultation was given (C's run_checkpointer). None composed: Conflict (fail closed,
@@ -2740,9 +3055,20 @@ class ControlPlane:
         manager = AdapterManager(adapters=adapters, runs=EngineRuns(store=self.store, engine=self.engine,
                                                                     request_builder=request_builder),
                                  sandbox=sandbox, probes=probes, qualification_of=qualification_of,
-                                 profiles=profiles)
+                                 profiles=profiles, admission_of=self._run_admission_problem)
         register_runtime_effects(self.dispatcher, manager, self.store)
+        if profiles is not None:
+            # the store negotiation and the usage producer price with is the one the plane's readers check against
+            self.model_profiles = profiles
         return manager
+
+    def _run_admission_problem(self, run_id: str) -> str | None:
+        """The runtime path's admission port (CP26-02): why `run_id` may not start or resume, or None."""
+        try:
+            self.run_data_admission(run_id)
+        except PolicyDenied as e:
+            return str(e)
+        return None
 
     def gates(self, project_id: str, *, inputs: Callable, evidence_store: Any, catalogue: Any = None,
               current_binds: Callable | None = None) -> GateService:
@@ -2799,6 +3125,8 @@ class ControlPlane:
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
                       due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        if self.policy_engine is not None:      # checkpoint 27 (FR-POL-05): an unanswered ASK's expiry, independently
+            jobs.register("ask_expiry", HEARTBEAT, lambda: len(self.suspend_expired_asks(project_id)))
         jobs.register("parked_effects", 60.0, lambda: self.escalate_parked_effects(project_id))    # checkpoint 23 B7
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
         if self.policy_engine is not None:

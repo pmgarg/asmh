@@ -43,6 +43,14 @@ def _input(atype: str, n: int = 0) -> dict:
     return {**inp, "action": {**inp["action"], "params": params, "params_digest": record_digest(params)}}
 
 
+def _timed_out(reasons) -> bool:
+    """A fail_closed DENY because the decision ran out of its deadline (NFR-PF-01), not because it failed."""
+    r = list(reasons)
+    return r[:1] == ["fail_closed"] and len(r) == 2 and (
+        r[1] == "decision_deadline" or (r[1].startswith("pdp_error:") and ("deadline" in r[1]
+                                                                          or r[1].endswith(": TimeoutError"))))
+
+
 def _on_disk(path) -> list[dict]:
     """policy.decided payloads as committed to the SQLite file (a separate read-only connection)."""
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -307,7 +315,14 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
     """Proves AT-NFR-PF-01: a load test of the decision point with the phase 1 bundle (the shipped base bundle, signed
     and loaded through the registry): 4 concurrent callers make 600 decisions over every K6 action type through the
     engine with its durable SQLite decision log; p95 is under 50 ms and p99 under 250 ms per decision, every decision
-    is logged once, and a decision point slower than the deadline answers DENY (fail_closed) within it."""
+    is logged once, and a decision point slower than the deadline answers DENY (fail_closed) within it.
+    Measurement (checkpoint 27 review of the method): wall time of each decide() call on time.perf_counter, from the
+    call to the returned decision, so lock waits and the durable log write are inside it; no warm-up is discarded (the
+    first decisions, cold connections included, count); percentiles are the sorted sample at index int(n*q), at or
+    above the nearest rank. A fail_closed DENY counts only if it is a TIME-OUT (the deadline clause; such a decision took
+    at least the 250 ms deadline, so the p99 bound itself limits them to under 1%); any other fail_closed (decision point
+    down, error, invalid) fails the test, since fast failures would make the latency bound vacuous. On disk, every
+    logged decision was answered by the decision point or timed out."""
     from tests.dev.test_policy_engine import _Blackhole
     path = tmp_path / "load.db"
     store = SqliteStateStore(str(path))
@@ -324,6 +339,7 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
                 d = eng.decide(inp)
                 ms = (time.perf_counter() - t) * 1000
                 assert d["bundle"] == base_registry.active()[0].ref()
+                assert "fail_closed" not in d["reasons"] or _timed_out(d["reasons"]), d    # answered or timed out
                 with lock:
                     lat.append(ms)
         except BaseException as e:  # noqa: BLE001 - reported by the main thread
@@ -338,9 +354,10 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
     p95, p99 = lat[int(len(lat) * 0.95)], lat[int(len(lat) * 0.99)]
     print(f"concurrent policy decisions: {len(lat)}, p50 {statistics.median(lat):.2f} ms, p95 {p95:.2f} ms, "
           f"p99 {p99:.2f} ms")
-    assert len(lat) == 600 and p95 < 50 and p99 < 250
+    assert len(lat) == 600 and p95 < 50 and p99 < 250  # AT-NFR-PF-01: POSITIVE p95-and-p99-under-concurrent-load
     store.close()
-    assert len(_on_disk(path)) == 600
+    logged = _on_disk(path)
+    assert len(logged) == 600 and all(e["enforcement"]["pdp"] or _timed_out(e["reasons"]) for e in logged)
     # slower than the deadline: DENY fail_closed, within the deadline (no hang)
     store = SqliteStateStore(str(tmp_path / "slow.db"))
     try:
@@ -349,7 +366,9 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
         server.port, server._local.conn = hole.port, None
         t = time.monotonic()
         d = PolicyEngine(base_registry, store).decide(_input("tool.call"))
-        assert d["decision"] == "DENY" and d["reasons"][0] == "fail_closed" and time.monotonic() - t < 1.0
+        # within the decision point's deadline plus the log write (checkpoint 27: was < 1.0 s, four times the bound)
+        assert d["decision"] == "DENY" and d["reasons"][0] == "fail_closed" \
+            and time.monotonic() - t < server.timeout_s + 0.25  # AT-NFR-PF-01: NEGATIVE hung-pdp-times-out-to-deny
     finally:
         store.close()
 

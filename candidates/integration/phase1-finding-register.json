@@ -2615,7 +2615,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP16-02",
    "limitations": [
@@ -2642,7 +2643,7 @@
     }
    ],
    "raised_in": "CP16",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "RC2: property asserted, not observed",
    "source": "ws-exit.json",
@@ -2666,7 +2667,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP16-03",
    "limitations": [
@@ -2692,7 +2694,7 @@
     }
    ],
    "raised_in": "CP16",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "RC1",
    "source": "ws-exit.json",
@@ -2865,7 +2867,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP17-01",
    "limitations": [
@@ -3194,7 +3197,7 @@
     }
    ],
    "raised_in": "CP17",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "agent stages lacked enforced deliverables, in-run feedback and bounded rework (see CP18-01)",
    "source": "ws-exit.json",
@@ -3253,7 +3256,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP17-03",
    "limitations": [
@@ -3280,7 +3284,7 @@
     }
    ],
    "raised_in": "CP17",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "RC2",
    "source": "ws-exit.json",
@@ -3383,7 +3387,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP17-06",
    "limitations": [
@@ -3415,7 +3420,7 @@
     }
    ],
    "raised_in": "CP17",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "runner pieces composed only in tests",
    "source": "ws-exit.json",
@@ -3437,7 +3442,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP18-01",
    "limitations": [
@@ -3508,7 +3514,7 @@
     }
    ],
    "raised_in": "CP18",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "[ws-d.json] asmh/verify/test_jobs.py reported a DENIED TEST_REVIEW and never asked again, and JOB_ENDED_TEST_MISSING was never re-ordered: in an evaluation project the operator decides TEST_REVIEW (CR-0012 amendment 2), so one denial left P07 protected_suite_ready unsatisfiable and the trial stalled (same class as run 6's DISCOVERY stall). [ws-exit.json] deliverables, validation, feedback and rework defined per stage ad hoc instead of from one contract",
    "source": "ws-d.json, ws-exit.json",
@@ -3568,7 +3574,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP18-03",
    "limitations": [
@@ -3599,7 +3606,7 @@
    ],
    "production_evidence": [],
    "raised_in": "CP18",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "configuration identity was a registered digest, not derived from what ran",
    "source": "ws-exit.json",
@@ -3782,7 +3789,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP18-08",
    "limitations": [
@@ -3800,7 +3808,7 @@
    ],
    "production_evidence": [],
    "raised_in": "CP18",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "register classes did not show evidence readiness",
    "source": "ws-exit.json",
@@ -3945,7 +3953,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP19-03",
    "limitations": [
@@ -3991,7 +4000,7 @@
     }
    ],
    "raised_in": "CP19",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "[ws-a.json] the reviewer kept CP19-03 open as the remaining capability-routing paths; CP20-03 names them: early returns before per-effect checks and production callers that did not pass the criteria texts [ws-d.json] obligation_route treated any side effect as a black-box disk check, so database, network, transient and broad persistence effects got a vacuous or unverifiable route instead of a capability gap.",
    "source": "ws-a.json, ws-d.json",
@@ -4013,7 +4022,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP19-04",
    "limitations": [
@@ -4038,7 +4048,7 @@
    ],
    "production_evidence": [],
    "raised_in": "CP19",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "the replay gate judged a refusal against any SUCCEEDED build task of the run, not against the exact test, requirement version, candidate and verification evidence, and could not tell a correct rejection from a regression",
    "source": "ws-exit.json",
@@ -4060,7 +4070,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP19-05",
    "limitations": [
@@ -4114,7 +4125,7 @@
     }
    ],
    "raised_in": "CP19",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "[ws-d.json] store.record_qualification_evidence accepted a packet without a verified vacuity result and without a current-evidence check. [ws-exit.json] the CR-0024 packet, B's qualifying_test_review and D's qualification evidence existed as components; no trial path requested the human review, waited for it, or gated success on it",
    "source": "ws-d.json, ws-exit.json",
@@ -4179,7 +4190,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP19-07",
    "limitations": [
@@ -4265,7 +4277,7 @@
     }
    ],
    "raised_in": "CP19",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "[ws-d.json] VerifierService, EvidencePublisher, build_jobs, SystemVerification, ProductValidation, merge_checks and IntegrationWorker were wired together only in tests/dev/test_integration_flow.py (the harness the real-model trial imports); the production ControlPlane offered the ports but nothing composed them. [ws-exit.json] ledger integration items recorded as pending were not re-checked against the production path: some were already done (stale notes), some were real missing integration (no production caller), some lacked composed evidence",
    "source": "ws-d.json, ws-exit.json",
@@ -4287,7 +4299,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP20-01",
    "limitations": [
@@ -4343,7 +4356,7 @@
     }
    ],
    "raised_in": "CP20",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "QualificationTestReview.step returned as soon as any qualification approval existed, and decide applied approvals one by one against a packet rebuilt from current state: a process lost between requests left tests never requested, and a partly applied batch changed the rebuilt packet so the original signed decision no longer verified. Internal cold reviews then found the same class deeper: a contradicting decision committed grants before it was refused (P1-4), a partly applied decision re-granted a revoked test (N2-03), a revoked kept test was never asked again (N2-04), and a signed decision could be replayed into a later generation with a byte-identical packet (N3-02).",
    "source": "ws-exit.json",
@@ -4437,7 +4450,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP20-03",
    "limitations": [
@@ -4487,7 +4501,7 @@
     }
    ],
    "raised_in": "CP20",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "CLI-only criteria returned PRODUCT_JOURNEY and the tier-1 disk shortcut returned BLACK_BOX_TEST before the per-effect checks; restart needs were searched in part of the contract only (P2-4); substring matching over-refused ('clearly', 'moves on') and restart needs written only in the covered criterion were never seen, because production callers did not pass the criteria texts (N2-13).",
    "source": "ws-a.json",
@@ -4507,7 +4521,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP20-04",
    "limitations": [
@@ -4556,7 +4571,7 @@
     }
    ],
    "raised_in": "CP20",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "replay positives were inferred at obligation level from successful task projections, and a missing archived revocation list read as an empty set; the archive itself (unsigned projections, D's binding) was trusted plain JSON written non-atomically; later, a removed or downgraded seal (N2-07), an edited seal key_id or a deleted seal key (N3-03) hid a blocking REGRESSION.",
    "source": "ws-exit.json",
@@ -4580,7 +4595,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP20-05",
    "limitations": [
@@ -4635,7 +4651,7 @@
     }
    ],
    "raised_in": "CP20",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "a resumed real-model trial did not bind or reconcile its original harness, model, runtime and verification environment; the state directory was found by a six-character SHA-256 prefix; recovery metadata was not atomic; orderly human-wait suspension and abrupt loss were not told apart. Internal reviews then found: an unkeyed record digest (P2-1), a resume allowance that was not a process cap (N2-02), an unauthenticated reconciliation that could lower charged spend (N2-08), and that reconciliation verified against the dispatched checkout's reviewer register (N3-04).",
    "source": "ws-exit.json",
@@ -4663,7 +4679,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP20-06",
    "limitations": [
@@ -4736,7 +4753,7 @@
     }
    ],
    "raised_in": "CP20",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "[ws-b.json] The gateway checked only that the caller-supplied ledger mapping held one open entry covering the budget; it did not check purpose, workstream or resume continuation, nor re-read the ledger file. [ws-exit.json] the workflow said the dispatch names an open reservation, but the aggregate check received only the amount; internal reviews found the ledger came from the dispatched ref (P1-1), the gateway and tool had diverging rules (P1-2), continuations were single and not consumed at runtime (P1-3, N2-10), kvm-bench-env was unbound (N2-05), \"paid\" meant \"no injected transport\" (N2-09), and the gate and preflight used the dispatch budget, not the resume allowance (N2-14).",
    "source": "ws-b.json, ws-exit.json",
@@ -4762,7 +4779,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP21-01",
    "limitations": [
@@ -4818,7 +4836,7 @@
     }
    ],
    "raised_in": "CP21",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md.",
    "review_status": "OPEN",
    "root_cause": "ApprovalService.grant/deny committed A01/A02 (and W01/W02) in one transaction and wrote the attribution (approver, decided_at) later through _decision_patch -> record_data. A crash between the two left GRANTED/DENIED with no reviewer; on restart _apply refused the original signed decision as a contradiction ('already GRANTED') and reconciliation re-asked instead of recovering.",
@@ -4842,7 +4860,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP21-02",
    "limitations": [
@@ -4897,7 +4916,7 @@
     }
    ],
    "raised_in": "CP21",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md.",
    "review_status": "OPEN",
    "root_cause": "_choose chose BLACK_BOX_TEST if ANY named interface was HTTP; route_needs never checked the other named interfaces, the trigger ref's target, the trigger kind against the route or the tier against the channel; register_limit looked for concurrency/dependency words as substrings in preconditions, sequence and fixtures only, never in the criterion text.",
@@ -4921,7 +4940,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP21-03",
    "limitations": [
@@ -4973,7 +4993,7 @@
     }
    ],
    "raised_in": "CP21",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md.",
    "review_status": "OPEN",
    "root_cause": "Replay judged only the run-* directories present; nothing durable outside the archive tree recorded which archives had been committed, so deleting an archive or the whole root gave ok/vacuous and tools/replay_checks.py exit 0 (NO_ARCHIVE).",
@@ -5010,7 +5030,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP21-04",
    "limitations": [
@@ -5066,7 +5087,7 @@
     }
    ],
    "raised_in": "CP21",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md.",
    "review_status": "OPEN",
    "root_cause": "Trial identity was commit, tree and `git status --untracked-files=no`: it never saw untracked or ignored files, planted bytecode, the venv or loaded modules; --assume-unchanged could hide tracked changes; the paid driver measured identity after its imports.",
@@ -5096,7 +5117,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP21-05",
    "limitations": [
@@ -5154,7 +5176,7 @@
     }
    ],
    "raised_in": "CP21",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md.",
    "review_status": "OPEN",
    "root_cause": "The reservation limit was enforced only through a Budget object per ModelGateway (or shared by the caller's choice), so each new RoutedGateway, route, builder or arm session brought a fresh full allowance (reviewer probe: two gateways on one USD 0.05 reservation both accepted USD 0.030003, 20.012% over).",
@@ -5228,7 +5250,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP22-01",
    "limitations": [
@@ -5289,7 +5312,7 @@
     }
    ],
    "raised_in": "CP22",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-re-review-result.md and checkpoint-23-correction-prompt.md. Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp23/ (fix-wave-summaries.md, full-review-*.md on 59e8ba2, pass2-*.md on d6a8bcb).",
    "review_status": "OPEN",
    "root_cause": "gateway.parse_usage took whatever usage figures an answer carried and settlement booked them without any protocol-completion check, so an HTTP 200 SSE holding only message_start input_tokens=1 (no message_delta usage, no stop_reason, no message_stop) settled at USD 0.000001 and released the rest of the reserved maximum to the shared account. Reviewer probe: cap 0.05, maximum per call 0.03524875, both calls forwarded, possible combined maximum 0.0704975 (exposure, not spend).",
@@ -5322,7 +5345,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP22-02",
    "limitations": [
@@ -5389,7 +5413,7 @@
     }
    ],
    "raised_in": "CP22",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-re-review-result.md and checkpoint-23-correction-prompt.md. Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp23/ (fix-wave-summaries.md, full-review-*.md on 59e8ba2, pass2-*.md on d6a8bcb).",
    "review_status": "OPEN",
    "root_cause": "The expected content of installed files came from each distribution's RECORD inside the environment being checked; uv.lock pins only name/version and the wheel hash, so rewriting package bytes together with their RECORD digests passed (environment_problems returned []). The gate also ran inside the interpreter it measured, so start-up code (.pth, sitecustomize, a planted stdlib module or bytecode) could run before any measurement (internal F-EVALS-02, pass 2 P2-EVALS-01).",
@@ -5418,7 +5442,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP22-03",
    "limitations": [
@@ -5478,7 +5503,7 @@
     }
    ],
    "raised_in": "CP22",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-re-review-result.md and checkpoint-23-correction-prompt.md. Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp23/ (fix-wave-summaries.md, full-review-*.md on 59e8ba2, pass2-*.md on d6a8bcb).",
    "review_status": "OPEN",
    "root_cause": "log_anchor.checkpoints() verified only the checkpoints the anchor file presented: the list as a whole carried no authentication, generation or separate witness, so the same file with its list emptied, entries removed or an older valid copy put back let a cut or empty log start (reviewer: verify_empty_log True after stripping). Composition: no runtime path built a LogAnchor and the paid runner's resume skipped ControlPlane.start (internal F-core-02).",
@@ -5510,7 +5535,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP22-04",
    "limitations": [
@@ -5577,7 +5603,7 @@
     }
    ],
    "raised_in": "CP22",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-re-review-result.md and checkpoint-23-correction-prompt.md. Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp23/ (fix-wave-summaries.md, full-review-*.md on 59e8ba2, pass2-*.md on d6a8bcb).",
    "review_status": "OPEN",
    "root_cause": "replay(root) enumerated run-* only in the requested root and the inventory/witness were per root, so initializing or selecting a fresh root B while root A (with a bound-positive regression) stayed intact gave inventory VALID, ok True, vacuous True, 0 bound positives. FEVALS-05: a bound positive refused only by a new check was classed STRENGTHENED (non-blocking).",
@@ -5610,7 +5636,8 @@
     "CP22:OPEN",
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP22-05",
    "limitations": [
@@ -5669,7 +5696,7 @@
     }
    ],
    "raised_in": "CP22",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-re-review-result.md and checkpoint-23-correction-prompt.md. Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp23/ (fix-wave-summaries.md, full-review-*.md on 59e8ba2, pass2-*.md on d6a8bcb).",
    "review_status": "OPEN",
    "root_cause": "Need detection was text heuristics over a fixed word list ('The response is 201 immediately' and 'All requests retain unique IDs even if submitted before the preceding response arrives' routed BLACK_BOX_TEST), and an empty or partial criteria mapping skipped the missing-criterion check, so a route could be accepted without proof that every current approved criterion and need was covered. Internal Fverify-01/02: routing never read the requirement's own statement, NFR target or quality characteristic, and the committed-state re-route trusted the caller's expected set.",
@@ -5697,7 +5724,8 @@
    "history": [
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP23-01",
    "limitations": [
@@ -5739,7 +5767,7 @@
     }
    ],
    "raised_in": "CP23",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-23-re-review-result.md (summary) and the owner's thread message cmsg_01RAYRSGvrV4ukAaEnMc8nv5MnGNp9Z25h642m2FDAEig4 (verbatim). Builder evidence: candidates/integration/cp24-finding-evidence-pack.md",
    "review_status": "OPEN",
    "root_cause": "tools/requirement_checklist.py (checkpoint 23, lines 33, 44-82) grepped AT ids from tests, code and registers (comments included); an unknown story was left out of open_ and could be DONE; DEFERRED_STORIES hardcoded S1.15.2.",
@@ -5824,7 +5852,8 @@
    "history": [
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP23-03",
    "limitations": [
@@ -5864,7 +5893,7 @@
     }
    ],
    "raised_in": "CP23",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-23-re-review-result.md (summary) and the owner's thread message cmsg_01RAYRSGvrV4ukAaEnMc8nv5MnGNp9Z25h642m2FDAEig4 (verbatim). Builder evidence: candidates/integration/cp24-finding-evidence-pack.md",
    "review_status": "OPEN",
    "root_cause": "_assess_sse/_assess_json checked partial order and a non-empty stop_reason only: orphan content_block_delta, unknown event types and invented stop_reason settled as COMPLETE and released the reserve.",
@@ -5949,7 +5978,8 @@
    "history": [
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP23-05",
    "limitations": [
@@ -5983,7 +6013,7 @@
     }
    ],
    "raised_in": "CP23",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-23-re-review-result.md (summary) and the owner's thread message cmsg_01RAYRSGvrV4ukAaEnMc8nv5MnGNp9Z25h642m2FDAEig4 (verbatim). Builder evidence: candidates/integration/cp24-finding-evidence-pack.md",
    "review_status": "OPEN",
    "root_cause": "Trial plan 5.1 and owner_steps told the owner to run reviewer_cli with the OWNER_APPROVER credential on the paid runner.",
@@ -6012,7 +6042,8 @@
    "history": [
     "CP23:OPEN",
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP23-06",
    "limitations": [
@@ -6052,7 +6083,7 @@
     }
    ],
    "raised_in": "CP23",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-23-re-review-result.md (summary) and the owner's thread message cmsg_01RAYRSGvrV4ukAaEnMc8nv5MnGNp9Z25h642m2FDAEig4 (verbatim). Builder evidence: candidates/integration/cp24-finding-evidence-pack.md",
    "review_status": "OPEN",
    "root_cause": "The gate pass bound run id, commit, time and checkpoint id only; require_gate_pass did not re-derive current governance; a same-named changed check could inherit an invalidation.",
@@ -6185,7 +6216,8 @@
    "correction": "Output target checked first; one digest-bound journal per request id RECORDED -> PUBLISHED -> CONSUMED; exact replay resumes; other envelope/path, empty/legacy/foreign journal refused; flock serialises imports.",
    "history": [
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP24-03",
    "limitations": [
@@ -6219,7 +6251,7 @@
     }
    ],
    "raised_in": "CP24",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "import_decision recorded <rid>.used (O_EXCL, fsync) before reviewer_cli checked or wrote the output; an existing output, stale .partial, I/O error or kill consumed the decision without delivery.",
    "severity": "P1",
@@ -6241,7 +6273,8 @@
    "correction": "choose_route refuses absent requirements, an empty class set and non-K5 classes; _run_model_terms validates committed classes; composed seeded-data tests; the 31 rows re-audited (cp25-validated-row-audit.md) and the map reconciled.",
    "history": [
     "CP24:OPEN",
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP24-04",
    "limitations": [
@@ -6254,7 +6287,8 @@
     "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
     "tests/dev/test_cp25_at_nfr_pr_06.py::test_missing_data_class_is_refused_fail_closed",
     "tests/dev/test_cp25_at_nfr_pr_06.py::test_incorrect_or_malformed_committed_class_is_refused_never_dropped",
-    "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_declared_non_k5_class_is_refused"
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_declared_non_k5_class_is_refused",
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_private_route_naming_customer_data_receives_nothing_in_phase1"
    ],
    "owners": [
     "EXIT"
@@ -6263,7 +6297,7 @@
     "CP23-01"
    ],
    "positive_tests": [
-    "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route"
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_class_is_forwarded_only_to_the_route_that_names_it"
    ],
    "pre_fix_evidence": "dca1f90 + new test file: 6 failed on behaviour (5 DID NOT RAISE PolicyDenied, 1 crash on a malformed class), 8 passed.",
    "production_evidence": [
@@ -6273,7 +6307,7 @@
     }
    ],
    "raised_in": "CP24",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_status": "OPEN",
    "root_cause": "The mapped test sent 'hello' to a private route; on re-test choose_route routed an empty class set to the first route and ControlPlane._run_model_terms dropped unreadable committed classes.",
    "severity": "P1",
@@ -6336,7 +6370,8 @@
    "correction": "PROTOCOL version anthropic-messages/2023-06-01/asmh-cp26 (asmh-cp24 listed as superseded; records carry usage_protocol). Every count and tier is non-decreasing frame by frame (INVALID otherwise); a split must sum exactly to cache_creation_input_tokens in its frame (INVALID) and name every tier (INCOMPLETE); partial keeps the per-tier maximum; a non-COMPLETE call is charged at least every shown cache-write token at the 1h factor (charge_floor_usd). SSE and JSON share assess_usage.",
    "equivalent_search": "SPLIT_FIELDS / cache_creation / ephemeral_ across asmh/ and tools/: gateway assess_usage/parse_usage/handle fixed; model_routes, tools/usage_summary.py, arm_runner, pi/channel.py, scripted_agent safe; api/usage.py report gap above.",
    "history": [
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:CLOSED"
    ],
    "id": "CP25-01",
    "limitations": [
@@ -6375,9 +6410,9 @@
     }
    ],
    "raised_in": "CP25",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-25-re-review-result.md (owner upload 2026-12-20 14:09 UTC, ASMH_Phase1_Checkpoint25_Independent_Review.md)",
-   "review_status": "OPEN",
+   "review_status": "CLOSED",
    "root_cause": "The SSE cumulative check covered the four usage counts but not the TTL split (SPLIT_FIELDS); the final check only bounded the split by the total; _take kept no split lower bound; an incomplete call priced cache writes at the 5m factor.",
    "severity": "P1",
    "source": "ws-exit.json",
@@ -6396,7 +6431,8 @@
    "correction": "Journal /2 with transaction id and staged inode; no-clobber os.link publication; receipt <ledger>/<rid>.receipt written no-clobber after the link, binding request id/digest, envelope digest, full decision digest, signer, output path+sha256, channel file (kind, path, inode) and transaction id; DELIVERED state binds the receipt sha256; regular file, runner-owned, single link, not group/other writable; DeliveryEscalation -> ESCALATED for absent/empty/altered/foreign receipts and expired pending journals; output directory must be the runner user's and not group/other writable. reviewer_cli _publish_new replaces four check-then-rename sites.",
    "equivalent_search": "reviewer_cli four signed-output sites fixed; .used journal checks content; requirement_review.py name-only markers (232, 256, _settle 143-152) only hide/re-list an owner ask (liveness residual, fix needs C store query = CR need); review_files.move_aside unique name, left.",
    "history": [
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP25-02",
    "limitations": [
@@ -6436,7 +6472,7 @@
     }
    ],
    "raised_in": "CP25",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-25-re-review-result.md (owner upload 2026-12-20 14:09 UTC, ASMH_Phase1_Checkpoint25_Independent_Review.md)",
    "review_status": "OPEN",
    "root_cause": "owner_decision._taken accepted any directory entry named <out>.<word>-<ts>-<digest16> as proof the channel took the decision; publication was exists-then-rename; the output directory's owner/mode was not checked; an expired pending journal stayed pending silently.",
@@ -6462,7 +6498,8 @@
    "correction": "Static reachability (constant-false/TYPE_CHECKING branches, code after return/raise/continue/break/pytest.fail/sys.exit/assert False, nested defs called only from dead code, nested class bodies) fails closed. Runtime recorder tests/dev/scenario_hits.py (sys.monitoring, loaded by tools/run_tests.py) writes per node the marked statements executed, composition roots called and the test file sha256 into the JUnit testcase property asmh.scenario_hits (inside the GitHub-digested artifact). A positive/negative case needs a hit for its exact statement on the candidate's file bytes in every CI (or KVM) record; COMPOSED is capped at COMPONENT without a recorded root call; requirement_verdict binds the recorder and run_tests.py digests.",
    "equivalent_search": "assertions_of, composing_names, composes_production all use the reachability walk; real map: effective levels and identified markers unchanged for all 534 node entries.",
    "history": [
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:CLOSED"
    ],
    "id": "CP25-03",
    "limitations": [
@@ -6503,9 +6540,9 @@
     }
    ],
    "raised_in": "CP25",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-25-re-review-result.md (owner upload 2026-12-20 14:09 UTC, ASMH_Phase1_Checkpoint25_Independent_Review.md)",
-   "review_status": "OPEN",
+   "review_status": "CLOSED",
    "root_cause": "tools/requirement_map.py walked every AST statement, so dead code counted as composition and as identified assertions, and nothing recorded whether a marked assertion actually ran.",
    "severity": "P2",
    "source": "ws-exit.json",
@@ -6531,7 +6568,8 @@
    "correction": "asmh/sched/rejection_limit.py RejectionLimitSuspension counts the run's DENYs in the hash-chained policy.decided log and applies K2 T07 with R05 (reason REJECTION_LIMIT_REACHED; lease released, escalation opened). SerializedRunEndpoints: at the limit tool calls DENY, heartbeat REVOKED (shim stops the runtime), proposals/results 409, each refusal logged, also before the deferred T07 commits and when T07 is refused. run_effects serves sandbox.pause_or_destroy.",
    "equivalent_search": "PEP dep.add and proposal.commit DENYs count toward the same limit; budget extensions['suspended'] performed by BudgetControl itself; loop/consultation suspensions consumed (their R05 sandbox effect now served); no ASK suspends a run (FR-POL-05 'if it cannot continue', named in the CR).",
    "history": [
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP25-04",
    "limitations": [
@@ -6567,7 +6605,7 @@
     }
    ],
    "raised_in": "CP25",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-25-re-review-result.md (owner upload 2026-12-20 14:09 UTC, ASMH_Phase1_Checkpoint25_Independent_Review.md)",
    "review_status": "OPEN",
    "root_cause": "pep.py/run_permissions.py raised RejectionLimitReached(suspend_run) but no consumer on the composed run path transitioned the run; R05 sandbox.pause_or_destroy had no outbox handler, so no T07 suspension stopped a sandbox.",
@@ -6590,7 +6628,8 @@
    "correction": "conductor.run decides 'nothing moved' and 'nothing to wait for' together under the plane lock; pending_leases waits in bounded steps for a held lease to expire and the reaper to reclaim it (R14 + T05/T08/T10); lost_runs -> INFRASTRUCTURE_FAILURE naming the run. requirement_execution attempt_inventory: every ci.yml run for the exact head SHA from the GitHub API, every attempt, carried-over shard jobs, failing nodes from failed job logs; a node failing in any attempt is FLAKY, never a pass; incomplete histories refused; verify-ci re-fetches the inventory; checklist shows a CI attempt history section.",
    "equivalent_search": "No-progress idle limit and 3-round infrastructure limit safe; completion_facts NEGOTIATING safe (LEASED blocks done); reaper skip of VERIFYING belongs to verification; REQUESTED run with no launcher unchanged.",
    "history": [
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP25-05",
    "limitations": [
@@ -6632,7 +6671,7 @@
     }
    ],
    "raised_in": "CP25",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-25-re-review-result.md (owner upload 2026-12-20 14:09 UTC, ASMH_Phase1_Checkpoint25_Independent_Review.md)",
    "review_status": "OPEN",
    "root_cause": "The conductor measured 'nothing moved' in round() and read live_runs() later without the plane lock; a result the shim had retried (BrokenPipe on its timed-out deliveries) committed in that gap (task VERIFYING) and the trial was classified STALLED. A task whose run was lost before handoff (NEGOTIATING, lease held) was neither a live run nor a retry backoff. ingest-ci accepted a fresh green run and ignored the same candidate's failed attempt.",
@@ -6657,7 +6696,8 @@
    "correction": "ingest-kvm RUN --candidate SHA authenticates run (repo, head repo, KVM workflow path, push/workflow_dispatch, head_sha), job (one expected job, success, labels >= self-hosted/linux/kvm/asmh-free, not GitHub-hosted), artifact (exactly one kvm-results-<wf>, zip sha256 = GitHub digest, provenance.json matches); cells re-derived from the workflow's reports with receipt verdicts. Map nodes kvm:<wf>:<cell> (KVM_CELL, REAL) executed only by a passing KVM record; requirement_verdict ci_records/request bind KVM records and the KVM workflow digest; verify-ci re-checks KVM records online. KVM JUnit cases need recorder hit records (CP25-03).",
    "equivalent_search": "The 5 rows that previously reached EXECUTED from CI alone for a KVM AT (FR-POL-07, FR-RT-10, FR-RL-05, NFR-SE-01, FR-VR-12) now need a KVM record; FR-RT-06 and NFR-SE-03 can be executed by the eval-trial JUnit.",
    "history": [
-    "CP25:OPEN"
+    "CP25:OPEN",
+    "CP26:OPEN"
    ],
    "id": "CP25-06",
    "limitations": [
@@ -6693,13 +6733,430 @@
     }
    ],
    "raised_in": "CP25",
-   "review_at": "CP25",
+   "review_at": "CP26",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-25-re-review-result.md (owner upload 2026-12-20 14:09 UTC, ASMH_Phase1_Checkpoint25_Independent_Review.md)",
    "review_status": "OPEN",
    "root_cause": "tools/requirement_execution.py ingested only python CI JUnit artifacts; the KVM workflows upload no artifact, so rows needing REAL evidence could not bind a KVM run and requirement_verdict did not bind them.",
    "severity": "P2",
    "source": "ws-exit.json",
    "title": "REAL (KVM) evidence was not ingested"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/evals/owner_decision.py",
+    "asmh/evals/decision_acks.py",
+    "asmh/req/service.py",
+    "asmh/evals/requirement_review.py"
+   ],
+   "commits": [
+    "661bf00"
+   ],
+   "correction": "Publication intent committed atomically before any link; an ambiguous delivery is settled only by the consumer's create-only ack store (asmh/evals/decision_acks.py) and record:owner_decision_ack in the same transaction as the application; no record in a valid store -> redeliver once with the reason journalled; anything else ESCALATED UNPROVEN to the owner; expiry never redelivers; the consumer refuses a second application (DecisionAlreadyApplied).",
+   "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
+   "history": [
+    "CP26:OPEN"
+   ],
+   "id": "CP26-01",
+   "limitations": [
+    "Checkpoint 27 (builder, not a closure): a principal running as the runner user can forge the ack store (worst case one redundant publication or a stopped redelivery; double application still refused by the create-only event-log ack). Ack keyed by signed digest only. source_review and test_review_packet decision files rely on move-aside plus record idempotency keys (unchanged)."
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_reviewer_probe_synthetic_journal_link_then_consumed_is_escalated_never_republished",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_post_link_crash_then_output_read_and_deleted_is_never_republished_without_proof",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_post_link_crash_then_moved_aside_and_kept_is_proven_by_its_inode",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_kill_between_the_intent_and_the_link_is_ambiguous_without_an_ack_store",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_proven_never_applied_is_redelivered_once_and_the_journal_records_why",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_redelivery_happens_at_most_once",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_consumer_claim_without_outcome_is_unproven_and_an_outcome_is_proof",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_ack_store_trust_probes_empty_altered_alternate_root_prove_nothing",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_receipt_probes_in_the_ambiguous_state_never_republish",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_a_checkpoint_26_journal_in_the_ambiguous_state_is_unproven_even_with_an_ack_store",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_expiry_of_an_ambiguous_delivery_never_redelivers",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_expiry_of_a_provably_unlinked_delivery_is_not_delivered",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_e2e_a_second_delivery_of_an_applied_map_is_a_duplicate_never_reapplied",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_e2e_a_duplicate_review_decision_is_refused_by_the_state_store_itself",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_e2e_rolled_back_ack_store_causes_at_most_one_redelivery_and_never_a_second_application",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_e2e_an_escalated_delivery_is_surfaced_to_the_owner",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_e2e_kill_at_every_step_with_the_real_ack_store_delivers_exactly_once",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_e2e_unproven_escalation_is_settled_later_only_by_the_consumers_proof"
+   ],
+   "owners": [
+    "EXIT"
+   ],
+   "parents": [
+    "CP25-02",
+    "CP24-03",
+    "CP21-01"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_post_link_crash_then_moved_aside_and_cleaned_up_is_never_republished",
+    "tests/dev/test_cp27_owner_decision_single_delivery.py::test_e2e_consumer_applied_then_cleanup_after_a_post_link_crash_is_finalised_never_republished"
+   ],
+   "pre_fix_evidence": "19f0ee5: reviewer probe republished (DID NOT RAISE DeliveryEscalation); post-link crash then read+deleted / moved-aside+cleaned: assert (0 == 2); e2e consumer cleanup: DID NOT RAISE PolicyDenied.",
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_owner_decision_single_delivery.py::test_reviewer_probe_synthetic_journal_link_then_consumed_is_escalated_never_republished"
+    }
+   ],
+   "raised_in": "CP26",
+   "review_at": "CP26",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)",
+   "review_status": "OPEN",
+   "root_cause": "Recovery read 'staged copy has one name, no receipt' as never published; a crash after the link and before the receipt, followed by the channel consuming or deleting the file, republished it; the consumer kept no record of the signed decisions it had applied.",
+   "severity": "P1",
+   "source": "ws-exit.json",
+   "title": "publication receipt does not guarantee at-most-once delivery"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/core/data_admission.py",
+    "asmh/sched/composition.py",
+    "asmh/security/model_routes.py",
+    "asmh/adapters/manager.py"
+   ],
+   "commits": [
+    "f6f6985"
+   ],
+   "correction": "asmh/core/data_admission.py phase profile (phase 1 admits only SYNTHETIC_FIXTURE or PUBLIC on every route); write-once human-owner record:data_admission bound to request_ref and repository, re-checked against its logged event at every use; enforced at engine writes, gateway build and every call, RoutedGateway class floor, runtime start/resume, dependency controller and arm runner. CR-0025 classification routing kept.",
+   "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
+   "history": [
+    "CP26:OPEN"
+   ],
+   "id": "CP26-02",
+   "limitations": [
+    "Checkpoint 27 (builder): R1 the attesting owner is the in-process principal (not cryptographically authenticated), R2 phase profile is code not a governance file, R3 stores still accept at-rest CUSTOMER_DATA once protection is proved. CR draft cp27/CR-DRAFT-cp27-phase1-data-admission.md (owner card)."
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp27_phase1_data_admission.py::test_unclassified_provenance_is_refused_on_every_route_whatever_the_protection",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_in_phase1_on_every_route_whatever_the_protection",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_is_refused_even_on_an_admitted_synthetic_project",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_a_provenance_outside_the_phase_profile_is_never_admitted",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_admitted_synthetic_or_public_data_runs_on_every_plane",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_customer_data_classification_is_refused_at_the_write",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_a_classification_change_mid_run_stops_the_next_call",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_a_benign_class_added_mid_run_is_refused_until_a_new_gateway_is_built",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_direct_routed_gateway_refuses_customer_data_on_its_private_route",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_arm_session_gateway_refuses_customer_data",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_runtime_start_of_an_unadmitted_run_never_reaches_the_adapter",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_runtime_start_of_an_admitted_run_reaches_the_adapter",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_dependency_controller_refuses_an_unadmitted_project",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_absent_and_empty",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_only_a_human_owner_of_the_project_admits_once",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_older_copy",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_altered_with_its_own_metadata",
+    "tests/dev/test_cp27_phase1_data_admission.py::test_trust_anchor_alternate_root"
+   ],
+   "owners": [
+    "EXIT"
+   ],
+   "parents": [
+    "CP24-04"
+   ],
+   "positive_tests": [],
+   "pre_fix_evidence": "19f0ee5: 45 of 49 cases failed; [private-absent] and [private-proved] admitted CUSTOMER_DATA; mid-run change to CUSTOMER_DATA returned 200, 200 with 2 upstream requests.",
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_phase1_data_admission.py::test_unclassified_provenance_is_refused_on_every_route_whatever_the_protection"
+    }
+   ],
+   "raised_in": "CP26",
+   "review_at": "CP26",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)",
+   "review_status": "OPEN",
+   "root_cause": "The restriction lived in _sensitive_prompt_gate, which did nothing when data protection was uncomposed and admitted CUSTOMER_DATA once protection was proved; no run was bound to the provenance of its data and the classes were read only at gateway build.",
+   "severity": "P1",
+   "source": "ws-exit.json",
+   "title": "phase 1 synthetic/public data restriction conditional on encryption readiness"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/sched/run_admission.py",
+    "asmh/policy/engine.py",
+    "asmh/policy/pep.py",
+    "asmh/core/budget.py",
+    "asmh/sched/budget.py",
+    "asmh/sched/rejection_limit.py",
+    "asmh/sched/ask_waits.py"
+   ],
+   "commits": [
+    "e8eb169",
+    "2eafb9a"
+   ],
+   "correction": "One run admission barrier (asmh/sched/run_admission.py) composed in ControlPlane: checked in the decision log transaction (the limit-reaching DENY and the write-once stop flag commit together; if the flag cannot be written the DENY still counts), before deciding and before executing in the PEP, and inside the reservation transaction; write-once binding with event-hash provenance; ASK expiry maintenance job suspends a run whose last decision is the unanswered ASK (FR-POL-05).",
+   "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
+   "history": [
+    "CP26:OPEN"
+   ],
+   "id": "CP26-03",
+   "limitations": [
+    "Checkpoint 27 (builder): a store-level writer can forge a first binding or roll the store back (CP22-03 class). Egress-proxy decisions are host-level; RoutedGateway without run_budget (eval arms) is not a plane run; merge recheck does not log. Load-induced fail-closed DENYs count toward the limit (CR draft cp27/CR-DRAFT-cp27-fail-closed-denials-and-rejection-limit.md)."
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp27_run_admission.py::test_cp27_same_run_valid_rewrite_of_the_bound_limit_to_99_stops_the_run",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_reviewer_probe_a_well_formed_99_binding_without_provenance_is_not_trusted",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_pep_at_the_limit_never_executes",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_dependency_path_refuses_a_run_at_its_limit_before_t07_and_after",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_model_channel_refuses_new_reservations_at_the_limit_and_settles_in_flight_work",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_concurrency_at_the_threshold_admits_nothing_after_the_stop",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_limit_binding_trust_anchor_probes_fail_closed",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_fr_pol_05_ask_expiry_with_no_further_decision_suspends_the_run",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_fr_pol_05_a_granted_ask_is_not_suspended"
+   ],
+   "owners": [
+    "EXIT"
+   ],
+   "parents": [
+    "CP25-04"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp27_run_admission.py::test_cp27_positive_control_under_the_limit_every_path_admits",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_crash_after_the_denial_before_the_suspension_every_path_still_refuses",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_a_stop_flag_write_failure_still_counts_the_denial_and_stops_the_run",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_limit_binding_positive_control_and_alternate_root",
+    "tests/dev/test_cp27_run_admission.py::test_cp27_fr_pol_05_a_run_that_continued_is_not_suspended_but_the_expiry_still_counts"
+   ],
+   "pre_fix_evidence": "19f0ee5: 16 of 18 failed behaviourally: limit 99 accepted (reached False); PEP at limit executed; dependency and model paths DID NOT RAISE PolicyDenied; reservations committed after the threshold; task stayed RUNNING after ASK expiry.",
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_run_admission.py::test_cp27_same_run_valid_rewrite_of_the_bound_limit_to_99_stops_the_run"
+    }
+   ],
+   "raised_in": "CP26",
+   "review_at": "CP26",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)",
+   "review_status": "OPEN",
+   "root_cause": "Only the run endpoints checked the limit; the PEP executed ALLOW/MODIFY before checking denials; the dependency controller's PEP and BudgetLedger.reserve checked nothing; bound_limit trusted any well-formed same-run projection; an ASK outcome was only acted on at the run's next decision.",
+   "severity": "P1",
+   "source": "ws-exit.json",
+   "title": "rejection limit not centralized; limit binding trusted when rewritten"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/api/usage.py",
+    "asmh/evals/suite_audit.py",
+    "asmh/sched/composition.py",
+    "asmh/schemas/overlays.py",
+    "asmh/security/gateway.py",
+    "asmh/security/model_routes.py"
+   ],
+   "commits": [
+    "7645e0d"
+   ],
+   "correction": "CR-0028 (owner decision 2026-12-21 11:07:41 UTC, option A): the K5 usage record (draft.4 overlay, governance/change-requests/CR-0028.usage-record-settlement.overlay.json, runtime copy asmh/core/overlays/) carries a required settlement and the per-tier cache-write split; cost_usd is the gateway's settled amount, estimated_cost_usd informative. One record per reserved call (MEASURED and MAXIMUM), bound to its own ledger reservation by id; the interim's record:usage_settlement is no longer written and its exact per-call rule is the CR's acceptance check (settlement_problems); unrecordable calls leave a record:usage_gap; draft.3 records are read as settlement.basis UNRECORDED; reports and the suite audit read cost_usd; paid gateways are refused while any accounting problem exists.",
+   "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
+   "history": [
+    "CP26:OPEN"
+   ],
+   "id": "CP26-04",
+   "limitations": [
+    "Checkpoint 27 round 2 (builder, CR-0028): any maximum-basis (uncertain) charge, overrun, unrecorded aggregate settlement, unrecordable call, recovered or orphan reservation, or draft.3 (UNRECORDED) record still blocks later paid runs on that plane (no owner resolution mechanism in code); price_table_digest is recorded, not re-derived; a whole-store writer could rewrite a record and its ledger reservation together (CP22-03)."
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_reviewer_probe_unit_figures",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_reviewer_probe_end_to_end_report_uses_the_settled_amount",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_1h_write_inside_a_larger_run_is_not_silent_drift",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_report_from_records_without_a_settlement_is_not_authoritative",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_an_over_reserved_maximum_settlement_fails_reconciliation",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_settlement_above_its_reservation_fails_reconciliation",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_malformed_or_unrecorded_gateway_settlement_fails_reconciliation",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_an_open_or_recovered_reservation_fails_reconciliation",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_absent_settlement",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_empty_settlement",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_older_copy_rollback",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_altered_together_with_its_own_metadata",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_altered_price_input_with_its_own_digest",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_alternate_root_settlement_of_another_run",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_paid_run_is_not_authorized_after_an_unrepresentable_settlement",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_settlement_figures_are_never_nan_in_the_store",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_reviewer_probe_the_k5_record_of_a_1h_write_costs_the_settled_amount",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_long_context_call_costs_the_long_tier",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_every_reserved_call_has_one_k5_record_even_at_the_maximum",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_legacy_record_without_a_settlement_is_unrecorded_and_never_reconciles",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_paid_run_is_refused_while_a_call_could_not_be_recorded_even_in_flight",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_overlay_schema_refuses_each_malformed_new_field",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_the_overlay_applies_only_to_the_frozen_base_it_names",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_record_whose_cost_is_not_its_settlement_is_refused_and_reported",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_an_overrun_and_an_unrecorded_aggregate_settlement_are_carried_and_reported",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_the_record_token_count_is_the_ledger_token_count",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_absent_record",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_empty_record",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_older_copy_rollback",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_altered_together_with_its_own_metadata",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_alternate_root_reservation_of_another_run",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_two_records_may_not_claim_one_reservation"
+   ],
+   "owners": [
+    "EXIT"
+   ],
+   "parents": [
+    "CP21-05",
+    "CP22-01",
+    "CP23-03"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_clean_run_reconciles_exactly_and_reports_the_settled_amount",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_paid_run_is_authorized_after_a_clean_run_and_refused_when_its_settlement_is_absent",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_paid_run_is_authorized_after_a_measured_1h_run_and_refused_after_an_uncertain_charge",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_overlay_schema_accepts_a_settled_record_and_the_frozen_schema_does_not",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_the_runtime_overlay_is_the_approved_overlay_and_the_cr_record_names_it",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_reports_and_the_suite_audit_read_the_settled_cost"
+   ],
+   "pre_fix_evidence": "19f0ee5: REPORT_COST 1.25 vs GATEWAY 2.0; end-to-end report assert 1.250005 == 2.000005; 1h write inside a larger run reconciled ok (relative diff 0.00248); paid run DID NOT RAISE PolicyDenied. CR-0028 (f011efc): 1h record cost 1.250005 vs settled 2.000005; long-context record 0.00035 vs 0.0007; maximum-basis call had no record (1 == 2); a draft.3 record with its side settlement reconciled ok; a paid run after a measured 1h run was refused [ACCOUNTING].",
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_reviewer_probe_unit_figures"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_paid_run_is_authorized_after_a_measured_1h_run_and_refused_after_an_uncertain_charge"
+    }
+   ],
+   "raised_in": "CP26",
+   "review_at": "CP26",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)",
+   "review_status": "OPEN",
+   "root_cause": "The gateway settles cache writes per TTL tier, maximum-basis charges and overruns; the K5 usage record has one cache-write field priced at the profile rate, so its cost_usd was not the cost and differences under the 1% aggregate tolerance passed silently.",
+   "severity": "P1",
+   "source": "ws-exit.json",
+   "title": "K5 usage cost diverges from the gateway settlement for long-cache writes"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/verify/failure_route.py",
+    "asmh/core/checkpoints.py",
+    "asmh/verify/regression.py",
+    "asmh/sched/scheduler.py",
+    "asmh/sched/composition.py"
+   ],
+   "commits": [
+    "d2b78dc",
+    "2eafb9a"
+   ],
+   "correction": "An unrestorable confirmed regression stays REGRESSION and holds the task (T10, dependants blocked, no T13); record:start_tree written by C02 at the first lease and required equal to the dependency's verified tree; a missing, unrecordable or untrusted start tree holds the task (START_TREE_UNPROVEN) instead of ordinary repair; tag_start requires the start tree.",
+   "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
+   "history": [
+    "CP26:OPEN"
+   ],
+   "id": "CP26-05",
+   "limitations": [
+    "Checkpoint 27 (builder): multi-dependency tasks have no start baseline (CR draft cp27/cp27-CR-DRAFT-FR-VR-09-integration-baseline.md, owner card); with increment workspaces any start after a sibling merge is DIVERGENT (fail-safe, not the full clause); a held task needs the owner's reopen and is held again on a later regression-type failure. FR-VR-09 builder verdict PARTIAL."
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_failing_start_checkpoint_port_holds_the_confirmed_regression",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_crash_while_recording_the_start_checkpoint_never_downgrades_and_converges",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_missing_git_object_of_the_verified_tree_holds_the_regression_and_never_leases_it",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_tampered_restore_source_holds_the_regression",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_an_intervening_sibling_merge_is_no_start_baseline",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_divergent_start_is_no_start_baseline",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_start_tree_written_after_the_run_started_is_refused",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_task_with_several_dependencies_stays_without_a_start_baseline",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_a_regression_whose_last_good_names_another_task_is_never_repaired_from_the_regressed_work"
+   ],
+   "owners": [
+    "EXIT"
+   ],
+   "parents": [
+    "CR-0026"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_tree_is_recorded_at_lease_and_binds_the_start_baseline",
+    "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_the_start_baseline_trusts_only_c02s_start_tree_recorded_at_lease"
+   ],
+   "pre_fix_evidence": "19f0ee5: no-port / failing-port / missing-Git / tampered-source: assert ['TEST_FAILED'] == ['PASS_TO_PASS_FAILED']; sibling merge, divergent start and 4 probes returned VERIFIED START tests; foreign last-good DID NOT RAISE Conflict.",
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_fr_vr_09_restore_and_start_tree.py::test_no_start_checkpoint_port_holds_the_confirmed_regression_until_a_verified_restore"
+    }
+   ],
+   "raised_in": "CP26",
+   "review_at": "CP26",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)",
+   "review_status": "OPEN",
+   "root_cause": "failure_route threw verified history away when the start checkpoint could not be recorded and routed an ordinary LOCAL_DEFECT; nothing recorded which tree a task was leased on, so the start baseline was never compared with it.",
+   "severity": "P1",
+   "source": "ws-exit.json",
+   "title": "confirmed regression downgraded when restore unavailable; start tree not bound"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "tools/requirement_map.py",
+    "tools/requirement_execution.py",
+    "tools/requirement_verdict.py",
+    "tools/requirement_checklist.py"
+   ],
+   "commits": [
+    "4cd0a6d"
+   ],
+   "correction": "Static refusal of constant/self-compared assertions, asserts without data flow from an asmh/ call and pytest.raises bodies calling nothing in asmh/ (EVIDENCE_LIMITS printed: narrows, not closes); KVM attempt stages PRECONDITION_FAILED / TEST_FAILED / CANCELLED / SUCCESS from authenticated steps, policy B (any failure taints the SHA) kept; governance patch and CR drafts to protect the evidence tools.",
+   "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
+   "history": [
+    "CP26:OPEN"
+   ],
+   "id": "CP26-06",
+   "limitations": [
+    "Checkpoint 27 (builder): data flow by name, order ignored; weak causal asserts still count; validator and protected-path guard counted as production-equivalent; assertion sufficiency stays with the independent reviewer; protection needs the owner's governance PR (patch cp27/cp27-X06-evidence-tooling-protected-paths.patch)."
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp27_marker_causality.py::test_reviewer_probe_tautology_next_to_an_unrelated_root_call_identifies_nothing",
+    "tests/dev/test_cp27_marker_causality.py::test_tautological_or_constant_assertions_are_refused",
+    "tests/dev/test_cp27_marker_causality.py::test_assertion_without_data_flow_from_a_production_call_is_refused",
+    "tests/dev/test_cp27_marker_causality.py::test_raises_around_no_production_call_is_refused",
+    "tests/dev/test_cp27_marker_causality.py::test_probe_absent_and_empty_test_file_identify_nothing",
+    "tests/dev/test_cp27_marker_causality.py::test_probe_older_copy_rolled_back_to_a_tautology_is_refused_on_current_bytes",
+    "tests/dev/test_cp27_marker_causality.py::test_probe_alternate_root_look_alike_is_not_production",
+    "tests/dev/test_cp27_marker_causality.py::test_map_check_and_verdict_request_state_the_limit",
+    "tests/dev/test_cp27_marker_causality.py::test_a_builtin_or_library_call_holding_a_production_value_does_not_taint_its_other_arguments",
+    "tests/dev/test_cp27_marker_causality.py::test_a_test_helper_handed_a_production_value_counts_but_its_unrelated_locals_do_not",
+    "tests/dev/test_cp27_marker_causality.py::test_only_a_run_of_a_named_verification_subject_is_a_production_equivalent_source",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_a_failed_test_step_is_test_failed_not_a_precondition",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_policy_a_lists_a_precondition_failure_but_does_not_count_it_against_the_cells",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_policy_a_never_excuses_a_failure_that_is_not_proven_pre_test",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_an_attempt_that_failed_before_any_job_is_precondition_failed",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_probe_altered_stage_with_recomputed_digest_is_refused",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_probe_altered_steps_and_stage_together_differ_from_github",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_probe_older_copy_without_the_failed_run_is_reported",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_stage_classifier_reads_each_workflows_own_test_step"
+   ],
+   "owners": [
+    "EXIT"
+   ],
+   "parents": [
+    "CP25-03",
+    "CP23-01"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp27_marker_causality.py::test_causal_assertions_on_production_values_still_count",
+    "tests/dev/test_cp27_marker_causality.py::test_probe_altered_together_with_its_metadata_is_still_refused",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_canary_failure_is_recorded_as_precondition_failed_and_still_blocks_clean_evidence_under_policy_b",
+    "tests/dev/test_cp27_kvm_attempt_stages.py::test_a_cancelled_job_keeps_its_cancelled_stage"
+   ],
+   "pre_fix_evidence": "19f0ee5: reviewer tautology probe accepted both marks; canary-failed and test-failed runs rendered the same and both counted.",
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_marker_causality.py::test_reviewer_probe_tautology_next_to_an_unrelated_root_call_identifies_nothing"
+    }
+   ],
+   "raised_in": "CP26",
+   "review_at": "CP26",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)",
+   "review_status": "OPEN",
+   "root_cause": "requirement_map.assertions_of checked only reachability and swallowing, so a tautology beside an unrelated root call counted; the KVM inventory kept only job conclusions, so a canary failure and a failed test were indistinguishable; the recorder and runner are builder-writable.",
+   "severity": "P2",
+   "source": "ws-exit.json",
+   "title": "marker hit is not semantic proof; evidence tooling builder-writable"
   }
  ],
  "problems": []

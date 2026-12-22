@@ -18,7 +18,7 @@ from tests.dev.test_dep_controller import ORG, Registry, publish
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_integration_flow import DIRECTORY, Clock, Platform
 from tests.dev.test_run_permissions import CTX, ask_bundle, ask_world, request, run_view  # noqa: F401
-from tests.dev.k5_fixtures import k5_project
+from tests.dev.k5_fixtures import admit_synthetic, k5_project
 
 SEC = {"id": "sam-sec", "kind": "human"}
 SEC_DIRECTORY = Directory({**DIRECTORY.principals, "sam-sec": {"kind": "human", "roles": ["security_approver"]}})
@@ -54,6 +54,7 @@ def test_composed_plane_grants_a_dependency_ask_end_to_end(base_registry, tmp_pa
                  idempotency_key="c", data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia",
                                             "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 5.0,
                                                                             "wall_seconds": 3600}}))
+    admit_synthetic(p.cp, pid)          # checkpoint 27 CP26-02: no dependency path for an unadmitted project
     reg = Registry(tmp_path / "registry")
     ctl = p.cp.dependency_controller(pid, registry=reg.pypi(clock=p.clock.dt), org=ORG, admission_policy=DOC,
                                      wheelhouse=tmp_path / "wheelhouse")
@@ -250,7 +251,8 @@ def test_crypto_shredded_data_key_leaves_the_kms_file(tmp_path):
     from asmh.security.privacy import Kms, ProtectedStore
     kms = Kms(tmp_path / "kms.sqlite")
     store = ProtectedStore(tmp_path / "data.sqlite", kms)
-    rid = store.write(PRJ0, "CUSTOMER_DATA", b"customer: Jane Roe, card 4111-1111-1111-1111")
+    # CR-0029 R3-a: CUSTOMER_DATA is refused by every store in phase 1; the shredded canary is a synthetic class tag
+    rid = store.write(PRJ0, "TEST_DATA", b"customer: Jane Roe, card 4111-1111-1111-1111")
     store.backup(tmp_path / "data-backup.sqlite")
     assert store.delete(PRJ0, [rid], reason="erasure", signer=_Signer())["proof"]["records"][0]["outcome"] == "DELETED"
     kms._c.close()

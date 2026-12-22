@@ -220,6 +220,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,
                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
                                      waits=getattr(cp, "waits", None),               # checkpoint 23 B7
+                                     publisher=publisher,      # CR-0030: merge-tree attempts with per-test evidence
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
     _register_currency(cp, plane)
     return plane

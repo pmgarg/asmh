@@ -47,7 +47,7 @@ from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
 from asmh.verify.recovery import FailureFacts, route
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_verify_service import needs_grader  # noqa: E402 (the real isolated executor: required in CI)
-from tests.dev.k5_fixtures import k5_project, k5_waiver
+from tests.dev.k5_fixtures import admit_synthetic, k5_project, k5_waiver
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
@@ -237,6 +237,12 @@ class Platform:
         if evidence is not None:
             cp_kw.setdefault("current_versions_of", evidence.versions)
             cp_kw.update(evidence_store_of=evidence.store, revoked_evidence=evidence.revoked)
+        if "reviewer_trust" not in cp_kw:
+            # CR-0029: a plane started again on the same store composes the reviewer register the earlier plane
+            # composed for the synthetic owner keys that signed its data admissions (k5_fixtures.admit_synthetic)
+            from tests.dev.k5_fixtures import composed_synthetic_trust
+            if composed_synthetic_trust(store) is not None:
+                cp_kw["reviewer_trust"] = composed_synthetic_trust(store)
         self.cp = CheckpointControlPlane(store, directory or DIRECTORY, self.clock, review_jobs=self.jobs,
                                standin_guards={n: standin(n) for n in UNOWNED_GUARDS     # a runtime's own guards
                                                if n not in (cp_kw.get("runtime_guards") or {})},  # are never stood in
@@ -360,7 +366,7 @@ def store(request, tmp_path):
 # ------------------------------------------------------------------------------------------------ flows
 
 
-def to_requirements(p, evaluation=None):
+def to_requirements(p, evaluation=None, admit=True):
     """INTAKE -> DISCOVERY -> REQUIREMENTS through real P01 / C discovery / B DISCOVERY approval / P02. With
     `evaluation` the trial runner creates the project as an evaluation project (CR-0012)."""
     from asmh.core.api import TRIAL_RUNNER
@@ -369,6 +375,10 @@ def to_requirements(p, evaluation=None):
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC, idempotency_key="c",
                  data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
                        "risk_class": "LOW", "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})}))
+    # checkpoint 27 CP26-02 (CR-0025): phase 1 runs only on data a human owner admitted as synthetic or public; every
+    # project of this flow is the synthetic expense-approval fixture, admitted by its owner
+    if admit:                           # admit=False: an unadmitted project (test_cp27_phase1_data_admission)
+        admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -569,9 +579,9 @@ def to_design(p):
     assert p.state("project", p.prj) == "DESIGN"
 
 
-def to_planning(p):
+def to_planning(p, admit=True):
     """Request to a LEASED PLANNING task whose planning cycle derived objective o1 (SR-24)."""
-    elic = to_requirements(p)
+    elic = to_requirements(p, admit=admit)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)                 # B's Q01 effect asks for the owner (required_role); product_owner is refused
     p.fire("requirement", rid, "Q02")                                           # trigger step: approval granted
@@ -602,8 +612,8 @@ def build_item(rid, budget=BUDGET):
             "risk_class": "LOW", "budget": dict(budget)}
 
 
-def to_implementation(p, budget=BUDGET):
-    rid, planner = to_planning(p)
+def to_implementation(p, budget=BUDGET, admit=True):
+    rid, planner = to_planning(p, admit=admit)
     adm = PlannerAdmission(p.eng, p.leases)                                      # SR-24: only the derived priority
     (impl,) = adm.submit(planner.entity_id, planner.data["lease_token"],
                          {"objectives": ["o1"], "add_tasks": [build_item(rid, budget)], "remove_task_ids": []},
@@ -3573,6 +3583,8 @@ def _new_trial_project(p, proto, runtime):
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}}))
+    # checkpoint 27 CP26-02 (CR-0025): the trial product is the synthetic TRIAL_REQUEST fixture, admitted by its owner
+    admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by

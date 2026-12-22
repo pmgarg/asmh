@@ -21,6 +21,11 @@ def evidence(producer, verifier, tmp_path):  # noqa: F811
     e.close()
 
 
+def _architecture_transitions(event):
+    gates = (((event.envelope.get("payload") or {}).get("projection") or {}).get("data") or {}).get("gates") or {}
+    return tuple((gates.get("ARCHITECTURE") or {}).get("transitions") or ())
+
+
 def test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction(evidence):
     st = InMemoryStateStore()
     p = IF.Platform(st, evidence=evidence)
@@ -44,6 +49,9 @@ def test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction(
     assert g["state"] == "STALE" and g["transitions"] == ["G07"]
     assert svc.status(other)["gates"]["ARCHITECTURE"]["state"] == "PASS"
     with st.read() as u:
+        # the gate record's own ARCHITECTURE transitions, not a substring of the whole envelope: random ULIDs in the
+        # envelope (Crockford base32) contain "G07" about once in a few hundred runs (CI 50863203413 shard 3 matched
+        # the version-1 PASS record, causation None)
         caused = {e.envelope.get("causation_id") for e in u.events.since(0) if e.subject_id == bound
-                  and "G07" in str(e.envelope)}
+                  and "G07" in _architecture_transitions(e)}
     assert caused and caused <= set(res.event_ids)                     # the mark is part of the supersession txn

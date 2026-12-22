@@ -203,6 +203,9 @@ class SealedLog:
             return []
 
     def append(self, project: str, record: Mapping[str, Any]) -> int:
+        if isinstance(record.get("data_class"), str):          # CR-0029 R3-a: whatever the protection status
+            from asmh.core.api import RUNTIME_PHASE, store_class_refusal
+            store_class_refusal(record["data_class"], RUNTIME_PHASE, f"{self.name} log line")
         gate = getattr(self.cipher, "sensitive_gate", None)
         if gate is not None and isinstance(record.get("data_class"), str):
             gate(record["data_class"])            # checkpoint 23 fix wave 2 (Fpolicy-08): a classed log line too

@@ -173,6 +173,22 @@ def _args_record(args: Mapping[str, Any] | None) -> tuple[dict[str, Any], str]:
 
 # -------------------------------------------------------------------------------------------------------- store
 
+
+def _phase_class_gate(draft: EventDraft) -> None:
+    """CR-0029 R3-a (owner decision 2026-12-21: "Stores also refuse customer data in phase 1"): a new event whose
+    record carries an explicit `data_class` the runtime phase does not admit (phase 1: CUSTOMER_DATA) is refused by the
+    state store itself, with or without the plane's data protection (the engine refuses it first; this covers every
+    other writer of the store)."""
+    payload = draft.payload if isinstance(draft.payload, Mapping) else {}
+    after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
+    data = (after or {}).get("data") if isinstance((after or {}).get("data"), Mapping) else {}
+    tag = data.get("data_class")
+    if isinstance(tag, str):
+        from asmh.core.data_admission import store_class_refusal
+        from asmh.core.enablement import RUNTIME_PHASE
+        store_class_refusal(tag, RUNTIME_PHASE, f"{draft.subject_type} write")
+
+
 class StateStore(ABC):
     """Common behaviour: id/clock injection, read-only mode, chain verification."""
 
@@ -240,6 +256,7 @@ class StateStore(ABC):
         return None if fn is None else fn(entity_type, data if isinstance(data, Mapping) else {})
 
     def _build(self, draft: EventDraft, seq: int, prev: str | None) -> Event:
+        _phase_class_gate(draft)                    # CR-0029 R3-a: whatever the write classifier / protection
         if self.write_classifier is not None:
             payload = thaw(draft.payload) if draft.payload is not None else {}
             after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
@@ -606,6 +623,7 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE UNIQUE INDEX IF NOT EXISTS events_idempotency ON events(subject_id, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_project ON events(project_id, seq);
+CREATE INDEX IF NOT EXISTS events_subject ON events(subject_type, subject_id, seq);
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'event log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
@@ -625,6 +643,11 @@ CREATE TRIGGER IF NOT EXISTS idempotency_no_update BEFORE UPDATE ON idempotency
   BEGIN SELECT RAISE(ABORT, 'idempotency records are immutable'); END;
 """
 SCHEMA_VERSION = "1"
+# checkpoint 27 cold review (NFR-PF-01): indexes added after a store's schema was created, ensured idempotently on every
+# open (a store created by an earlier version gets them on its first writable open). An index holds no data of its own
+# (derived from the append-only events table: the hash chain, its triggers and verification are unchanged); without it
+# `of_subject` (every run decision's record provenance reads) scans the whole event log.
+_LATER_INDEXES = (("events_subject", "CREATE INDEX IF NOT EXISTS events_subject ON events(subject_type, subject_id, seq)"),)
 _EVENT_COLS = ("seq", "id", "project_id", "type", "subject_type", "subject_id", "subject_version", "actor",
                "causation_id", "correlation_id", "idempotency_key", "fencing_token", "transition_id", "payload",
                "payload_digest", "prev_hash", "hash", "ts")
@@ -962,9 +985,62 @@ class _SqlIdem:
         return rec
 
 
+class _WalCheckpointer:
+    """Checkpoint 27 (NFR-PF-01 latency root cause): ONE background thread per process that copies committed WAL
+    frames into the database file (`PRAGMA wal_checkpoint(PASSIVE)`) on a store's own second connection.
+
+    Without it SQLite's automatic checkpoint runs INSIDE the COMMIT that crosses the 1000-frame threshold: about every
+    180 decisions one decision-log commit wrote every page changed since the last checkpoint into the database file and
+    fsynced it, while holding the store's connection lock and the policy engine's log lock, so every concurrent
+    decision waited behind it (local trace: 30-240 ms commits on a contended disk; the CI p95 52.85 ms / p99 185 ms).
+    Here the bulk copy and its fsync run off the commit path, outside the GIL (sqlite3 releases it). Nothing about
+    durability changes: a commit is durable when its WAL frames are fsynced (`synchronous=FULL`), as before. The
+    automatic checkpoint stays as the bound on WAL growth, at WAL_BOUND_FRAMES while the background pass runs (it then
+    only has the frames the pass has not copied yet; at the default 1000 frames it kept firing while a pass held the
+    checkpoint lock and paid a database fsync after almost every commit), back at SQLite's default 1000 frames if the
+    pass stops. PASSIVE never takes the writer lock, never waits and never blocks a writer. A failure only stops the
+    background pass (recorded in `checkpoint_problem`); commits are never affected."""
+    COALESCE_S = 0.05                 # at most one pass per store per 50 ms, so the database fsyncs are batched
+
+    def __init__(self) -> None:
+        import weakref
+        self._ref = weakref.ref
+        self._cv = threading.Condition()
+        self._pending: dict[int, Any] = {}
+        self._thread: threading.Thread | None = None
+
+    def request(self, store: "SqliteStateStore") -> None:
+        with self._cv:
+            if id(store) not in self._pending:
+                self._pending[id(store)] = self._ref(store)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="asmh-wal-checkpointer", daemon=True)
+                self._thread.start()
+            self._cv.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cv:
+                while not self._pending:
+                    self._cv.wait()
+                batch, self._pending = list(self._pending.values()), {}
+            for ref in batch:
+                store = ref()
+                if store is not None:
+                    store._checkpoint_passive()
+                del store
+            time.sleep(self.COALESCE_S)
+
+
+_CHECKPOINTER = _WalCheckpointer()
+
+
 class SqliteStateStore(StateStore):
     """v1 store on one SQLite file. Use one instance per process; instances in several processes on the same file
     are serialised by SQLite (`BEGIN IMMEDIATE`)."""
+    CHECKPOINT_EVERY = 8              # commits between background checkpoint requests (_WalCheckpointer)
+    WAL_BOUND_FRAMES = 4000           # automatic checkpoint while the background pass runs (16 MiB of 4 KiB pages)
+    DEFAULT_AUTOCHECKPOINT = 1000     # SQLite's default, restored when the background pass stops
 
     def __init__(self, path: str | os.PathLike, *, verify_on_open: bool = True, busy_timeout_ms: int = 2000,
                  checkpoints=(), checkpoint_key: bytes | None = None, sandbox_roots=(), sandbox_uids=(),
@@ -1004,8 +1080,19 @@ class SqliteStateStore(StateStore):
             row = self._exec("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             if row is None or row[0] != SCHEMA_VERSION:
                 raise Unavailable(f"store schema version {row and row[0]} is not {SCHEMA_VERSION}")
+            self._ensure_indexes()
         if self._exec("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise Unavailable("SQLite WAL mode is not available for this path")
+        # the file this handle opened: the background checkpoint connection opens only this same file (_WalCheckpointer)
+        st = os.stat(self.path)
+        self._file_id = (st.st_dev, st.st_ino)
+        self._ckpt_lock = threading.Lock()
+        self._ckpt_conn: sqlite3.Connection | None = None
+        self._ckpt_closed = False
+        self._commits = 0
+        self.checkpoint_problem: str | None = None
+        self._autocheckpoint = self.WAL_BOUND_FRAMES
+        self._exec(f"PRAGMA wal_autocheckpoint={self._autocheckpoint}")
         for suffix in ("", "-wal", "-shm"):          # owner-only files (FR-CP-03)
             try:
                 os.chmod(self.path + suffix, 0o600)
@@ -1060,6 +1147,33 @@ class SqliteStateStore(StateStore):
             except BaseException:
                 self._rollback()
                 raise
+
+    def _ensure_indexes(self) -> None:
+        """Create each of _LATER_INDEXES the store lacks (BEGIN IMMEDIATE; busy: retried). A store that cannot be
+        written (a read-only file or medium) keeps working without them, slower; `index_problem` says why."""
+        self.index_problem: str | None = None
+        have = {r[0] for r in self._exec("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='events'")}
+        for name, ddl in _LATER_INDEXES:
+            if name in have:
+                continue
+            for attempt in range(BUSY_RETRIES + 1):
+                try:
+                    self._conn.executescript(f"BEGIN IMMEDIATE; {ddl}; COMMIT;")
+                    break
+                except sqlite3.OperationalError as exc:
+                    self._rollback()
+                    msg = str(exc).lower()
+                    if ("locked" in msg or "busy" in msg) and attempt < BUSY_RETRIES:
+                        time.sleep(random.uniform(0.01, 0.05) * (attempt + 1))
+                        continue
+                    if "readonly" in msg or "read-only" in msg or "read only" in msg or "locked" in msg \
+                            or "busy" in msg:
+                        self.index_problem = f"index {name} not created: {exc}"    # created at a later open
+                        break
+                    mapped = self._map_error(exc)
+                    if mapped is not None:
+                        raise mapped from None
+                    raise
 
     def _schema_version(self) -> str | None:
         try:
@@ -1137,6 +1251,7 @@ class SqliteStateStore(StateStore):
                     if mapped is not None:
                         raise mapped from None
                     raise
+                self._committed()
             finally:
                 uow._open = False
                 self._in_txn = False
@@ -1162,7 +1277,60 @@ class SqliteStateStore(StateStore):
             rows = u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events ORDER BY seq").fetchall()
         return (self._opened(_row_event(r)) for r in rows)
 
+    # -- background WAL checkpoint (checkpoint 27, NFR-PF-01): the bulk copy runs off the commit path --------------
+    def _committed(self) -> None:
+        """After each commit, under the store lock (the only thread that may touch the main connection)."""
+        self._commits += 1
+        if self.checkpoint_problem is not None:
+            if self._autocheckpoint != self.DEFAULT_AUTOCHECKPOINT:   # no background pass: SQLite's own bound again
+                self._autocheckpoint = self.DEFAULT_AUTOCHECKPOINT
+                try:
+                    self._conn.execute(f"PRAGMA wal_autocheckpoint={self._autocheckpoint}")
+                except sqlite3.Error:
+                    pass
+            return
+        if self._commits % self.CHECKPOINT_EVERY == 0:
+            try:                                   # the commit is done: a checkpoint request never fails it
+                _CHECKPOINTER.request(self)
+            except Exception as exc:  # noqa: BLE001 - e.g. no thread can be started; the automatic checkpoint bounds the WAL
+                self.checkpoint_problem = f"background checkpoint unavailable: {exc}"[:300]
+
+    def _checkpoint_passive(self) -> None:
+        """One PASSIVE checkpoint on this store's own checkpoint connection (the checkpointer thread calls it). It is
+        opened only on the file this handle opened at start (device and inode); a different file at the path (moved,
+        replaced) stops background checkpointing for this handle and is recorded, never followed."""
+        with self._ckpt_lock:
+            if self._ckpt_closed or self.checkpoint_problem is not None:
+                return
+            try:
+                if self._ckpt_conn is None:
+                    st = os.stat(self.path)
+                    if (st.st_dev, st.st_ino) != self._file_id:
+                        raise OSError("the store path no longer names the file this handle opened")
+                    c = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False, timeout=0)
+                    c.execute("PRAGMA synchronous=FULL")
+                    if c.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                        c.close()
+                        raise OSError("checkpoint connection is not in WAL mode")
+                    self._ckpt_conn = c
+                self._ckpt_conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+            except (OSError, sqlite3.Error) as exc:
+                self.checkpoint_problem = f"background checkpoint stopped: {exc}"[:300]
+                if self._ckpt_conn is not None:
+                    try:
+                        self._ckpt_conn.close()
+                    except sqlite3.Error:
+                        pass
+                    self._ckpt_conn = None
+
     def close(self) -> None:
+        lock = self.__dict__.get("_ckpt_lock")
+        if lock is not None:
+            with lock:
+                self._ckpt_closed = True
+                if self._ckpt_conn is not None:
+                    self._ckpt_conn.close()
+                    self._ckpt_conn = None
         with self._lock:
             self._conn.close()
 

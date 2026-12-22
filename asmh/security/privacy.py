@@ -560,6 +560,10 @@ class ProtectedStore:
             raise ValidationError(f"write refused: data-class tag {data_class!r} is not a K5 data class (NFR-PR-01)")
         if data_class == "SECRET":
             raise PolicyDenied("SECRET is stored only in the vault, never in a project store")
+        # CR-0029 R3-a: a class the runtime phase does not admit (phase 1: CUSTOMER_DATA) is refused whatever the
+        # data protection status (before, only the plane's sensitive gate refused it, and only while unproved)
+        from asmh.core.api import RUNTIME_PHASE, store_class_refusal
+        store_class_refusal(data_class, RUNTIME_PHASE, f"{data_class} write")
         if self.sensitive_gate is not None:
             self.sensitive_gate(data_class)
         if not isinstance(content, (bytes, bytearray)):

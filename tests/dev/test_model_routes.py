@@ -72,9 +72,18 @@ def test_at_nfr_se_05_route_per_data_class_and_private_route():
 
 
 def test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models():
+    """Checkpoint 27 CP26-02 (CR-0025: synthetic/public data only throughout phase 1): the gateway refuses
+    CUSTOMER_DATA even on the private route that names it (checkpoint 25 forwarded it there; the name is kept because
+    the protected implementation ledger cites this node); the per-class route and its pinned models are unchanged for
+    an admitted class only the private route serves (SPEC resident in the EU)."""
     up = {"private": Upstream(), "public": Upstream()}
-    g = RoutedGateway(RUN, RunRequirements(frozenset({"CUSTOMER_DATA"})), (PUBLIC, PRIVATE), LEDGER, up)
-    assert g.handle("/v1/messages", {}, req("local-coder-1"))[0] == 200  # AT-NFR-PR-06: POSITIVE customer-data-on-private-route
+    with pytest.raises(PolicyDenied, match="CUSTOMER_DATA"):  # AT-NFR-PR-06: NEGATIVE customer-data-refused-on-private-route-in-phase1
+        RoutedGateway(RUN, RunRequirements(frozenset({"CUSTOMER_DATA"})), (PUBLIC, PRIVATE), LEDGER, up)
+    assert not up["private"].calls and not up["public"].calls
+    g = RoutedGateway(RUN, RunRequirements(frozenset({"SPEC"}), residency=frozenset({"EU"})), (PUBLIC, PRIVATE),
+                      LEDGER, up)
+    assert g.route.name == "private"
+    assert g.handle("/v1/messages", {}, req("local-coder-1"))[0] == 200  # AT-NFR-PR-06: POSITIVE class-on-the-route-that-names-it
     assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 403   # the public model is not on this route | AT-NFR-PR-06: NEGATIVE public-model-refused-on-private-route
     assert len(up["private"].calls) == 1 and not up["public"].calls
 

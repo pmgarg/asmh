@@ -50,8 +50,13 @@ class AdapterManager:
     def __init__(self, *, adapters: Mapping[str, AdapterBase], runs: ManagedRuns, sandbox: SandboxPort,
                  probes: ProbeLedger | None = None, log: Any = None,
                  profiles: Callable[[str], Mapping[str, Any] | None] | None = None,
-                 qualification_of: Callable[[AdapterBase], str | None] | None = None):
+                 qualification_of: Callable[[AdapterBase], str | None] | None = None,
+                 admission_of: Callable[[str], str | None] | None = None):
         self._adapters = dict(adapters)
+        # checkpoint 27 CP26-02 (CR-0025): `admission_of(run_id)` -> why the run's data are not admitted in the runtime
+        # phase, or None. start and resume refuse such a run before its request (task, workspace, request text) is
+        # built or reaches a runtime. The control plane composes it (runtime_path) on every plane.
+        self.admission_of = admission_of
         # C1 (checkpoint 15): the execution boundary itself. `qualification_of(adapter)` -> why the runtime is not
         # currently qualified in this composition, or None. start and resume are the only effects that make a
         # runtime run anything; they refuse an unqualified runtime here, whoever fired R01 or R07.
@@ -98,8 +103,17 @@ class AdapterManager:
                           fencing_token=token)
         return True
 
+    def _not_admitted(self, run_id: str, token: int) -> bool:
+        why = self.admission_of(run_id) if self.admission_of is not None else None
+        if not why:
+            return False
+        self._runs.record(run_id, "runtime.error", {"failure": {"class": "POLICY",
+                                                                "detail": f"data not admitted: {why}"[:1000]}},
+                          fencing_token=token)
+        return True
+
     def _start(self, adapter: AdapterBase, run_id: str, token: int) -> str:
-        if self._unqualified(adapter, run_id, token):        # never reaches the adapter
+        if self._unqualified(adapter, run_id, token) or self._not_admitted(run_id, token):   # never reaches the adapter
             return "runtime.error"
         key = start_idempotency_key(run_id, token)
         req = self._runs.build_request(run_id, "start", idempotency_key=key)
@@ -117,7 +131,7 @@ class AdapterManager:
         return "runtime.error"
 
     def _resume(self, adapter: AdapterBase, run_id: str, token: int) -> str:
-        if self._unqualified(adapter, run_id, token):
+        if self._unqualified(adapter, run_id, token) or self._not_admitted(run_id, token):
             return "runtime.error"
         key = resume_idempotency_key(run_id, token)
         req = self._runs.build_request(run_id, "resume", idempotency_key=key)

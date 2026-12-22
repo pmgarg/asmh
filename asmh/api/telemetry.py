@@ -184,6 +184,9 @@ class Collector:
                 self._extend_root(task_id, min(s.start_ns for s in out))
 
     def _cost(self, a: Mapping[str, Any]) -> float | None:
+        """The span's `asmh.cost_usd`: an ESTIMATE from the runtime-reported tokens at the profile pricing (one
+        cache-write rate, no TTL tier, no maximum-basis charge). Checkpoint 27 CP26-04 / CR-0028: no budget or report
+        sums it; the authoritative cost is the gateway's settled amount (the K5 usage record's cost_usd, the ledger)."""
         routed = self.model_of(str(a.get("asmh.run_id", ""))) if self.model_of is not None else None
         p = self.pricing(str(routed or a.get("gen_ai.request.model", "")))
         if p is None:

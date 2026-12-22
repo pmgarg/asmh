@@ -26,10 +26,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
+from asmh.core.data_admission import data_refusal
 from asmh.core.enablement import RUNTIME_PHASE, refusal
 from asmh.core.entities import DEFAULT_DATA_CLASS, EntitySchemaViolation, Overlay, check_write, is_core_entity
 from asmh.core.evaluation import evaluation_refusal
-from asmh.core.eventlog import EventDraft, utc_timestamp
+from asmh.core.eventlog import EventDraft, event_hash, utc_timestamp
 from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
                                   ValidationError,
@@ -122,6 +123,28 @@ class ReadView:
 
     def projections(self, entity_type: str) -> list[Projection]:
         return self._u.projections.list(entity_type)
+
+    def record_provenance(self, entity_type: str, entity_id: str) -> list[Any]:
+        """Checkpoint 27 (CP26-03, trust anchor of a control-plane record): the committed events of one entity, oldest
+        first, read in the caller's transaction, each checked against its own hash and payload digest and against the
+        link of the NEXT event of its project (an event rewritten together with its own hash, its "metadata", breaks
+        that link; a consistent rewrite of the whole chain suffix is the signed log anchor's to detect). Raises
+        Conflict naming the first problem; an entity never written returns []."""
+        out = list(self._u.events.of_subject(entity_type, entity_id))
+        for ev in out:
+            env = ev.envelope
+            try:
+                own = event_hash(env) == env["hash"] and record_digest(thaw(env["payload"])) == env["payload_digest"]
+            except Exception:  # noqa: BLE001 - an envelope that cannot be hashed is not the one that was written
+                own = False
+            if not own:
+                raise Conflict(f"{entity_type} {entity_id}: event {env['id']} (seq {env['seq']}) does not match its "
+                               f"own hash or payload digest", event_id=env["id"])
+            nxt = self._u.events.since(int(env["seq"]), project_id=env["project_id"], limit=1)
+            if nxt and nxt[0].envelope["prev_hash"] != env["hash"]:
+                raise Conflict(f"{entity_type} {entity_id}: event {env['id']} (seq {env['seq']}) is not the event the "
+                               f"next event of its project links to (rewritten)", event_id=env["id"])
+        return out
 
     def event_subjects_since(self, after_seq: int, *, project_id: str) -> list[dict]:
         """The committed events of one project after `after_seq`, as {seq, id, ts, subject_type} (read-only, in the
@@ -395,6 +418,25 @@ class TransitionEngine:
             u.idempotency.put(IDEMPOTENCY_SCOPE, key, req, {"events": [ev_id], "state": p.state, "version": p.version})
             return p
 
+    def put_record_in(self, u: Any, record_type: str, record_id: str, data: Mapping[str, Any], *, project_id: str,
+                      actor: Mapping[str, str], causation_id: str | None = None,
+                      note: str = "record put") -> Projection:
+        """Checkpoint 27 (CP26-03): the FIRST version of a controller-owned record written in the caller's open unit of
+        work `u` (one hash-chained event with the full after-state and the projection, exactly as `put_record` writes
+        version 1), so that it commits together with whatever else that transaction writes, or not at all (the run
+        admission barrier's stop record with the DENY that reached the run's limit). Write-once: Conflict when the
+        record exists. No idempotency record and no record observers (nothing binds these records)."""
+        if not isinstance(record_type, str) or not record_type.replace("_", "").isalnum() or not record_type.islower():
+            raise ValidationError("record_type is a lower-case identifier")
+        if self.k2.machines and record_type in self.k2.machines:
+            raise ValidationError(f"{record_type} has a K2 machine: use create/transition, not put_record")
+        etype = f"record:{record_type}"
+        if u.projections.get(etype, record_id) is not None or u.events.of_subject(etype, record_id):
+            raise Conflict(f"{etype} {record_id} already exists (write-once)")
+        cmd = Command(etype, record_id, "", 0, actor, "", project_id)
+        return self._write_entity(u, cmd, etype, record_id, "RECORDED", {**thaw(data), "project_id": project_id}, 0,
+                                  causation_id=causation_id, note=note)[0]
+
     def record_data(self, machine: str, entity_id: str, patch: Mapping[str, Any], *, expected_version: int,
                     project_id: str, actor: Mapping[str, str], note: str,
                     check: Callable[[Projection], Mapping[str, Any] | None] | None = None) -> Projection:
@@ -424,6 +466,7 @@ class TransitionEngine:
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
         why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase) or \
+            data_refusal(entity_type, data, cur.state if cur else None, self.enabled_phase, actor=cmd.actor) or \
             evaluation_refusal(entity_type, None if cur is None else cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)

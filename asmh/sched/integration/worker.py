@@ -254,15 +254,29 @@ class IntegrationWorker:
     def __init__(self, controller_of: Callable[[str], IntegrationController | None], verifier: Any, *,
                  job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
                  product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None,
-                 waits: Any = None):
+                 waits: Any = None, publisher: Any = None):
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
         self.product, self.candidate_source_of = product, candidate_source_of
+        # CR-0030 (FR-VR-09 integration baseline): the verification controller's evidence publisher of the project
+        # (composed by the verification plane). With it every merge-tree verification is a recorded attempt with signed
+        # per-test evidence (asmh.verify.integration verify_merge_tree); None: none is recorded (no integration
+        # baseline for the tasks leased on the merge, fail closed)
+        self.publisher = publisher
         # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds). A request that keeps WAITING with no owner
         # ask open (a WAIT-class refusal, missing inputs, an intent that does not settle ...) is counted durably per
         # request and, at the bound (rounds or plane-clock time), the project is held and the owner gets ONE
         # escalation; the request is then not driven at all until the owner releases it (no accidental merge when the
         # condition clears by itself). None = not composed (waits are reported only, the old behaviour)
         self.waits = waits
+
+    def _attest(self, ctl: IntegrationController, job: Mapping) -> dict:
+        """CR-0030: the attempt and evidence inputs of verify_merge_tree (the task's verification job: requirement
+        versions, suite, obligation criteria) when a publisher is composed; {} otherwise."""
+        if self.publisher is None or ctl.engine is None or not job.get("requirement_versions") or not job.get("suite"):
+            return {}
+        return {"engine": ctl.engine, "publisher": self.publisher, "clock": self.clock,
+                "requirement_versions": job["requirement_versions"], "suite": job["suite"],
+                "obligation_criteria": job.get("obligation_criteria")}
 
     @staticmethod
     def _intent_state(engine: Any, intent_id: str) -> str | None:
@@ -274,6 +288,11 @@ class IntegrationWorker:
         ctl = self.controller_of(project_id)
         if ctl is None:
             return [{"action": "WAITING", "reason": "no integration controller composed for the project"}]
+        if self.publisher is not None and ctl.engine is not None:
+            # CR-0030 (CP16-01 for merge-tree attempts): an integration attempt left STARTED by a crash is ABORTED (the
+            # project's one integration worker runs its merge-tree verifications inside work(), so none is live here)
+            from asmh.verify.api import recover_attempts
+            recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
         out = []
         for mr_id, mr in sorted(ctl.project_requests().items()):
             a = {"merge_request": mr_id, "task": mr.task}
@@ -376,7 +395,7 @@ class IntegrationWorker:
                                    merge_request=mr_id, task_id=mr.task, candidate=mr.requested_commit,
                                    target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
                                    candidate_run=job.get("candidate_run"), verifying_run=new_id("run"),
-                                   expected=job.get("expected"))
+                                   expected=job.get("expected"), **self._attest(ctl, job))
             ctl.record_integration(mr_id, iv)
             cur = iv
         if self.product is not None and cur.outcome == "PASS" and self.product.runtime_interfaces(project_id):

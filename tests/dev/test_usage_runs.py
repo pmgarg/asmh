@@ -98,14 +98,15 @@ def test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_wit
         assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
         with p.store.read() as u:
             view = ReadView(u)
-            recs, spent, rc = usage_records_of(view, run), ledger_model_spend(view, run), reconcile_run(view, run)
+            recs, spent = usage_records_of(view, run), ledger_model_spend(view, run)
+            rc = reconcile_run(view, run, profiles=box["r"].profiles)        # the plane's store (CR-0028 rule 2)
         assert len(recs) == len(agent.requests) >= 4, (len(recs), len(agent.requests))   # one per model call
         assert [r["call_id"] for r in recs] == [f"{run}/{i}" for i in range(1, len(recs) + 1)]
         assert all(r["component"] == "C11" and r["role"] == "builder" and r["run_id"] == run and r["task_id"] == impl
                    and r["model"]["model_id"] == MODEL["model_id"] for r in recs)
         assert spent > 0 and rc.ok, (rc.problems, spent)                      # within 1% of the settled spend
         assert abs(rc.by_account["PROJECT"]["usage_usd"] - spent) <= 1e-9
-        rep = cost_report(recs)
+        rep = cost_report(recs, profiles=box["r"].profiles)
         assert rep["calls"] == len(recs) and rep["component"]["C11"]["calls"] == len(recs)
         assert box["r"].gaps == {} and t.adapter.usage_errors == {}
 
@@ -144,7 +145,8 @@ def test_the_trial_composes_the_profile_store_into_negotiation_and_prices_usage_
         assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
         with p.store.read() as u:
             view = ReadView(u)
-            recs, rc = usage_records_of(view, run), reconcile_run(view, run)
+            recs, rc = usage_records_of(view, run), reconcile_run(view, run, profiles=p.cp.model_profiles)
+        assert p.cp.model_profiles is store       # the store bound to the runtime path is the plane's readers' store
         assert len(recs) == len(agent.requests) >= 4 and rc.ok, rc.problems
     finally:
         gen.close()

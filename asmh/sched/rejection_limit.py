@@ -38,6 +38,11 @@ names it among T07's alternatives; a K2 without the cause refuses the suspension
 T10 fail-safe instead (never a T07 for an unlisted cause). The no-retry key stays (run, action_type, params_digest)
 as the owner kept it (LLD C04.1).
 
+Checkpoint 27 (CP26-03): `reached`/`stop_reason` are the common run admission barrier's rules (asmh.sched.run_admission:
+the run's write-once stop flag, its limit binding trusted only as the control plane's write-once first version, its
+DENYs at its limit); a refused binding stops the run instead of falling back to a number. Pre-fix `bound_limit`
+trusted any well-formed same-run projection (a rewrite to 99 left a run with three denials admitted).
+
 The limit (CR-0027 "persistent recovery"): `bind(run)` records, once, the limit the run's endpoints apply to the run
 (`record:rejection_limit`, id = run id, written by the control plane's service actor through the engine before the
 run's first request is decided; first write wins). `limit_for(run_id)` is that bound limit, else this instance's own:
@@ -48,11 +53,10 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Command, Conflict, ReadView, thaw
+from asmh.core.api import AsmhError, Command, Conflict, ReadView, ValidationError, thaw
+from asmh.sched.run_admission import LIMIT_RECORD, REJECTION_LIMIT_REACHED, RunAdmission
 
-REJECTION_LIMIT_REACHED = "REJECTION_LIMIT_REACHED"
 SUSPEND_REASON = "policy.rejection_limit"     # CR-0027: a cause named by K2 T07's trigger (suspend.requested)
-LIMIT_RECORD = "rejection_limit"              # record:rejection_limit, id = run id: the limit bound to the run
 FAILURE_CLASS = "POLICY"                     # K5 failure class; K2 T10 guard "failure class POLICY" (terminal_condition)
 FAIL_FROM = ("RUNNING", "LEASED")            # K2 T10 from-states that hold a live or expired lease of a run
 ACTOR = {"id": "asmh-control-plane", "kind": "service"}
@@ -65,30 +69,50 @@ class RejectionLimitSuspension:
             raise ValueError("the rejection limit must be an integer of at least 1")
         self.engine, self.policy_engine, self.limit = engine, policy_engine, limit
         self.checkpoint, self.actor = checkpoint, dict(actor)
+        # checkpoint 27 (CP26-03): the common run admission barrier's rules (binding trust anchor, stop flag, count)
+        self.admission = RunAdmission(engine, policy_engine, limit_of=lambda: self.limit)
+
+    def _binding(self, run_id: str) -> tuple[int | None, str | None]:
+        if not isinstance(run_id, str) or not run_id:
+            return None, None
+        with self.engine.store.read() as u:
+            return self.admission.binding(ReadView(u), run_id)
 
     def bound_limit(self, run_id: str) -> int | None:
-        """The limit recorded for the run (`bind`), or None (absent or unreadable: never trusted as a number)."""
-        with self.engine.store.read() as u:
-            rec = u.projections.get(f"record:{LIMIT_RECORD}", run_id) if isinstance(run_id, str) and run_id else None
-        lim = None if rec is None or rec.data.get("run_id") != run_id else rec.data.get("limit")
-        return lim if isinstance(lim, int) and not isinstance(lim, bool) and lim >= 1 else None
+        """The limit bound to the run, trusted only as its control plane's write-once first binding (checkpoint 27,
+        CP26-03: RunAdmission.binding), else None (absent, or refused: never trusted as a number)."""
+        return self._binding(run_id)[0]
 
     def limit_for(self, run_id: str) -> int:
-        """The run's limit: the one bound to it when its endpoints first served it, else this instance's."""
+        """The run's limit: its trusted binding, else this instance's. A REFUSED binding does not fall back to a
+        number the run could use: the run is stopped (`stop_reason`), whatever this returns."""
         bound = self.bound_limit(run_id)
         return self.limit if bound is None else bound
 
     def bind(self, run_id: str, *, task_id: str, project_id: str) -> int:
-        """Record this instance's limit for the run, once (first write wins; idempotent). Returns the run's limit."""
-        bound = self.bound_limit(run_id)
-        if bound is not None:
-            return bound
+        """Record this instance's limit for the committed run, once (first write wins; idempotent). Returns the run's
+        limit. A run that is not committed with this task and project is refused (no binding for anything else)."""
+        lim, why = self._binding(run_id)
+        if lim is not None or why is not None:
+            return self.limit_for(run_id)
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) and run_id else None
+        if run is None or run.data.get("task_id") != task_id or run.data.get("project_id") != project_id:
+            raise ValidationError(f"no committed execution run {run_id} of task {task_id} in project {project_id}: "
+                                  f"no rejection limit is bound for it")
         try:
             self.engine.put_record(LIMIT_RECORD, run_id, {"run_id": run_id, "task_id": task_id, "limit": self.limit},
                                    project_id=project_id, actor=self.actor, idempotency_key=f"bind:{run_id}")
         except Conflict:                       # a concurrent first request bound it: the stored value wins
             pass
         return self.limit_for(run_id)
+
+    def stop_reason(self, run_id: str) -> str | None:
+        """Checkpoint 27 (CP26-03): why the run admits nothing new (its stop flag, a refused limit binding, its DENYs
+        in the durable decision log at its limit), or None."""
+        if not isinstance(run_id, str) or not run_id:
+            return None
+        return self.admission.refusal_now(run_id, denials=self.denials(run_id))
 
     def cause_named(self) -> bool:
         """CR-0027: the engine's K2 names the rejection limit among T07's suspend.requested causes."""
@@ -101,7 +125,7 @@ class RejectionLimitSuspension:
         return int(self.policy_engine.run_denials(run_id))
 
     def reached(self, run_id: str) -> bool:
-        return bool(run_id) and self.denials(run_id) >= self.limit_for(run_id)
+        return bool(run_id) and self.stop_reason(run_id) is not None
 
     def _decision_ids(self, run_id: str) -> list[str]:
         with self.engine.store.read() as u:
@@ -120,8 +144,8 @@ class RejectionLimitSuspension:
         if task is None or task.state != "RUNNING" or task.data.get("current_run_id") != run_id:
             return {"suspended": False, "state": None if task is None else task.state,
                     "reason": "the run does not hold a RUNNING task"}
-        n, limit = self.denials(run_id), self.limit_for(run_id)
-        if n < limit:
+        n, limit, stop = self.denials(run_id), self.limit_for(run_id), self.stop_reason(run_id)
+        if stop is None:
             return {"suspended": False, "state": task.state, "reason": f"{n} denials, limit {limit}"}
         refused, unnamed = "no run-checkpoint port", not self.cause_named()
         if unnamed:                              # CR-0027: never a T07 for a cause K2 does not name
@@ -142,7 +166,8 @@ class RejectionLimitSuspension:
                 f"rejection-limit:{run_id}:{task.version}", task.data["project_id"],
                 guard_inputs={"suspend_reason": SUSPEND_REASON},
                 payload={"trigger": "suspend.requested", "cause": SUSPEND_REASON, "reason": REJECTION_LIMIT_REACHED,
-                         "run_id": run_id, "limit": limit, "denials": n, "decision_ids": self._decision_ids(run_id)},
+                         "run_id": run_id, "limit": limit, "denials": n, "decision_ids": self._decision_ids(run_id),
+                         "stop": stop[:2000]},
                 fencing_token=task.data.get("lease_token")))
         except AsmhError as e:                    # logged by the engine (request.rejected); fail-safe: T10
             why = refused if unnamed else "; ".join(x for x in (refused, f"T07: {type(e).__name__}: {e.detail}")
@@ -165,13 +190,13 @@ class RejectionLimitSuspension:
         if task is None or task.state not in FAIL_FROM or task.data.get("current_run_id") != run_id:
             return {"failed": False, "state": None if task is None else task.state,
                     "reason": "the run does not hold a RUNNING or LEASED task"}
-        n, limit = self.denials(run_id), self.limit_for(run_id)
-        if n < limit:
+        n, limit, stop = self.denials(run_id), self.limit_for(run_id), self.stop_reason(run_id)
+        if stop is None:
             return {"failed": False, "state": task.state, "reason": f"{n} denials, limit {limit}"}
         ids = self._decision_ids(run_id)
         failure = {"source": "rejection_limit", "run_id": run_id, "attempt": int(task.data.get("attempt", 0) or 0),
                    "denials": n, "limit": limit, "decision_ids": ids, "observed": [REJECTION_LIMIT_REACHED],
-                   "suspension_refused": why[:2000]}
+                   "stop": stop[:2000], "suspension_refused": why[:2000]}
         d = thaw(task.data)
         if not (d.get("last_failure_class") == FAILURE_CLASS and d.get("last_failure") == failure):
             # recorded before T10 (as the reaper's infra limit and D's failure route do), so the ESCALATION T10 opens
@@ -201,4 +226,5 @@ class RejectionLimitSuspension:
                                           "suspended").get("failed"))
 
 
-__all__ = ["FAILURE_CLASS", "LIMIT_RECORD", "REJECTION_LIMIT_REACHED", "RejectionLimitSuspension", "SUSPEND_REASON"]
+__all__ = ["FAILURE_CLASS", "LIMIT_RECORD", "REJECTION_LIMIT_REACHED", "RejectionLimitSuspension", "RunAdmission",
+           "SUSPEND_REASON"]

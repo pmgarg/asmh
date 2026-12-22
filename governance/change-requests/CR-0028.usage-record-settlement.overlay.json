@@ -1,0 +1,175 @@
+{
+  "cr": "CR-0028",
+  "status": "APPROVED by the owner 2026-12-21 11:07:41 UTC (decision card CP26-04, option A: Settled cost in usage record)",
+  "base_schema": "artifacts/usage-record.schema.json",
+  "base_id": "https://schemas.asmh.local/v1/artifacts/usage-record.schema.json",
+  "overlay_key": "artifacts/usage-record.cr-0028.schema.json",
+  "overlay_id": "https://schemas.asmh.local/v1/artifacts/usage-record.cr-0028.schema.json",
+  "operations": [
+    {
+      "op": "replace",
+      "path": "/properties/schema_version",
+      "from": {
+        "const": "1.0.0-draft.3"
+      },
+      "value": {
+        "const": "1.0.0-draft.4"
+      }
+    },
+    {
+      "op": "add",
+      "path": "/properties/tokens/properties/input_cache_write_5m",
+      "value": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "cache-write tokens billed at the 5-minute TTL tier; with input_cache_write_1h and input_cache_write_unsplit sums to input_cache_write"
+      }
+    },
+    {
+      "op": "add",
+      "path": "/properties/tokens/properties/input_cache_write_1h",
+      "value": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "cache-write tokens billed at the 1-hour TTL tier"
+      }
+    },
+    {
+      "op": "add",
+      "path": "/properties/tokens/properties/input_cache_write_unsplit",
+      "value": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "cache-write tokens the provider reported without a TTL split, billed at the request's own write factor"
+      }
+    },
+    {
+      "op": "append",
+      "path": "/properties/tokens/required",
+      "values": [
+        "input_cache_write_5m",
+        "input_cache_write_1h",
+        "input_cache_write_unsplit"
+      ]
+    },
+    {
+      "op": "replace",
+      "path": "/properties/cost_usd",
+      "from": {
+        "type": "number",
+        "minimum": 0
+      },
+      "value": {
+        "type": "number",
+        "minimum": 0,
+        "description": "the amount the model gateway SETTLED for this call (settlement.charged_usd); the authoritative cost"
+      }
+    },
+    {
+      "op": "add",
+      "path": "/properties/estimated_cost_usd",
+      "value": {
+        "type": "number",
+        "minimum": 0,
+        "description": "informative: the tokens priced at the pinned profile (never used for budgets or reports)"
+      }
+    },
+    {
+      "op": "add",
+      "path": "/properties/settlement",
+      "value": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "basis",
+          "usage_status",
+          "usage_protocol",
+          "reserved_usd",
+          "charged_usd",
+          "uncertain_usd",
+          "over_reservation",
+          "aggregate_settlement_recorded",
+          "pricing",
+          "ledger_reservation_ref"
+        ],
+        "properties": {
+          "basis": {
+            "enum": [
+              "MEASURED",
+              "MAXIMUM",
+              "UNRECORDED"
+            ],
+            "description": "MEASURED: complete usage under the pinned protocol; MAXIMUM: booked at the reserved maximum or above; UNRECORDED: migrated record without a gateway settlement"
+          },
+          "usage_status": {
+            "enum": [
+              "COMPLETE",
+              "INCOMPLETE",
+              "INVALID",
+              "ERROR",
+              "UNSUPPORTED",
+              "TRANSPORT_ERROR"
+            ]
+          },
+          "usage_protocol": {
+            "type": "string",
+            "minLength": 1,
+            "description": "the pinned provider protocol version the answer was assessed against"
+          },
+          "reserved_usd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "charged_usd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "uncertain_usd": {
+            "type": "number",
+            "minimum": 0,
+            "description": "the part of charged_usd no complete usage proves (0 when MEASURED)"
+          },
+          "over_reservation": {
+            "type": "boolean"
+          },
+          "aggregate_settlement_recorded": {
+            "type": "boolean",
+            "description": "false: the reservation's aggregate account still holds the call at its maximum"
+          },
+          "pricing": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "profile_ref",
+              "profile_digest",
+              "price_table_digest"
+            ],
+            "properties": {
+              "profile_ref": {
+                "$ref": "../common.schema.json#/$defs/id"
+              },
+              "profile_digest": {
+                "type": "string"
+              },
+              "price_table_digest": {
+                "type": "string",
+                "description": "digest of the gateway price entry (base, long-context tier, cache factors) that settled the call"
+              }
+            }
+          },
+          "ledger_reservation_ref": {
+            "$ref": "../common.schema.json#/$defs/id"
+          }
+        }
+      }
+    },
+    {
+      "op": "append",
+      "path": "/required",
+      "values": [
+        "settlement",
+        "estimated_cost_usd"
+      ]
+    }
+  ]
+}

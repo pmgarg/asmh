@@ -12,6 +12,7 @@
       same (run, action type, params_digest) denied before                                             -> DENY retry_after_deny
       MODIFY: the engine computes the modified action's own params_digest
       validate d against K5 policy/decision (payload rule)                                             -> else DENY fail_closed
+      the whole evaluation (history read included) took longer than the deadline (NFR-PF-01)           -> DENY fail_closed
       append a `policy.decided` event (K6 section 5 fields + redacted input) in its own transaction; only then return
 
 The decision log is the hash-chained event log of the core state store (S1.1.1), so it shares its tamper evidence.
@@ -20,7 +21,8 @@ If the log write fails the decision is not returned (the enforcement point raise
 from __future__ import annotations
 
 import copy
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import logging
 import re
 import threading
 import time
@@ -33,9 +35,11 @@ from asmh.policy.floor import Confinement, deny_floor
 from asmh.policy.pdp import PdpError
 from asmh.security.api import telemetry_redact
 
+_LOG = logging.getLogger(__name__)
 RANK = {"DENY": 0, "ASK": 1, "DEFER": 2, "MODIFY": 3, "ALLOW": 4}
 PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
 NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
+DEFAULT_DEADLINE_S = 0.250        # NFR-PF-01: decisions slower than the p99 bound time out to deny
 
 
 STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision",
@@ -66,6 +70,31 @@ def worst_of(*decisions: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return min(ds, key=lambda d: RANK[d["decision"]])
 
 
+@dataclass(frozen=True)
+class RunDecision:
+    """One logged decision of a run (checkpoint 27): its log position and what it decided for which scope."""
+    seq: int
+    decision_id: str
+    decision: str
+    action_type: str
+    target: str | None
+    params_digest: str
+    bundle_digest: str
+    reasons: tuple[str, ...]
+    stage: str
+
+    @classmethod
+    def of(cls, payload: Mapping[str, Any], seq: int) -> "RunDecision":
+        inp = payload.get("input_redacted") if isinstance(payload.get("input_redacted"), Mapping) else {}
+        action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
+        target = action.get("target") if isinstance(action.get("target"), str) else None
+        enf = payload.get("enforcement") if isinstance(payload.get("enforcement"), Mapping) else {}
+        return cls(int(seq), str(payload.get("decision_id", "")), str(payload.get("decision", "")),
+                   str(payload.get("action_type", "")), target, str(payload.get("params_digest", "")),
+                   str(payload.get("bundle_digest", "")), tuple(str(r) for r in payload.get("reasons") or ()),
+                   str(enf.get("stage", "unknown")))
+
+
 def _ts(now: datetime) -> str:
     now = now.astimezone(timezone.utc)
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
@@ -84,22 +113,34 @@ class PolicyEngine:
         self._decision_validator = k5().validator("policy/decision.schema.json")
         self._lock = threading.Lock()
         self._denied: dict[tuple[str, str, str], int] = {}
+        # checkpoint 27 (CP26-03, FR-POL-05): every logged decision of a run, in log order (RunDecision), so that the
+        # control plane can see what a run is waiting for without scanning the log
+        self._runs: dict[str, list[RunDecision]] = {}
+        # checkpoint 27 (CP26-03, FR-POL-08): the control plane's run admission barrier (asmh.sched RunAdmission),
+        # composed by the ControlPlane over this engine's store. It is evaluated INSIDE the decision log's transaction:
+        # `in_decision_log(uow, run_id, denials=...)` -> the reason the run is stopped (or None), and
+        # `after_denial(uow, run_id, denials=..., decision_id=...)` records the run's write-once stop flag in the SAME
+        # transaction as the DENY that reaches its limit. None: no barrier composed (a bare engine).
+        self.run_admission: Any = None
         self._seq = 0                                      # the last log sequence folded into the index
         with self._lock, store.read() as u:                # build the no-retry index from the durable log
             self._catch_up(u)
 
     # ------------------------------------------------------------------ index of prior denials (FR-POL-08)
-    def _note(self, payload: Mapping[str, Any]) -> None:
+    def _note(self, payload: Mapping[str, Any], seq: int = 0) -> None:
         if payload.get("decision") == "DENY" and payload.get("run_id"):
             k = (payload["run_id"], payload["action_type"], payload["params_digest"])
             self._denied[k] = self._denied.get(k, 0) + 1
+        run = payload.get("run_id")
+        if isinstance(run, str) and run:
+            self._runs.setdefault(run, []).append(RunDecision.of(payload, seq))
 
     def _catch_up(self, u: Any) -> None:
         """cp22 Fpolicy-03 (b): fold every policy.decided event the durable log gained since the last fold, whoever
         wrote it (another engine object or process on the same store), into the index. Caller holds self._lock."""
         for ev in u.events.since(self._seq):
             if ev.type == "policy.decided":
-                self._note(ev.payload)
+                self._note(ev.payload, ev.seq)
             self._seq = max(self._seq, ev.seq)
 
     def refresh(self) -> None:
@@ -111,14 +152,39 @@ class PolicyEngine:
         return self._denied.get((run_id, action_type, params_digest), 0) if run_id else 0
 
     def run_denials(self, run_id: str) -> int:
-        return sum(n for (r, _, _), n in self._denied.items() if r == run_id)
+        # a snapshot of the index (another thread may be folding a decision in: never iterate the live dict)
+        return sum(n for (r, _, _), n in list(self._denied.items()) if r == run_id)
+
+    def run_decisions(self, run_id: str) -> list["RunDecision"]:
+        """Checkpoint 27: the run's logged decisions, oldest first, as of the last refresh."""
+        return list(self._runs.get(run_id, ()))
+
+    def admission_refusal(self, run_id: str | None) -> str | None:
+        """Checkpoint 27 (CP26-03): why the run may not be admitted to any new action now (its stop flag, a refused
+        limit binding, its denials at its limit), from the composed run admission barrier over the durable log
+        brought up to date first; None when it may, or when no barrier is composed (the PEP then applies its own
+        count)."""
+        adm = self.run_admission
+        if not run_id or adm is None:
+            return None
+        self.refresh()
+        return adm.refusal_now(run_id, denials=self.run_denials(run_id))
 
     # ------------------------------------------------------------------ decide
+    def deadline_s(self) -> float:
+        """The decision deadline (NFR-PF-01 "slower decisions time out to deny"): the engine's query timeout if set,
+        else the registry's (the decision point's own timeout), else 250 ms. It bounds the whole evaluation - the
+        history read, the deny floor, the decision point, the optional risk hint and a MODIFY re-check - not only the
+        decision point's query."""
+        t = self.query_timeout_s if self.query_timeout_s is not None else getattr(self.registry, "query_timeout_s", None)
+        return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0 else DEFAULT_DEADLINE_S
+
     def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
         """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params)."""
         start = time.perf_counter()
+        deadline = start + self.deadline_s()
         self.refresh()                                      # history from the durable log, not this object's memory
-        inp, out, stage = self._evaluate(raw_input, confinement)
+        inp, out, stage = self._evaluate(raw_input, confinement, deadline)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
         return self._log(inp, out, latency_ms, confinement, stage)
 
@@ -141,15 +207,15 @@ class PolicyEngine:
         (INV-16: `policy_allow_current` at I01), where the store refuses a nested transaction. The caller's
         transition records the outcome (its event on success, a `request.rejected` event with the reasons on
         failure), so the result is still in the hash-chained log. Never use it to authorise anything else."""
-        return self._evaluate(raw_input, confinement)[1]
+        return self._evaluate(raw_input, confinement, time.perf_counter() + self.deadline_s())[1]
 
-    def _evaluate(self, raw_input: Mapping[str, Any],
-                  confinement: Confinement | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
+    def _evaluate(self, raw_input: Mapping[str, Any], confinement: Confinement | None = None,
+                  deadline: float | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
         decision_id = new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
         active = self.registry.active()          # ONE snapshot per decision: it evaluates, is logged and is returned
-        d, stage = self._decide(inp, confinement, active)
+        d, stage = self._decide(inp, confinement, active, deadline)
         if active is not None and stage not in ("invalid_input",):
             bundle_ref = active[0].ref()
         out = {"decision_id": decision_id, "decision": d["decision"], "reasons": list(d["reasons"]),
@@ -169,7 +235,22 @@ class PolicyEngine:
             out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "invalid_decision"],
                    "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
             stage = "invalid_decision"
+        elif deadline is not None and out["decision"] != "DENY" and time.perf_counter() > deadline:
+            # NFR-PF-01: a decision slower than the deadline times out to deny, whichever step was slow
+            out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "decision_deadline"],
+                   "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
+            stage = "pdp_error"
         return inp, out, stage
+
+    def _query_timeout(self, active: Any, deadline: float | None) -> float | None:
+        """What is left of the decision's deadline for one decision-point query (never more than its own timeout)."""
+        if deadline is None:
+            return self.query_timeout_s
+        left = deadline - time.perf_counter()
+        if left <= 0:
+            raise PdpError("decision deadline passed before the decision point was asked")
+        own = self.query_timeout_s if self.query_timeout_s is not None else getattr(active[1], "timeout_s", None)
+        return min(left, own) if isinstance(own, (int, float)) and own > 0 else left
 
     @staticmethod
     def _params_digest(inp: Mapping[str, Any]) -> str:
@@ -178,7 +259,7 @@ class PolicyEngine:
         return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}$", pd) else NO_BUNDLE["digest"]
 
     def _decide(self, inp: dict[str, Any], confinement: Confinement | None = None,
-                active: Any = None) -> tuple[Mapping[str, Any], str]:
+                active: Any = None, deadline: float | None = None) -> tuple[Mapping[str, Any], str]:
         def deny(*reasons: str) -> dict[str, Any]:
             return {"decision": "DENY", "reasons": list(reasons), "obligations": []}
 
@@ -201,8 +282,10 @@ class PolicyEngine:
             return deny("deny_floor", floor), "floor"
         if active is None:
             return deny("fail_closed", "no_verified_bundle"), "no_bundle"
+        if deadline is not None and time.perf_counter() >= deadline:
+            return deny("fail_closed", "decision_deadline"), "pdp_error"      # NFR-PF-01: e.g. a long history wait
         try:
-            d2 = active[1].query(inp, timeout_s=self.query_timeout_s)
+            d2 = active[1].query(inp, timeout_s=self._query_timeout(active, deadline))
             if d2.get("decision") not in RANK or not d2.get("reasons"):
                 raise PdpError("malformed decision")
         except PdpError as e:
@@ -219,7 +302,7 @@ class PolicyEngine:
         if prior > 0:
             return deny("retry_after_deny"), "history"
         if d.get("decision") == "MODIFY":
-            why = self._modified_problem(inp, d.get("modified_action"), confinement, active)
+            why = self._modified_problem(inp, d.get("modified_action"), confinement, active, deadline)
             if why == "modified_action_malformed":
                 return deny("fail_closed", why), "modify"
             if why:
@@ -227,7 +310,7 @@ class PolicyEngine:
         return d, "pdp"
 
     def _modified_problem(self, inp: Mapping[str, Any], m: Any, confinement: Confinement | None,
-                          active: Any) -> str | None:
+                          active: Any, deadline: float | None = None) -> str | None:
         """Review P03: a MODIFY is returned only if the modified action, as it will execute, passes everything an
         original request must pass: same action type and target (MODIFY narrows, never redirects), a valid K6 input,
         the deny floor, and the same bundle snapshot answering ALLOW for it (or MODIFY to these exact params)."""
@@ -251,7 +334,7 @@ class PolicyEngine:
         if floor:
             return "deny_floor:" + floor
         try:
-            again = active[1].query(inp2, timeout_s=self.query_timeout_s)
+            again = active[1].query(inp2, timeout_s=self._query_timeout(active, deadline))
         except PdpError:
             return "modified_action_pdp_error"
         if again.get("decision") == "ALLOW":
@@ -292,23 +375,60 @@ class PolicyEngine:
                            correlation_id=subj.get("run_id"), idempotency_key=out["decision_id"])
         with self._lock:
             try:
-                with self.store.transaction() as uow:
-                    # cp22 Fpolicy-03 (b): a DENY of these exact parameters for this run that another writer logged
-                    # after this decision was evaluated still refuses it (decided again in the log's transaction)
-                    self._catch_up(uow)
-                    run_id = payload["run_id"]
-                    if (run_id and out["decision"] != "DENY"
-                            and self.prior_denials(run_id, payload["action_type"], payload["params_digest"]) > 0):
-                        out = {"decision_id": out["decision_id"], "decision": "DENY", "reasons": ["retry_after_deny"],
-                               "obligations": [], "params_digest": out["params_digest"], "bundle": out["bundle"]}
-                        payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
-                                   "enforcement": enforcement("history")}
-                        draft = replace(draft, payload=payload)
-                    ev = uow.events.append(draft)
+                try:
+                    ev, out, payload = self._log_write(draft, out, payload)
+                except Unavailable as e:
+                    if not e.extensions.get("stop_record_unwritten"):
+                        raise
+                    # checkpoint 27 cold review (fail closed): the run's stop record could not be written. The decision
+                    # is logged WITHOUT it (the whole first transaction rolled back): a DENY still counts, so the run's
+                    # logged denials reach its limit and every later decision of the run is refused by that count (a
+                    # logged DENY, rejection_limit_reached), never an ALLOW because the limit-reaching DENY was lost
+                    _LOG.error("decision %s: %s; logged without the stop record (the run stays stopped by its "
+                               "denial count)", out["decision_id"], e.detail)
+                    ev, out, payload = self._log_write(draft, out, payload, stop_records=False)
             except ValidationError:
                 raise
             except Exception as e:  # noqa: BLE001 - log unavailable: the caller must not execute
                 raise Unavailable(f"decision log write failed: {e}") from e
-            self._note(payload)
+            self._note(payload, ev.seq)
             self._seq = max(self._seq, ev.seq)
         return out
+
+    def _log_write(self, draft: EventDraft, out: Mapping[str, Any], payload: dict, *,
+                   stop_records: bool = True) -> tuple[Any, Mapping[str, Any], dict]:
+        """One decision-log transaction (under ``self._lock``): (the appended event, the decision, its payload).
+        ``stop_records=False``: the run admission barrier still decides (a stopped run gets a DENY) but writes no stop
+        record (the fallback of ``_log`` when that record cannot be written)."""
+        kw = {} if stop_records else {"write_stop": False}
+        with self.store.transaction() as uow:
+            # cp22 Fpolicy-03 (b): a DENY of these exact parameters for this run that another writer logged
+            # after this decision was evaluated still refuses it (decided again in the log's transaction)
+            self._catch_up(uow)
+            run_id = payload["run_id"]
+            if (run_id and out["decision"] != "DENY"
+                    and self.prior_denials(run_id, payload["action_type"], payload["params_digest"]) > 0):
+                out = {"decision_id": out["decision_id"], "decision": "DENY", "reasons": ["retry_after_deny"],
+                       "obligations": [], "params_digest": out["params_digest"], "bundle": out["bundle"]}
+                payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
+                           "enforcement": enforcement("history")}
+                draft = replace(draft, payload=payload)
+            adm = self.run_admission if isinstance(run_id, str) and run_id else None
+            # checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier, decided in THIS transaction: a
+            # stopped run (its stop flag, its limit binding refused, its denials at its limit) gets no ALLOW,
+            # MODIFY, ASK or DEFER logged, so no path that executes only on a logged decision can act for it
+            stop = adm.in_decision_log(uow, run_id, denials=self.run_denials(run_id), **kw) if adm else None
+            if stop and out["decision"] != "DENY":
+                out = {"decision_id": out["decision_id"], "decision": "DENY",
+                       "reasons": ["rejection_limit_reached"], "obligations": [],
+                       "params_digest": out["params_digest"], "bundle": out["bundle"]}
+                payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
+                           "enforcement": enforcement("history")}
+                draft = replace(draft, payload=payload)
+            ev = uow.events.append(draft)
+            if adm is not None and payload["decision"] == "DENY" and stop_records:
+                # the DENY that reaches the run's limit and the run's stop flag commit together, or (the stop record
+                # unwritable: _log's fallback) the DENY alone, whose count keeps the run stopped
+                adm.after_denial(uow, run_id, denials=self.run_denials(run_id) + 1,
+                                 decision_id=out["decision_id"])
+        return ev, out, payload

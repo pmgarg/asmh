@@ -1,0 +1,63 @@
+{
+ "cr": "CR-0031",
+ "title": "A KVM job that failed in an allow-listed pre-test step, with no test step run, is listed but does not count against the workflow's cells",
+ "policy": "A",
+ "workflows": {
+  "kvm-eval-trial": {
+   "workflow": ".github/workflows/kvm-eval-trial.yml",
+   "job": "eval-trial",
+   "precondition_steps": [
+    "Free runner cannot reach the paid runner's state (separation canary; no content read)",
+    "KVM evidence provenance (CP25-06; the checkout's commit, tree and run, taken before any test runs)",
+    "Host prerequisites",
+    "Pinned Firecracker and guest kernel (SHA-256 checked)",
+    "Trial rootfs (D's verification executor)",
+    "Runner and Pi images"
+   ],
+   "test_steps": [
+    "Composed trial, agent runs and verification in microVMs (no model spend)"
+   ],
+   "after_failure_steps": [
+    "Trial report",
+    "KVM evidence artifact"
+   ]
+  },
+  "kvm-verify-executor": {
+   "workflow": ".github/workflows/kvm-verify-executor.yml",
+   "job": "verify-executor",
+   "precondition_steps": [
+    "Free runner cannot reach the paid runner's state (separation canary; no content read)",
+    "KVM evidence provenance (CP25-06; the checkout's commit, tree and run, taken before any test runs)",
+    "Host prerequisites",
+    "Pinned Firecracker and guest kernel (SHA-256 checked)",
+    "Trial rootfs"
+   ],
+   "test_steps": [
+    "MicroVM verification executor selftest (in-guest cells)",
+    "Public dev qualification suite on the microVM executor (DESCRIPTIVE)"
+   ],
+   "after_failure_steps": [
+    "Executor reports",
+    "KVM evidence artifact"
+   ]
+  },
+  "kvm-role-sandbox": {
+   "workflow": ".github/workflows/kvm-role-sandbox.yml",
+   "job": "role-sandbox",
+   "precondition_steps": [
+    "Free runner cannot reach the paid runner's state (separation canary; no content read)",
+    "KVM evidence provenance (CP25-06; the checkout's commit, tree and run, taken before any test runs)",
+    "Host prerequisites",
+    "Pinned Firecracker and guest kernel (SHA-256 checked)",
+    "Trial rootfs"
+   ],
+   "test_steps": [
+    "One microVM per Z4 role, role probe inside each (no model spend)"
+   ],
+   "after_failure_steps": [
+    "Role sandbox report",
+    "KVM evidence artifact"
+   ]
+  }
+ }
+}

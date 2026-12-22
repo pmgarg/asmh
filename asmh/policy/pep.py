@@ -9,9 +9,13 @@ under the current policy bundle (FR-POL-08). Otherwise:
   scope) and `ApprovalRequired` is raised with its id; the caller suspends the run if it cannot continue (FR-POL-05).
   A request for this scope that was DENIED or EXPIRED makes the action denied (expiry counts as deny).
 * DEFER raises `Deferred`; DENY raises `PolicyDenied`, or `RejectionLimitReached` (with `suspend_run`) once the run has
-  `rejection_limit` denials (default 3, FR-POL-08). The signal is informational: the control plane counts the run's
-  DENYs in the decision log itself and suspends the run (asmh.sched RejectionLimitSuspension on the composed run
-  endpoints: K2 T07 with R05, reason REJECTION_LIMIT_REACHED; CP25-04).
+  `rejection_limit` denials (default 3, FR-POL-08). The control plane counts the run's DENYs in the decision log itself
+  and suspends the run (asmh.sched RejectionLimitSuspension on the composed run endpoints: K2 T07 with R05, reason
+  REJECTION_LIMIT_REACHED; CP25-04).
+* Checkpoint 27 (CP26-03): a run that is stopped (the control plane's run admission barrier composed on the engine,
+  `PolicyEngine.run_admission`: its stop flag, a refused limit binding, its denials at its bound limit; without a
+  barrier, this PEP's own count) is refused with `RejectionLimitReached` BEFORE it is decided and again immediately
+  before `execute` runs, whatever the decision; the engine also refuses to log anything but DENY for it.
 
 An exception from the engine (log unavailable) propagates and nothing executes. Every effect path of the control plane
 goes through this one function.
@@ -54,8 +58,10 @@ def policy_scope_binds(registry: Any) -> Callable[[Any, str], Mapping[str, Any] 
 
 
 def _cite(d: Mapping[str, Any], decided: Callable[[Mapping[str, Any]], None],
-          execute: Callable[[Mapping[str, Any]], T]) -> Callable[[Mapping[str, Any]], T]:
+          execute: Callable[[Mapping[str, Any]], T],
+          admit: Callable[[Mapping[str, Any]], None] = lambda _d: None) -> Callable[[Mapping[str, Any]], T]:
     def run(action: Mapping[str, Any]) -> T:
+        admit(d)                                   # checkpoint 27: the run admission barrier, immediately before
         decided(d)
         return execute(action)
     return run
@@ -72,10 +78,11 @@ class PolicyEnforcementPoint:
                 decided: Callable[[Mapping[str, Any]], None] | None = None) -> T:
         """`decided(decision)` (optional) receives the logged decision that authorises the execution, just before
         `execute` runs (callers that must cite the decision, e.g. the dependency controller, bind its id)."""
+        self._admit(inp, None)                      # checkpoint 27 (CP26-03): a stopped run is not even decided for
         d = self.engine.decide(inp)
         cite = decided if decided is not None else (lambda _d: None)
         if d["decision"] in ("ALLOW", "MODIFY"):
-            execute = _cite(d, cite, execute)
+            execute = _cite(d, cite, execute, lambda dd: self._admit(inp, dd))
         if d["decision"] == "ALLOW":
             return execute(inp["action"])
         if d["decision"] == "MODIFY":
@@ -94,6 +101,30 @@ class PolicyEnforcementPoint:
                                         run_id=run_id, suspend_run=True)
         raise PolicyDenied("the action is denied by policy", decision=d)
 
+
+    def _admit(self, inp: Mapping[str, Any], d: Mapping[str, Any] | None) -> None:
+        """Checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier for the input's run, checked before the action
+        is decided and again immediately before `execute` runs (a DENY of the same run by another path may have
+        reached the limit in between). With the control plane's barrier composed on the engine
+        (PolicyEngine.run_admission) its answer decides (stop flag, refused limit binding, the run's bound limit);
+        without one, this PEP's own count (`rejection_limit` DENYs in the durable log). Pre-fix the PEP looked at the
+        run's denials only after a DENY, so an ALLOW or MODIFY of a run at its limit was executed."""
+        run_id = (inp.get("subject") or {}).get("run_id") if isinstance(inp, Mapping) else None
+        if not isinstance(run_id, str) or not run_id:
+            return
+        why = self.engine.admission_refusal(run_id) if getattr(self.engine, "run_admission", None) is not None \
+            else None
+        if why is None and getattr(self.engine, "run_admission", None) is None:
+            refresh = getattr(self.engine, "refresh", None)
+            if callable(refresh):                   # the durable log, not this object's memory
+                refresh()
+            n = self.engine.run_denials(run_id)
+            if n >= self.rejection_limit:
+                why = f"{n} denials, rejection limit {self.rejection_limit}"
+        if why is not None:
+            raise RejectionLimitReached(f"run {run_id} is stopped and admits no new action: {why}",
+                                        **({"decision": dict(d)} if d is not None else {}), run_id=run_id,
+                                        suspend_run=True, reason=why)
 
     def _recheck_modified(self, inp: Mapping[str, Any], m: Mapping[str, Any], d: Mapping[str, Any]) -> None:
         """Review P03, immediately before execution: the modified action keeps the original type and target and is
@@ -116,6 +147,7 @@ class PolicyEnforcementPoint:
         current = binds_digest(ask_binds(d))
         gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
         if gid:
+            self._admit(inp, d)                            # checkpoint 27: the barrier, immediately before execution
             cite({**d, "approval_id": gid})                # the decision plus the grant that authorises this execution
             return execute(a)
         # cp22 Fpolicy-02: a request asked under a superseded bundle is STALE, not "waiting" (and its expiry is no

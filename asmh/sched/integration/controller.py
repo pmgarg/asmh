@@ -102,7 +102,11 @@ class MergeRequest:
                 "target_branch": self.target_branch, "target_revision_at_request": self.target_revision_at_request,
                 "status": self.status, "intent": self.intent, "binding": self.binding, "refusal": list(self.refusal),
                 "integration": None if self.integration is None else
-                {"record": self.integration.record, "run_outcome": self.integration.run_outcome},
+                {"record": self.integration.record, "run_outcome": self.integration.run_outcome,
+                 # CR-0030: the integration verification attempt (per-test identities, signed evidence) and the
+                 # prospective merge commit it ran on; absent when none was recorded
+                 **({"attempt_id": self.integration.attempt_id, "commit": self.integration.commit}
+                    if self.integration.attempt_id else {})},
                 "reconciliation": None if rc is None else {"status": rc.status, "tested_tree": rc.tested_tree,
                                                            "merged_tree": rc.merged_tree,
                                                            "merge_commit": rc.merge_commit,
@@ -116,7 +120,8 @@ class MergeRequest:
         return cls(rid, d["task"], d["requested_commit"], d["source_branch"], d["target_branch"],
                    d["target_revision_at_request"], d["status"], d.get("intent"),
                    thaw(d["binding"]) if d.get("binding") else None, list(d.get("refusal") or []),
-                   IntegrationVerification(thaw(iv["record"]), iv["run_outcome"]) if iv else None,
+                   IntegrationVerification(thaw(iv["record"]), iv["run_outcome"], attempt_id=iv.get("attempt_id"),
+                                           commit=iv.get("commit")) if iv else None,
                    Reconciliation(**dict(thaw(rc), problems=tuple((rc or {}).get("problems") or ())))
                    if rc else None, version,
                    thaw(d["fetched"]) if d.get("fetched") else None)
@@ -255,7 +260,9 @@ class IntegrationController:
         if mr.integration is not None and note == "integration":
             r = mr.integration.record
             self.engine.put_record("integration_verification", new_id("art"),
-                                   {"record": r, "digest": mr.integration.digest, "merge_request": mr.id},
+                                   {"record": r, "digest": mr.integration.digest, "merge_request": mr.id,
+                                    **({"attempt_id": mr.integration.attempt_id, "commit": mr.integration.commit}
+                                       if mr.integration.attempt_id else {})},
                                    project_id=self.project_id,
                                    actor=INTEGRATION_CONTROLLER, idempotency_key=mr.integration.digest)
 
@@ -601,6 +608,19 @@ class IntegrationController:
             out.append("the bound evidence changed since authorisation (evidence digest)")
         return out
 
+    @staticmethod
+    def _integration_of(mr: MergeRequest) -> dict | None:
+        """CR-0030: what the verified baseline names of the merge's integration verification (see record_baseline):
+        the bound digest, plus the attempt and prospective commit when the bound record is the one recorded with them."""
+        bound = (mr.binding or {}).get("integration")
+        if not isinstance(bound, Mapping):
+            return bound
+        iv = mr.integration
+        if iv is not None and iv.attempt_id and iv.commit and iv.digest == bound.get("digest") \
+                and iv.record.get("tree") == (mr.reconciliation.tested_tree if mr.reconciliation else None):
+            return dict(thaw(bound), attempt_id=iv.attempt_id, commit=iv.commit)
+        return dict(thaw(bound))
+
     def record_intake_baseline(self, approval_id: str, *, approvals: Any, approval_problems: Callable[[Mapping], list],
                                target_branch: str = "main") -> dict:
         """CR-0010 baseline 0: the repository state the OWNER accepted at intake, recorded as `record:verified_baseline`
@@ -677,7 +697,12 @@ class IntegrationController:
 
         `commit` is the merge commit now at the head of the target branch; its tree is `tree`, the merge tree that
         integration verification ran on. The signed gate evidence binds `verified_commit` (the candidate), so a reader
-        checks the evidence against `verified_commit` and the checkout's tree against `tree`."""
+        checks the evidence against `verified_commit` and the checkout's tree against `tree`.
+
+        CR-0030: `integration` = {digest of the integration verification record the authorisation bound, attempt_id of
+        its verification attempt, commit: the prospective merge commit (same tree, same parents as `commit`) that the
+        attempt's signed per-test evidence binds}: the verified integration baseline of a task leased on this merge
+        tree (asmh.verify.regression integration_history). No attempt recorded: only the digest (no such baseline)."""
         if mr.status != "MERGED" or mr.reconciliation is None or mr.binding is None:
             raise ValidationError(f"merge request {mr.id} is not a reconciled merge")
         rc, b = mr.reconciliation, mr.binding
@@ -692,7 +717,7 @@ class IntegrationController:
                 "target_branch": mr.target_branch, "merge_request": mr.id, "intent": mr.intent,
                 "config_digest": src.config_digest(self.project_id),
                 "build_artifacts": dict(src.build_artifacts(mr.task, b["commit"])),
-                "evidence": sorted(b["evidence"]), "integration": b.get("integration"),
+                "evidence": sorted(b["evidence"]), "integration": self._integration_of(mr),
                 "capability_register_digest": src.capability_register_digest(self.project_id),
                 "isolation": b.get("isolation") or "UNDECLARED",
                 "sequence": (latest["sequence"] + 1) if latest else 1}

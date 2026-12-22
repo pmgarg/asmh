@@ -179,7 +179,7 @@ def _usage(p, run_ids) -> dict:
         view = ReadViewOf(u)
         for rid in run_ids:
             out["records"] += len(usage_records_of(view, rid))
-            rec = reconcile_run(view, rid)
+            rec = reconcile_run(view, rid, profiles=getattr(getattr(p, "cp", None), "model_profiles", None))
             out["problems"] += [f"{rid}: {x}" for x in rec.problems]
     return out
 
@@ -662,9 +662,15 @@ def _requirement_review_report(report: dict, channel, project: str | None, state
                       f"  [{s['step']}] on the runner:        {s['import']}"]
     else:
         lines = ["Nothing for the owner to sign in the requirement review now."]
+    # checkpoint 27 / CP26-01: an ambiguous owner-decision delivery is never repeated by itself: shown to the owner
+    esc = channel.owner_escalations(project) if project and hasattr(channel, "owner_escalations") else []
+    report["requirement_review"]["owner_escalations"] = esc
+    for e in esc:
+        lines.append(f"  [ESCALATED delivery {e['request_id']} -> {e['out']}] {e['escalation_delivery']}: "
+                     f"{e['escalation']}. {e['next']}")
     from asmh.evals.review_files import write_text_atomic
     write_text_atomic(Path(channel.review_dir) / "OWNER-STEPS.txt", "\n".join(lines) + "\n")
-    for line in lines if steps else ():
+    for line in lines if steps or esc else ():
         print(f"REQUIREMENT REVIEW: {line}", flush=True)
 
 

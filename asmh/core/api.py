@@ -27,7 +27,8 @@ from asmh.core.budget import DIMENSIONS as BUDGET_DIMENSIONS  # noqa: F401
 from asmh.core.budget import BudgetExhausted, BudgetLedger  # noqa: F401
 from asmh.core.budget import account as budget_account, amounts as budget_amounts  # noqa: F401
 from asmh.core.budget import headroom as budget_headroom, resume_headroom as budget_resume_headroom  # noqa: F401
-from asmh.core.checkpoints import LAST_GOOD, Checkpoints, checkpoint_id, last_good_ref, shadow_ref  # noqa: F401
+from asmh.core.checkpoints import LAST_GOOD, START_TREE, Checkpoints, checkpoint_id, first_lease, last_good_ref, shadow_ref  # noqa: F401
+from asmh.core.checkpoints import BASELINE_WRITER, VERIFIED_BASELINE  # noqa: F401  (CR-0030)
 from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, intent_binds, intent_guards, operations,
@@ -47,7 +48,7 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "UnitOfWork", "projection", "DISABLED", "RELEASE_INTENTS", "RUNTIME_PHASE", "refusal",
                            "subject_refusal", "OPERATIONS_RUN_STATES",
                            "BUDGET_DIMENSIONS", "BudgetExhausted", "BudgetLedger", "budget_account", "budget_amounts",
-                           "budget_headroom", "budget_resume_headroom", "Checkpoints", "LAST_GOOD", "checkpoint_id", "last_good_ref", "shadow_ref",
+                           "budget_headroom", "budget_resume_headroom", "Checkpoints", "LAST_GOOD", "START_TREE", "BASELINE_WRITER", "VERIFIED_BASELINE", "checkpoint_id", "first_lease", "last_good_ref", "shadow_ref",
                            "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "AHEAD_OF_LOG", "IDEMPOTENCY_SCOPE", "ProjectionDivergence", "projection_divergence", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
@@ -60,3 +61,20 @@ from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, Enti
 __all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
 from asmh.core.gittree import GITLINK_PAX, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 __all__ += ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]
+# checkpoint 27 CP26-02 (CR-0025, NFR-PR-06), CR-0029: the governance phase profile and the owner-signed statement
+from asmh.core.data_admission import (ADMISSION_RECORD, PUBLIC as PUBLIC_PROVENANCE,  # noqa: F401,E402
+                                      SYNTHETIC_FIXTURE, DataProfile, class_refusal, data_profile,
+                                      provenance_refusal, phase_profile_problem, store_class_refusal)
+from asmh.core.data_admission import (SIGNER_ROLES as DATA_ADMISSION_SIGNER_ROLES,  # noqa: F401,E402
+                                      phase_profile_digest, request_ref_digest)
+from asmh.core.data_admission import (PACKET_FORMAT as DATA_ADMISSION_PACKET_FORMAT,  # noqa: F401,E402
+                                      STATEMENT_FORMAT as DATA_ADMISSION_STATEMENT_FORMAT,
+                                      build_packet as data_admission_packet, check_packet as check_data_packet,
+                                      sign_statement as sign_data_statement, statement_of as data_statement_of,
+                                      statement_summary as data_statement_summary,
+                                      verify_statement as verify_data_statement)
+__all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataProfile",
+            "class_refusal", "data_profile", "provenance_refusal", "phase_profile_problem", "store_class_refusal",
+            "DATA_ADMISSION_PACKET_FORMAT", "DATA_ADMISSION_STATEMENT_FORMAT", "data_admission_packet",
+            "check_data_packet", "sign_data_statement", "data_statement_of", "data_statement_summary",
+            "verify_data_statement", "DATA_ADMISSION_SIGNER_ROLES", "phase_profile_digest", "request_ref_digest"]

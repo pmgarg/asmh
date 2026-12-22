@@ -48,9 +48,10 @@ EXTRA = '''
 
 def test_component_only_proposal_check():
     """Proves AT-FR-XX-01: a unit check with no plane at all."""
+    from asmh.proposals import check_proposal          # CP26-06: a production unit, not the composition root
     AT_LEVEL = "COMPOSED"  # a declaration proves nothing
-    assert AT_LEVEL and len("valid") == 5  # AT-FR-XX-01: POSITIVE unit-valid
-    assert len("direct") == 6  # AT-FR-XX-01: NEGATIVE unit-direct
+    assert AT_LEVEL and check_proposal("valid") == 5  # AT-FR-XX-01: POSITIVE unit-valid
+    assert check_proposal("direct") == 6  # AT-FR-XX-01: NEGATIVE unit-direct
 
 
 def test_dual_polarity_on_the_plane():
@@ -584,11 +585,13 @@ def test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_v
                 assert a["builder_verdict"] in ("PARTIAL", "DOES_NOT_PROVE") and len(a["verdict_reason"]) > 60, rid
     # checkpoint 26: FR-POL-08 PROVES after CR-0027 (owner decision 2026-12-20, K2 T07 names policy.rejection_limit,
     # T10 fail-safe) and NFR-PR-06 PROVES on the classification reading of CR-0025 (Option A); FR-VR-09 PROVES after
-    # CR-0026 and its start-baseline addendum (owner decision card 2026-12-21 01:25 UTC); builder verdicts only
-    assert len(proves) == 30, proves
-    assert rows["FR-VR-09"]["acceptance_tests"][0]["builder_verdict"] == "PROVES"
+    # CR-0026 and its start-baseline addendum (owner decision card 2026-12-21 01:25 UTC); builder verdicts only.
+    # Checkpoint 27 (CP26-05): FR-VR-09 back to PARTIAL (multi-dependency and divergent starts have no start baseline;
+    # integration-baseline CR draft open), so 29.
+    assert len(proves) == 29, proves
+    assert rows["FR-VR-09"]["acceptance_tests"][0]["builder_verdict"] == "PARTIAL"
     # strict re-read: no assertion proves it all
-    for rid in ("FR-TG-02",):
+    for rid in ("FR-TG-02", "FR-VR-09"):
         assert rows[rid]["acceptance_tests"][0]["builder_verdict"] == "PARTIAL", rid
     # FR-TG-07 was PARTIAL ("and complete" unasserted); it PROVES only through the named SUCCEEDED assertion of the
     # trial conductor on a new project (CP25 row audit), never on the leasing test alone

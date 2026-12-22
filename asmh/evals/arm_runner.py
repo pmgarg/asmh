@@ -644,9 +644,11 @@ class SharedControls:
                        "(cold review 1 P2-6)")
         return out
 
-    def gateway(self, cap_usd: float) -> Any:
+    def gateway(self, cap_usd: float, *, admission: Callable[[], Any] | None = None) -> Any:
         """B's RoutedGateway for one session, its ModelGateway budget the session's cap (reserve before every call).
-        A paid route is refused here too unless `paid_route_problems` is empty (defence in depth)."""
+        A paid route is refused here too unless `paid_route_problems` is empty (defence in depth). `admission` is the
+        trial's data-admission port (checkpoint 27 CP26-02), called before every call; the phase class floor of the
+        gateway applies with or without it."""
         if not cap_usd > 0:
             raise PolicyDenied("a session needs a positive budget cap")
         refused = self.paid_route_problems()
@@ -656,7 +658,8 @@ class SharedControls:
         gw = RoutedGateway(self.ledger_run, self.requirements, routes, self.ledger, dict(self.transports),
                            inventory=self.inventory, risk_class=self.risk_class,
                            observed_version=self.observed_version, ledger_path=self.ledger_path,
-                           reservation_purpose=self.reservation_purpose or RESERVATION_BENCHMARK)
+                           reservation_purpose=self.reservation_purpose or RESERVATION_BENCHMARK,
+                           admission=admission)
         if gw.paid() != self.paid():
             raise PolicyDenied("the session gateway's route is not the route the controls checked")
         return gw
@@ -1126,6 +1129,7 @@ class ArmRunner:
             if u.projections.get("project", spec.project_id) is None:
                 raise PolicyDenied(f"trial {spec.trial_id}: no project {spec.project_id} on the plane (an arm session "
                                    f"runs in its trial's benchmark project)")
+        self._data_admitted(spec.project_id, spec.trial_id)
         inv = roots_inventory.problems(self.c.protected_roots)
         if inv:
             raise PolicyDenied(f"trial {spec.trial_id}: no complete protected-root inventory (CP18-05)", issues=inv)
@@ -1374,10 +1378,28 @@ class ArmRunner:
             raise fail from failure
         return self._end(t, rec, visible, final, workspace)
 
+    def _data_admitted(self, project_id: str, trial_id: str, bound: Mapping[str, Any] | None = None
+                       ) -> Mapping[str, Any]:
+        """Checkpoint 27 CP26-02 (CR-0025): an arm trial runs only on a project whose data the plane admits in the
+        runtime phase (owner-attested synthetic or public provenance, ControlPlane.data_admission); controls that
+        were not composed on the plane cannot show it and are refused (fail closed)."""
+        plane = self.c.plane
+        if plane is None or not callable(getattr(plane, "data_admission", None)):
+            raise PolicyDenied(f"trial {trial_id}: the controls were not composed on the plane, so the trial "
+                               f"project's data admission cannot be verified (CR-0025, fail closed)")
+        now = plane.data_admission(project_id)
+        if bound is not None and (now.get("binding_digest"), now.get("seq")) != \
+                (bound.get("binding_digest"), bound.get("seq")):
+            raise PolicyDenied(f"trial {trial_id}: the project's data admission changed since the session's gateway "
+                               f"was built (CR-0025, fail closed)")
+        return now
+
     def _converse(self, t: _Trial, rec: dict[str, Any], run: SessionRun, sandbox: Any, key: str, system: str,
                   prompt: str, cap: float, feedback: bool) -> tuple[str, str, VisibleFeedback | None]:
         """The session's agent loop on its gateway; every tool call through the session's identity and policy."""
-        gw = self.c.gateway(cap)
+        pid, tid = t.spec.project_id, t.spec.trial_id
+        bound = self._data_admitted(pid, tid)
+        gw = self.c.gateway(cap, admission=lambda: self._data_admitted(pid, tid, bound))
         final, outcome = "", "TURN_LIMIT"
         messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
         for _turn in range(MAX_TURNS):
