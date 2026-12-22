@@ -1172,8 +1172,7 @@ class PolicyEngine:
         superseded in THIS transaction (its DENY fail_closed decision_deadline is what is appended and returned), except
         that ``release`` = (the writer's own record's seq, its deadline) releases that record when the deadline has not
         passed at this last step before COMMIT (returns the marker _RELEASED). ``supersede`` (an event): supersede that
-        decision without a request key (its COMMIT ended late). ``draft`` None: nothing of the caller's to append."""
-
+        decision without a request key (its COMMIT ended late). ``draft`` None: nothing of the caller's to append.
 
         ``label_limit`` (checkpoint 29, CP27-03 R3): a counted DENY that brings the run's counted DENYs (this one included,
         as of this transaction) to ``label_limit`` or past it gets REJECTION_LIMIT_REACHED as its last reason HERE, before
