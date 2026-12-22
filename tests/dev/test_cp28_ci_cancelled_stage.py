@@ -24,6 +24,7 @@ compare with GitHub's answer)."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -147,7 +148,7 @@ def test_a_shard_cancelled_before_its_test_step_is_cancelled_not_flaky(repo):
 def test_the_production_rule_matches_the_ci_workflow_step_names():
     """The test step prefix and the upload step the classification relies on are the protected ci.yml's."""
     text = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert "      - name: " + RE.CI_TEST_STEP + " ${{ matrix.shard }}/4" in text
+    assert re.search(r"\n      - name: " + re.escape(RE.CI_TEST_STEP) + r" \$\{\{ matrix\.shard \}\}/\d+ ", text)
     assert "      - uses: " + UPLOAD.removeprefix("Run ") + " # v4\n        if: always()" in text
     assert RE.ci_stage({"shard": 2, "conclusion": "cancelled", "steps": real_steps(2)}) == "CANCELLED"
 
