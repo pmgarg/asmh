@@ -13033,7 +13033,7 @@
        "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "trust anchor: governance/phase-profile.json absent, empty, altered, older copy, alternate: every admission and use refused"
+       "reason": "trust anchor: governance/phase-profile.json absent, empty, altered, older copy, alternate: every admission and use refused; checkpoint 28: the second project is committed before the profile is broken, and committing a project (SPEC record) with the broken profile is itself refused"
       },
       {
        "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_governance_profile_is_the_pinned_one_and_names_its_cr",
@@ -13064,6 +13064,66 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "equivalent-defect audit: dependency controller and run admission re-verify the stored signature; no register: refused"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_store_class_refusal_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01 reviewer probe on the public entry points: missing or {} profile: PUBLIC provenance, CUSTOMER_DATA and now every ordinary class (SOURCE_CODE ...) refused; the engine write rule too"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_positive_the_pinned_profile_admits_ordinary_classes_and_refuses_the_floor",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control: the exact pinned profile admits every ordinary class, refuses CUSTOMER_DATA; SECRET/unknown tags left to the stores' distinct validation"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_pinned_profile_every_direct_path_accepts_an_ordinary_class",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control: with the pinned profile the state, artifact, evidence, protected store and sealed log write an ordinary class and the direct RoutedGateway forwards one request"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: state store refuses a SOURCE_CODE record with an absent/empty/altered/older/alternate-path/alternate-root profile; no event appended"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: artifact store refuses SOURCE_CODE without a usable profile; no object file; invalid/SECRET tags keep their own refusal"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: evidence store refuses signed EVIDENCE_AUDIT evidence without a usable profile; no row"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: protected store refuses TEST_DATA without a usable profile; no record; invalid/SECRET tags keep their own refusal"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: sealed log refuses an EVIDENCE_AUDIT line without a usable profile; no log file"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01: direct RoutedGateway refuses the next SOURCE_CODE call and any new gateway without a usable profile; zero upstream requests"
+      },
+      {
+       "id": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP27-01 equivalent-defect audit: the engine's write rule (data_refusal) refuses a task naming SOURCE_CODE and a SPEC-tagged record without a usable profile"
       }
      ],
      "positive": [
@@ -13100,6 +13160,16 @@
       {
        "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_an_owner_signed_statement_admits_and_its_signature_is_stored",
        "scenario": "owner-signed-admission-runs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_positive_the_pinned_profile_admits_ordinary_classes_and_refuses_the_floor",
+       "scenario": "pinned-profile-admits-ordinary-class",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_pinned_profile_every_direct_path_accepts_an_ordinary_class",
+       "scenario": "pinned-profile-direct-paths-accept-ordinary-class",
        "case": null
       }
      ],
@@ -13343,6 +13413,226 @@
        "node": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use",
        "scenario": "phase-profile-file-absent-or-altered-refuses-use",
        "case": "alternate"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_store_class_refusal_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-refuses-ordinary-class",
+       "case": "missing"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_reviewer_probe_store_class_refusal_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-refuses-ordinary-class",
+       "case": "modified-{}"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_state_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-state-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_artifact_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-artifact-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_evidence_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-evidence-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_protected_store_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-protected-store-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_sealed_log_refuses_an_ordinary_class_without_a_valid_profile",
+       "scenario": "profile-problem-sealed-log-refuses-ordinary-class",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_direct_routed_gateway_forwards_nothing_without_a_valid_profile",
+       "scenario": "profile-problem-direct-gateway-forwards-nothing",
+       "case": "alternate-root"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "altered-with-metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "alternate-path"
+      },
+      {
+       "node": "tests/dev/test_cp28_profile_fail_closed.py::test_engine_write_rule_refuses_ordinary_classes_without_a_valid_profile",
+       "scenario": "profile-problem-engine-write-rule-refuses-ordinary-class",
+       "case": "alternate-root"
       }
      ],
      "artefacts": [],
@@ -13365,7 +13655,7 @@
       "tools/reviewer_cli.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance.",
+     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance. Checkpoint 28 (CP27-01): a phase profile PROBLEM (absent, empty, altered with its own metadata, older copy, alternate path or root) refuses EVERY class, ordinary classes included, on every direct path (class_refusal checks the profile first, then requires each named K5 class in the admitted set): state store, artifact store, evidence store, protected store, sealed log, the engine write rule and the direct RoutedGateway (which also refuses any call while the profile is unusable); no byte written or forwarded; the pinned profile still admits the ordinary classes.",
      "independent_verdict": null,
      "limitations": [
       "CR-0025: no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run of an admitted project reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted); the owner's provenance attestation is the phase 1 control",
@@ -13376,7 +13666,7 @@
       "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models is supporting unit evidence only"
      ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition; checkpoint 27 (CP26-02): test_cp27_phase1_data_admission.py (18 functions) read against the owner's phase 1 restriction; the CUSTOMER_DATA private-route positives of test_cp25/test_cp26/test_model_routes changed to the required phase 1 refusal; CR-0029: test_cp27_cr0029_data_attestation.py (14 functions) read against the owner's decision (signed attestation, governance profile, store refusal); the data-protection tests' CUSTOMER_DATA canaries moved to TEST_DATA with the store refusal asserted",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition; checkpoint 27 (CP26-02): test_cp27_phase1_data_admission.py (18 functions) read against the owner's phase 1 restriction; the CUSTOMER_DATA private-route positives of test_cp25/test_cp26/test_model_routes changed to the required phase 1 refusal; CR-0029: test_cp27_cr0029_data_attestation.py (14 functions) read against the owner's decision (signed attestation, governance profile, store refusal); the data-protection tests' CUSTOMER_DATA canaries moved to TEST_DATA with the store refusal asserted; checkpoint 28 (CP27-01): test_cp28_profile_fail_closed.py (10 functions) read against the reviewer's required correction; test_cp27_cr0029_data_attestation.py::test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_use builds its second project before breaking the profile and asserts that a project cannot be committed with a broken profile",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",

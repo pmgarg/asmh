@@ -127,8 +127,14 @@ def data_profile(phase: int) -> DataProfile:
 
 def class_refusal(classes: Any, phase: int) -> str | None:
     """Why data of `classes` may not be used or stored in `phase` on any route, or None. Non-iterable or string input
-    counts as its own (unreadable) class set and is left to the callers' K5 checks; this check names only refused
-    classes (the phase profile's non-admitted K5 classes and the code floor)."""
+    counts as its own (unreadable) class set and is left to the callers' K5 checks.
+
+    Checkpoint 28 CP27-01 (fail closed, CR-0029): the phase profile is checked FIRST: while it is absent, empty,
+    altered, an older copy or unparseable (DataProfile.problem) EVERY named class is refused, on every route and by
+    every store (pre-fix only the code floor was, so an ordinary class such as SOURCE_CODE was stored and forwarded
+    with no usable profile). With the verified profile every named K5 class other than SECRET must be in its
+    ADMITTED set, and the code floor is refused whatever the file says. SECRET (vault only) and names that are not K5
+    classes are not named here: the stores and the router refuse them with their own distinct validation."""
     if isinstance(classes, (str, bytes)) or classes is None:
         items: tuple = (classes,) if isinstance(classes, str) else ()
     else:
@@ -140,18 +146,24 @@ def class_refusal(classes: Any, phase: int) -> str | None:
     if not named:
         return None
     prof = data_profile(phase)
-    hit = sorted(named & prof.refused_classes)
+    if prof.problem:
+        return (f"data classified {', '.join(sorted(named))} cannot be used or stored in runtime phase {phase}: no "
+                f"class is admitted while the governance phase profile is unusable (CR-0029, fail closed): "
+                f"{prof.problem}")
+    valid = named & (K5_DATA_CLASSES - {"SECRET"})
+    hit = sorted((valid - prof.admitted_classes) | (named & prof.refused_classes) | (named & _FLOOR_REFUSED))
     if not hit:
         return None
     return (f"data classified {', '.join(hit)} is not admitted in runtime phase {phase} (CR-0025; CR-0029 phase "
             f"profile) and is refused on every route and by every store, whatever the data protection status: phase "
-            f"{phase} admits only {' or '.join(sorted(prof.admitted_provenance)) or 'no'} data"
-            + (f" ({prof.problem})" if prof.problem else ""))
+            f"{phase} admits only {' or '.join(sorted(prof.admitted_provenance)) or 'no'} data")
 
 
 def store_class_refusal(tag: Any, phase: int, what: str = "write") -> None:
     """R3-a: a store write of data class `tag` in `phase`, refused (PolicyDenied) when the phase does not admit it,
-    whatever the store's protection. Only refused classes are named here: tag validity is the store's own check."""
+    whatever the store's protection: every class while the phase profile is unusable (CP27-01), otherwise every K5
+    class outside the profile's admitted set and the code floor. Tag validity (an unknown tag, SECRET) stays the
+    store's own, distinct check, which every store runs before this one."""
     why = class_refusal(tag, phase) if isinstance(tag, str) else None
     if why:
         raise PolicyDenied(f"{what} refused: {why}")

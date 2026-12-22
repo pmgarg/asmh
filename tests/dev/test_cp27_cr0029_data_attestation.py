@@ -313,6 +313,9 @@ def test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_us
     gw = _gateway_for(p, (PUBLIC,), ups, SRC)({"run_id": run})
     assert _call(gw)[0] == 200
     real = DA.PHASE_PROFILE_PATH.read_bytes()
+    # checkpoint 28 CP27-01: the second (unadmitted) project is committed while the pinned profile is in force; with
+    # an unusable profile its SPEC project record is itself refused by the state store (asserted below)
+    q, _t, _r, _ = _world(tmp_path / "q", identity_keys)
     alt = tmp_path / "governance" / "phase-profile.json"
     alt.parent.mkdir()
     if case == "absent":
@@ -337,7 +340,8 @@ def test_the_phase_profile_file_absent_or_altered_refuses_every_admission_and_us
         _call(gw)
     _refused(p, run, "phase profile")
     assert any("phase profile" in x for x in p.cp.data_admission_problems(p.prj))
-    q, _t, _r, _ = _world(tmp_path / "q", identity_keys)
+    with pytest.raises(PolicyDenied, match="phase profile"):
+        _world(tmp_path / "r", identity_keys)
     q.cp.reviewer_trust = p.cp.reviewer_trust
     with pytest.raises(PolicyDenied, match="phase profile"):
         q.cp.data_admission_packet(q.prj, provenance="SYNTHETIC_FIXTURE", dataset=FIXTURE)
