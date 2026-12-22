@@ -18,6 +18,7 @@ from pathlib import Path
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, REGISTER_FORMAT, _provision_ssh, load_credential
 import pytest
 
+from tests.dev.cp19_resume_drill import merge_invariant_problems
 from tests.dev.test_integration_flow import needs_grader
 from tests.dev.test_source_review import _signed
 
@@ -79,7 +80,12 @@ def test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_th
     assert b["outcome"] == "DONE" and not b["completion"], (b["outcome"], b["completion"])
     assert b["decided"] and not b["refused"]
     assert set(b["judged"]) == {"DECIDED"} and set(b["decided_by"]) == {"owner-test-verifier"}, b
-    assert b["merge_requests"] == ["MERGED"] and b["merges"] == 1 and b["baselines"] >= 1, b
+    # checkpoint 28 (CI run 51006703182): a builder candidate replaced BEFORE the wait (a tool call that missed the K1
+    # permission window is a fail-closed DENY; tests/dev/test_cp28_resume_superseded_candidate.py) leaves its request
+    # SUPERSEDED (task retried) or REFUSED (merge tree failed, back to planning): exactly one request merged, of its
+    # task's current candidate, every other one closed for its stated reason, none made or refused after the decision
+    assert not merge_invariant_problems(a, b), merge_invariant_problems(a, b)
+    assert b["merge_requests"].count("MERGED") == 1 and b["merges"] == 1 and b["baselines"] >= 1, b
     # 5. nothing restarted: same project, no new agent run, attempts, rework and budget accounts carried on
     assert b["project"] == a["project"] and b["projects"] == a["projects"] == [a["project"]]
     assert b["runs"] == a["runs"] > 0, "no agent ran again after the decision"
