@@ -26,6 +26,13 @@ logged as a `policy.decided` event (decide(), never recheck()).
   log themselves, refuse the run's every later request and suspend it (K2 T07 coupled with R05).
 
 The returned object is always the K6 decision the engine logged, or that decision with ALLOW for a granted ASK.
+
+Checkpoint 28 (CP27-03), settlement: the decider `settles` its requests. `decide(run, request, request_key=...,
+deadline=...)` hands the caller's request key and deadline to the engine, which logs ONE decision for the key (or
+answers the one already logged for it); `settle(run, request, request_key=..., cause=...)` is the caller's own
+fail-closed end of the request when its window passed or the decision failed: a DENY ["fail_closed", cause] logged
+under the same key unless a decision settled it first, in which case that decision is the answer. Its input is made
+from the run view and the endpoint-checked request only (no port is called: a hung port must not hang it).
 """
 from __future__ import annotations
 
@@ -62,7 +69,21 @@ def permission_input(run: Any, request: Mapping[str, Any], ctx: Mapping[str, Any
     return inp
 
 
+def settlement_input(run: Any, request: Mapping[str, Any]) -> dict[str, Any]:
+    """The decision-log input of a request settled fail-closed: the action as requested and the run as the control
+    plane knows it (its committed view), nothing from a port."""
+    req = thaw(request)
+    params = req.get("params") if isinstance(req.get("params"), Mapping) else {}
+    return {"action": {"type": ACTION_TYPE, "target": str(req.get("tool") or ""), "params": params,
+                       "params_digest": req.get("params_digest")},
+            "subject": {"principal": run.run_id, "kind": "agent_role", "run_id": run.run_id, "task_id": run.task_id,
+                        "fencing_token": run.fencing_token},
+            "project": {"id": run.project_id}}
+
+
 class RunPermissionDecider:
+    settles = True                  # checkpoint 28: its decisions are settled in the engine's decision log
+
     def __init__(self, engine: Any, *, context_of: Callable[[Any], Mapping[str, Any]], approvals: Any = None,
                  rejection_limit: int = DEFAULT_REJECTION_LIMIT):
         self.engine, self.context_of = engine, context_of
@@ -73,15 +94,15 @@ class RunPermissionDecider:
         """The run's rejection limit this decider labels (the control plane suspends the run at it, CP25-04)."""
         return self.pep.rejection_limit
 
-    def decide(self, run: Any, request: Mapping[str, Any]) -> dict[str, Any]:
+    def decide(self, run: Any, request: Mapping[str, Any], *, request_key: str | None = None,
+               deadline: float | None = None) -> dict[str, Any]:
         ctx = self.context_of(run)
         inp = permission_input(run, request, ctx)
         conf = Confinement.from_mapping(thaw(ctx).get("confinement"))
-        d = dict(self.engine.decide(inp, confinement=conf))               # logged (policy.decided) before anything is answered
+        settle = {} if request_key is None else {"request_key": request_key, "deadline": deadline}
+        d = dict(self.engine.decide(inp, confinement=conf, **settle))     # logged (policy.decided) before anything is answered
         if d["decision"] == "DENY":
-            if self.engine.run_denials(run.run_id) >= self.pep.rejection_limit:
-                return {**d, "reasons": list(d["reasons"]) + ["rejection_limit_reached"]}
-            return d
+            return self._labelled(run, d)
         if d["decision"] != "ASK":
             return d                                     # ALLOW, MODIFY (the runtime applies modified_action), DEFER
         try:                                             # the PEP's ASK handling: grant, prior outcome, or request
@@ -101,6 +122,19 @@ class RunPermissionDecider:
             return out
         return _as(d, "ALLOW", "ask_approval_granted")
 
+    def settle(self, run: Any, request: Mapping[str, Any], *, request_key: str, cause: str,
+               latency_ms: float = 0.0) -> dict[str, Any]:
+        """The request's one logged decision when the caller could not take it from `decide` (see the module
+        docstring): DENY ["fail_closed", cause], or the decision that settled the request first."""
+        d = dict(self.engine.settle_fail_closed(settlement_input(run, request), request_key=request_key, cause=cause,
+                                                latency_ms=latency_ms))
+        return self._labelled(run, d) if d["decision"] == "DENY" else d
+
+    def _labelled(self, run: Any, d: dict[str, Any]) -> dict[str, Any]:
+        if self.engine.run_denials(run.run_id) >= self.pep.rejection_limit:
+            return {**d, "reasons": list(d["reasons"]) + ["rejection_limit_reached"]}
+        return d
+
 
 def _as(d: Mapping[str, Any], decision: str, reason: str) -> dict[str, Any]:
     out = {k: v for k, v in d.items() if k not in ("ask", "modified_action", "defer")}
@@ -112,4 +146,4 @@ def run_permission_decider(engine: Any, *, context_of: Callable[[Any], Mapping[s
     return RunPermissionDecider(engine, context_of=context_of, approvals=approvals, rejection_limit=rejection_limit)
 
 
-__all__ = ["ACTION_TYPE", "RunPermissionDecider", "permission_input", "run_permission_decider"]
+__all__ = ["ACTION_TYPE", "RunPermissionDecider", "permission_input", "run_permission_decider", "settlement_input"]

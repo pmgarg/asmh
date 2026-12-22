@@ -13613,6 +13613,21 @@
        "id": "tests/dev/test_cp27_policy_latency.py::test_a_decision_that_waited_past_the_deadline_for_the_log_is_denied",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp28_decision_settlement.py::test_reviewer_probe_the_engine_itself_turns_an_allow_whose_log_write_passes_the_deadline_into_deny",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp28_decision_settlement.py::test_a_slow_log_write_never_answers_or_logs_an_allow_past_the_deadline",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp28_decision_settlement.py::test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
      "positive": [
@@ -13647,10 +13662,26 @@
        "node": "tests/dev/test_cp27_policy_latency.py::test_a_decision_that_waited_past_the_deadline_for_the_log_is_denied",
        "scenario": "history-wait-times-out-to-deny",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_decision_settlement.py::test_reviewer_probe_the_engine_itself_turns_an_allow_whose_log_write_passes_the_deadline_into_deny",
+       "scenario": "slow-log-write-times-out-to-deny",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_decision_settlement.py::test_a_slow_log_write_never_answers_or_logs_an_allow_past_the_deadline",
+       "scenario": "endpoint-slow-log-no-late-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_decision_settlement.py::test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record",
+       "scenario": "endpoint-hung-decision-no-late-allow",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/endpoints.py",
       "asmh/core/store.py",
       "asmh/policy/engine.py",
       "asmh/policy/floor.py",
@@ -13660,7 +13691,7 @@
       "asmh/security/observed_controls.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27)",
+     "verdict_reason": "load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW",
      "independent_verdict": null,
      "limitations": [
       "the SRS 'reference host' is not defined in the baseline; measured on the CI runner (ubuntu-24.04) and a 2-core pinned local host"
