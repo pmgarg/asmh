@@ -694,7 +694,15 @@ class LoopCheckedDecider:
                  effects: Callable[[Callable[[], None]], None] | None = None):
         self.inner, self.monitor, self.trajectory, self.effects = inner, monitor, trajectory, effects
 
-    def decide(self, run: RunView, request: Mapping[str, Any]) -> Mapping[str, Any]:
+    @property
+    def settles(self) -> bool:
+        """Checkpoint 28 (CP27-03): settled exactly when the policy decider it passes calls to is."""
+        return bool(getattr(self.inner, "settles", False))
+
+    def settle(self, run: RunView, request: Mapping[str, Any], **kw: Any) -> Mapping[str, Any]:
+        return self.inner.settle(run, request, **kw)
+
+    def decide(self, run: RunView, request: Mapping[str, Any], **settlement: Any) -> Mapping[str, Any]:
         if self.effects is None:
             if self.trajectory is not None:
                 self.trajectory.record(run, request)
@@ -715,7 +723,7 @@ class LoopCheckedDecider:
         if v.action == "SUSPEND":
             return {"decision_id": new_id("pol"), "decision": "DENY", "reasons": [v.reason or "SUSPENDED"],
                     "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
-        return self.inner.decide(run, request)
+        return self.inner.decide(run, request, **settlement)
 
 
 # ----------------------------------------------------------------------------------------------- K1 requests

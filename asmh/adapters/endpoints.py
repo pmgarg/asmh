@@ -27,12 +27,14 @@ from __future__ import annotations
 
 import concurrent.futures
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import StateStore
-from asmh.core.interfaces import AsmhError, Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest
+from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, new_id,
+                                  record_digest)
 from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues, rfc3339,
                               utcnow, validate_message,
                               same_token, warm_validators)
@@ -78,6 +80,13 @@ class RunSink(Protocol):
 
 
 class PermissionDecider(Protocol):
+    """Checkpoint 28 (CP27-03): a decider whose `settles` is true keeps a decision log (B's RunPermissionDecider over
+    the policy engine). It is called as `decide(run, request, request_key=..., deadline=...)` and, when the endpoint's
+    window passed or the decision failed, `settle(run, request, request_key=..., cause=..., latency_ms=...)`; both
+    return the request's ONE logged decision (whoever logs first for the key settles it). A decider without a log
+    (`settles` absent or false) is called as `decide(run, request)` and its failures are answered with the endpoint's
+    own fail-closed DENY, as before."""
+
     def decide(self, run: RunView, request: Mapping[str, Any]) -> Mapping[str, Any]:
         """Return a K6 policy/decision for the tool call (policy engine, C04)."""
 
@@ -288,9 +297,18 @@ class RunEndpoints:
         raise NotFound(endpoint)
 
     def _decide(self, run: RunView, body: Mapping[str, Any]) -> dict[str, Any]:
-        """K1 s2: 250 ms, fail closed. Anything other than a schema-valid decision for this request is DENY."""
+        """K1 s2: 250 ms, fail closed. Anything other than a schema-valid decision for this request is DENY.
+
+        Checkpoint 28 (CP27-03): with a settling decider (one that keeps the decision log) the request has ONE
+        authoritative id, `b2:<run>:permission:<idempotency key>`, and one deadline, this window, shared with the
+        engine. The answer is always the request's logged decision: the decider's, or, when the window passed (a
+        thread cannot be cancelled once it runs) or the decision failed, `settle`'s DENY fail_closed with its platform
+        cause, or the decision that settled the request first. A request that cannot be settled (the log is down) is
+        answered with no decision (503: the runtime fails closed), never with one that is in no log."""
         if record_digest(body["params"]) != body["params_digest"]:
             raise ValidationError("params_digest does not match params")
+        if getattr(self._policy, "settles", False) is True:
+            return self._settled_decision(run, body)
         fut = self._pool.submit(self._policy.decide, run, dict(body))
         try:
             decision = dict(fut.result(timeout=self._permission_timeout))
@@ -304,6 +322,30 @@ class RunEndpoints:
         if decision["params_digest"] != body["params_digest"]:
             return self._deny(run, body, "PDP_DECISION_FOR_OTHER_PARAMS")
         return decision
+
+    def _settled_decision(self, run: RunView, body: Mapping[str, Any]) -> dict[str, Any]:
+        start = time.perf_counter()
+        deadline = start + self._permission_timeout
+        key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
+        fut = self._pool.submit(self._policy.decide, run, dict(body), request_key=key, deadline=deadline)
+        try:
+            decision = dict(fut.result(timeout=max(0.0, deadline - time.perf_counter())))
+        except concurrent.futures.TimeoutError:
+            cause = "endpoint_timeout"
+        except Exception as e:                      # noqa: BLE001 - settled below; a reused key is refused there
+            cause = f"endpoint_error:{type(e).__name__}"
+        else:
+            if message_issues("policy/decision", decision):
+                cause = "endpoint_decision_invalid"
+            elif decision["params_digest"] != body["params_digest"]:
+                cause = "endpoint_decision_for_other_params"
+            else:
+                return decision
+        settled = dict(self._policy.settle(run, dict(body), request_key=key, cause=cause,
+                                           latency_ms=(time.perf_counter() - start) * 1000))
+        if message_issues("policy/decision", settled) or settled["params_digest"] != body["params_digest"]:
+            raise Unavailable("the request's settled decision is not a decision for it (nothing is answered)")
+        return settled
 
     @staticmethod
     def _deny(run: RunView, body: Mapping[str, Any], reason: str) -> dict[str, Any]:

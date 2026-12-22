@@ -14,6 +14,16 @@
       validate d against K5 policy/decision (payload rule)                                             -> else DENY fail_closed
       the whole evaluation (history read included) took longer than the deadline (NFR-PF-01)           -> DENY fail_closed
       append a `policy.decided` event (K6 section 5 fields + redacted input) in its own transaction; only then return
+      the deadline is checked again INSIDE that transaction, after the append (lock waits and a slow write included):
+      a non-DENY past it is rolled back and the decision is logged as DENY fail_closed decision_deadline instead
+
+Checkpoint 28 (CP27-03), settlement of a request: a caller that names its request (`request_key`, e.g. the B2 run
+endpoint's `b2:<run>:permission:<idempotency key>`) and its deadline gets ONE durable decision for it: the decision id is
+derived from the key (`settled_decision_id`), the log record carries the key as its idempotency key, and whoever writes
+first for the key (this evaluation, or `settle_fail_closed`: the caller's own DENY fail_closed with its platform cause
+when its window passed or the decision failed) settles it. Every later evaluation or settlement of the key logs
+nothing and returns the settled decision (replayed from the log, digest-checked), so a late decision can neither grant
+nor disagree with it; the same key with other parameters is a Conflict (IDEMPOTENCY_KEY_REUSED).
 
 The decision log is the hash-chained event log of the core state store (S1.1.1), so it shares its tamper evidence.
 If the log write fails the decision is not returned (the enforcement point raises; nothing executes).
@@ -22,6 +32,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, replace
+import hashlib
 import logging
 import re
 import threading
@@ -29,7 +40,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import EventDraft, ReadView, StateStore, Unavailable, ValidationError, new_id, record_digest
+from asmh.core.api import (Conflict, DuplicateEvent, EventDraft, ReadView, StateStore, Unavailable, ValidationError,
+                           new_id, record_digest, thaw)
 from asmh.policy.bundle import PolicyBundleRegistry
 from asmh.policy.floor import Confinement, deny_floor
 from asmh.policy.pdp import PdpError
@@ -43,7 +55,7 @@ DEFAULT_DEADLINE_S = 0.250        # NFR-PF-01: decisions slower than the p99 bou
 
 
 STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision",
-          "approval")
+          "approval", "settlement")
 
 
 def enforcement(stage: str) -> dict[str, Any]:
@@ -51,10 +63,12 @@ def enforcement(stage: str) -> dict[str, Any]:
     derived from these committed records, never copied from a registered configuration). `deny_floor` is `passed`
     when the deny floor ran and let the request through to the decision point, `denied` when the floor (or its
     failure) decided, `not_reached` when the input was refused before the floor. `pdp` is `true` when the signed
-    bundle's decision point answered (the logged bundle digest names that bundle)."""
+    bundle's decision point answered (the logged bundle digest names that bundle). `settlement`: a DENY fail_closed
+    the caller settled its request with (checkpoint 28): no step of the pipeline decided it."""
     if stage not in STAGES:
         stage = "unknown"
-    floor = {"invalid_input": "not_reached", "floor": "denied", "unknown": "unknown"}.get(stage, "passed")
+    floor = {"invalid_input": "not_reached", "floor": "denied", "unknown": "unknown",
+             "settlement": "not_reached"}.get(stage, "passed")
     return {"stage": stage, "deny_floor": floor,
             "pdp": stage in ("pdp", "history", "modify", "invalid_decision", "approval")}
 
@@ -93,6 +107,17 @@ class RunDecision:
                    str(payload.get("action_type", "")), target, str(payload.get("params_digest", "")),
                    str(payload.get("bundle_digest", "")), tuple(str(r) for r in payload.get("reasons") or ()),
                    str(enf.get("stage", "unknown")))
+
+
+def settled_decision_id(request_key: str) -> str:
+    """Checkpoint 28 (CP27-03): the one decision id of a settled request, derived from its key alone (whoever settles
+    the request, and whenever, names the same decision)."""
+    h = hashlib.sha256(("asmh.policy.settlement\0" + request_key).encode()).digest()
+    return new_id("pol", ms=int.from_bytes(h[:6], "big"), rand=h[6:16])
+
+
+class _PastDeadline(Exception):
+    """A non-DENY decision whose log transaction reached the deadline: the transaction is rolled back."""
 
 
 def _ts(now: datetime) -> str:
@@ -229,14 +254,44 @@ class PolicyEngine:
         t = self.query_timeout_s if self.query_timeout_s is not None else getattr(self.registry, "query_timeout_s", None)
         return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0 else DEFAULT_DEADLINE_S
 
-    def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
-        """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params)."""
+    def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None,
+               request_key: str | None = None, deadline: float | None = None) -> dict[str, Any]:
+        """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params).
+        Checkpoint 28 (CP27-03): `request_key` names the caller's request; its decision is settled once (see the module
+        docstring) and an already settled request is answered from the log without being decided again. `deadline`
+        (a `time.perf_counter()` instant): the caller's own deadline for the request; the earlier of it and this
+        engine's deadline bounds the evaluation AND the log transaction."""
         start = time.perf_counter()
-        deadline = start + self.deadline_s()
-        self.refresh()                                      # history from the durable log, not this object's memory
-        inp, out, stage = self._evaluate(raw_input, confinement, deadline)
+        own = start + self.deadline_s()
+        deadline = own if deadline is None else min(own, deadline)
+        decision_id = settled_decision_id(request_key) if request_key is not None else None
+        with self._lock, self.store.read() as u:           # history from the durable log, not this object's memory
+            self._catch_up(u)
+            prior = u.events.find(decision_id, request_key) if request_key is not None else None
+        if prior is not None:                               # settled already (a re-send, or a thread woken up late)
+            act = raw_input.get("action") if isinstance(raw_input, Mapping) else None
+            return self._settled(prior.payload, self._params_digest(raw_input if isinstance(raw_input, Mapping)
+                                                                    else {}),
+                                 act.get("type") if isinstance(act, Mapping) else None)
+        inp, out, stage = self._evaluate(raw_input, confinement, deadline, decision_id)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
-        return self._log(inp, out, latency_ms, confinement, stage)
+        return self._log(inp, out, latency_ms, confinement, stage, request_key=request_key, deadline=deadline)
+
+    def settle_fail_closed(self, raw_input: Mapping[str, Any], *, request_key: str, cause: str,
+                           latency_ms: float = 0.0) -> dict[str, Any]:
+        """Checkpoint 28 (CP27-03): settle the request `request_key` as DENY ["fail_closed", `cause`] (its platform
+        cause: `endpoint_timeout`, `endpoint_error:<type>`, ...) unless it is settled already; returns the request's one
+        logged decision (this DENY, or the decision that settled it first). Logged like every decision (K6 section 5),
+        so it counts toward the run's rejection limit like every logged DENY (frozen FR-POL-08 counting). Raises if
+        the log cannot be written (nothing is answered; the caller must not execute)."""
+        inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
+        active = self.registry.active()
+        out = {"decision_id": settled_decision_id(request_key), "decision": "DENY", "reasons": ["fail_closed", cause],
+               "obligations": [], "params_digest": self._params_digest(inp),
+               "bundle": active[0].ref() if active is not None else NO_BUNDLE}
+        if list(self._decision_validator.iter_errors(out)):
+            out = {**out, "reasons": ["fail_closed", "invalid_decision"]}
+        return self._log(inp, out, round(float(latency_ms), 3), None, "settlement", request_key=request_key)
 
     def derived_deny(self, raw_input: Mapping[str, Any], decision: Mapping[str, Any], reason: str) -> dict[str, Any]:
         """cp22 Fpolicy-03 (a): the DENY an ASK ends in when its approval was DENIED or EXPIRED, logged as its own
@@ -260,8 +315,9 @@ class PolicyEngine:
         return self._evaluate(raw_input, confinement, time.perf_counter() + self.deadline_s())[1]
 
     def _evaluate(self, raw_input: Mapping[str, Any], confinement: Confinement | None = None,
-                  deadline: float | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
-        decision_id = new_id("pol")
+                  deadline: float | None = None,
+                  decision_id: str | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
+        decision_id = decision_id or new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
         active = self.registry.active()          # ONE snapshot per decision: it evaluates, is logged and is returned
@@ -396,7 +452,8 @@ class PolicyEngine:
 
     # ------------------------------------------------------------------ decision log (K6 section 5)
     def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float,
-             confinement: Confinement | None = None, stage: str = "unknown") -> None:
+             confinement: Confinement | None = None, stage: str = "unknown", *, request_key: str | None = None,
+             deadline: float | None = None) -> dict[str, Any]:
         subj = inp.get("subject") if isinstance(inp.get("subject"), Mapping) else {}
         proj = inp.get("project") if isinstance(inp.get("project"), Mapping) else {}
         action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
@@ -422,39 +479,110 @@ class PolicyEngine:
         actor = {"id": str(subj.get("principal") or "unknown"), "kind": kind}
         draft = EventDraft(project_id=project_id, type="policy.decided", subject_type="policy_decision",
                            subject_id=out["decision_id"], actor=actor, payload=payload,
-                           correlation_id=subj.get("run_id"), idempotency_key=out["decision_id"])
+                           correlation_id=subj.get("run_id"), idempotency_key=request_key or out["decision_id"])
         with self._lock:
             try:
                 try:
-                    ev, out, payload = self._log_write(draft, out, payload)
-                except Unavailable as e:
-                    if not e.extensions.get("stop_record_unwritten"):
-                        raise
-                    # checkpoint 27 cold review (fail closed): the run's stop record could not be written. The decision
-                    # is logged WITHOUT it (the whole first transaction rolled back): a DENY still counts, so the run's
-                    # logged denials reach its limit and every later decision of the run is refused by that count (a
-                    # logged DENY, rejection_limit_reached), never an ALLOW because the limit-reaching DENY was lost
-                    _LOG.error("decision %s: %s; logged without the stop record (the run stays stopped by its "
-                               "denial count)", out["decision_id"], e.detail)
-                    ev, out, payload = self._log_write(draft, out, payload, stop_records=False)
+                    ev, out, payload, settled = self._write(draft, out, payload, request_key, deadline)
+                except _PastDeadline:
+                    # checkpoint 28 (CP27-03): the non-DENY reached the deadline inside its own log transaction (a slow
+                    # write, a lock wait): that transaction is rolled back and THIS is the decision, logged instead
+                    out = {"decision_id": out["decision_id"], "decision": "DENY",
+                           "reasons": ["fail_closed", "decision_deadline"], "obligations": [],
+                           "params_digest": out["params_digest"], "bundle": out["bundle"]}
+                    payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
+                               "enforcement": enforcement("pdp_error")}
+                    draft = replace(draft, payload=payload)
+                    ev, out, payload, settled = self._write(draft, out, payload, request_key, None)
             except ValidationError:
                 raise
             except Exception as e:  # noqa: BLE001 - log unavailable: the caller must not execute
+                if isinstance(e, Conflict) and e.extensions.get("reason") == "IDEMPOTENCY_KEY_REUSED":
+                    raise                              # checkpoint 28: the key was settled for another request
+                if isinstance(e, DuplicateEvent) and request_key is not None:
+                    # another writer settled this request between our read and our append: its decision is the answer
+                    self._catch_up_now()
+                    return self._settled(e.existing.payload, out["params_digest"], payload["action_type"])
                 raise Unavailable(f"decision log write failed: {e}") from e
+            if settled is not None:                    # the request was settled already: nothing was written
+                return settled
             self._note(payload, ev.seq)
             self._seq = max(self._seq, ev.seq)
         return out
 
+    def _catch_up_now(self) -> None:
+        """Fold the durable log into the index (caller holds self._lock)."""
+        with self.store.read() as u:
+            self._catch_up(u)
+
+    def _write(self, draft: EventDraft, out: Mapping[str, Any], payload: dict, request_key: str | None,
+               deadline: float | None) -> tuple[Any, Mapping[str, Any], dict, dict | None]:
+        """`_log_write`, with its fallback when the run's stop record cannot be written."""
+        try:
+            return self._log_write(draft, out, payload, request_key=request_key, deadline=deadline)
+        except Unavailable as e:
+            if not e.extensions.get("stop_record_unwritten"):
+                raise
+            # checkpoint 27 cold review (fail closed): the run's stop record could not be written. The decision
+            # is logged WITHOUT it (the whole first transaction rolled back): a DENY still counts, so the run's
+            # logged denials reach its limit and every later decision of the run is refused by that count (a
+            # logged DENY, rejection_limit_reached), never an ALLOW because the limit-reaching DENY was lost
+            _LOG.error("decision %s: %s; logged without the stop record (the run stays stopped by its "
+                       "denial count)", out["decision_id"], e.detail)
+            return self._log_write(draft, out, payload, stop_records=False, request_key=request_key,
+                                   deadline=deadline)
+
+    def _settled(self, logged: Mapping[str, Any], params_digest: str, action_type: str | None) -> dict[str, Any]:
+        """Checkpoint 28 (CP27-03): the K6 decision a settled request was answered with, rebuilt from its log record
+        and checked against the digest logged with it (a payload the log keeps redacted cannot be replayed: refused,
+        nothing is answered). The same key for other parameters is not this request (Conflict)."""
+        logged = thaw(logged)
+        if logged.get("params_digest") != params_digest or (action_type is not None
+                                                            and logged.get("action_type") != action_type):
+            raise Conflict("the request's key was settled for other parameters", reason="IDEMPOTENCY_KEY_REUSED",
+                           decision_id=logged.get("decision_id"))
+        rec = logged.get("settlement") if isinstance(logged.get("settlement"), Mapping) else {}
+        out = {"decision_id": logged.get("decision_id"), "decision": logged.get("decision"),
+               "reasons": list(logged.get("reasons") or []), "params_digest": logged.get("params_digest"),
+               "bundle": {"version": logged.get("bundle_version"), "digest": logged.get("bundle_digest")}}
+        if "obligations" in rec:
+            out["obligations"] = list(rec["obligations"])
+        out.update(rec.get("payload") or {})
+        if rec.get("decision_digest") != record_digest(out):
+            raise Unavailable("the settled decision cannot be replayed exactly from the decision log (fail closed)",
+                              decision_id=out["decision_id"])
+        return out
+
+    @staticmethod
+    def _settlement(request_key: str, out: Mapping[str, Any]) -> dict[str, Any]:
+        """What the log keeps of a settled decision so that it can be replayed exactly: its key, its obligations, its
+        K6 payload (redacted like the input) and the digest of the decision as answered."""
+        rec: dict[str, Any] = {"request_key": request_key, "decision_digest": record_digest(out)}
+        if "obligations" in out:
+            rec["obligations"] = list(out["obligations"])
+        extra = {k: out[k] for k in PAYLOAD.values() if k in out}
+        if extra:
+            rec["payload"] = redact(extra)
+        return rec
+
     def _log_write(self, draft: EventDraft, out: Mapping[str, Any], payload: dict, *,
-                   stop_records: bool = True) -> tuple[Any, Mapping[str, Any], dict]:
-        """One decision-log transaction (under ``self._lock``): (the appended event, the decision, its payload).
-        ``stop_records=False``: the run admission barrier still decides (a stopped run gets a DENY) but writes no stop
-        record (the fallback of ``_log`` when that record cannot be written)."""
+                   stop_records: bool = True, request_key: str | None = None,
+                   deadline: float | None = None) -> tuple[Any, Mapping[str, Any], dict, dict | None]:
+        """One decision-log transaction (under ``self._lock``): (the appended event, the decision, its payload, None),
+        or (the settling event, its decision, its payload, that decision) when the request ``request_key`` was
+        settled already (nothing is written). ``stop_records=False``: the run admission barrier still decides (a
+        stopped run gets a DENY) but writes no stop record (the fallback of ``_log`` when that record cannot be
+        written). ``deadline``: a non-DENY still in this transaction after it raises _PastDeadline (rolled back)."""
         kw = {} if stop_records else {"write_stop": False}
         with self.store.transaction() as uow:
             # cp22 Fpolicy-03 (b): a DENY of these exact parameters for this run that another writer logged
             # after this decision was evaluated still refuses it (decided again in the log's transaction)
             self._catch_up(uow)
+            if request_key is not None:              # checkpoint 28: settled first by another writer -> that decision
+                prior = uow.events.find(out["decision_id"], request_key)
+                if prior is not None:
+                    return prior, out, payload, self._settled(prior.payload, out["params_digest"],
+                                                              payload["action_type"])
             run_id = payload["run_id"]
             if (run_id and out["decision"] != "DENY"
                     and self.prior_denials(run_id, payload["action_type"], payload["params_digest"]) > 0):
@@ -475,10 +603,17 @@ class PolicyEngine:
                 payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
                            "enforcement": enforcement("history")}
                 draft = replace(draft, payload=payload)
+            if request_key is not None:
+                payload = {**payload, "settlement": self._settlement(request_key, out)}
+                draft = replace(draft, payload=payload)
             ev = uow.events.append(draft)
             if adm is not None and payload["decision"] == "DENY" and stop_records:
                 # the DENY that reaches the run's limit and the run's stop flag commit together, or (the stop record
                 # unwritable: _log's fallback) the DENY alone, whose count keeps the run stopped
                 adm.after_denial(uow, run_id, denials=self.run_denials(run_id) + 1,
                                  decision_id=out["decision_id"])
-        return ev, out, payload
+            if deadline is not None and payload["decision"] != "DENY" and time.perf_counter() > deadline:
+                # checkpoint 28 (CP27-03): the last step before COMMIT. A non-DENY that is not final by its deadline
+                # is never committed (NFR-PF-01 "slower decisions time out to deny", the log write included)
+                raise _PastDeadline()
+        return ev, out, payload, None

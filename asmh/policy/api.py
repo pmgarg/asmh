@@ -10,7 +10,7 @@ Implementation status is tracked per story in governance/implementation-ledger.j
 from asmh.policy.bundle import (REQUIRED_PACKAGES, BundleRefused, EngineBundleHighWater, LoadedBundle, PolicyBundleRegistry,  # noqa: F401
                                 PolicyTrust, SignerEntry, author_sign, bundle_digest, check_bundle_signature,
                                 read_bundle_files, review_sign, sign_bundle, signed_statement)
-from asmh.policy.engine import PolicyEngine, redact, worst_of  # noqa: F401
+from asmh.policy.engine import PolicyEngine, redact, settled_decision_id, worst_of  # noqa: F401
 from asmh.policy.floor import Confinement, deny_floor  # noqa: F401
 from asmh.policy.pdp import OpaServer, PdpError  # noqa: F401
 from asmh.policy.pep import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, ApprovalRequired, Deferred,  # noqa: F401
@@ -52,7 +52,7 @@ __all__ += ["EVAL_OPERATOR_ACTOR", "EVAL_OPERATOR_GRANTS", "EVAL_OPERATOR_ID", "
 from asmh.policy.run_permissions import (RunPermissionDecider, permission_input,  # noqa: F401,E402
                                          run_permission_decider)
 
-__all__ += ["RunPermissionDecider", "permission_input", "run_permission_decider"]
+__all__ += ["RunPermissionDecider", "permission_input", "run_permission_decider", "settled_decision_id"]
 from asmh.policy.approvals import (OWNER_RESOLUTION_KIND, OWNER_RESOLUTION_ROLE,  # noqa: F401,E402
                                    OWNER_RESOLUTION_SUBJECTS)
 

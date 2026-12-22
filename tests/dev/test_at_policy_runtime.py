@@ -369,6 +369,9 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
         # within the decision point's deadline plus the log write (checkpoint 27: was < 1.0 s, four times the bound)
         assert d["decision"] == "DENY" and d["reasons"][0] == "fail_closed" \
             and time.monotonic() - t < server.timeout_s + 0.25  # AT-NFR-PF-01: NEGATIVE hung-pdp-times-out-to-deny
+        # checkpoint 28 (CP27-03): the time-out DENY answered is the one durable record (same id, same decision)
+        on_log = [e.payload for e in store.iter_events() if e.type == "policy.decided"]
+        assert [(p["decision_id"], p["decision"]) for p in on_log] == [(d["decision_id"], "DENY")], on_log
     finally:
         store.close()
 
