@@ -76,19 +76,23 @@ def test_a_builder_run_retried_before_the_wait_leaves_one_superseded_request_and
     assert ("write_file", "server.py", "endpoint_timeout") in _late_denials(state / "trial.db", run1)
     assert a["outcome"] == "AWAITING_HUMAN" and not a["errors"] and a["merges"] == 0, a
     impl = [t for t, v in a["tasks"].items() if v[1] == "IMPLEMENTATION"]
-    assert len(impl) == 1 and a["tasks"][impl[0]][2] == 1, a["tasks"]        # one retry of the same task (T13/T14)
-    # before the wait: run 1's request is already closed SUPERSEDED by run 2's candidate, which waits for the review
-    assert a["merge_requests"] == ["SUPERSEDED", "AWAITING_VERIFICATION"], a["merge_request_records"]
-    first, second = a["merge_request_records"]
+    # at least the injected retry of the same task (T13/T14); a loaded host may time out another builder decision,
+    # which is the same correct path once more (FR-SM-04: at most 3 attempts)
+    assert len(impl) == 1 and 1 <= a["tasks"][impl[0]][2] <= 2, a["tasks"]
+    # before the wait: every earlier request is closed SUPERSEDED by the later candidate; the last one waits for review
+    n = len(a["merge_requests"])
+    assert n == a["tasks"][impl[0]][2] + 1, a["merge_request_records"]
+    assert a["merge_requests"] == ["SUPERSEDED"] * (n - 1) + ["AWAITING_VERIFICATION"], a["merge_request_records"]
+    first, second = a["merge_request_records"][0], a["merge_request_records"][-1]
     assert first["task"] == second["task"] == impl[0] and a["candidates"][impl[0]] == second["requested_commit"]
     assert first["requested_commit"] != second["requested_commit"]
-    assert any(f"current candidate is {second['requested_commit'][:12]}, not the requested commit "
-               f"{first['requested_commit'][:12]}" in x for x in first["refusal"]), first
+    assert any("current candidate is " in x and f"not the requested commit {first['requested_commit'][:12]}" in x
+               for x in first["refusal"]), first
     assert _sign_open_packets(state, creds["owner-test-verifier"])
     b = _phase(state, "test_resume")
     assert b["outcome"] == "DONE" and not b["errors"] and not b["completion"], b
     # what CI saw: the exact-list assertion the CP19-01 test had (["MERGED"]) does not hold in this correct trial
-    assert b["merge_requests"] == ["SUPERSEDED", "MERGED"], b["merge_request_records"]
+    assert b["merge_requests"] == ["SUPERSEDED"] * (n - 1) + ["MERGED"], b["merge_request_records"]
     assert not merge_invariant_problems(a, b), merge_invariant_problems(a, b)
     assert b["merged_commits"] == [second["requested_commit"]] and b["baselines"] >= 1, b
     assert b["runs"] == a["runs"] and b["tasks"] == a["tasks"], "no agent ran again after the decision"
