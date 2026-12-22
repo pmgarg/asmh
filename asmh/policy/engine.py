@@ -25,6 +25,17 @@ when its window passed or the decision failed) settles it. Every later evaluatio
 nothing and returns the settled decision (replayed from the log, digest-checked), so a late decision can neither grant
 nor disagree with it; the same key with other parameters is a Conflict (IDEMPOTENCY_KEY_REUSED).
 
+CR-0033 (owner decision 2026-12-22, "Separate infra count"), platform fail-closed DENYs: a DENY whose ONLY cause is the
+platform (`platform_cause`: reasons exactly ["fail_closed", decision_deadline | pdp_error:* | no_verified_bundle |
+endpoint_timeout | endpoint_error:*], logged by this engine with the enforcement it writes for that cause) is enforced
+and logged like every decision, but it is not a denial of the action for the no-retry rule and is not counted toward
+the run's FR-POL-08 rejection limit (`run_denials`, the no-retry index). The run's CONSECUTIVE platform DENYs (any other
+decision of the run resets them) are counted from the log (`run_platform_denials`: the longest such sequence of the
+run); at PLATFORM_DENIAL_LIMIT (5) the run admission barrier stops the run and the control plane fails it (K2 T10,
+failure class INFRA). Trust anchor: the classification is read only from a `policy.decided` record that is the only
+event of its decision id and matches its own hash, payload digest and the next event's link (ReadView.record_provenance);
+nothing from the runtime's request is read; anything else is an ordinary DENY (counted).
+
 The decision log is the hash-chained event log of the core state store (S1.1.1), so it shares its tamper evidence.
 If the log write fails the decision is not returned (the enforcement point raises; nothing executes).
 """
@@ -52,10 +63,17 @@ RANK = {"DENY": 0, "ASK": 1, "DEFER": 2, "MODIFY": 3, "ALLOW": 4}
 PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
 NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
 DEFAULT_DEADLINE_S = 0.250        # NFR-PF-01: decisions slower than the p99 bound time out to deny
+PLATFORM_DENIAL_LIMIT = 5         # CR-0033: consecutive platform fail-closed DENYs that fail a run (class INFRA)
 
 
 STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision",
-          "approval", "settlement")
+          "approval", "settlement", "ask_outcome", "control_plane")
+
+# CR-0033: the platform causes of a fail-closed DENY (its second reason) and the enforcement stage the engine logs
+# with each: decided by the engine (deadline, decision point, bundle) or settled by the caller (its window, its error)
+PLATFORM_CAUSES = {"decision_deadline": "pdp_error", "no_verified_bundle": "no_bundle",
+                   "endpoint_timeout": "settlement"}
+PLATFORM_CAUSE_PREFIXES = {"pdp_error:": "pdp_error", "endpoint_error:": "settlement"}
 
 
 def enforcement(stage: str) -> dict[str, Any]:
@@ -64,13 +82,45 @@ def enforcement(stage: str) -> dict[str, Any]:
     when the deny floor ran and let the request through to the decision point, `denied` when the floor (or its
     failure) decided, `not_reached` when the input was refused before the floor. `pdp` is `true` when the signed
     bundle's decision point answered (the logged bundle digest names that bundle). `settlement`: a DENY fail_closed
-    the caller settled its request with (checkpoint 28): no step of the pipeline decided it."""
+    the caller settled its request with (checkpoint 28): no step of the pipeline decided it. `ask_outcome` (CR-0033):
+    an ASK of the decision point answered by its approval's known outcome (granted: ALLOW; denied or expired: DENY) in
+    the same decision. `control_plane`: a refusal the control plane answers a run's request with before any policy
+    step (its loop monitor's suspension, the run endpoints' refusal at the rejection limit)."""
     if stage not in STAGES:
         stage = "unknown"
     floor = {"invalid_input": "not_reached", "floor": "denied", "unknown": "unknown",
-             "settlement": "not_reached"}.get(stage, "passed")
+             "settlement": "not_reached", "control_plane": "not_reached"}.get(stage, "passed")
     return {"stage": stage, "deny_floor": floor,
-            "pdp": stage in ("pdp", "history", "modify", "invalid_decision", "approval")}
+            "pdp": stage in ("pdp", "history", "modify", "invalid_decision", "approval", "ask_outcome")}
+
+
+def platform_cause(payload: Mapping[str, Any]) -> str | None:
+    """CR-0033: the platform cause of a logged DENY whose ONLY cause is the platform, else None. Read from the logged
+    record only (never from its input): decision DENY, reasons exactly ["fail_closed", <cause>] with a platform cause,
+    `enforcement` exactly what this engine logs for that cause, and for a settled request (stage settlement) a decision
+    id derived from its own request key. Whether the record itself is trusted (written once, unaltered) is the
+    caller's check (PolicyEngine._trusted_platform)."""
+    try:
+        if payload.get("decision") != "DENY":
+            return None
+        reasons = payload.get("reasons")
+        if not isinstance(reasons, (list, tuple)) or len(reasons) != 2 or reasons[0] != "fail_closed" \
+                or not isinstance(reasons[1], str):
+            return None
+        cause = reasons[1]
+        stage = PLATFORM_CAUSES.get(cause) or next((s for p, s in PLATFORM_CAUSE_PREFIXES.items()
+                                                    if cause.startswith(p)), None)
+        enf = payload.get("enforcement")
+        if stage is None or not isinstance(enf, Mapping) or thaw(enf) != enforcement(stage):
+            return None
+        if stage == "settlement":
+            rec = payload.get("settlement")
+            key = rec.get("request_key") if isinstance(rec, Mapping) else None
+            if not isinstance(key, str) or payload.get("decision_id") != settled_decision_id(key):
+                return None
+        return cause
+    except Exception:  # noqa: BLE001 - a record that cannot be read as one is no platform DENY (it counts)
+        return None
 
 
 def redact(value: Any) -> Any:
@@ -96,9 +146,15 @@ class RunDecision:
     bundle_digest: str
     reasons: tuple[str, ...]
     stage: str
+    platform: bool = False         # CR-0033: a trusted platform fail-closed DENY (not counted, no retry block)
+
+    @property
+    def counted(self) -> bool:
+        """CR-0033: a DENY that counts toward the run's rejection limit and blocks the retry of its parameters."""
+        return self.decision == "DENY" and not self.platform
 
     @classmethod
-    def of(cls, payload: Mapping[str, Any], seq: int) -> "RunDecision":
+    def of(cls, payload: Mapping[str, Any], seq: int, *, platform: bool = False) -> "RunDecision":
         inp = payload.get("input_redacted") if isinstance(payload.get("input_redacted"), Mapping) else {}
         action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
         target = action.get("target") if isinstance(action.get("target"), str) else None
@@ -106,7 +162,7 @@ class RunDecision:
         return cls(int(seq), str(payload.get("decision_id", "")), str(payload.get("decision", "")),
                    str(payload.get("action_type", "")), target, str(payload.get("params_digest", "")),
                    str(payload.get("bundle_digest", "")), tuple(str(r) for r in payload.get("reasons") or ()),
-                   str(enf.get("stage", "unknown")))
+                   str(enf.get("stage", "unknown")), bool(platform))
 
 
 def settled_decision_id(request_key: str) -> str:
@@ -150,25 +206,49 @@ class PolicyEngine:
         # checkpoint 28 (CP27-02, FR-POL-08): the effects of each run admitted at the linearization point
         # (`admit_effect`) and not yet settled (`settle_effect`), guarded by self._lock like every stop writer
         self._in_flight: dict[str, int] = {}
+        # CR-0033: per run, its current and its longest sequence of consecutive platform fail-closed DENYs
+        self._streak: dict[str, int] = {}
+        self._platform_max: dict[str, int] = {}
         self._seq = 0                                      # the last log sequence folded into the index
         with self._lock, store.read() as u:                # build the no-retry index from the durable log
             self._catch_up(u)
 
     # ------------------------------------------------------------------ index of prior denials (FR-POL-08)
-    def _note(self, payload: Mapping[str, Any], seq: int = 0) -> None:
-        if payload.get("decision") == "DENY" and payload.get("run_id"):
+    def _note(self, payload: Mapping[str, Any], seq: int = 0, *, platform: bool = False) -> None:
+        """Fold one logged decision into the index. `platform` (CR-0033): it is a trusted platform fail-closed DENY:
+        logged and listed, but no denial of its parameters, not counted, and one more of the run's consecutive
+        platform DENYs (any other decision of the run ends the sequence)."""
+        platform = bool(platform) and payload.get("decision") == "DENY"
+        if payload.get("decision") == "DENY" and payload.get("run_id") and not platform:
             k = (payload["run_id"], payload["action_type"], payload["params_digest"])
             self._denied[k] = self._denied.get(k, 0) + 1
         run = payload.get("run_id")
         if isinstance(run, str) and run:
-            self._runs.setdefault(run, []).append(RunDecision.of(payload, seq))
+            self._runs.setdefault(run, []).append(RunDecision.of(payload, seq, platform=platform))
+            streak = self._streak.get(run, 0) + 1 if platform else 0
+            self._streak[run] = streak
+            self._platform_max[run] = max(self._platform_max.get(run, 0), streak)
+
+    def _trusted_platform(self, u: Any, ev: Any) -> bool:
+        """CR-0033 trust anchor: the event is a platform fail-closed DENY as THIS engine writes it (`platform_cause`)
+        and the FIRST event of its decision id, every event of that id matching its own hash, payload digest and the
+        next event's link (ReadView.record_provenance): a copy (a later event of the id), a record rewritten with its
+        own hash or any other shape is an ordinary DENY (counted). `u`: a unit of work or a ReadView."""
+        if ev.type != "policy.decided" or platform_cause(ev.payload) is None:
+            return False
+        view = u if isinstance(u, ReadView) else ReadView(u)
+        try:
+            events = view.record_provenance("policy_decision", str(ev.payload.get("decision_id", "")))
+        except Exception:  # noqa: BLE001 - altered or unreadable: not trusted as the engine's platform DENY
+            return False
+        return bool(events) and int(events[0].seq) == int(ev.seq)
 
     def _catch_up(self, u: Any) -> None:
         """cp22 Fpolicy-03 (b): fold every policy.decided event the durable log gained since the last fold, whoever
         wrote it (another engine object or process on the same store), into the index. Caller holds self._lock."""
         for ev in u.events.since(self._seq):
             if ev.type == "policy.decided":
-                self._note(ev.payload, ev.seq)
+                self._note(ev.payload, ev.seq, platform=self._trusted_platform(u, ev))
             self._seq = max(self._seq, ev.seq)
 
     def refresh(self) -> None:
@@ -180,8 +260,14 @@ class PolicyEngine:
         return self._denied.get((run_id, action_type, params_digest), 0) if run_id else 0
 
     def run_denials(self, run_id: str) -> int:
+        """The run's DENYs that count toward its rejection limit (CR-0033: platform fail-closed DENYs do not)."""
         # a snapshot of the index (another thread may be folding a decision in: never iterate the live dict)
         return sum(n for (r, _, _), n in list(self._denied.items()) if r == run_id)
+
+    def run_platform_denials(self, run_id: str) -> int:
+        """CR-0033: the longest sequence of consecutive platform fail-closed DENYs the run has in the decision log (as
+        of the last fold). It never decreases: a run that once reached PLATFORM_DENIAL_LIMIT stays stopped."""
+        return self._platform_max.get(run_id, 0)
 
     def run_decisions(self, run_id: str) -> list["RunDecision"]:
         """Checkpoint 27: the run's logged decisions, oldest first, as of the last refresh."""
@@ -196,7 +282,7 @@ class PolicyEngine:
         if not run_id or adm is None:
             return None
         self.refresh()
-        return adm.refusal_now(run_id, denials=self.run_denials(run_id))
+        return adm.refusal_now(run_id, denials=self.run_denials(run_id), platform=self.run_platform_denials(run_id))
 
     # ------------------------------------------------------------------ the admission linearization point
     def admit_effect(self, run_id: str, *, limit: int) -> str | None:
@@ -211,12 +297,16 @@ class PolicyEngine:
         store: committed before this read, it refuses; committed after it, the effect was admitted before it."""
         with self._lock, self.store.read() as u:
             self._catch_up(u)
-            denials = self.run_denials(run_id)
+            denials, platform = self.run_denials(run_id), self.run_platform_denials(run_id)
             adm = self.run_admission
             if adm is not None:
-                why = adm.refusal(ReadView(u), run_id, denials=denials)
+                why = adm.refusal(ReadView(u), run_id, denials=denials, platform=platform)
+            elif denials >= limit:
+                why = f"{denials} denials, rejection limit {limit}"
+            elif platform >= PLATFORM_DENIAL_LIMIT:
+                why = f"{platform} consecutive platform fail-closed denials, limit {PLATFORM_DENIAL_LIMIT}"
             else:
-                why = f"{denials} denials, rejection limit {limit}" if denials >= limit else None
+                why = None
             if why is None:
                 self._in_flight[run_id] = self._in_flight.get(run_id, 0) + 1
             return why
@@ -238,12 +328,31 @@ class PolicyEngine:
         """Checkpoint 28 (CP27-02): the run's DENYs as of the caller's store transaction (`view`, a ReadView), exactly, without this
         engine's lock (a reservation's committing transaction must not wait for the decision log's lock: that order is
         the decision log's own, lock then store). The index up to its fold position plus the durable log after it: a
-        DENY that another engine or process logged (also one logged without its stop record) is counted."""
+        DENY that another engine or process logged (also one logged without its stop record) is counted. CR-0033: a
+        trusted platform fail-closed DENY is not."""
+        return self._run_counts_in(view, run_id)[0]
+
+    def run_platform_denials_in(self, view: Any, run_id: str) -> int:
+        """CR-0033: `run_platform_denials` as of the caller's store transaction (see `run_denials_in`)."""
+        return self._run_counts_in(view, run_id)[1]
+
+    def _run_counts_in(self, view: Any, run_id: str) -> tuple[int, int]:
         seq = self._seq                                     # every event up to here is folded into the index
-        known = sum(1 for d in self.run_decisions(run_id) if d.decision == "DENY" and 0 < d.seq <= seq)
-        later = sum(1 for ev in view.events_since(seq) if ev.type == "policy.decided"
-                    and ev.payload.get("run_id") == run_id and ev.payload.get("decision") == "DENY")
-        return known + later
+        known = [d for d in self.run_decisions(run_id) if 0 < d.seq <= seq]
+        denials = sum(1 for d in known if d.counted)
+        streak = longest = 0
+        for d in known:
+            streak = streak + 1 if d.platform else 0
+            longest = max(longest, streak)
+        for ev in view.events_since(seq):
+            if ev.type != "policy.decided" or ev.payload.get("run_id") != run_id:
+                continue
+            platform = self._trusted_platform(view, ev)
+            if ev.payload.get("decision") == "DENY" and not platform:
+                denials += 1
+            streak = streak + 1 if platform else 0
+            longest = max(longest, streak)
+        return denials, longest
 
     # ------------------------------------------------------------------ decide
     def deadline_s(self) -> float:
@@ -255,12 +364,17 @@ class PolicyEngine:
         return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0 else DEFAULT_DEADLINE_S
 
     def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None,
-               request_key: str | None = None, deadline: float | None = None) -> dict[str, Any]:
+               request_key: str | None = None, deadline: float | None = None,
+               ask_outcome: Callable[[Mapping[str, Any], Mapping[str, Any]], tuple[str, str] | None] | None = None
+               ) -> dict[str, Any]:
         """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params).
         Checkpoint 28 (CP27-03): `request_key` names the caller's request; its decision is settled once (see the module
         docstring) and an already settled request is answered from the log without being decided again. `deadline`
         (a `time.perf_counter()` instant): the caller's own deadline for the request; the earlier of it and this
-        engine's deadline bounds the evaluation AND the log transaction."""
+        engine's deadline bounds the evaluation AND the log transaction. `ask_outcome(input, decision)` (CR-0033 /
+        CP27-03, the run permission decider's approval lookup): for an ASK of the decision point, the known outcome of
+        its approval scope, ("GRANTED" | "DENIED" | "EXPIRED", approval id) or None; a known outcome is the decision
+        logged and returned (`_ask_outcome`), so the request has ONE logged decision equal to its answer."""
         start = time.perf_counter()
         own = start + self.deadline_s()
         deadline = own if deadline is None else min(own, deadline)
@@ -273,7 +387,7 @@ class PolicyEngine:
             return self._settled(prior.payload, self._params_digest(raw_input if isinstance(raw_input, Mapping)
                                                                     else {}),
                                  act.get("type") if isinstance(act, Mapping) else None)
-        inp, out, stage = self._evaluate(raw_input, confinement, deadline, decision_id)
+        inp, out, stage = self._evaluate(raw_input, confinement, deadline, decision_id, ask_outcome)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
         return self._log(inp, out, latency_ms, confinement, stage, request_key=request_key, deadline=deadline)
 
@@ -281,9 +395,11 @@ class PolicyEngine:
                            latency_ms: float = 0.0) -> dict[str, Any]:
         """Checkpoint 28 (CP27-03): settle the request `request_key` as DENY ["fail_closed", `cause`] (its platform
         cause: `endpoint_timeout`, `endpoint_error:<type>`, ...) unless it is settled already; returns the request's one
-        logged decision (this DENY, or the decision that settled it first). Logged like every decision (K6 section 5),
-        so it counts toward the run's rejection limit like every logged DENY (frozen FR-POL-08 counting). Raises if
-        the log cannot be written (nothing is answered; the caller must not execute)."""
+        logged decision (this DENY, or the decision that settled it first). Logged like every decision (K6 section 5).
+        CR-0033: a platform cause (`endpoint_timeout`, `endpoint_error:*`) makes it a platform fail-closed DENY: not
+        counted toward the run's rejection limit and no retry block, one of the run's consecutive platform DENYs; any
+        other cause is an ordinary DENY. Raises if the log cannot be written (nothing is answered; the caller must not
+        execute)."""
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         active = self.registry.active()
         out = {"decision_id": settled_decision_id(request_key), "decision": "DENY", "reasons": ["fail_closed", cause],
@@ -292,6 +408,23 @@ class PolicyEngine:
         if list(self._decision_validator.iter_errors(out)):
             out = {**out, "reasons": ["fail_closed", "invalid_decision"]}
         return self._log(inp, out, round(float(latency_ms), 3), None, "settlement", request_key=request_key)
+
+    def refuse(self, raw_input: Mapping[str, Any], *, reasons: list[str], request_key: str | None = None
+               ) -> dict[str, Any]:
+        """CR-0033 / CP27-03 (K6 section 5 "every decision is logged"): a DENY the control plane answers a run's
+        request with before any policy step (its loop monitor's suspension LOOP_DETECTED, the run endpoints' refusal
+        at the rejection limit) is logged like every decision (stage control_plane, counted like any DENY: it is no
+        platform cause), settled under the request's key when given (an already settled request answers its settled
+        decision). Raises if the log cannot be written (nothing is answered)."""
+        inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
+        active = self.registry.active()
+        did = settled_decision_id(request_key) if request_key is not None else new_id("pol")
+        out = {"decision_id": did, "decision": "DENY", "reasons": [str(r) for r in reasons] or ["fail_closed"],
+               "obligations": [], "params_digest": self._params_digest(inp),
+               "bundle": active[0].ref() if active is not None else NO_BUNDLE}
+        if list(self._decision_validator.iter_errors(out)):
+            out = {**out, "reasons": ["fail_closed", "invalid_decision"]}
+        return self._log(inp, out, 0.0, None, "control_plane", request_key=request_key)
 
     def derived_deny(self, raw_input: Mapping[str, Any], decision: Mapping[str, Any], reason: str) -> dict[str, Any]:
         """cp22 Fpolicy-03 (a): the DENY an ASK ends in when its approval was DENIED or EXPIRED, logged as its own
@@ -315,8 +448,8 @@ class PolicyEngine:
         return self._evaluate(raw_input, confinement, time.perf_counter() + self.deadline_s())[1]
 
     def _evaluate(self, raw_input: Mapping[str, Any], confinement: Confinement | None = None,
-                  deadline: float | None = None,
-                  decision_id: str | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
+                  deadline: float | None = None, decision_id: str | None = None,
+                  ask_outcome: Callable[..., Any] | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
         decision_id = decision_id or new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
@@ -337,6 +470,9 @@ class PolicyEngine:
             errors = list(self._decision_validator.iter_errors(out))
         except Exception:  # noqa: BLE001 - an unrepresentable payload is an engine error: fail closed
             errors = [True]
+        if not errors and out["decision"] == "ASK" and ask_outcome is not None:
+            out, stage = self._ask_outcome(inp, out, stage, ask_outcome)
+            errors = list(self._decision_validator.iter_errors(out))
         if errors:
             out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "invalid_decision"],
                    "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
@@ -347,6 +483,27 @@ class PolicyEngine:
                    "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
             stage = "pdp_error"
         return inp, out, stage
+
+    @staticmethod
+    def _ask_outcome(inp: Mapping[str, Any], out: dict[str, Any], stage: str,
+                     lookup: Callable[..., Any]) -> tuple[dict[str, Any], str]:
+        """CR-0033 / CP27-03: an ASK whose approval scope has a known outcome is decided by it, in this decision: a
+        grant is ALLOW (reason ask_approval_granted, the ASK's obligations kept), a refusal or expiry is DENY (reasons
+        ask_approval_denied|expired and ask_approval_denied_or_expired: expiry counts as deny, FR-POL-05). No known
+        outcome: the ASK. A lookup that fails raises (the caller fails closed; nothing is logged as granted)."""
+        known = lookup(inp, out)
+        if not known:
+            return out, stage
+        state = known[0]
+        base = {k: v for k, v in out.items() if k not in PAYLOAD.values()}
+        if state == "GRANTED":
+            return {**base, "decision": "ALLOW", "reasons": list(out["reasons"]) + ["ask_approval_granted"]}, \
+                "ask_outcome"
+        if state in ("DENIED", "EXPIRED"):
+            return {**base, "decision": "DENY", "obligations": [],
+                    "reasons": list(out["reasons"]) + [f"ask_approval_{state.lower()}",
+                                                       "ask_approval_denied_or_expired"]}, "ask_outcome"
+        return out, stage
 
     def _query_timeout(self, active: Any, deadline: float | None) -> float | None:
         """What is left of the decision's deadline for one decision-point query (never more than its own timeout)."""
@@ -506,7 +663,8 @@ class PolicyEngine:
                 raise Unavailable(f"decision log write failed: {e}") from e
             if settled is not None:                    # the request was settled already: nothing was written
                 return settled
-            self._note(payload, ev.seq)
+            # CR-0033: written by this engine in this call; a later fold (restart, another engine) re-checks the record
+            self._note(payload, ev.seq, platform=platform_cause(payload) is not None)
             self._seq = max(self._seq, ev.seq)
         return out
 
@@ -593,9 +751,12 @@ class PolicyEngine:
                 draft = replace(draft, payload=payload)
             adm = self.run_admission if isinstance(run_id, str) and run_id else None
             # checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier, decided in THIS transaction: a
-            # stopped run (its stop flag, its limit binding refused, its denials at its limit) gets no ALLOW,
-            # MODIFY, ASK or DEFER logged, so no path that executes only on a logged decision can act for it
-            stop = adm.in_decision_log(uow, run_id, denials=self.run_denials(run_id), **kw) if adm else None
+            # stopped run (its stop flag, its limit binding refused, its denials at its limit; CR-0033: its
+            # consecutive platform DENYs at PLATFORM_DENIAL_LIMIT) gets no ALLOW, MODIFY, ASK or DEFER logged, so no
+            # path that executes only on a logged decision can act for it
+            denials = self.run_denials(run_id) if adm else 0
+            platform = self.run_platform_denials(run_id) if adm else 0
+            stop = adm.in_decision_log(uow, run_id, denials=denials, platform=platform, **kw) if adm else None
             if stop and out["decision"] != "DENY":
                 out = {"decision_id": out["decision_id"], "decision": "DENY",
                        "reasons": ["rejection_limit_reached"], "obligations": [],
@@ -609,9 +770,16 @@ class PolicyEngine:
             ev = uow.events.append(draft)
             if adm is not None and payload["decision"] == "DENY" and stop_records:
                 # the DENY that reaches the run's limit and the run's stop flag commit together, or (the stop record
-                # unwritable: _log's fallback) the DENY alone, whose count keeps the run stopped
-                adm.after_denial(uow, run_id, denials=self.run_denials(run_id) + 1,
-                                 decision_id=out["decision_id"])
+                # unwritable: _log's fallback) the DENY alone, whose count keeps the run stopped. CR-0033: a platform
+                # fail-closed DENY (written here by this engine) is not counted but continues the run's consecutive
+                # platform DENYs; at PLATFORM_DENIAL_LIMIT the stop flag is written with it
+                if platform_cause(payload) is not None:
+                    streak = self._streak.get(run_id, 0) + 1
+                    adm.after_denial(uow, run_id, denials=denials, platform=max(platform, streak),
+                                     decision_id=out["decision_id"])
+                else:
+                    adm.after_denial(uow, run_id, denials=denials + 1, platform=platform,
+                                     decision_id=out["decision_id"])
             if deadline is not None and payload["decision"] != "DENY" and time.perf_counter() > deadline:
                 # checkpoint 28 (CP27-03): the last step before COMMIT. A non-DENY that is not final by its deadline
                 # is never committed (NFR-PF-01 "slower decisions time out to deny", the log write included)

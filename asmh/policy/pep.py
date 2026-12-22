@@ -29,7 +29,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping, TypeVar
 
 from asmh.core.api import AsmhError, PolicyDenied, record_digest
-from asmh.policy.engine import PolicyEngine
+from asmh.policy.engine import PLATFORM_DENIAL_LIMIT, PolicyEngine
 
 T = TypeVar("T")
 ASK_SUBJECT = "policy_scope"
@@ -151,8 +151,12 @@ class PolicyEnforcementPoint:
             if callable(refresh):                   # the durable log, not this object's memory
                 refresh()
             n = self.engine.run_denials(run_id)
+            platform = getattr(self.engine, "run_platform_denials", None)
+            k = int(platform(run_id)) if callable(platform) else 0
             if n >= self.rejection_limit:
                 why = f"{n} denials, rejection limit {self.rejection_limit}"
+            elif k >= PLATFORM_DENIAL_LIMIT:            # CR-0033: consecutive platform fail-closed DENYs
+                why = f"{k} consecutive platform fail-closed denials, limit {PLATFORM_DENIAL_LIMIT}"
         if why is not None:
             raise RejectionLimitReached(f"run {run_id} is stopped and admits no new action: {why}",
                                         **({"decision": dict(d)} if d is not None else {}), run_id=run_id,
@@ -198,6 +202,44 @@ class PolicyEnforcementPoint:
             raise PolicyDenied(msg, decision=denied, approval_id=prior[0])
         if prior:
             raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
+        self._request(inp, d)
+
+    def known_ask_outcome(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> tuple[str, str] | None:
+        """CR-0033 / CP27-03 (the run permission decider's `ask_outcome` for PolicyEngine.decide): the known outcome of
+        this ASK's exact scope under the bundle it is asked under: ("GRANTED", grant id), ("DENIED" | "EXPIRED",
+        approval id), or None (no approval service, nothing asked yet, or still waiting). The same lookups as `_ask`."""
+        if self.approvals is None:
+            return None
+        a, project = inp["action"], inp["project"]["id"]
+        from asmh.policy.approvals import binds_digest
+        current = binds_digest(ask_binds(d))
+        gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
+        if gid:
+            return "GRANTED", gid
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current)
+        if prior and prior[1] in ("DENIED", "EXPIRED"):
+            return prior[1], prior[0]
+        return None
+
+    def request_approval(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
+        """The ASK has no outcome yet: its approval request for the authorised human it names, once per scope (an
+        open request of the scope is waited for). Always raises ApprovalRequired with the request's id (FR-POL-05)."""
+        if self.approvals is None:
+            raise ApprovalRequired("the action needs an approval", decision=d)
+        known = self.known_ask_outcome(inp, d)
+        if known is not None:                       # decided meanwhile: the scope's next request is decided by it
+            raise ApprovalRequired("the action's approval was decided after this request", decision=d,
+                                   approval_id=known[1])
+        a, project = inp["action"], inp["project"]["id"]
+        from asmh.policy.approvals import binds_digest
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"],
+                                             binds_digest(ask_binds(d)))
+        if prior:
+            raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
+        self._request(inp, d)
+
+    def _request(self, inp: Mapping[str, Any], d: Mapping[str, Any]) -> None:
+        a, project = inp["action"], inp["project"]["id"]
         ask, subj = d["ask"], inp.get("subject") or {}
         requester = {"id": str(subj.get("principal") or "unknown"),
                      "kind": subj.get("kind") if subj.get("kind") in ("human", "agent_role", "service") else "service"}

@@ -32,6 +32,12 @@ same-run rewrite to 99 left a run with three denials admitted.
 * the run endpoints (SerializedRunEndpoints) refuse and suspend a stopped run (RejectionLimitSuspension.reached uses
   the same rules).
 
+CR-0033 (owner decision 2026-12-22, "Separate infra count"): the run's platform fail-closed DENYs (PolicyEngine
+`platform_cause`) are not counted in `denials`; the barrier also stops a run whose CONSECUTIVE platform DENYs in the
+decision log reached PLATFORM_DENIAL_LIMIT (5; `platform`, the longest such sequence, PolicyEngine.run_platform_denials):
+reason PLATFORM_DENIAL_LIMIT, its stop flag written with the DENY that reaches it. The control plane then fails the run
+with failure class INFRA (RejectionLimitSuspension.fail_infra: K2 T10, trigger infra.limit), not a T07 suspension.
+
 Settling or releasing a reservation, cancelling a run and the suspension itself (T07/T10) are not admissions and are
 never refused here.
 
@@ -57,13 +63,14 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, ReadView, Unavailable, thaw
-from asmh.policy.api import RejectionLimitReached
+from asmh.policy.api import PLATFORM_DENIAL_LIMIT, RejectionLimitReached
 
 LIMIT_RECORD = "rejection_limit"              # record:rejection_limit, id = run id: the limit bound to the run
 STOP_RECORD = "run_admission_stop"            # record:run_admission_stop, id = run id: the run admits nothing new
 ACTOR = {"id": "asmh-control-plane", "kind": "service"}
 REJECTION_LIMIT_REACHED = "REJECTION_LIMIT_REACHED"
 BINDING_REFUSED = "REJECTION_LIMIT_BINDING_REFUSED"
+PLATFORM_LIMIT_REACHED = "PLATFORM_DENIAL_LIMIT"   # CR-0033: consecutive platform fail-closed DENYs (class INFRA)
 
 
 def _int_limit(v: Any) -> int | None:
@@ -132,8 +139,16 @@ class RunAdmission:
         return str(d.get("reason") or "stopped")
 
     # ------------------------------------------------------------------ the barrier
-    def refusal(self, view: ReadView, run_id: str, *, denials: int) -> str | None:
-        """Why the run admits no new action, read in `view` (the caller's transaction), or None."""
+    def _platform(self, run_id: str, platform: int | None) -> int:
+        """CR-0033: the run's longest sequence of consecutive platform DENYs, as given, else from the policy engine."""
+        if platform is not None:
+            return int(platform)
+        count = getattr(self.policy_engine, "run_platform_denials", None)
+        return int(count(run_id)) if callable(count) else 0
+
+    def refusal(self, view: ReadView, run_id: str, *, denials: int, platform: int | None = None) -> str | None:
+        """Why the run admits no new action, read in `view` (the caller's transaction), or None. `denials`: its
+        counted DENYs; `platform` (CR-0033): its longest sequence of consecutive platform fail-closed DENYs."""
         if not isinstance(run_id, str) or not run_id:
             return None
         flag = self.stop_flag(view, run_id)
@@ -145,15 +160,18 @@ class RunAdmission:
         lim = lim if lim is not None else self.limit_of()
         if denials >= lim:
             return f"{REJECTION_LIMIT_REACHED}: {denials} denials, limit {lim}"
+        n = self._platform(run_id, platform)
+        if n >= PLATFORM_DENIAL_LIMIT:
+            return f"{PLATFORM_LIMIT_REACHED}: {n} consecutive platform fail-closed denials, limit {PLATFORM_DENIAL_LIMIT}"
         return None
 
-    def refusal_now(self, run_id: str, *, denials: int | None = None) -> str | None:
+    def refusal_now(self, run_id: str, *, denials: int | None = None, platform: int | None = None) -> str | None:
         """`refusal` in a read of its own, the run's denials from the decision log brought up to date first."""
         if denials is None:
             self.policy_engine.refresh()
             denials = int(self.policy_engine.run_denials(run_id))
         with self.engine.store.read() as u:
-            return self.refusal(ReadView(u), run_id, denials=denials)
+            return self.refusal(ReadView(u), run_id, denials=denials, platform=platform)
 
     def admit(self, run_id: str, what: str) -> None:
         why = self.refusal_now(run_id)
@@ -162,7 +180,8 @@ class RunAdmission:
                                         run_id=run_id, suspend_run=True, reason=why)
 
     # ------------------------------------------------------------------ hooks (in the caller's transaction)
-    def in_decision_log(self, uow: Any, run_id: str, *, denials: int, write_stop: bool = True) -> str | None:
+    def in_decision_log(self, uow: Any, run_id: str, *, denials: int, platform: int | None = None,
+                        write_stop: bool = True) -> str | None:
         """PolicyEngine._log, before the decision is appended: bind an unbound committed run (its first decision; the
         instance's limit, write-once), then the barrier. A stopped run that has no stop flag yet gets it here
         (``write_stop=False``: _log's fallback when the stop record cannot be written; the refusal still stands)."""
@@ -175,23 +194,27 @@ class RunAdmission:
                                        "limit": int(self.limit_of())},
                                       project_id=run.data.get("project_id"), actor=self.actor,
                                       note="the run's rejection limit, bound at its first decision (CR-0027)")
-        why = self.refusal(view, run_id, denials=denials)
+        platform = self._platform(run_id, platform)
+        why = self.refusal(view, run_id, denials=denials, platform=platform)
         if why is not None and run is not None and write_stop and self.stop_flag(view, run_id) is None:
-            self._stop(uow, view, run, why, denials=denials, decision_id=None)
+            self._stop(uow, view, run, why, denials=denials, decision_id=None, platform=platform)
         return why
 
-    def after_denial(self, uow: Any, run_id: str, *, denials: int, decision_id: str) -> None:
-        """PolicyEngine._log, after a DENY of the run was appended: at the limit, the run's stop flag, in the same
-        transaction (write-once)."""
+    def after_denial(self, uow: Any, run_id: str, *, denials: int, decision_id: str,
+                     platform: int | None = None) -> None:
+        """PolicyEngine._log, after a DENY of the run was appended: at the limit (CR-0033: or at the consecutive
+        platform DENY limit), the run's stop flag, in the same transaction (write-once)."""
         view = ReadView(uow)
         run = view.projection("execution_run", run_id)
         if run is None or self.stop_flag(view, run_id) is not None:
             return
-        why = self.refusal(view, run_id, denials=denials)
+        platform = self._platform(run_id, platform)
+        why = self.refusal(view, run_id, denials=denials, platform=platform)
         if why is not None:
-            self._stop(uow, view, run, why, denials=denials, decision_id=decision_id)
+            self._stop(uow, view, run, why, denials=denials, decision_id=decision_id, platform=platform)
 
-    def _stop(self, uow: Any, view: ReadView, run: Any, why: str, *, denials: int, decision_id: str | None) -> None:
+    def _stop(self, uow: Any, view: ReadView, run: Any, why: str, *, denials: int, decision_id: str | None,
+              platform: int = 0) -> None:
         """The run's write-once stop record, in the caller's transaction. Checkpoint 27 cold review: a failure to write
         it (an unclassified write on a protected plane was one) is raised as Unavailable marked
         ``stop_record_unwritten``: the caller's transaction is abandoned and PolicyEngine._log logs the decision again
@@ -200,7 +223,7 @@ class RunAdmission:
             self.engine.put_record_in(uow, STOP_RECORD, run.entity_id,
                                       {"run_id": run.entity_id, "task_id": run.data.get("task_id"), "reason": why,
                                        "denials": denials, "limit": self.limit_for(view, run.entity_id),
-                                       "decision_id": decision_id,
+                                       "platform_denials": int(platform), "decision_id": decision_id,
                                        "in_flight": self._in_flight(view, run.entity_id)},
                                       project_id=run.data.get("project_id"), actor=self.actor,
                                       note=f"run admission stopped: {why[:300]}")
@@ -226,10 +249,13 @@ class RunAdmission:
         process's index alone, which lagged such a DENY: reserved and forwarded after the stop."""
         exact = getattr(self.policy_engine, "run_denials_in", None)
         denials = exact(view, run_id) if callable(exact) else self.policy_engine.run_denials(run_id)
-        why = self.refusal(view, run_id, denials=int(denials))
+        exact_p = getattr(self.policy_engine, "run_platform_denials_in", None)
+        platform = exact_p(view, run_id) if callable(exact_p) else None
+        why = self.refusal(view, run_id, denials=int(denials), platform=platform)
         if why is not None:
             raise RejectionLimitReached(f"model reservation refused: run {run_id} is stopped and admits no new "
                                         f"action ({why})", run_id=run_id, suspend_run=True, reason=why)
 
 
-__all__ = ["ACTOR", "BINDING_REFUSED", "LIMIT_RECORD", "REJECTION_LIMIT_REACHED", "RunAdmission", "STOP_RECORD"]
+__all__ = ["ACTOR", "BINDING_REFUSED", "LIMIT_RECORD", "PLATFORM_LIMIT_REACHED", "REJECTION_LIMIT_REACHED",
+           "RunAdmission", "STOP_RECORD"]

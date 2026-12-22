@@ -10,8 +10,8 @@ Required: one authoritative request id; the decision returned to the runtime IS 
 decision); a late decision can neither grant nor disagree with it; exactly one durable record per request (a time-out
 is one logged DENY `fail_closed` with its platform cause as the second reason); a failed or lost log commit and a hung
 decision thread never yield an unlogged answer or a late ALLOW; a re-send of the request gets the same settled
-decision; nothing executes on a DENY. Every logged DENY still counts toward the FR-POL-08 rejection limit (frozen
-counting semantics; the CR about counting platform DENYs is the owner's and is not implemented here).
+decision; nothing executes on a DENY. CR-0033 (owner-approved 2026-12-22): such a platform fail-closed DENY is logged once
+but not counted toward the FR-POL-08 rejection limit (tests/dev/test_cp28_cr0033_platform_denials.py).
 
 The world is real: the shipped base bundle (signed, real OPA) in the registry, the PolicyEngine on a durable SQLite
 decision log, B's RunPermissionDecider and C's RunEndpoints with their production 250 ms windows. Faults are injected
@@ -220,7 +220,9 @@ def test_a_slow_evaluation_is_one_logged_fail_closed_deny_and_that_is_the_answer
     assert r.body["decision"] == "DENY" and r.body["reasons"][0] == "fail_closed" and executed(r) == 0
     assert rec["reasons"][1] in ("endpoint_timeout", "decision_deadline"), rec   # its platform cause, second
     assert answered < SLOW_S + 0.2, answered
-    assert w.engine.run_denials(w.run.run_id) == 1                  # frozen FR-POL-08 counting: it counts, once
+    # CR-0033 (owner-approved, "Separate infra count"): a platform fail-closed DENY is logged once but not counted
+    # toward the FR-POL-08 limit; it is one of the run's consecutive platform DENYs
+    assert w.engine.run_denials(w.run.run_id) == 0 and w.engine.run_platform_denials(w.run.run_id) == 1
     assert w.ask("key-slow-eval").body == r.body and len(w.logged()) == 1
 
 
@@ -264,7 +266,8 @@ def test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record(world
     assert all(p["decision"] == "DENY" for p in w.logged()), w.logged()  # AT-NFR-PF-01: NEGATIVE endpoint-hung-decision-no-late-allow
     rec = assert_settled(w, r)
     assert list(rec["reasons"])[:2] == ["fail_closed", "endpoint_timeout"], rec
-    assert w.engine.run_denials(w.run.run_id) == 1                  # one logged DENY, counted once
+    # one logged DENY; CR-0033: its platform cause (endpoint_timeout) makes it a platform DENY, not counted
+    assert w.engine.run_denials(w.run.run_id) == 0 and w.engine.run_platform_denials(w.run.run_id) == 1
     assert w.ask("key-hung").body == r.body and len(w.logged()) == 1  # re-send: the same settled decision
 
 
