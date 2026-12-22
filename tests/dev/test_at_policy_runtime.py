@@ -25,7 +25,7 @@ import time
 
 import pytest
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, record_digest
+from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, record_digest
 from asmh.policy.api import ApprovalRequired, Deferred, PolicyBundleRegistry, PolicyEnforcementPoint, PolicyEngine
 from asmh.schemas import k5
 from tests.dev.policy_fixtures import CONTROLLER, action_input, copy_base, set_meta, sign
@@ -328,6 +328,7 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
     store = SqliteStateStore(str(path))
     eng = PolicyEngine(base_registry, store)
     lat: list[float] = []
+    late_ids: list[BaseException] = []
     errors: list[BaseException] = []
     lock = threading.Lock()
 
@@ -336,7 +337,19 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
             for i in range(150):
                 inp = _input(K6_TYPES[(k + i) % len(K6_TYPES)], 1000 * (k + 1) + i)
                 t = time.perf_counter()
-                d = eng.decide(inp)
+                try:
+                    d = eng.decide(inp)
+                except Unavailable as late:
+                    # checkpoint 28 cold review D3: a decision whose log COMMIT finished after the deadline is logged
+                    # but never answered (the runtime fails closed): a TIME-OUT, kept in the sample at its full wall
+                    # time, exactly like a deadline DENY; any other Unavailable is an error
+                    ms = (time.perf_counter() - t) * 1000
+                    assert "commit finished after its deadline" in str(late), late
+                    assert ms >= eng.deadline_s() * 1000, (late, ms)
+                    with lock:
+                        lat.append(ms)
+                        late_ids.append(late)
+                    continue
                 ms = (time.perf_counter() - t) * 1000
                 assert d["bundle"] == base_registry.active()[0].ref()
                 assert "fail_closed" not in d["reasons"] or _timed_out(d["reasons"]), d    # answered or timed out
@@ -358,6 +371,7 @@ def test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99(bas
     store.close()
     logged = _on_disk(path)
     assert len(logged) == 600 and all(e["enforcement"]["pdp"] or _timed_out(e["reasons"]) for e in logged)
+    assert len(late_ids) == len(eng._late) and len(late_ids) <= len(lat) - int(len(lat) * 0.99)   # unanswered, < 1%
     # slower than the deadline: DENY fail_closed, within the deadline (no hang)
     store = SqliteStateStore(str(tmp_path / "slow.db"))
     try:
