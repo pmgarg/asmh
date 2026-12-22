@@ -42,7 +42,8 @@ Sources, and what each one trusts (who can write it):
          is refused.
   KVM    `ingest-kvm RUN_ID` only (CP25-06). Through the GitHub API it checks that the run is a finished push,
          schedule or workflow_dispatch run of pmgarg/asmh (repository and head repository) of one of the KVM workflows
-         (KVM_WORKFLOWS: .github/workflows/kvm-eval-trial.yml, kvm-verify-executor.yml, kvm-role-sandbox.yml), that
+         (KVM_WORKFLOWS: .github/workflows/kvm-eval-trial.yml, kvm-verify-executor.yml, kvm-role-sandbox.yml,
+         kvm-pf01-reference.yml (CR-0034: the NFR-PF-01 reference host, runner pmgarg only)), that
          its head_sha is the candidate (or an outputs-only ancestor), that the workflow's job of the run's attempt
          concluded success on the self-hosted KVM runner class (job labels self-hosted, linux, kvm, asmh-free; runner
          name and group not GitHub-hosted), and that exactly one artifact kvm-results-<workflow> belongs to that run;
@@ -1272,6 +1273,11 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
 #                        (receipt microvm-selftest.json verdict MICROVM_VERIFICATION_EXECUTOR_OK)
 #   kvm-role-sandbox     kvm:kvm-role-sandbox:<AT id> (summary.json acceptance_tests[AT].verdict PASS over all Z4
 #                        roles; a partial run's cells are `skipped`) + kvm:kvm-role-sandbox:verdict (receipt summary.json)
+#   kvm-pf01-reference   (CR-0034) kvm:kvm-pf01-reference:AT-NFR-PF-01 + kvm:kvm-pf01-reference:verdict, re-derived by
+#                        pf01_cells from receipt pf01-reference.json (tools/pf01_reference.py: verdict PASS, the one
+#                        test node, n 600, p95 < 50 ms, p99 < 250 ms, the controlled-load precondition held, host facts
+#                        recorded, runner pmgarg) and its JUnit pf01-reference.xml (that node passed, nothing else);
+#                        the job must have run on the runner named `runner_name` (GitHub's job listing)
 KVM_WORKFLOWS: dict[str, dict] = {
     "kvm-eval-trial": {"job": "eval-trial", "junit": "kvm-eval-trial.xml",
                        "receipt": ("kvm-eval-trial.json", "KVM_EVAL_TRIAL_MICROVM_OK"),
@@ -1284,7 +1290,30 @@ KVM_WORKFLOWS: dict[str, dict] = {
     "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS"),
                          "first_test_step": "One microVM per Z4 role, role probe inside each (no model spend)",
                          "report_steps": ("Role sandbox report", "KVM evidence artifact")},
+    "kvm-pf01-reference": {"job": "pf01-reference", "junit": "pf01-reference.xml",
+                           "receipt": ("pf01-reference.json", "PASS"),
+                           "first_test_step": "NFR-PF-01 load test on the reference host under controlled load "
+                                              "(CR-0034; no model spend)",
+                           "report_steps": ("PF-01 reference report", "KVM evidence artifact"),
+                           "runner_name": "pmgarg"},
 }
+# CR-0034 (owner decision 2026-12-22 01:25:29 UTC, "Your runner pmgarg"): the NFR-PF-01 reference host is the runner
+# pmgarg and the measurement is exactly PF01_NODE run there by tools/pf01_reference.py under its controlled-load
+# precondition (1-minute load average at start <= PF01_LOAD_FACTOR x nproc; no other Runner.Worker, no firecracker /
+# jailer; process table visible). The values below are CR-0034's; tests/dev/test_cp28_pf01_reference.py checks that
+# tools/pf01_reference.py uses the same ones. GitHub-hosted CI results of PF01_NODE are regression signals only.
+PF01_CR = "CR-0034"
+PF01_FORMAT = "asmh-pf01-reference/1"
+PF01_AT = "AT-NFR-PF-01"
+PF01_NODE = ("tests/dev/test_at_policy_runtime.py::"
+             "test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99")
+PF01_BOUNDS_MS = {"p95": 50.0, "p99": 250.0}
+PF01_N = 600
+PF01_LOAD_FACTOR = 0.5
+PF01_HOST_FACTS = ("cpu_model", "nproc", "mem_total_kb", "os_release", "kernel", "python", "runner_name")
+# CR-0031's allow-list covers exactly these workflows (its normative text names them); a failed execution of any other
+# KVM workflow (kvm-pf01-reference included) is never excluded: it always counts against the workflow's cells.
+KVM_PRECONDITION_WORKFLOWS = ("kvm-eval-trial", "kvm-verify-executor", "kvm-role-sandbox")
 # Checkpoint 26 re-review (section 1, plan item 3): stage-specific KVM outcomes, from the step list of the job as the
 # GitHub API returns it (the authenticated job listing that verify-ci re-fetches; the runner writes the steps of the
 # protected workflow file). Per job execution (kvm_stage):
@@ -1540,8 +1569,9 @@ def kvm_precondition_allow_list() -> tuple[dict | None, str | None]:
     except (ValueError, UnicodeDecodeError):
         return None, f"{over.name} is not JSON"
     if not isinstance(d, dict) or set(d) != set(KVM_OVERLAY_KEYS) or d.get("cr") != cr or d.get("policy") != "A" \
-            or not isinstance(d.get("workflows"), dict) or set(d["workflows"]) != set(KVM_WORKFLOWS):
-        return None, f"{over.name} is not the {cr} allow-list of every KVM workflow"
+            or not isinstance(d.get("workflows"), dict) or set(d["workflows"]) != set(KVM_PRECONDITION_WORKFLOWS) \
+            or not set(KVM_PRECONDITION_WORKFLOWS) <= set(KVM_WORKFLOWS):
+        return None, f"{over.name} is not the {cr} allow-list of every {cr} KVM workflow"
     for wf, spec in d["workflows"].items():
         ws = KVM_WORKFLOWS[wf]
         if not isinstance(spec, dict) or set(spec) != set(KVM_OVERLAY_WF_KEYS) \
@@ -1812,7 +1842,7 @@ def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) 
             if not kvm_node(node) or name == "verdict":
                 raise KVMRefused(f"{wf}: cell name {name!r} is not a plain cell name")
             cells[node] = "passed" if isinstance(v, dict) and v.get("ok") is True else "failed"
-    else:
+    elif wf == "kvm-role-sandbox":
         ats = rec.get("acceptance_tests")
         if not isinstance(ats, dict) or not ats:
             raise KVMRefused(f"{wf}: receipt {rname} names no acceptance test")
@@ -1823,8 +1853,72 @@ def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) 
             ok = isinstance(v, dict) and v.get("verdict") == "PASS"
             cells[f"kvm:{wf}:{at}"] = ("passed" if ok else "failed") if full else "skipped"
         verdict = "passed" if full else "skipped"
+    elif wf == "kvm-pf01-reference":
+        cells = pf01_cells(wf, rec, members, head, root)
+    else:
+        raise KVMRefused(f"{wf}: no cell derivation for this KVM workflow")
     cells[f"kvm:{wf}:verdict"] = verdict
     return dict(sorted(cells.items())), receipts
+
+
+def _num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and x not in (float("inf"),
+                                                                                           float("-inf"))
+
+
+def pf01_cells(wf: str, rec: dict, members: dict[str, bytes], head: str, root: Path = ROOT) -> dict[str, str]:
+    """CR-0034: the cell kvm:kvm-pf01-reference:AT-NFR-PF-01 (passed) re-derived from the receipt and the JUnit report
+    of tools/pf01_reference.py; KVMRefused (nothing recorded) unless every condition of the CR holds: the receipt is
+    of this commit and PF01_NODE, the controlled-load precondition held (no refusal, no contention found, the start
+    load within PF01_LOAD_FACTOR x nproc), every host fact recorded and the runner the reference runner, n == 600,
+    p95 < 50 ms and p99 < 250 ms, and the JUnit report holds exactly PF01_NODE, passed."""
+    spec = KVM_WORKFLOWS[wf]
+    tag = f"{wf} ({PF01_CR})"
+    if rec.get("format") != PF01_FORMAT or rec.get("cr") != PF01_CR or rec.get("commit") != head:
+        raise KVMRefused(f"{tag}: the receipt is not a {PF01_FORMAT} receipt of the run's head_sha")
+    if rec.get("test_node") != PF01_NODE:
+        raise KVMRefused(f"{tag}: the receipt measures {rec.get('test_node')!r}, not {PF01_NODE}")
+    host = rec.get("host")
+    if not isinstance(host, dict) or any(host.get(k) in (None, "", {}) for k in PF01_HOST_FACTS):
+        raise KVMRefused(f"{tag}: the receipt does not record every host fact ({', '.join(PF01_HOST_FACTS)})")
+    if host.get("runner_name") != spec["runner_name"] or rec.get("reference_runner") != spec["runner_name"]:
+        raise KVMRefused(f"{tag}: measured on runner {host.get('runner_name')!r}, not the reference host "
+                         f"{spec['runner_name']!r}")
+    nproc, load, ctl = host.get("nproc"), rec.get("load_before"), rec.get("controlled_load")
+    if not isinstance(nproc, int) or isinstance(nproc, bool) or nproc < 1 or not isinstance(load, dict) \
+            or not _num(load.get("load1")) or not isinstance(ctl, dict):
+        raise KVMRefused(f"{tag}: the receipt does not record the start load and CPU count")
+    if ctl.get("load_factor") != PF01_LOAD_FACTOR or ctl.get("refusals") != [] or ctl.get("contention_found") != [] \
+            or load["load1"] > PF01_LOAD_FACTOR * nproc:
+        raise KVMRefused(f"{tag}: the host was not under controlled load (1-minute load {load.get('load1')} with "
+                         f"{nproc} CPUs, limit {PF01_LOAD_FACTOR} x nproc; refusals {ctl.get('refusals')}, contention "
+                         f"{ctl.get('contention_found')})")
+    if rec.get("bounds_ms") != PF01_BOUNDS_MS or rec.get("n") != PF01_N or not all(
+            _num(rec.get(k)) for k in ("p50", "p95", "p99")):
+        raise KVMRefused(f"{tag}: the receipt does not hold {PF01_N} decisions with p50/p95/p99 and the bounds "
+                         f"{PF01_BOUNDS_MS}")
+    if not (rec["p95"] < PF01_BOUNDS_MS["p95"] and rec["p99"] < PF01_BOUNDS_MS["p99"]) or rec.get("pytest_rc") != 0 \
+            or rec.get("junit_outcome") != "passed":
+        raise KVMRefused(f"{tag}: p95 {rec['p95']} ms / p99 {rec['p99']} ms (pytest {rec.get('pytest_rc')}, "
+                         f"{rec.get('junit_outcome')}) do not meet the bounds; the receipt verdict PASS is not its own")
+    if spec["junit"] not in members:
+        raise KVMRefused(f"{tag}: the artifact has no member {spec['junit']} (missing member {spec['junit']})")
+    try:
+        el = ET.fromstring(members[spec["junit"]])
+    except ET.ParseError:
+        raise KVMRefused(f"{tag}: member {spec['junit']} is not a JUnit report") from None
+    got = _outcomes(el, root)
+    if got != {PF01_NODE: "passed"} or len(list(el.iter("testcase"))) != 1:
+        raise KVMRefused(f"{tag}: the JUnit report holds {dict(list(got.items())[:3])}, not exactly {PF01_NODE} passed")
+    return {f"kvm:{wf}:{PF01_AT}": "passed"}
+
+
+def kvm_reference_runner_problem(wf: str, runner_name) -> str | None:
+    """CR-0034: a workflow bound to one named runner (KVM_WORKFLOWS `runner_name`) counts only from that runner."""
+    want = (KVM_WORKFLOWS.get(wf) or {}).get("runner_name")
+    if want and runner_name != want:
+        return f"the job ran on runner {runner_name!r}, not the {wf} reference host {want!r} ({PF01_CR})"
+    return None
 
 
 def _kvm_provenance(members: dict[str, bytes], wf: str, b: dict, tree_of_commit: str | None) -> dict:
@@ -1872,7 +1966,7 @@ def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = 
                          f"({kvm_outcome(j.get('conclusion'))})")
     if j.get("run_id") != run_id or j.get("head_sha") != head or j.get("run_attempt") != attempt:
         raise KVMRefused(f"{tag}: job {j.get('id')} is not a job of run {run_id} attempt {attempt} at {head[:12]}")
-    rwhy = _kvm_runner_problem(j)
+    rwhy = _kvm_runner_problem(j) or kvm_reference_runner_problem(wf, j.get("runner_name"))
     if rwhy:
         raise KVMRefused(f"{tag}: {rwhy}")
     arts = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts") or []
@@ -1982,7 +2076,7 @@ def _check_kvm_offline(rec: dict, root: Path, candidate: str) -> str | None:
         return f"a KVM record of a {b['event']} run"
     if b["runner_class"] != KVM_RUNNER_CLASS:
         return f"runner class {b['runner_class']} is not {KVM_RUNNER_CLASS}"
-    why = _kvm_runner_problem(b)
+    why = _kvm_runner_problem(b) or kvm_reference_runner_problem(wf, b["runner_name"])
     if why:
         return why
     zip_rel = _kvm_zip_path(b["run_id"], wf)
@@ -2027,7 +2121,7 @@ def _verify_kvm_online(rec: dict, root: Path, fetch: Callable[[str], bytes], dow
     j = next((x for x in jobs if x.get("id") == b["job_id"]), None)
     if j is None or j.get("name") != b["job_name"] or j.get("conclusion") != "success":
         raise KVMRefused(f"job {b['job_id']} is not a successful {b['job_name']} of the recorded attempt")
-    why = _kvm_runner_problem(j)
+    why = _kvm_runner_problem(j) or kvm_reference_runner_problem(b["workflow_name"], j.get("runner_name"))
     if why or sorted(j.get("labels") or []) != b["runner_labels"] or j.get("runner_name") != b["runner_name"]:
         raise KVMRefused(f"job {b['job_id']} ran on another runner than recorded ({why or j.get('runner_name')})")
     a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{b['artifact_id']}")

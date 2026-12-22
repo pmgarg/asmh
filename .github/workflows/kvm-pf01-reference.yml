@@ -1,0 +1,84 @@
+# CR-0034 (owner decision 2026-12-22 01:25:29 UTC, "Your runner pmgarg"): the NFR-PF-01 reference host is the owner's
+# self-hosted runner pmgarg (labels self-hosted, linux, kvm, asmh-free) and the measurement is exactly one test node,
+# tests/dev/test_at_policy_runtime.py::test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99, run
+# here by tools/pf01_reference.py under its controlled-load precondition (1-minute load average at start at most
+# 0.5 x nproc; no other Runner.Worker and no firecracker / jailer process on the host; process table visible; refused
+# with exit 3 otherwise, the test not run). Host facts (CPU, nproc, memory, OS, kernel, python, runner) and the load
+# before and after are recorded in pf01-reference.json with n, p50, p95, p99, the bounds 50 / 250 ms and the verdict.
+# GitHub-hosted CI results of the same test are regression signals only, never NFR-PF-01 evidence. Runs ONLY on pushes
+# to phase1/ws-exit-* branches of this repository that change the policy engine, the decision log, the tool or this
+# workflow, or a manual dispatch; never on pull_request, so fork code never reaches the owner's machine. No model
+# calls, no secrets.
+name: kvm-pf01-reference
+on:
+  push:
+    branches: ["phase1/ws-exit-*"]
+    paths: ["asmh/policy/**", "asmh/core/store.py", "tests/dev/test_at_policy_runtime.py", "tools/pf01_reference.py",
+            ".github/workflows/kvm-pf01-reference.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+# one measurement at a time per ref; this group serialises THIS workflow only (not the other KVM workflows or the paid
+# runner on the same machine): tools/pf01_reference.py checks the host itself (see CR-0034)
+concurrency:
+  group: kvm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  pf01-reference:
+    if: github.repository == 'pmgarg/asmh'
+    # checkpoint 22 FEVALS-04: never on the asmh-paid runner (its provider key, trial-state, seal and reservation
+    # registries): `asmh-free` is carried only by the other KVM runner; CR-0034 names that runner, pmgarg, as the
+    # NFR-PF-01 reference host (the tool refuses any other $RUNNER_NAME; ingest-kvm checks GitHub's runner name)
+    runs-on: [self-hosted, linux, kvm, asmh-free]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # checkpoint 24 / CP23-05: this FREE (push-triggered, branch-code) job proves it cannot open the PAID runner's
+      # state or credentials. Opens only (lstat, open/scandir/O_EXCL create expecting PermissionError or absence);
+      # never reads or prints content. Owner step: set the protected variable ASMH_PAID_STATE_PATHS (':'-separated
+      # absolute paths: the paid account's $HOME, ~/.config/asmh and each file in it, the trial state root, every
+      # archive root, the witness). Unset, run as root, or nothing checkable -> exit 3 (fail closed); the same uid as
+      # the paid state -> exit 1. A pass means something only once the paid runner runs as its own OS user and $HOME.
+      - name: Free runner cannot reach the paid runner's state (separation canary; no content read)
+        env:
+          ASMH_PAID_STATE_PATHS: ${{ vars.ASMH_PAID_STATE_PATHS }}
+        run: |
+          test -f tools/runner_separation_canary.py || { echo "refused: the separation canary is not on this commit (fail closed)"; exit 3; }
+          python3 -I -B tools/runner_separation_canary.py
+      - name: PF-01 reference tool present on this commit
+        id: tool
+        run: |
+          if [ -f tools/pf01_reference.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "tools/pf01_reference.py is not on this commit, nothing to run"; fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: steps.tool.outputs.present == 'true'
+      - run: uv sync --frozen
+        if: steps.tool.outputs.present == 'true'
+      - name: KVM evidence provenance (CP25-06; the checkout's commit, tree and run, taken before any test runs)
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/kvm-results"
+          uv run --frozen python -I -B tools/requirement_execution.py provenance --out "$RUNNER_TEMP/kvm-results/provenance.json"
+      # exit 0 PASS, 1 FAIL (a bound or the test failed), 2 FAIL (latency line absent or malformed: fail closed),
+      # 3 REFUSED (host not under controlled load: the test is not run); the receipt is written in every case
+      - name: NFR-PF-01 load test on the reference host under controlled load (CR-0034; no model spend)
+        if: steps.tool.outputs.present == 'true'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: uv run --frozen python -I -B tools/pf01_reference.py run --out "$RUNNER_TEMP/kvm-results"
+      - name: PF-01 reference report
+        if: always() && steps.tool.outputs.present == 'true'
+        run: |
+          cat "$RUNNER_TEMP/kvm-results/pf01-reference.json" 2>/dev/null || true
+          cat "$RUNNER_TEMP/kvm-results/pf01-reference.log" 2>/dev/null || true
+      # CP25-06: the machine-readable KVM result (provenance.json + this workflow's own reports), ingested by
+      # `tools/requirement_execution.py ingest-kvm RUN_ID` after the GitHub API shows the run, job, runner and digest
+      - name: KVM evidence artifact
+        if: always() && steps.tool.outputs.present == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kvm-results-kvm-pf01-reference
+          path: ${{ runner.temp }}/kvm-results
+          if-no-files-found: error
