@@ -15,6 +15,13 @@ from asmh.sched.leases import LeaseManager
 from asmh.sched.project import ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, allowed_task_kinds
 from tests.dev.k5_fixtures import REQUEST_REF, k5_entity, k5_project, k5_requirement
+from tests.dev.later_phase_data import use_phase1_data_profile_for_later_phases
+
+
+@pytest.fixture(autouse=True)
+def _later_phase_machines_use_phase1_data(monkeypatch):
+    """Later-phase machines run under the verified phase 1 data profile (tests/dev/later_phase_data.py, CP27-01)."""
+    use_phase1_data_profile_for_later_phases(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
