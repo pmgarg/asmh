@@ -706,6 +706,14 @@ class LoopCheckedDecider:
         """CR-0033 / CP27-03: a refusal logged by the policy decider it passes calls to (only a settling one has it)."""
         return self.inner.refuse(run, request, **kw)
 
+    def replay_refusal(self, run: RunView, request: Mapping[str, Any], **kw: Any) -> str | None:
+        """Checkpoint 29 (review R1): the replay check of the policy decider it passes calls to (no trajectory record,
+        no loop observation: a replay is not a new call). A settling decider without one refuses (fail closed)."""
+        check = getattr(self.inner, "replay_refusal", None)
+        if callable(check):
+            return check(run, request, **kw)
+        return "the policy decider offers no replay check (fail closed)" if self.settles else None
+
     def decide(self, run: RunView, request: Mapping[str, Any], **settlement: Any) -> Mapping[str, Any]:
         if self.effects is None:
             if self.trajectory is not None:
