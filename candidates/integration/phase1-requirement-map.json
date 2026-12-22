@@ -1621,7 +1621,7 @@
       },
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_effect",
-       "scenario": null,
+       "scenario": "duplicate-command-answered-with-original-response",
        "case": null
       }
      ],
@@ -2189,8 +2189,8 @@
       },
       {
        "node": "tests/dev/test_planner_admission.py::test_pre_specification_tasks_need_the_accepted_request",
-       "scenario": null,
-       "case": null
+       "scenario": "pre-spec-task-with-accepted-request-committed",
+       "case": "sqlite"
       }
      ],
      "negative": [
@@ -2386,11 +2386,6 @@
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased",
        "scenario": "dependant-leased-after-dependency-succeeds",
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
-       "scenario": null,
        "case": null
       }
      ],
@@ -5441,8 +5436,13 @@
       },
       {
        "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace",
-       "scenario": null,
-       "case": null
+       "scenario": "ended-run-never-resumed",
+       "case": "RESUME_IMPOSSIBLE"
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace",
+       "scenario": "ended-run-never-resumed",
+       "case": "LEASE_EXPIRY"
       }
      ],
      "artefacts": [],
@@ -9750,17 +9750,7 @@
       },
       {
        "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_verify_protected_store.py::test_append_only",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
-       "scenario": null,
+       "scenario": "iso5-chk12-validator-passes",
        "case": null
       }
      ],
@@ -9797,13 +9787,28 @@
       },
       {
        "node": "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
-       "scenario": null,
+       "scenario": "planner-task-graph-job-proposal-refused",
        "case": null
       },
       {
        "node": "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
-       "scenario": null,
+       "scenario": "test-author-mount-refused",
+       "case": "workspace"
+      },
+      {
+       "node": "tests/dev/test_verify_protected_store.py::test_append_only",
+       "scenario": "admitted-protected-test-overwrite-refused",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
+       "scenario": "test-author-mount-refused",
+       "case": "scratch_workspace"
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
+       "scenario": "test-author-mount-refused",
+       "case": "product_snapshot"
       }
      ],
      "artefacts": [],
@@ -9853,7 +9858,7 @@
       {
        "id": "tests/dev/test_verify_obligations_jobs.py::test_missing_evidence_variant_fails_verification",
        "basis": "REFERENCES_AT",
-       "level": "COMPOSED"
+       "level": "COMPONENT"
       },
       {
        "id": "tests/dev/test_verify_obligations_jobs.py::test_obligations_property_matches_reference_kernel",
@@ -10888,6 +10893,12 @@
        "basis": "HAND_CHECKED",
        "level": "COMPONENT",
        "reason": "the exact AT clause: a clock advance turns the WAIVED gate into FAIL at expiry (G08)"
+      },
+      {
+       "id": "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "the AT clause through B's ApprovalService and C14's GateService on one engine: an enabled waiver turns the FAIL gate WAIVED (G06); a clock advance past expiry runs the expiry job (W03) and the re-evaluation turns the gate FAIL (G08)"
       }
      ],
      "positive": [
@@ -10900,6 +10911,11 @@
        "node": "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
        "scenario": "enabled-waiver-active-with-record",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
+       "scenario": "active-waiver-gate-waived",
+       "case": null
       }
      ],
      "negative": [
@@ -10909,8 +10925,8 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
-       "scenario": null,
+       "node": "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
+       "scenario": "clock-advance-turns-waived-gate-fail",
        "case": null
       }
      ],
@@ -10991,7 +11007,6 @@
       "tests/dev/test_eval_operator.py::test_refused_without_complete_evaluation_data",
       "tests/dev/test_eval_operator.py::test_service_records_operator_decisions_against_the_cr_0012_overlay",
       "tests/dev/test_gate_service.py::test_each_gate_state_change_is_logged_with_gate_state_changed_semantics",
-      "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
       "tests/dev/test_gate_waivers.py::test_a_forged_active_waiver_on_a_non_waivable_item_never_waives",
       "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
       "tests/dev/test_gate_waivers.py::test_config_non_waivable_items_only_tighten",
@@ -13162,13 +13177,13 @@
       {
        "id": "tests/dev/test_cp27_phase1_data_admission.py::test_direct_routed_gateway_refuses_customer_data_on_its_private_route",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "alternate route: B's RoutedGateway composed by any caller refuses the class"
       },
       {
        "id": "tests/dev/test_cp27_phase1_data_admission.py::test_arm_session_gateway_refuses_customer_data",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "alternate route: the comparison-arm session gateway refuses the class"
       },
       {
@@ -13276,13 +13291,13 @@
       {
        "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_the_governance_profile_is_the_pinned_one_and_names_its_cr",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "the governance profile in force is the pinned CR-0029 profile"
       },
       {
        "id": "tests/dev/test_cp27_cr0029_data_attestation.py::test_a_class_the_profile_does_not_admit_is_refused_by_the_stores",
        "basis": "HAND_CHECKED",
-       "level": "COMPOSED",
+       "level": "COMPONENT",
        "reason": "R3-a: a class the profile drops is refused by the stores; CUSTOMER_DATA stays refused (code floor)"
       },
       {
