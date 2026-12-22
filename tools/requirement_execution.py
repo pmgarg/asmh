@@ -34,8 +34,12 @@ Sources, and what each one trusts (who can write it):
          names. A re-run shard is recorded from its own attempt's artifact (ci-<run>-a<attempt>-<N>). A CI record
          counts only as an execution the inventory lists as successful; every failed execution is a failed outcome of
          the nodes it names (none named: of every node of that shard), so a node that failed in any attempt and passed
-         in another is FLAKY, never a pass. An incomplete history (truncated list, unfinished run, unreadable attempt or
-         failed job log) is refused; runs of another repository or workflow in GitHub's answer are refused. Every
+         in another is FLAKY, never a pass. Checkpoint 28 (Y10): a shard job that GitHub's job listing shows CANCELLED
+         BEFORE its test step started (ci_stage: conclusion cancelled, a well-formed step list with exactly one test
+         step of its shard, skipped, nothing run after it but GitHub's post steps and the always() upload step) is
+         recorded with its step list and stage CANCELLED: listed, not a failure, not a pass. Any other non-success
+         shard job is a failure (stage FAILED, fail closed). An incomplete history (truncated list, unfinished run,
+         unreadable attempt or failed job log) is refused; runs of another repository or workflow in GitHub's answer are refused. Every
          run whose event tests the head commit (HEAD_EVENTS: push, schedule, workflow_dispatch: a nightly or
          dispatch run of the head is part of the history) is read; a pull_request / pull_request_target run (GitHub's
          merge commit) or a run of another head repository is listed as excluded with the reason; any other event
@@ -157,6 +161,11 @@ INVENTORY_KEYS = ("format", "repository", "workflow", "head_sha", "runs")
 HEAD_EVENTS = ("push", "schedule", "workflow_dispatch")
 MERGE_EVENTS = ("pull_request", "pull_request_target")
 KVM_NOT_FAILED = ("cancelled", "skipped")      # a KVM job that did not finish its tests: listed, stated, not a failure
+# Checkpoint 28 (Y10): stage of a CI python-shard execution, from the job's GitHub step list (the authenticated job
+# listing ingest-ci and verify-ci fetch; GitHub's runner writes it for the protected ci.yml). See ci_stage.
+CI_TEST_STEP = "Developer and acceptance tests, shard"     # ci.yml: "<this> ${{ matrix.shard }}/4 (...)"
+CI_UPLOAD_STEP = re.compile(r"Run actions/upload-artifact@[0-9a-f]{40}")   # ci.yml's `if: always()` report upload
+CI_STAGES = ("SUCCESS", "CANCELLED", "FAILED")
 # pytest's short test summary lines in a GitHub job log ("<timestamp> FAILED tests/x.py::test - reason")
 FAILED_LINE = re.compile(r"^(?:\d{4}-\d\d-\d\dT[0-9:.]+Z )?(?:FAILED|ERROR) (tests/[^\s]+?)(?: - .*)?$")
 
@@ -569,10 +578,24 @@ def _inventory_problem(inv) -> str | None:
         for a in run["attempts"]:
             if not isinstance(a, dict) or not isinstance(a.get(jobs), list):
                 return f"run {run['run_id']}: an attempt without its {'shard ' if kind == 'CI' else 'KVM '}jobs"
-            if kind == "KVM":
-                why = _kvm_stage_problem(Path(inv["workflow"]).stem, run["run_id"], a)
-                if why:
-                    return why
+            why = _kvm_stage_problem(Path(inv["workflow"]).stem, run["run_id"], a) if kind == "KVM" else \
+                _ci_stage_problem(run["run_id"], a)
+            if why:
+                return why
+    return None
+
+
+def _ci_stage_problem(rid, a: dict) -> str | None:
+    """A recorded CI shard stage label that is not a CI stage, or CANCELLED that the recorded conclusion / steps do not
+    give (an edited inventory; Y10). Only CANCELLED changes what an execution counts as; an entry without a stage
+    (written before checkpoint 28) or labelled otherwise is a failure unless its conclusion is success, as before."""
+    for sh in a["shards"]:
+        if not isinstance(sh, dict):
+            return f"run {rid} attempt {a.get('attempt')}: a shard job that is not an object"
+        if "stage" in sh and (sh["stage"] not in CI_STAGES
+                              or (sh["stage"] == "CANCELLED" and ci_stage(sh) != "CANCELLED")):
+            return (f"run {rid} attempt {a.get('attempt')} shard {sh.get('shard')} job {sh.get('job_id')}: recorded "
+                    f"stage {sh['stage']} is not what its conclusion and steps give ({ci_stage(sh)})")
     return None
 
 
@@ -658,7 +681,8 @@ def _not_covered(rec: dict, inventories: dict[str, dict]) -> str | None:
 def _attempt_failures(inventories: dict[str, dict], records: list, passed: dict[str, list[dict]], root: Path) -> None:
     """Every failed shard job of a candidate-equivalent inventory is a failed outcome of the nodes its GitHub log names
     (a file-level ERROR: every recorded node of that file). A failure naming no test is a failure of every node that
-    shard index ran in the candidate's CI records (unattributed): never dropped."""
+    shard index ran in the candidate's CI records (unattributed): never dropped. A job CANCELLED before its test step
+    started (`ci_cancelled`: recorded stage and recorded steps agree) is not a failure (Y10)."""
     candidate = git(root, "rev-parse", "HEAD") or ""
     for head, inv in inventories.items():
         if candidate_equivalent(head, candidate, root):
@@ -670,7 +694,7 @@ def _attempt_failures(inventories: dict[str, dict], records: list, passed: dict[
             if r.get("source") == "CI" and ci.get("head_sha") == head and isinstance(r.get("nodes"), dict):
                 shard_nodes.setdefault(ci.get("shard"), set()).update(r["nodes"])
         for run, a, sh in _executions(inv):
-            if sh.get("conclusion") == "success":
+            if sh.get("conclusion") == "success" or ci_cancelled(sh):
                 continue
             named = [n for n in sh.get("failed_nodes") or [] if isinstance(n, str)]
             targets: set[str] = set()
@@ -771,13 +795,71 @@ def _inventory(fmt: str, workflow: str, head: str, runs: list[dict]) -> dict:
     return inv
 
 
+def ci_stage(sh: dict) -> str:
+    """Stage of one python-shard job execution of the CI attempt inventory (checkpoint 28, Y10; mirrors kvm_stage):
+      SUCCESS    conclusion success
+      CANCELLED  conclusion `cancelled` AND the job's GitHub step list (sh["steps"], as the authenticated job listing
+                 returns it) shows the shard's tests never started: a well-formed list (objects with distinct int
+                 numbers, str names and statuses), exactly one step named CI_TEST_STEP..., that one of THIS shard
+                 ("... shard N/"), completed and `skipped`; every step before it completed and success / skipped /
+                 cancelled (none failed); every step after it skipped, or GitHub's own post steps ("Complete job",
+                 "Post Run ...") or the workflow's `if: always()` upload-artifact step (it uploads the report, runs no
+                 test)
+      FAILED     anything else, fail closed: any other conclusion (failure, timed_out, skipped, ...), the steps absent /
+                 empty / malformed, the test step missing, renamed, of another shard or listed twice, a test step that
+                 started (in progress, cancelled, failure, success), a failed step before it, a step run after it
+    A CANCELLED execution is listed (inventory, ingest-ci, verify-ci, the checklist's execution summary), not a failure
+    and not a pass; a FAILED one is a failed outcome of the nodes its log names (none named: of every node of the
+    shard)."""
+    c = sh.get("conclusion")
+    if c == "success":
+        return "SUCCESS"
+    steps, k = sh.get("steps"), sh.get("shard")
+    if c != "cancelled" or not isinstance(steps, list) or not steps or type(k) is not int:
+        return "FAILED"
+    if any(not isinstance(x, dict) or type(x.get("number")) is not int or not isinstance(x.get("name"), str)
+           or not isinstance(x.get("status"), str) for x in steps):
+        return "FAILED"
+    if len({x["number"] for x in steps}) != len(steps):
+        return "FAILED"
+    steps = sorted(steps, key=lambda x: x["number"])
+    at = [i for i, x in enumerate(steps) if x["name"].startswith(CI_TEST_STEP)]
+    if len(at) != 1:
+        return "FAILED"                                     # the test step is not (exactly once) in the list
+    test, before, after = steps[at[0]], steps[:at[0]], steps[at[0] + 1:]
+    if not test["name"].startswith(f"{CI_TEST_STEP} {k}/") or test["status"] != "completed" \
+            or test.get("conclusion") != "skipped":
+        return "FAILED"                                     # another shard's step, or the tests started
+    if any(x["status"] != "completed" or x.get("conclusion") not in ("success", "skipped", "cancelled")
+           for x in before):
+        return "FAILED"
+    if any(x.get("conclusion") != "skipped" and not (x["name"] in KVM_POST_STEPS or x["name"].startswith("Post Run ")
+                                                     or CI_UPLOAD_STEP.fullmatch(x["name"])) for x in after):
+        return "FAILED"                                     # something ran after the test step
+    return "CANCELLED"
+
+
+def ci_cancelled(sh: dict) -> bool:
+    """A recorded shard execution that counts as CANCELLED (not a failure): its recorded stage says so AND its recorded
+    conclusion and steps give it (an entry without a stage, or with a stage its steps do not give, is a failure)."""
+    return isinstance(sh, dict) and sh.get("stage") == "CANCELLED" and ci_stage(sh) == "CANCELLED"
+
+
+def ci_cancelled_executions(inv: dict) -> list[dict]:
+    """The CANCELLED shard executions of a CI attempt inventory (listed, not a failure, not a pass)."""
+    return [{"run_id": run["run_id"], "attempt": a.get("attempt"), "shard": sh.get("shard"), "job_id": sh.get("job_id"),
+             "conclusion": sh.get("conclusion"), "stage": "CANCELLED"}
+            for run, a, sh in _executions(inv) if ci_cancelled(sh)]
+
+
 def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
     """The candidate's CI attempt history as GitHub lists it (CP25-05): every run of CI_REPO's CI_WORKFLOW for the
     exact head SHA whose event tests the head commit (push, schedule, workflow_dispatch: `_head_runs`), every attempt
     1..run_attempt of each, each attempt's python-shard jobs (a job of an earlier attempt listed again by a re-run, same
     name and timestamps, is `carried_from` that attempt), and for every failed shard job that ran, the failing nodes its
-    GitHub job log names. Refused (CIRefused) when the answer is incomplete (a truncated listing, an unfinished run, an
-    attempt or a failed job's log that cannot be read) or not this repository's workflow. A pull-request run (GitHub's
+    GitHub job log names, with its GitHub step list and stage (`ci_stage`, Y10). Refused (CIRefused) when the answer
+    is incomplete (a truncated listing, an unfinished run, an attempt or a failed job's log that cannot be read) or not
+    this repository's workflow. A pull-request run (GitHub's
     merge commit) or a run of another head repository is listed as excluded with the reason, never as evidence."""
     out = []
     for run, excluded in _head_runs(CI_WORKFLOW, head, fetch):
@@ -809,7 +891,9 @@ def attempt_inventory(head: str, fetch: Callable[[str], bytes]) -> dict:
                     except Exception as ex:   # noqa: BLE001 - an unreadable failure is a missing attempt record
                         raise CIRefused(f"run {rid} attempt {n}: the log of failed job {j.get('id')} cannot be read "
                                         f"({str(ex)[:200]}): its failing tests would be unknown") from None
-                    entry.update(failed_nodes=failing_nodes(log), log_sha256=hashlib.sha256(log).hexdigest())
+                    entry.update(failed_nodes=failing_nodes(log), log_sha256=hashlib.sha256(log).hexdigest(),
+                                 steps=_kvm_steps(j.get("steps")))
+                    entry["stage"] = ci_stage(entry)       # Y10: from GitHub's step list; inside the digest
                 shards[k] = entry
             for e in shards.values():
                 if e["carried_from"] is None:
@@ -1091,7 +1175,9 @@ def ingest_ci(run_id: int | str, root: Path = ROOT, record_path: Path | None = N
                           "failed_executions": [{"run_id": r["run_id"], "attempt": a["attempt"], "shard": sh["shard"],
                                                  "failed_nodes": sh["failed_nodes"]}
                                                 for r in inv["runs"] for a in r["attempts"] for sh in a["shards"]
-                                                if sh["carried_from"] is None and sh["conclusion"] != "success"]}}
+                                                if sh["carried_from"] is None and sh["conclusion"] != "success"
+                                                and not ci_cancelled(sh)],
+                          "cancelled_executions": ci_cancelled_executions(inv)}}
 
 
 def _ingest_shard(n: int, attempt: int, job: dict, arts: list[dict], executions: int, run: dict, ci_base: dict,
@@ -1202,6 +1288,7 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
     problems += inv_problems
     heads = sorted({(r.get("ci") or {}).get("head_sha") for r in recs if (r.get("ci") or {}).get("head_sha")}
                    | set(inventories))
+    cancelled: list[dict] = []
     for head in heads:
         mine = inventories.get(head)
         if mine is None:
@@ -1215,6 +1302,9 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
         if theirs["digest"] != mine["digest"]:
             problems.append(f"CI attempt inventory {head[:12]} differs from GitHub's: "
                             + "; ".join(_inventory_diff(mine, theirs))[:1500])
+            continue
+        # Y10: GitHub's own answer re-derived every stage (attempt_inventory -> ci_stage) and equals the record
+        cancelled += [{"head_sha": head, **x} for x in ci_cancelled_executions(theirs)]
     for rec in recs:
         name = rec.get("junit")
         why = _check_record(rec, root, candidate)
@@ -1257,6 +1347,8 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
         except CIRefused as ex:
             problems.append(f"{name}: {ex}")
     out = {"checked": len(recs), "problems": problems}
+    if cancelled:
+        out["cancelled_executions"] = cancelled
     if kvm:
         out["checked_kvm"] = kvm
     return out
