@@ -33,8 +33,9 @@ DISABLED = {                       # capability -> (phase that enables it, what 
 
 
 def refusal(entity_type: str, state: str, data: Mapping[str, Any], previous_state: str | None,
-            enabled_phase: int = RUNTIME_PHASE) -> str | None:
-    """The reason this write is refused at `enabled_phase`, or None."""
+            enabled_phase: int = RUNTIME_PHASE, previous: Mapping[str, Any] | None = None) -> str | None:
+    """The reason this write is refused at `enabled_phase`, or None. `previous`: the entity's data as committed before
+    this write (None: a new entity, or unknown: the data rule then treats every class it names as admitted now)."""
     def off(cap: str) -> str | None:
         phase, what = DISABLED[cap]
         return None if enabled_phase >= phase else f"{what} is disabled until phase {phase} (R31; runtime phase " \
@@ -55,7 +56,7 @@ def refusal(entity_type: str, state: str, data: Mapping[str, Any], previous_stat
     # checkpoint 27 CP26-02 (CR-0025): the phase's data-admission profile, on every write (no task records a refused
     # class; a project's data admission is written once, with an admitted provenance)
     from asmh.core.data_admission import data_refusal
-    return data_refusal(entity_type, data, previous_state, enabled_phase)
+    return data_refusal(entity_type, data, previous_state, enabled_phase, previous=previous)
 
 
 def subject_refusal(entity_type: str | None, entity: Any, enabled_phase: int = RUNTIME_PHASE) -> str | None:
@@ -63,4 +64,5 @@ def subject_refusal(entity_type: str | None, entity: Any, enabled_phase: int = R
     be acted on at `enabled_phase`, or None. `entity` is a projection (state, data) or None."""
     if not entity_type or entity is None:
         return None
-    return refusal(entity_type, entity.state, entity.data, entity.state, enabled_phase)
+    # the entity as committed: nothing is written, so it adds no data class (checkpoint 28 cold review D1)
+    return refusal(entity_type, entity.state, entity.data, entity.state, enabled_phase, previous=entity.data)

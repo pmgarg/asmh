@@ -160,8 +160,19 @@ def arm_session_permissions(policy_engine: Any, sessions: ArmSessions, *,
         if d.get("confinement"):
             ctx["confinement"] = dict(d["confinement"])
         return ctx
+    def admission_of(run: Any) -> str | None:
+        """Checkpoint 28 cold review D2 (equivalent route): the session's data admission in the runtime phase, the
+        same rule as the plane's runs and its model gateway: no usable governance phase profile, or a class of the
+        session the phase does not admit, and every tool call of the session is one logged DENY data_admission_refused
+        (an ordinary DENY: counted)."""
+        from asmh.core.api import RUNTIME_PHASE, class_refusal, phase_profile_problem
+        d = sessions.record(run.run_id)
+        if d is None or d.get("status") != "OPEN":
+            return None                             # refused by context_of as before (not an open session)
+        return phase_profile_problem() or class_refusal(list(d.get("data_classes") or ()), RUNTIME_PHASE)
     kw = {} if rejection_limit is None else {"rejection_limit": rejection_limit}
-    return run_permission_decider(policy_engine, context_of=context_of, approvals=approvals, **kw)
+    return run_permission_decider(policy_engine, context_of=context_of, approvals=approvals,
+                                  admission_of=admission_of, **kw)
 
 
 class ArmSessionPolicy:
