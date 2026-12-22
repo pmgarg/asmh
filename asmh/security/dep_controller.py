@@ -306,6 +306,14 @@ class DependencyController:
             return None, e.extensions.get("approval_id")
         return box[-1], None
 
+    def _admitted(self, subject: Mapping[str, Any], effect: Callable[[], Any], decision: Mapping[str, Any] | None):
+        """Checkpoint 28 (CP27-02, FR-POL-08): the controller's real effect (the closure's admission record, an
+        install) is admitted at the run's admission linearization point immediately before it runs (the PEP's
+        `admitted_effect`: the final stop check and the in-flight registration as one step with the stop writer),
+        not when the PEP returned: binding the closure, fetching and an admission review take time, and a stop of
+        the requesting run committed meanwhile refuses the effect. A subject without a run admits as before."""
+        return self.pep.admitted_effect({"subject": dict(subject or {})}, effect, decision)
+
     def _policy_current(self, subject, root_entry) -> str | None:
         """The merge-boundary form of `_policy`: `dep.add` decided again under the active bundle with the engine's
         `recheck` (the same pipeline, no decision-log write), because the merge boundary runs inside the I01 guard's
@@ -391,7 +399,8 @@ class DependencyController:
         ca = bind_closure(resolved, admissions, project_id=self.project_id, admission_policy=self.doc,
                           policy_decision_id=decision["decision_id"], view_digest=vd, approvals=approvals,
                           scope=scope)
-        aid = self.admissions.record(ca, view=view, evidence={"fetches": self._trail()}, requester=subject)
+        aid = self._admitted(subject, lambda: self.admissions.record(ca, view=view, evidence={"fetches": self._trail()},
+                                                                     requester=subject), decision)
         return DependencyOutcome("ADMITTED", aid, dict(approvals).get("admission"), worst, vd, rules)
 
     def _trail(self) -> list[dict[str, Any]]:
@@ -448,8 +457,10 @@ class DependencyController:
         if purpose == "product" and ca.scope != "product":
             raise InstallRefused(f"admission {admission_id} is a {ca.scope} admission: never a product install")
         self.current(admission_id, subject=subject)
-        return install_admitted(admission_id, admissions=self.admissions, wheelhouse=self.wheelhouse,
-                                target=target, python=python)
+        # checkpoint 28 (CP27-02): the install is admitted for the requester's run immediately before it runs
+        return self._admitted(self.admissions.requester(admission_id),
+                              lambda: install_admitted(admission_id, admissions=self.admissions,
+                                                       wheelhouse=self.wheelhouse, target=target, python=python), None)
 
     def revoke(self, admission_id: str, *, reason: str, by: Mapping[str, Any]) -> None:
         """Revoke a committed admission (a security approver's or the owner's decision, or the controller's on a

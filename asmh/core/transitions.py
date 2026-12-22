@@ -124,6 +124,10 @@ class ReadView:
     def projections(self, entity_type: str) -> list[Projection]:
         return self._u.projections.list(entity_type)
 
+    def events_since(self, after_seq: int) -> list[Any]:
+        """Checkpoint 28 (CP27-02): the committed events after `after_seq`, read in the caller's transaction."""
+        return self._u.events.since(after_seq)
+
     def record_provenance(self, entity_type: str, entity_id: str) -> list[Any]:
         """Checkpoint 27 (CP26-03, trust anchor of a control-plane record): the committed events of one entity, oldest
         first, read in the caller's transaction, each checked against its own hash and payload digest and against the
