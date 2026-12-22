@@ -74,7 +74,18 @@ RUN_ENDPOINTS: tuple[str, ...] = tuple(o.endpoint for o in K1_OPERATIONS if o.en
 OP_BY_ENDPOINT: dict[str, K1Op] = {o.endpoint: o for o in K1_OPERATIONS if o.endpoint}
 SHIM_HEADER: tuple[str, ...] = ("run_id", "lease_id", "fencing_token", "idempotency_key")
 HEARTBEAT_INTERVAL_S = 30.0
-PERMISSION_TIMEOUT_S = 0.25
+PERMISSION_TIMEOUT_S = 0.25            # K1 s2: the shim's permission timeout (250 ms, fail closed); frozen
+# Checkpoint 28 cold review D3: how the control plane splits the shim's 250 ms (the frozen K1 / NFR-PF-01 numbers are
+# unchanged; only the components' shares). The server's window starts when the request is received and is strictly
+# shorter than the shim's timeout minus a transport margin, so an answer the server gives at its edge still reaches a
+# shim that is waiting for it (pre-fix both were 250 ms: an edge answer reached a shim that had already applied its own
+# unlogged NO_DECISION_FAIL_CLOSED DENY). PERMISSION_TRANSPORT_MARGIN_S: request and reply transport, framing and
+# scheduling between the shim's timer and the server's receipt and reply (both directions). PERMISSION_SETTLE_WAIT_S:
+# the bound on the server's fail-closed settlement after its decision window (PolicyEngine.settle_fail_closed's wait
+# for the decision log); not settled in it, the server answers no decision (503).
+PERMISSION_TRANSPORT_MARGIN_S = 0.03
+PERMISSION_SETTLE_WAIT_S = 0.02
+PERMISSION_DECISION_WINDOW_S = round(PERMISSION_TIMEOUT_S - PERMISSION_TRANSPORT_MARGIN_S - PERMISSION_SETTLE_WAIT_S, 6)
 CANCEL_TIMEOUT_S = 60.0
 PRE_SPEC_KINDS = frozenset({"DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING"})
 POLICY_CAPABILITIES = ("egress_control", "secret_isolation", "tool_policy_hook", "fs_confinement",

@@ -38,16 +38,26 @@ answers the one already logged for it); `settle(run, request, request_key=..., c
 fail-closed end of the request when its window passed or the decision failed: a DENY ["fail_closed", cause] logged
 under the same key unless a decision settled it first, in which case that decision is the answer. Its input is made
 from the run view and the endpoint-checked request only (no port is called: a hung port must not hang it).
+
+Checkpoint 28 cold review D2: with `admission_of(run)` (the control plane's run data admission, CR-0025 / CR-0029:
+the run's committed project admission, its task's classes, the governance phase profile) a request of a run whose data
+admission is refused is answered with ONE logged DENY ["fail_closed", "data_admission_refused"] (engine-written, stage
+control_plane, settled under the request key) BEFORE any context port or policy step; an admission port that fails
+counts as a refusal. Its second reason is not one of CR-0033's platform causes (decision_deadline, pdp_error:*,
+no_verified_bundle, endpoint_timeout, endpoint_error:*), so it is an ORDINARY DENY: counted toward the run's rejection
+limit, so a run that keeps calling tools without an admission reaches its limit and is stopped (T07, else T10).
+D4: a key settled earlier by a non-DENY is never answered for such a run (Conflict REQUEST_REFUSED: no decision).
 """
 from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.policy.floor import Confinement
 from asmh.policy.pep import DEFAULT_REJECTION_LIMIT, ApprovalRequired, PolicyEnforcementPoint
 
 ACTION_TYPE = "tool.call"
+DATA_ADMISSION_REFUSED = "data_admission_refused"     # cold review D2: an ordinary (counted) DENY, no platform cause
 
 
 def permission_input(run: Any, request: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any]:
@@ -90,8 +100,9 @@ class RunPermissionDecider:
     settles = True                  # checkpoint 28: its decisions are settled in the engine's decision log
 
     def __init__(self, engine: Any, *, context_of: Callable[[Any], Mapping[str, Any]], approvals: Any = None,
-                 rejection_limit: int = DEFAULT_REJECTION_LIMIT):
-        self.engine, self.context_of = engine, context_of
+                 rejection_limit: int = DEFAULT_REJECTION_LIMIT,
+                 admission_of: Callable[[Any], str | None] | None = None):
+        self.engine, self.context_of, self.admission_of = engine, context_of, admission_of
         self.pep = PolicyEnforcementPoint(engine, approvals=approvals, rejection_limit=rejection_limit)
 
     @property
@@ -101,6 +112,10 @@ class RunPermissionDecider:
 
     def decide(self, run: Any, request: Mapping[str, Any], *, request_key: str | None = None,
                deadline: float | None = None) -> dict[str, Any]:
+        why = self._admission_problem(run, request)
+        if why is not None:                              # cold review D2: no tool call without the run's admission
+            return self.refuse(run, request, reason=DATA_ADMISSION_REFUSED, request_key=request_key,
+                               fail_closed=True)
         ctx = self.context_of(run)
         inp = permission_input(run, request, ctx)
         conf = Confinement.from_mapping(thaw(ctx).get("confinement"))
@@ -118,20 +133,42 @@ class RunPermissionDecider:
             pass
         return d
 
+    def _admission_problem(self, run: Any, request: Mapping[str, Any]) -> str | None:
+        """Why the run's data admission refuses it now (None: admitted, or no port composed). A request for another
+        run, lease or fencing token is refused first (PolicyDenied), as `permission_input` does."""
+        if self.admission_of is None:
+            return None
+        req = thaw(request)
+        if req.get("run_id") != run.run_id or req.get("lease_id") != run.lease_id \
+                or req.get("fencing_token") != run.fencing_token:
+            raise PolicyDenied("permission request for another run, lease or fencing token")
+        try:
+            why = self.admission_of(run)
+        except Exception as e:  # noqa: BLE001 - an admission that cannot be established is refused (fail closed)
+            return f"the run's data admission could not be established ({type(e).__name__}: {e})"
+        return None if why is None else str(why)
+
     def settle(self, run: Any, request: Mapping[str, Any], *, request_key: str, cause: str,
-               latency_ms: float = 0.0) -> dict[str, Any]:
+               latency_ms: float = 0.0, wait_s: float | None = None) -> dict[str, Any]:
         """The request's one logged decision when the caller could not take it from `decide` (see the module
-        docstring): DENY ["fail_closed", cause], or the decision that settled the request first."""
+        docstring): DENY ["fail_closed", cause], or the decision that settled the request first. `wait_s` bounds the
+        wait for the decision log (cold review D3): not reached in time, Unavailable (nothing is answered)."""
         d = dict(self.engine.settle_fail_closed(settlement_input(run, request), request_key=request_key, cause=cause,
-                                                latency_ms=latency_ms))
+                                                latency_ms=latency_ms, wait_s=wait_s))
         return self._labelled(run, d) if d["decision"] == "DENY" else d
 
     def refuse(self, run: Any, request: Mapping[str, Any], *, reason: str,
-               request_key: str | None = None) -> dict[str, Any]:
+               request_key: str | None = None, fail_closed: bool = False) -> dict[str, Any]:
         """CR-0033 / CP27-03: the control plane's own refusal of the request (`reason`, e.g. LOOP_DETECTED,
         rejection_limit_reached), logged as the request's decision (PolicyEngine.refuse; settled under `request_key`
-        when given). Its input is the run view and the endpoint-checked request only (no port is called)."""
-        d = dict(self.engine.refuse(settlement_input(run, request), reasons=[reason], request_key=request_key))
+        when given). Its input is the run view and the endpoint-checked request only (no port is called).
+        `fail_closed`: reasons ["fail_closed", reason] (the data-admission refusal). Cold review D4: a key settled by a
+        non-DENY raises Conflict REQUEST_REFUSED (the engine never answers a refusal with it)."""
+        reasons = ["fail_closed", reason] if fail_closed else [reason]
+        d = dict(self.engine.refuse(settlement_input(run, request), reasons=reasons, request_key=request_key))
+        if d.get("decision") != "DENY":                  # defence in depth: an engine without the D4 rule
+            raise Conflict("the request was settled by a non-DENY before this refusal", reason="REQUEST_REFUSED",
+                           decision_id=d.get("decision_id"))
         return self._labelled(run, d) if d["decision"] == "DENY" else d
 
     def _labelled(self, run: Any, d: dict[str, Any]) -> dict[str, Any]:
@@ -143,8 +180,11 @@ class RunPermissionDecider:
 
 
 def run_permission_decider(engine: Any, *, context_of: Callable[[Any], Mapping[str, Any]], approvals: Any = None,
-                           rejection_limit: int = DEFAULT_REJECTION_LIMIT) -> RunPermissionDecider:
-    return RunPermissionDecider(engine, context_of=context_of, approvals=approvals, rejection_limit=rejection_limit)
+                           rejection_limit: int = DEFAULT_REJECTION_LIMIT,
+                           admission_of: Callable[[Any], str | None] | None = None) -> RunPermissionDecider:
+    return RunPermissionDecider(engine, context_of=context_of, approvals=approvals, rejection_limit=rejection_limit,
+                                admission_of=admission_of)
 
 
-__all__ = ["ACTION_TYPE", "RunPermissionDecider", "permission_input", "run_permission_decider", "settlement_input"]
+__all__ = ["ACTION_TYPE", "DATA_ADMISSION_REFUSED", "RunPermissionDecider", "permission_input",
+           "run_permission_decider", "settlement_input"]

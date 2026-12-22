@@ -35,9 +35,11 @@ from typing import Any, Callable, Mapping, Protocol
 from asmh.core.api import StateStore
 from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, new_id,
                                   record_digest)
-from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues, rfc3339,
-                              utcnow, validate_message,
-                              same_token, warm_validators)
+from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_DECISION_WINDOW_S, PERMISSION_SETTLE_WAIT_S,
+                              PERMISSION_TIMEOUT_S, PERMISSION_TRANSPORT_MARGIN_S, message_issues,
+                              proposal_message_issues, rfc3339, utcnow, validate_message, same_token, warm_validators)
+
+REQUEST_REFUSED = "REQUEST_REFUSED"       # asmh.policy engine: a refusal whose key a non-DENY settled (no decision)
 
 
 class Unauthenticated(AsmhError):
@@ -103,10 +105,20 @@ REQUIRED_SPAN_ATTRIBUTES = ("asmh.project_id", "asmh.task_id", "asmh.run_id")
 
 class RunEndpoints:
     def __init__(self, *, store: StateStore, runs: RunDirectory, sink: RunSink, policy: PermissionDecider,
-                 clock: Callable[[], datetime] = utcnow, permission_timeout_s: float = PERMISSION_TIMEOUT_S):
+                 clock: Callable[[], datetime] = utcnow, permission_timeout_s: float = PERMISSION_DECISION_WINDOW_S,
+                 settle_wait_s: float = PERMISSION_SETTLE_WAIT_S):
+        """`permission_timeout_s`: the server's decision window, from the request's receipt; with `settle_wait_s` and
+        the transport margin it must fit in the shim's K1 timeout (checkpoint 28 cold review D3), else ValueError."""
+        if not (0 < permission_timeout_s and 0 <= settle_wait_s
+                and permission_timeout_s + settle_wait_s + PERMISSION_TRANSPORT_MARGIN_S <= PERMISSION_TIMEOUT_S + 1e-9):
+            raise ValueError(f"the permission window ({permission_timeout_s} s) plus its settlement bound "
+                             f"({settle_wait_s} s) and the transport margin ({PERMISSION_TRANSPORT_MARGIN_S} s) must "
+                             f"fit in the shim's K1 timeout ({PERMISSION_TIMEOUT_S} s)")
         self._store, self._runs, self._sink, self._policy = store, runs, sink, policy
         self._clock = clock
         self._permission_timeout = permission_timeout_s
+        self._settle_wait = settle_wait_s
+        self._received = threading.local()          # the receipt instant of this thread's request (D3)
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="asmh-pdp")
         self._key_locks: dict[tuple[str, str], list] = {}   # (scope, key) -> [lock, holders]
         self._key_guard = threading.Lock()
@@ -130,10 +142,16 @@ class RunEndpoints:
     # ------------------------------------------------------------------------------------------------- dispatch
     def handle(self, endpoint: str, run_id: str, *, token: str | None, idempotency_key: str | None,
                body: Any) -> Reply:
+        outer = getattr(self._received, "t", None)
+        if outer is None:                           # cold review D3: the window starts at the request's receipt
+            self._received.t = time.perf_counter()
         try:
             return self._handle(endpoint, run_id, token, idempotency_key, body)
         except AsmhError as e:
             return Reply(e.status, e.problem())
+        finally:
+            if outer is None:
+                self._received.t = None
 
     def _handle(self, endpoint, run_id, token, idem_header, body) -> Reply:
         op = OP_BY_ENDPOINT.get(endpoint)
@@ -324,14 +342,26 @@ class RunEndpoints:
         return decision
 
     def _settled_decision(self, run: RunView, body: Mapping[str, Any]) -> dict[str, Any]:
-        start = time.perf_counter()
+        """Checkpoint 28 cold review D3: the window (`permission_timeout_s`) starts at the request's RECEIPT (`handle`),
+        not here; the decision thread and the engine share its deadline (the engine bounds its log write by it and
+        never answers a non-DENY committed after it); the fail-closed settlement after the window waits for the log at
+        most `settle_wait_s` (then 503, nothing answered); and no non-DENY is answered once the server's whole budget
+        (window + settlement bound, strictly inside the shim's K1 timeout minus the transport margin) has passed:
+        503, the shim fails closed. D4 / D2: a refusal whose key was settled by a non-DENY is 409 REQUEST_REFUSED (no
+        decision)."""
+        start = getattr(self._received, "t", None) or time.perf_counter()
         deadline = start + self._permission_timeout
+        budget_end = deadline + self._settle_wait
         key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
         fut = self._pool.submit(self._policy.decide, run, dict(body), request_key=key, deadline=deadline)
         try:
             decision = dict(fut.result(timeout=max(0.0, deadline - time.perf_counter())))
         except concurrent.futures.TimeoutError:
             cause = "endpoint_timeout"
+        except Conflict as e:
+            if e.extensions.get("reason") == REQUEST_REFUSED:
+                raise                               # refused; its key's settled non-DENY is not answered (409)
+            cause = f"endpoint_error:{type(e).__name__}"
         except Exception as e:                      # noqa: BLE001 - settled below; a reused key is refused there
             cause = f"endpoint_error:{type(e).__name__}"
         else:
@@ -340,12 +370,22 @@ class RunEndpoints:
             elif decision["params_digest"] != body["params_digest"]:
                 cause = "endpoint_decision_for_other_params"
             else:
-                return decision
+                return self._in_budget(decision, budget_end)
         settled = dict(self._policy.settle(run, dict(body), request_key=key, cause=cause,
-                                           latency_ms=(time.perf_counter() - start) * 1000))
+                                           latency_ms=(time.perf_counter() - start) * 1000,
+                                           wait_s=max(0.0, budget_end - time.perf_counter())))
         if message_issues("policy/decision", settled) or settled["params_digest"] != body["params_digest"]:
             raise Unavailable("the request's settled decision is not a decision for it (nothing is answered)")
-        return settled
+        return self._in_budget(settled, budget_end)
+
+    @staticmethod
+    def _in_budget(decision: dict[str, Any], budget_end: float) -> dict[str, Any]:
+        """A DENY is answered whenever it is settled; anything else only inside the server's budget (D3)."""
+        if decision.get("decision") != "DENY" and time.perf_counter() > budget_end:
+            raise Unavailable("the request's decision was ready only after the server's permission budget: it is not "
+                              "answered (the runtime fails closed; NFR-PF-01, K1 s2)",
+                              decision_id=decision.get("decision_id"))
+        return decision
 
     @staticmethod
     def _deny(run: RunView, body: Mapping[str, Any], reason: str) -> dict[str, Any]:

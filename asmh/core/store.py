@@ -174,18 +174,33 @@ def _args_record(args: Mapping[str, Any] | None) -> tuple[dict[str, Any], str]:
 # -------------------------------------------------------------------------------------------------------- store
 
 
-def _phase_class_gate(draft: EventDraft) -> None:
+def _phase_class_gate(draft: EventDraft, current: Callable[[str, str], Any] | None = None) -> None:
     """CR-0029 R3-a (owner decision 2026-12-21: "Stores also refuse customer data in phase 1"): a new event whose
     record carries an explicit `data_class` the runtime phase does not admit (phase 1: CUSTOMER_DATA) is refused by the
     state store itself, with or without the plane's data protection (the engine refuses it first; this covers every
-    other writer of the store)."""
+    other writer of the store).
+
+    Checkpoint 28 cold review D1 (fail-safe direction of CP27-01): while the governance phase profile is unusable, the
+    record's class is refused only when the write ADMITS it: a new record, or an existing record (`current(entity_type,
+    entity_id)`, the projection committed in the writing transaction, read before this event's own projection is put)
+    that did not carry this class. An existing record rewritten with its own class (a suspension, a failure, a lease
+    expiry, a cancellation) is no admission and still commits, so a run can always be stopped. With the verified
+    profile every tag is checked as before. Without `current` every write counts as an admission (fail closed)."""
     payload = draft.payload if isinstance(draft.payload, Mapping) else {}
     after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
     data = (after or {}).get("data") if isinstance((after or {}).get("data"), Mapping) else {}
     tag = data.get("data_class")
     if isinstance(tag, str):
-        from asmh.core.data_admission import store_class_refusal
+        from asmh.core.data_admission import phase_profile_problem, stop_audit_allowed, store_class_refusal
         from asmh.core.enablement import RUNTIME_PHASE
+        if current is not None and phase_profile_problem() is not None:
+            et, eid = (after or {}).get("entity_type"), (after or {}).get("entity_id")
+            cur = current(et, eid) if isinstance(et, str) and isinstance(eid, str) else None
+            before = cur.data if cur is not None and isinstance(cur.data, Mapping) else None
+            if before is not None and before.get("data_class") == tag:
+                return                              # no class is added: not an admission (D1, fail-safe)
+            if stop_audit_allowed({tag}):
+                return                              # the stop transition's own audit record (D1, fail-safe)
         store_class_refusal(tag, RUNTIME_PHASE, f"{draft.subject_type} write")
 
 
@@ -255,8 +270,9 @@ class StateStore(ABC):
         fn = self.write_classifier
         return None if fn is None else fn(entity_type, data if isinstance(data, Mapping) else {})
 
-    def _build(self, draft: EventDraft, seq: int, prev: str | None) -> Event:
-        _phase_class_gate(draft)                    # CR-0029 R3-a: whatever the write classifier / protection
+    def _build(self, draft: EventDraft, seq: int, prev: str | None,
+               current: Callable[[str, str], Any] | None = None) -> Event:
+        _phase_class_gate(draft, current)           # CR-0029 R3-a: whatever the write classifier / protection
         if self.write_classifier is not None:
             payload = thaw(draft.payload) if draft.payload is not None else {}
             after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
@@ -442,7 +458,7 @@ class _MemEvents:
                 raise DuplicateEvent(prior)
         head = d.heads.get(draft.project_id)
         seq = (d.events[-1].seq if d.events else 0) + 1
-        ev = self._u._s._build(draft, seq, head[1] if head else None)
+        ev = self._u._s._build(draft, seq, head[1] if head else None, current=self._u.projections.get)
         if ev.id in d.by_id:
             raise Conflict("event id already used", event_id=ev.id)
         d.events.append(ev)
@@ -727,7 +743,7 @@ class _SqlEvents:
             if prior is not None:
                 raise DuplicateEvent(prior)
         head = self.head(draft.project_id)
-        ev = u._s._build(draft, self.last_seq() + 1, head[1] if head else None)
+        ev = u._s._build(draft, self.last_seq() + 1, head[1] if head else None, current=u.projections.get)
         try:
             u._x(f"INSERT INTO events({', '.join(_EVENT_COLS)}) VALUES ({', '.join('?' * len(_EVENT_COLS))})",
                  _event_row(ev), write=True)

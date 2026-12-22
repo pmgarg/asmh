@@ -56,7 +56,8 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
-from asmh.policy.api import ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, approval_operator_overlay, policy_scope_binds
+from asmh.policy.api import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, REQUEST_REFUSED, approval_operator_overlay,
+                             policy_scope_binds)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
@@ -548,8 +549,19 @@ class SerializedRunEndpoints(RunEndpoints):
                 # CR-0033 / CP27-03 (K6 section 5): the refusal is the request's one LOGGED decision, settled under the
                 # request's key (a log that cannot be written answers nothing: 503); was a decision id in no log
                 key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
-                return Reply(200, dict(self._policy.refuse(run, dict(body), reason="rejection_limit_reached",
-                                                           request_key=key)))
+                try:
+                    d = dict(self._policy.refuse(run, dict(body), reason="rejection_limit_reached", request_key=key))
+                except Conflict as e:
+                    if e.extensions.get("reason") != REQUEST_REFUSED:
+                        raise
+                    d = None
+                if d is None or d.get("decision") != "DENY":
+                    # cold review D4: the key was settled by an ALLOW/MODIFY/ASK/DEFER before the limit: at the limit
+                    # no non-DENY is answered; the request gets no decision (409, the shim fails closed)
+                    raise Conflict(f"permission: run {run.run_id} reached its rejection limit and is suspended "
+                                   f"(FR-POL-08); the request's earlier decision is not answered",
+                                   reason=REJECTION_LIMIT_REACHED, run_id=run.run_id)
+                return Reply(200, d)
             return Reply(200, self._deny(run, body, "rejection_limit_reached"))
         if endpoint == "heartbeat":
             return Reply(200, {"run_id": run.run_id, "status": "REVOKED"})
@@ -2830,7 +2842,11 @@ class ControlPlane:
         plane's policy engine (none: refused here, never an allow-all). The context comes from committed state: the
         run's task (role, K5 task kind) and its project (profile, risk class, lifecycle state, remaining budget).
         The confinement roots of B's floor (`{"workspace_root", "outputs_root"}`, the paths as the runtime sees them)
-        come from the runtime's `confinement_of(run)`, never from tool params; without one every write is DENY."""
+        come from the runtime's `confinement_of(run)`, never from tool params; without one every write is DENY.
+        Checkpoint 28 cold review D2: every request is first checked against the run's DATA ADMISSION
+        (`run_data_admission`: the governance phase profile, the project's owner-signed admission, the task's classes,
+        the same check as a runtime start/resume and every model call): refused, the request's answer is one logged
+        DENY ["fail_closed", "data_admission_refused"] (an ordinary DENY: counted toward the run's limit)."""
         if self.policy_engine is None:
             raise ValidationError("run_permissions: no policy engine composed (K1 permission requests fail closed)")
         kw = {} if rejection_limit is None else {"rejection_limit": rejection_limit}
@@ -2842,7 +2858,8 @@ class ControlPlane:
                     ctx["confinement"] = {k: str(v) for k, v in dict(roots).items()
                                           if k in ("workspace_root", "outputs_root") and v}
             return ctx
-        return run_permission_decider(self.policy_engine, context_of=context_of, approvals=self.approvals, **kw)
+        return run_permission_decider(self.policy_engine, context_of=context_of, approvals=self.approvals,
+                                      admission_of=lambda run: self._run_admission_problem(run.run_id), **kw)
 
     def _run_permission_context(self, run: Any) -> dict[str, Any]:
         with self.store.read() as u:

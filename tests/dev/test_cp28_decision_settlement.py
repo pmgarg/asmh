@@ -234,9 +234,18 @@ def test_a_slow_log_write_never_answers_or_logs_an_allow_past_the_deadline(world
     r = w.ask("key-slow-log")
     w.wait_decisions()
     assert [p["decision"] for p in w.logged()].count("ALLOW") == 0, w.logged()  # AT-NFR-PF-01: NEGATIVE endpoint-slow-log-no-late-allow
-    rec = assert_settled(w, r)
-    assert rec["decision"] == "DENY" and rec["reasons"][0] == "fail_closed" and executed(r) == 0
-    assert w.ask("key-slow-log").body == r.body and len(w.logged()) == 1
+    # checkpoint 28 cold review D3: the endpoint's fail-closed settlement waits for the decision log at most its bound
+    # (was: without limit, answering 0.4 s late). The decision thread holds the log through its slow write, so the
+    # request is answered with no decision (503, the shim fails closed), or, had the settlement reached the log
+    # first, with its one logged DENY; never an ALLOW, and the log holds exactly one DENY for the request
+    assert r.status in (200, 503) and executed(r) == 0, r
+    (rec,) = w.logged()
+    assert rec["decision"] == "DENY" and rec["reasons"][0] == "fail_closed", rec
+    if r.status == 200:
+        assert_settled(w, r)
+    again = w.ask("key-slow-log")                                     # the re-send: the request's one logged decision
+    assert again.status == 200 and again.body["decision_id"] == rec["decision_id"] and executed(again) == 0
+    assert again.body["decision"] == "DENY" and len(w.logged()) == 1
 
 
 def test_reviewer_probe_the_engine_itself_turns_an_allow_whose_log_write_passes_the_deadline_into_deny(world):
