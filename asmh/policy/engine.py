@@ -29,7 +29,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import EventDraft, StateStore, Unavailable, ValidationError, new_id, record_digest
+from asmh.core.api import EventDraft, ReadView, StateStore, Unavailable, ValidationError, new_id, record_digest
 from asmh.policy.bundle import PolicyBundleRegistry
 from asmh.policy.floor import Confinement, deny_floor
 from asmh.policy.pdp import PdpError
@@ -122,6 +122,9 @@ class PolicyEngine:
         # `after_denial(uow, run_id, denials=..., decision_id=...)` records the run's write-once stop flag in the SAME
         # transaction as the DENY that reaches its limit. None: no barrier composed (a bare engine).
         self.run_admission: Any = None
+        # checkpoint 28 (CP27-02, FR-POL-08): the effects of each run admitted at the linearization point
+        # (`admit_effect`) and not yet settled (`settle_effect`), guarded by self._lock like every stop writer
+        self._in_flight: dict[str, int] = {}
         self._seq = 0                                      # the last log sequence folded into the index
         with self._lock, store.read() as u:                # build the no-retry index from the durable log
             self._catch_up(u)
@@ -169,6 +172,53 @@ class PolicyEngine:
             return None
         self.refresh()
         return adm.refusal_now(run_id, denials=self.run_denials(run_id))
+
+    # ------------------------------------------------------------------ the admission linearization point
+    def admit_effect(self, run_id: str, *, limit: int) -> str | None:
+        """Checkpoint 28 (CP27-02, FR-POL-08): THE linearization point of a run's effect. In one critical section with
+        every stop writer of this engine (self._lock: `_log` writes the limit-reaching DENY and the run's write-once
+        stop record under it), the durable log is folded in, the run's stop is read from the store (the composed run
+        admission barrier: its stop record, its limit binding, its DENYs at its bound limit; without one, `limit`
+        DENYs in the durable log) and, when the run is not stopped, the effect is registered in flight. Returns why the
+        run is stopped (nothing registered), or None (admitted: the caller runs the effect and then MUST call
+        `settle_effect`). Admitted before a stop, the effect may settle (the stop record lists it, `in_flight`); a stop
+        committed first refuses it. A stop written by another engine or process on the same store is ordered by the
+        store: committed before this read, it refuses; committed after it, the effect was admitted before it."""
+        with self._lock, self.store.read() as u:
+            self._catch_up(u)
+            denials = self.run_denials(run_id)
+            adm = self.run_admission
+            if adm is not None:
+                why = adm.refusal(ReadView(u), run_id, denials=denials)
+            else:
+                why = f"{denials} denials, rejection limit {limit}" if denials >= limit else None
+            if why is None:
+                self._in_flight[run_id] = self._in_flight.get(run_id, 0) + 1
+            return why
+
+    def settle_effect(self, run_id: str) -> None:
+        """The admitted effect (`admit_effect`) of the run has ended (returned or raised): no longer in flight."""
+        with self._lock:
+            n = self._in_flight.get(run_id, 0) - 1
+            if n > 0:
+                self._in_flight[run_id] = n
+            else:
+                self._in_flight.pop(run_id, None)
+
+    def in_flight(self, run_id: str) -> int:
+        """The run's effects admitted by this engine and not yet settled (read by the stop writer under self._lock)."""
+        return self._in_flight.get(run_id, 0)
+
+    def run_denials_in(self, view: Any, run_id: str) -> int:
+        """Checkpoint 28 (CP27-02): the run's DENYs as of the caller's store transaction (`view`, a ReadView), exactly, without this
+        engine's lock (a reservation's committing transaction must not wait for the decision log's lock: that order is
+        the decision log's own, lock then store). The index up to its fold position plus the durable log after it: a
+        DENY that another engine or process logged (also one logged without its stop record) is counted."""
+        seq = self._seq                                     # every event up to here is folded into the index
+        known = sum(1 for d in self.run_decisions(run_id) if d.decision == "DENY" and 0 < d.seq <= seq)
+        later = sum(1 for ev in view.events_since(seq) if ev.type == "policy.decided"
+                    and ev.payload.get("run_id") == run_id and ev.payload.get("decision") == "DENY")
+        return known + later
 
     # ------------------------------------------------------------------ decide
     def deadline_s(self) -> float:

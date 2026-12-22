@@ -16,6 +16,10 @@ under the current policy bundle (FR-POL-08). Otherwise:
   `PolicyEngine.run_admission`: its stop flag, a refused limit binding, its denials at its bound limit; without a
   barrier, this PEP's own count) is refused with `RejectionLimitReached` BEFORE it is decided and again immediately
   before `execute` runs, whatever the decision; the engine also refuses to log anything but DENY for it.
+* Checkpoint 28 (CP27-02): that final check is the run's admission LINEARIZATION POINT (`admitted_effect`,
+  PolicyEngine.admit_effect): taken after `decided` (ALLOW, MODIFY, a granted ASK), as one step with every stop writer
+  of the engine, and the effect is registered in flight while `execute` runs. Work admitted before the stop may
+  settle; no work is first admitted after it.
 
 An exception from the engine (log unavailable) propagates and nothing executes. Every effect path of the control plane
 goes through this one function.
@@ -59,11 +63,15 @@ def policy_scope_binds(registry: Any) -> Callable[[Any, str], Mapping[str, Any] 
 
 def _cite(d: Mapping[str, Any], decided: Callable[[Mapping[str, Any]], None],
           execute: Callable[[Mapping[str, Any]], T],
-          admit: Callable[[Mapping[str, Any]], None] = lambda _d: None) -> Callable[[Mapping[str, Any]], T]:
+          admit: Callable[[Mapping[str, Any], Callable[[], T]], T] = lambda _d, effect: effect()) \
+        -> Callable[[Mapping[str, Any]], T]:
+    """Checkpoint 28 (CP27-02): the caller cites the decision FIRST (`decided` may take any time: another path of the
+    run may reach its limit meanwhile), THEN the effect is admitted at the linearization point (`admit`: the final stop
+    check and the in-flight registration as one step with the stop writer) and runs inside it. Was: admitted, cited,
+    executed: a stop committed while `decided` ran was never seen and the effect ran after it."""
     def run(action: Mapping[str, Any]) -> T:
-        admit(d)                                   # checkpoint 27: the run admission barrier, immediately before
         decided(d)
-        return execute(action)
+        return admit(d, lambda: execute(action))
     return run
 
 
@@ -82,7 +90,7 @@ class PolicyEnforcementPoint:
         d = self.engine.decide(inp)
         cite = decided if decided is not None else (lambda _d: None)
         if d["decision"] in ("ALLOW", "MODIFY"):
-            execute = _cite(d, cite, execute, lambda dd: self._admit(inp, dd))
+            execute = _cite(d, cite, execute, lambda dd, effect: self.admitted_effect(inp, effect, dd))
         if d["decision"] == "ALLOW":
             return execute(inp["action"])
         if d["decision"] == "MODIFY":
@@ -101,6 +109,30 @@ class PolicyEnforcementPoint:
                                         run_id=run_id, suspend_run=True)
         raise PolicyDenied("the action is denied by policy", decision=d)
 
+
+    def admitted_effect(self, inp: Mapping[str, Any], effect: Callable[[], T],
+                        d: Mapping[str, Any] | None = None) -> T:
+        """Checkpoint 28 (CP27-02, FR-POL-08): run `effect` for the input's run only if it is admitted at the run's
+        admission LINEARIZATION POINT: the final stop check and the effect's registration in flight are ONE step with
+        every stop writer (PolicyEngine.admit_effect, under the decision log's lock; the DENY that reaches the limit
+        and the run's stop record are written under it). Admitted before a stop, the effect may settle (the stop
+        record lists it); a stop committed first refuses it (RejectionLimitReached, `effect` never runs). Call it
+        immediately before the effect, after anything that may block. An input without a run admits as before; an
+        engine without the atomic step (not B's PolicyEngine) gets the barrier check immediately before `effect`."""
+        run_id = (inp.get("subject") or {}).get("run_id") if isinstance(inp, Mapping) else None
+        gate = getattr(self.engine, "admit_effect", None)
+        if not isinstance(run_id, str) or not run_id or not callable(gate):
+            self._admit(inp, d)
+            return effect()
+        why = gate(run_id, limit=self.rejection_limit)
+        if why is not None:
+            raise RejectionLimitReached(f"run {run_id} is stopped and admits no new action: {why}",
+                                        **({"decision": dict(d)} if d is not None else {}), run_id=run_id,
+                                        suspend_run=True, reason=why)
+        try:
+            return effect()
+        finally:
+            self.engine.settle_effect(run_id)
 
     def _admit(self, inp: Mapping[str, Any], d: Mapping[str, Any] | None) -> None:
         """Checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier for the input's run, checked before the action
@@ -147,9 +179,10 @@ class PolicyEnforcementPoint:
         current = binds_digest(ask_binds(d))
         gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
         if gid:
-            self._admit(inp, d)                            # checkpoint 27: the barrier, immediately before execution
             cite({**d, "approval_id": gid})                # the decision plus the grant that authorises this execution
-            return execute(a)
+            # checkpoint 28 (CP27-02): admitted at the linearization point AFTER the citation, immediately before
+            # execution (was: checked, cited, executed: a stop while the caller cited was never seen)
+            return self.admitted_effect(inp, lambda: execute(a), d)
         # cp22 Fpolicy-02: a request asked under a superseded bundle is STALE, not "waiting" (and its expiry is no
         # refusal of the current binding): only records bound to the current bundle are an outcome here
         prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current)

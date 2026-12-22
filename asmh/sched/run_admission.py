@@ -15,7 +15,18 @@ same-run rewrite to 99 left a run with three denials admitted.
   (record:run_admission_stop) in the SAME transaction as the DENY that reaches the limit, so no committed state has the
   limit reached and no stop flag (a crash rolls both back). The first decision of a run also records its limit
   binding there when none exists yet.
-* B's PEP asks `refusal_now` before it decides and again immediately before `execute` (PolicyEngine.admission_refusal).
+* B's PEP asks `refusal_now` before it decides (PolicyEngine.admission_refusal: an early refusal, not the admission).
+* checkpoint 28 (CP27-02), the admission LINEARIZATION POINT: an effect of a run is admitted at the instant its final
+  stop check passes and it is registered in flight, as ONE step with every stop writer. Work admitted before the stop
+  may settle as in flight (the stop record lists it, `in_flight`); no work is first admitted after the stop.
+  - PEP effects (ALLOW, MODIFY, a granted ASK) and the dependency controller's admission record and install:
+    PolicyEngine.admit_effect, under the decision log's lock (the limit-reaching DENY and this stop record are
+    written under it), reading the durable store; it is taken after the caller's `decided` callback and immediately
+    before the effect, and the registration is held while the effect runs.
+  - model reservations: `in_reservation`, inside the reservation's committing transaction (the store orders it
+    against the DENY's transaction), with the run's DENYs counted exactly in that transaction.
+  - tool calls and proposal commits of the run endpoints: the decision itself (`in_decision_log`, in the decision
+    log's transaction): an ALLOW logged before the stop is admitted; after it, the decision is a logged DENY.
 * every model reservation (BudgetLedger.reserve, the model gateway's only reservation path for a run) asks
   `in_reservation` inside the reservation's committing transaction; the gateway forwards nothing when it is refused.
 * the run endpoints (SerializedRunEndpoints) refuse and suspend a stopped run (RejectionLimitSuspension.reached uses
@@ -189,17 +200,33 @@ class RunAdmission:
             self.engine.put_record_in(uow, STOP_RECORD, run.entity_id,
                                       {"run_id": run.entity_id, "task_id": run.data.get("task_id"), "reason": why,
                                        "denials": denials, "limit": self.limit_for(view, run.entity_id),
-                                       "decision_id": decision_id},
+                                       "decision_id": decision_id,
+                                       "in_flight": self._in_flight(view, run.entity_id)},
                                       project_id=run.data.get("project_id"), actor=self.actor,
                                       note=f"run admission stopped: {why[:300]}")
         except Exception as e:  # noqa: BLE001 - any failure: the transaction is abandoned, see the docstring
             raise Unavailable(f"run admission stop record of {run.entity_id} could not be written: "
                               f"{type(e).__name__}: {e}"[:500], stop_record_unwritten=run.entity_id) from e
 
+    def _in_flight(self, view: ReadView, run_id: str) -> dict[str, Any]:
+        """Checkpoint 28 (CP27-02): what the stop finds admitted before it and not yet settled (it may settle): the
+        run's effects admitted by this plane's policy engine (PolicyEngine.admit_effect; the stop is written under the
+        same lock) and its open model reservations (committed before the stop, in the store's order)."""
+        count = getattr(self.policy_engine, "in_flight", None)
+        res = sorted(p.entity_id for p in view.projections("record:budget_reservation")
+                     if p.data.get("run_id") == run_id and p.data.get("state") == "RESERVED")
+        return {"effects": int(count(run_id)) if callable(count) else 0, "reservations": res}
+
     def in_reservation(self, view: ReadView, run_id: str) -> None:
-        """BudgetLedger.reserve, inside the reservation's transaction: the stop flag (written with the DENY that
-        reached the limit) and the binding read in that transaction; the denial count from the decision-log index."""
-        why = self.refusal(view, run_id, denials=int(self.policy_engine.run_denials(run_id)))
+        """BudgetLedger.reserve, inside the reservation's transaction: the reservation's linearization point. The stop
+        flag (written with the DENY that reached the limit) and the binding read in that transaction; checkpoint 28
+        (CP27-02): the run's DENYs counted exactly as of that transaction too (PolicyEngine.run_denials_in: the index up
+        to its fold position plus the durable log after it), so a DENY another engine or process logged after the
+        gateway's pre-check (also one logged without its stop record, the fail-closed fallback) refuses it. Was: this
+        process's index alone, which lagged such a DENY: reserved and forwarded after the stop."""
+        exact = getattr(self.policy_engine, "run_denials_in", None)
+        denials = exact(view, run_id) if callable(exact) else self.policy_engine.run_denials(run_id)
+        why = self.refusal(view, run_id, denials=int(denials))
         if why is not None:
             raise RejectionLimitReached(f"model reservation refused: run {run_id} is stopped and admits no new "
                                         f"action ({why})", run_id=run_id, suspend_run=True, reason=why)
