@@ -4127,6 +4127,51 @@
        "id": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_three_platform_denials_of_the_same_action_neither_suspend_nor_block_its_retry",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_five_consecutive_platform_denials_fail_the_run_infra",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_a_timed_out_decision_is_a_platform_denial",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_any_other_decision_resets_the_consecutive_count",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_policy_denials_still_count_to_three_and_block_their_retry",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_mixed_sequence_counts_only_policy_denials",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_both_counts_from_the_decision_log",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_the_consecutive_platform_count",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -4234,6 +4279,36 @@
        "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
        "scenario": "another-runs-stop-record-does-not-stop-this-run",
        "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_three_platform_denials_of_the_same_action_neither_suspend_nor_block_its_retry",
+       "scenario": "platform-denials-do-not-suspend",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_three_platform_denials_of_the_same_action_neither_suspend_nor_block_its_retry",
+       "scenario": "platform-deny-does-not-block-the-retry",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_a_timed_out_decision_is_a_platform_denial",
+       "scenario": "timeout-denials-do-not-suspend",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_any_other_decision_resets_the_consecutive_count",
+       "scenario": "a-non-platform-decision-resets-the-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_mixed_sequence_counts_only_policy_denials",
+       "scenario": "mixed-sequence-counts-only-policy-denials",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_both_counts_from_the_decision_log",
+       "scenario": "restart-platform-denied-action-retried",
+       "case": null
       }
      ],
      "negative": [
@@ -4571,11 +4646,72 @@
        "node": "tests/dev/test_cp28_pep_linearization.py::test_cp28_linearization_point_trust_anchor_probes_of_the_stop_record",
        "scenario": "tampered-stop-record-still-refuses-at-the-linearization-point",
        "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_five_consecutive_platform_denials_fail_the_run_infra",
+       "scenario": "five-consecutive-platform-denials-fail-the-run-infra",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_policy_denials_still_count_to_three_and_block_their_retry",
+       "scenario": "policy-denials-still-suspend-at-three",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_mixed_sequence_counts_only_policy_denials",
+       "scenario": "mixed-sequence-third-policy-denial-suspends",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_both_counts_from_the_decision_log",
+       "scenario": "restart-keeps-the-policy-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_restart_keeps_the_consecutive_platform_count",
+       "scenario": "restart-keeps-the-consecutive-platform-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "request_body"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp28_cr0033_platform_denials.py::test_cr0033_platform_cause_trust_anchor_probes_count_as_ordinary_denials",
+       "scenario": "forged-platform-cause-counts-as-a-denial",
+       "case": "alternate_root"
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/endpoints.py",
+      "asmh/adapters/runflow.py",
       "asmh/api/server.py",
       "asmh/core/budget.py",
       "asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml",
@@ -4587,6 +4723,7 @@
       "asmh/policy/pep.py",
       "asmh/policy/run_permissions.py",
       "asmh/policy/waiver_authority.py",
+      "asmh/sched/ask_waits.py",
       "asmh/sched/budget.py",
       "asmh/sched/cancellation.py",
       "asmh/sched/composition.py",
@@ -4597,10 +4734,11 @@
       "asmh/security/dep_controller.py",
       "asmh/security/model_routes.py",
       "asmh/security/run_effects.py",
+      "governance/change-requests/CR-0033.md",
       "tools/gen_k2_tables.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: Option A with the complete T10 fail-safe addendum; the no-retry key retained) is implemented: K2 T07's trigger names policy.rejection_limit (overlay asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py; the baseline copy stays verbatim; a stale, altered or misdirected overlay is refused) and the rejection limit applies T07 with that cause only when K2 names it, else T10. Evidence for each owner item on the composed run API (scheduler-leased run, ControlPlane.run_endpoints, B's policy engine over the signed base bundle, SQLite store, B's SandboxManager, C's AdapterManager, the K4 API): scope and retry-after-deny (test_approvals.py, component); actual suspension: the third DENY applies T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, cause policy.rejection_limit, the DENY decision ids); lease handling: the lease is released and the old fencing token is refused by lease renewal, the run-token issuer and the run API; sandbox termination: R05 destroys the sandbox, and on the T10 fail-safe path R09's runtime.cancel reaches the adapter and R11 destroys it, or, when the cancel is never answered, the cancellation job destroys it at the cancel deadline and applies R11 cancel.timeout (fixed in checkpoint 26: the run stayed CANCELLING with its sandbox alive); persistent recovery: suspension, escalation and refusals survive reopening the store, and the run's configured limit is recorded for the run (record:rejection_limit) so a restarted reaper judges it by that limit, not the default 3 (fixed: both directions); prevention of unauthorized restart: an agent (also one with the owner role in the directory), a service, a human without owner/operator and the run's own token cannot resume or reopen; the scheduler never leases a SUSPENDED or FAILED_TERMINAL task; the owner's K4 resume (fixed: K4 resume never carried the human session, so even the owner was refused) starts a RESTART run with a zero count, and T17 reopens only on the owner's GRANTED escalation. CR approval is not requirement acceptance: builder verdict only, for independent re-review. Checkpoint 27 (independent re-review CP26-03, FR-POL-08 held): ONE common fail-closed run admission barrier (asmh/sched/run_admission.py RunAdmission, composed by ControlPlane) is evaluated INSIDE B's decision-log transaction (PolicyEngine._log: a stopped run gets no ALLOW/MODIFY/ASK/DEFER logged, and the DENY that reaches the run's limit commits together with the run's write-once stop flag record:run_admission_stop), by B's PEP before deciding and immediately before executing (pre-fix: 'PEP at limit EXECUTED'), inside every budget reservation's transaction (BudgetLedger.reserve: the model gateway forwards nothing), and by the run endpoints; settlement, release and cancel of in-flight work are never refused. The run's limit binding is trusted only as the control plane's write-once first version whose event matches its own hash and the next event's link and whose run/task/project are the committed run's; anything else stops the run (pre-fix: a well-formed same-run binding of 99 left a run with three denials admitted). Composed evidence: dependency controller and model channel (offline upstream) refused in the pre-T07 window and after a crash before T07, a same-run valid rewrite to 99, the denial and stop flag under an injected failure, a 12-thread race at the threshold, five trust-anchor probes. Checkpoint 27 cold review: record:run_admission_stop is classified (it was refused on every data-protected plane, which rolled the limit-reaching DENY back so the run never reached its limit), and a stop record that cannot be written fails CLOSED: the decision is logged again without it, the DENY counts and the count alone stops the run (was: the DENY rolled back with it and the next distinct action ALLOWED); the barrier's record reads use the events_subject index (NFR-PF-01: per-decision cost independent of the log size). Builder verdict only, for independent re-review. Checkpoint 28 (CP27-02): the run's admission linearization point is defined and implemented: an effect is admitted when its final stop check passes and it is registered in flight, as one step with every stop writer (PolicyEngine.admit_effect under the decision log's lock; PEP ALLOW, MODIFY and granted ASK after `decided` and immediately before execute; the dependency controller's admission record and install), model reservations in their committing transaction with an exact durable denial count; work admitted before the stop settles and is listed in the run's one stop record; forced interleavings with real objects in test_cp28_pep_linearization.py (failing before the fix: executed after the stop, ADMITTED, forwarded).",
+     "verdict_reason": "CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: Option A with the complete T10 fail-safe addendum; the no-retry key retained) is implemented: K2 T07's trigger names policy.rejection_limit (overlay asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py; the baseline copy stays verbatim; a stale, altered or misdirected overlay is refused) and the rejection limit applies T07 with that cause only when K2 names it, else T10. Evidence for each owner item on the composed run API (scheduler-leased run, ControlPlane.run_endpoints, B's policy engine over the signed base bundle, SQLite store, B's SandboxManager, C's AdapterManager, the K4 API): scope and retry-after-deny (test_approvals.py, component); actual suspension: the third DENY applies T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, cause policy.rejection_limit, the DENY decision ids); lease handling: the lease is released and the old fencing token is refused by lease renewal, the run-token issuer and the run API; sandbox termination: R05 destroys the sandbox, and on the T10 fail-safe path R09's runtime.cancel reaches the adapter and R11 destroys it, or, when the cancel is never answered, the cancellation job destroys it at the cancel deadline and applies R11 cancel.timeout (fixed in checkpoint 26: the run stayed CANCELLING with its sandbox alive); persistent recovery: suspension, escalation and refusals survive reopening the store, and the run's configured limit is recorded for the run (record:rejection_limit) so a restarted reaper judges it by that limit, not the default 3 (fixed: both directions); prevention of unauthorized restart: an agent (also one with the owner role in the directory), a service, a human without owner/operator and the run's own token cannot resume or reopen; the scheduler never leases a SUSPENDED or FAILED_TERMINAL task; the owner's K4 resume (fixed: K4 resume never carried the human session, so even the owner was refused) starts a RESTART run with a zero count, and T17 reopens only on the owner's GRANTED escalation. CR approval is not requirement acceptance: builder verdict only, for independent re-review. Checkpoint 27 (independent re-review CP26-03, FR-POL-08 held): ONE common fail-closed run admission barrier (asmh/sched/run_admission.py RunAdmission, composed by ControlPlane) is evaluated INSIDE B's decision-log transaction (PolicyEngine._log: a stopped run gets no ALLOW/MODIFY/ASK/DEFER logged, and the DENY that reaches the run's limit commits together with the run's write-once stop flag record:run_admission_stop), by B's PEP before deciding and immediately before executing (pre-fix: 'PEP at limit EXECUTED'), inside every budget reservation's transaction (BudgetLedger.reserve: the model gateway forwards nothing), and by the run endpoints; settlement, release and cancel of in-flight work are never refused. The run's limit binding is trusted only as the control plane's write-once first version whose event matches its own hash and the next event's link and whose run/task/project are the committed run's; anything else stops the run (pre-fix: a well-formed same-run binding of 99 left a run with three denials admitted). Composed evidence: dependency controller and model channel (offline upstream) refused in the pre-T07 window and after a crash before T07, a same-run valid rewrite to 99, the denial and stop flag under an injected failure, a 12-thread race at the threshold, five trust-anchor probes. Checkpoint 27 cold review: record:run_admission_stop is classified (it was refused on every data-protected plane, which rolled the limit-reaching DENY back so the run never reached its limit), and a stop record that cannot be written fails CLOSED: the decision is logged again without it, the DENY counts and the count alone stops the run (was: the DENY rolled back with it and the next distinct action ALLOWED); the barrier's record reads use the events_subject index (NFR-PF-01: per-decision cost independent of the log size). Builder verdict only, for independent re-review. Checkpoint 28 (CP27-02): the run's admission linearization point is defined and implemented: an effect is admitted when its final stop check passes and it is registered in flight, as one step with every stop writer (PolicyEngine.admit_effect under the decision log's lock; PEP ALLOW, MODIFY and granted ASK after `decided` and immediately before execute; the dependency controller's admission record and install), model reservations in their committing transaction with an exact durable denial count; work admitted before the stop settles and is listed in the run's one stop record; forced interleavings with real objects in test_cp28_pep_linearization.py (failing before the fix: executed after the stop, ADMITTED, forwarded). CR-0033 (owner decision 2026-12-22 01:25:23 UTC on the decision card 'Decide whether policy timeouts count toward a run's 3-denial limit': 'Separate infra count'; governance/change-requests/CR-0033.md) is implemented: a DENY whose only cause is the platform (reasons exactly ['fail_closed', decision_deadline | pdp_error:* | no_verified_bundle | endpoint_timeout | endpoint_error:*] with the enforcement the engine logs for that cause) is enforced and logged exactly once but is not counted toward the rejection limit (PolicyEngine run_denials, run_denials_in, the no-retry index, the run admission barrier and its stop record, RejectionLimitSuspension, the reservation path, AskExpiry) and does not trigger retry_after_deny; 5 consecutive platform DENYs of a run (any other decision resets the count, counted from the hash-chained decision log, so a restart keeps it) stop the run (stop reason PLATFORM_DENIAL_LIMIT) and fail it through K2 T10 (trigger infra.limit, guard INFRA_LIMIT, last_failure_class INFRASTRUCTURE). The platform cause is trusted only from the engine's record (first event of its decision id, own hash, payload digest and next link intact; settlement id derived from its key); forged causes in the request body, runtime-written records, copies, altered records and other shapes count as ordinary DENYs (seven probes). Also (CP27-03 items): the loop monitor's DENY and the run endpoints' at-limit refusal are logged once (stage control_plane, counted), and an ASK with a known approval outcome is ONE logged decision equal to the answer (ALLOW ask_approval_granted, or DENY ask_approval_denied_or_expired). Evidence: test_cp28_cr0033_platform_denials.py (composed run endpoints over a durable SQLite plane; failing before the change: SUSPENDED at the third platform DENY, retry refused). Builder verdict only.",
      "independent_verdict": null,
      "limitations": [
       "the run's start transitions R01/R03/T04 are fired by the test platform (the adapter manager is composed only for the cancel path); the sandbox backend is a recording stand-in behind B's real SandboxManager",
@@ -4611,10 +4749,11 @@
       "trust anchor residual (checkpoint 27): a store-level writer holding the database file can write a well-formed FIRST binding under the control plane's service identity before the run's first decision, or roll the whole store back to before the denials (or rewrite the chain suffix consistently); that is the whole-store rollback / external log anchor class (CP22-03), not provable by a record",
       "the barrier's count inside a reservation's transaction is the decision-log index of the plane's engine (refreshed just before the reservation); a DENY logged by a policy engine composed WITHOUT the plane's barrier (not a phase 1 path) is seen at the next refresh, not in the same transaction",
       "RoutedGateway instances without a run budget (evaluation arm sessions, asmh/evals/arm_runner.py) are not runs of the plane and are not gated by the plane's run barrier",
-      "checkpoint 28 (CP27-02): the in-flight registry is per process (PolicyEngine object); a stop written by another process is ordered against an admission by the store (no effect is admitted after it) but its stop record lists only that process's own in-flight effects; tool calls and proposal commits are admitted by their logged decision (in_decision_log), the runtime's tool execution after an ALLOW logged before the stop settles as in-flight work"
+      "checkpoint 28 (CP27-02): the in-flight registry is per process (PolicyEngine object); a stop written by another process is ordered against an admission by the store (no effect is admitted after it) but its stop record lists only that process's own in-flight effects; tool calls and proposal commits are admitted by their logged decision (in_decision_log), the runtime's tool execution after an ALLOW logged before the stop settles as in-flight work",
+      "CR-0033: the platform-cause trust anchor is the decision log's own integrity (first event of its decision id, own hash, payload digest and the next event's link); a store-level writer holding the database file can append a well-formed platform DENY (uncounting one denial) or rewrite the chain suffix consistently: the whole-store rollback / external log anchor class (CP22-03). A run can provoke platform DENYs (e.g. a request slow to evaluate): each is still a DENY and 5 in a row fail the run, but platform DENYs interleaved with other decisions never stop it (as the owner decided)"
      ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked); cp26-c1: the T07-refused fallback tests read against the pass condition (all assertions marked); CR-0027 (cp26-d2): test_cp26_pol08_cr0027.py read against the pass condition and the five owner items (all assertions marked); CP27: test_cp27_run_admission.py read against the pass condition and CP26-03 (all assertions marked); CP28: test_cp28_pep_linearization.py read against the pass condition and CP27-02 (all assertions marked)",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked); cp26-c1: the T07-refused fallback tests read against the pass condition (all assertions marked); CR-0027 (cp26-d2): test_cp26_pol08_cr0027.py read against the pass condition and the five owner items (all assertions marked); CP27: test_cp27_run_admission.py read against the pass condition and CP26-03 (all assertions marked); CP28: test_cp28_pep_linearization.py read against the pass condition and CP27-02 (all assertions marked); CR-0033 (cp28 Y06): test_cp28_cr0033_platform_denials.py read against the pass condition and CR-0033 (all mapped assertions marked)",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",

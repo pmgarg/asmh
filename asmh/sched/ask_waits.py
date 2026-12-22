@@ -81,7 +81,8 @@ class AskExpiry:
             if not out or out[1] not in OUTCOME_REASON:
                 continue
             approval_id, state = out
-            later = [d for d in decisions if d.seq > ask.seq and d.decision == "DENY"
+            # CR-0033: a platform fail-closed DENY of the scope is no denial of it (`counted`): the expiry still counts
+            later = [d for d in decisions if d.seq > ask.seq and d.counted
                      and (d.action_type, d.params_digest) == (ask.action_type, ask.params_digest)]
             scope = (ask.action_type, ask.params_digest)
             if not later and scope not in counted:  # expiry (or a human's DENY) counts as the run's DENY, now, once
@@ -91,8 +92,10 @@ class AskExpiry:
                     {"decision_id": ask.decision_id, "reasons": list(ask.reasons) + [MARK],
                      "params_digest": ask.params_digest, "bundle": {"version": "ask", "digest": ask.bundle_digest}},
                     OUTCOME_REASON[state])
-            # the run was told (B's PEP answered a later request of the scope with the derived DENY): not waiting
-            told = any(d.stage == "approval" and MARK not in d.reasons for d in later)
+            # the run was told (B's PEP answered a later request of the scope with the derived DENY, or, CR-0033 /
+            # CP27-03, the run permission decider's one decision of a later request was the approval's outcome): not
+            # waiting
+            told = any((d.stage == "approval" and MARK not in d.reasons) or d.stage == "ask_outcome" for d in later)
             if state == "EXPIRED" and last is ask and not told:
                 waiting_on = (ask, approval_id)
         if waiting_on is None:

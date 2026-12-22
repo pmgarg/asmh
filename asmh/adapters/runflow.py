@@ -702,6 +702,10 @@ class LoopCheckedDecider:
     def settle(self, run: RunView, request: Mapping[str, Any], **kw: Any) -> Mapping[str, Any]:
         return self.inner.settle(run, request, **kw)
 
+    def refuse(self, run: RunView, request: Mapping[str, Any], **kw: Any) -> Mapping[str, Any]:
+        """CR-0033 / CP27-03: a refusal logged by the policy decider it passes calls to (only a settling one has it)."""
+        return self.inner.refuse(run, request, **kw)
+
     def decide(self, run: RunView, request: Mapping[str, Any], **settlement: Any) -> Mapping[str, Any]:
         if self.effects is None:
             if self.trajectory is not None:
@@ -721,6 +725,11 @@ class LoopCheckedDecider:
                                         tool=req["tool"])
             self.effects(apply)
         if v.action == "SUSPEND":
+            if self.settles and callable(getattr(self.inner, "refuse", None)):
+                # CR-0033 / CP27-03 (K6 section 5): the loop monitor's DENY is the request's one LOGGED decision
+                # (settled under the request's key); was a fresh decision id in no log
+                return self.inner.refuse(run, request, reason=v.reason or "SUSPENDED",
+                                         request_key=settlement.get("request_key"))
             return {"decision_id": new_id("pol"), "decision": "DENY", "reasons": [v.reason or "SUSPENDED"],
                     "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
         return self.inner.decide(run, request, **settlement)

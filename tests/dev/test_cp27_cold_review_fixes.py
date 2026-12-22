@@ -61,8 +61,11 @@ def test_the_stop_record_is_classified_and_the_run_stops_on_a_protected_plane(tm
     assert classify_write("record:run_admission_stop", {}) == "EVIDENCE_AUDIT"
     w = Run(tmp_path, base_registry)
     _protected(w)
-    _five_denials(w)
-    assert len(w.stop_records()) == 1 and len(denials(w.p, w.run)) == 3
+    seen = _five_denials(w)
+    # CR-0033 / CP27-03: every DENY the endpoints answer is logged once, also their own refusal of a run at its limit
+    # before T07 commits (was: exactly 3 logged, the at-limit refusals answered with ids in no log)
+    answered = [x for x in seen if x[0] == 200 and x[1] == "DENY"]
+    assert len(w.stop_records()) == 1 and len(denials(w.p, w.run)) == len(answered) >= 3, seen
     a = w.allow(7)
     assert a.body.get("decision") != "ALLOW" and suspensions(w.p.store, w.impl)
 

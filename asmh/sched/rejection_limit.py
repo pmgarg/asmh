@@ -43,6 +43,15 @@ the run's write-once stop flag, its limit binding trusted only as the control pl
 DENYs at its limit); a refused binding stops the run instead of falling back to a number. Pre-fix `bound_limit`
 trusted any well-formed same-run projection (a rewrite to 99 left a run with three denials admitted).
 
+CR-0033 (owner decision 2026-12-22, "Separate infra count"): platform fail-closed DENYs (PolicyEngine `platform_cause`:
+decision deadline, decision point error, no verified bundle, the endpoint's window or error) are enforced and logged
+but not counted (`denials`, `_decision_ids`) and do not block a retry. A run whose consecutive platform DENYs reached
+PLATFORM_DENIAL_LIMIT (5) is stopped by the run admission barrier (stop reason PLATFORM_DENIAL_LIMIT) and `suspend` /
+`at_expiry` fail it with failure class INFRA instead of suspending it (`fail_infra`: K2 T10, trigger infra.limit, guard
+failure class INFRA_LIMIT, task last_failure_class INFRASTRUCTURE as the lease reaper's infra limit records it). Which
+limit stopped the run is read from the decision log (`infra_stop`: the first limit the run's logged decisions reached,
+and its stop flag, when written, names the platform limit), never from memory.
+
 The limit (CR-0027 "persistent recovery"): `bind(run)` records, once, the limit the run's endpoints apply to the run
 (`record:rejection_limit`, id = run id, written by the control plane's service actor through the engine before the
 run's first request is decided; first write wins). `limit_for(run_id)` is that bound limit, else this instance's own:
@@ -54,10 +63,13 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Command, Conflict, ReadView, ValidationError, thaw
-from asmh.sched.run_admission import LIMIT_RECORD, REJECTION_LIMIT_REACHED, RunAdmission
+from asmh.policy.api import PLATFORM_DENIAL_LIMIT
+from asmh.sched.run_admission import LIMIT_RECORD, PLATFORM_LIMIT_REACHED, REJECTION_LIMIT_REACHED, RunAdmission
 
 SUSPEND_REASON = "policy.rejection_limit"     # CR-0027: a cause named by K2 T07's trigger (suspend.requested)
 FAILURE_CLASS = "POLICY"                     # K5 failure class; K2 T10 guard "failure class POLICY" (terminal_condition)
+INFRA_GUARD_CLASS = "INFRA_LIMIT"            # CR-0033: K2 T10 guard (trigger infra.limit), as the lease reaper uses it
+INFRA_FAILURE_CLASS = "INFRASTRUCTURE"        # K5 failure class recorded on the task (LLD C03.3)
 FAIL_FROM = ("RUNNING", "LEASED")            # K2 T10 from-states that hold a live or expired lease of a run
 ACTOR = {"id": "asmh-control-plane", "kind": "service"}
 
@@ -128,10 +140,28 @@ class RejectionLimitSuspension:
         return bool(run_id) and self.stop_reason(run_id) is not None
 
     def _decision_ids(self, run_id: str) -> list[str]:
-        with self.engine.store.read() as u:
-            return [e.payload["decision_id"] for e in u.events.since(0)
-                    if e.type == "policy.decided" and e.payload.get("run_id") == run_id
-                    and e.payload.get("decision") == "DENY"]
+        """The run's counted DENY decisions (CR-0033: not its platform fail-closed DENYs), from the refreshed log."""
+        self.policy_engine.refresh()
+        return [d.decision_id for d in self.policy_engine.run_decisions(run_id) if d.counted]
+
+    def infra_stop(self, run_id: str) -> list[str] | None:
+        """CR-0033: the ids of the consecutive platform fail-closed DENYs that stopped the run, when the run is stopped
+        by its platform DENY limit, else None. Read from the durable decision log: walking the run's decisions in log
+        order, the first limit reached is PLATFORM_DENIAL_LIMIT consecutive platform DENYs (not the run's rejection
+        limit of counted DENYs), and the run's stop flag, if written, names that limit. Anything else (a stop flag
+        with another reason, a refused binding) is the rejection limit's (POLICY) path."""
+        stop = self.stop_reason(run_id)
+        if stop is None or not stop.startswith(PLATFORM_LIMIT_REACHED):
+            return None
+        limit, counted, seq = self.limit_for(run_id), 0, []
+        for d in self.policy_engine.run_decisions(run_id):
+            seq = seq + [d.decision_id] if d.platform else []
+            counted += 1 if d.counted else 0
+            if counted >= limit:
+                return None
+            if len(seq) >= PLATFORM_DENIAL_LIMIT:
+                return seq
+        return None
 
     def suspend(self, run_id: str) -> dict[str, Any]:
         """T07 for the run's task (see the module text); when T07 is refused, T10 (`fail`). Returns {suspended,
@@ -147,6 +177,12 @@ class RejectionLimitSuspension:
         n, limit, stop = self.denials(run_id), self.limit_for(run_id), self.stop_reason(run_id)
         if stop is None:
             return {"suspended": False, "state": task.state, "reason": f"{n} denials, limit {limit}"}
+        if self.infra_stop(run_id) is not None:   # CR-0033: failed with class INFRA, not suspended
+            try:
+                return {**self.fail_infra(run_id), "suspended": False}
+            except AsmhError as f:                # logged by the engine; the endpoints keep refusing the run and
+                return {"suspended": False, "failed": False, "state": task.state,   # the reaper's at_expiry fails it
+                        "reason": f"T10 (INFRA): {type(f).__name__}: {f.detail}"}
         refused, unnamed = "no run-checkpoint port", not self.cause_named()
         if unnamed:                              # CR-0027: never a T07 for a cause K2 does not name
             refused = f"K2 T07 does not name the cause {SUSPEND_REASON} (CR-0027 overlay not applied)"
@@ -216,15 +252,54 @@ class RejectionLimitSuspension:
                      "limit": limit, "denials": n, "decision_ids": ids, "suspension_refused": why[:2000]}))
         return {"failed": True, "state": res.state}
 
+    def fail_infra(self, run_id: str) -> dict[str, Any]:
+        """CR-0033: K2 T10 for the run's task when the run's consecutive platform fail-closed DENYs reached
+        PLATFORM_DENIAL_LIMIT (`infra_stop`): trigger infra.limit, guard failure class INFRA_LIMIT (terminal_condition),
+        the failure recorded on the task first with class INFRASTRUCTURE (as the lease reaper's infra limit), so the
+        ESCALATION T10 opens binds it; T10's effects block dependants and revoke the lease, the live run is cancelled
+        (R09). Returns {failed, state, reason?}; raises the engine's refusal of T10."""
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task_id = run.data.get("task_id") if run is not None else None
+            task = ReadView(u).projection("task", task_id) if isinstance(task_id, str) else None
+        if task is None or task.state not in FAIL_FROM or task.data.get("current_run_id") != run_id:
+            return {"failed": False, "state": None if task is None else task.state,
+                    "reason": "the run does not hold a RUNNING or LEASED task"}
+        ids = self.infra_stop(run_id)
+        if ids is None:
+            return {"failed": False, "state": task.state, "reason": "the run is not stopped by its platform DENYs"}
+        stop = self.stop_reason(run_id) or ""
+        failure = {"source": "platform_denials", "run_id": run_id, "attempt": int(task.data.get("attempt", 0) or 0),
+                   "platform_denials": len(ids), "limit": PLATFORM_DENIAL_LIMIT, "decision_ids": ids,
+                   "observed": [INFRA_GUARD_CLASS], "stop": stop[:2000]}
+        d = thaw(task.data)
+        if not (d.get("last_failure_class") == INFRA_FAILURE_CLASS and d.get("last_failure") == failure):
+            self.engine.record_data("task", task.entity_id, {"last_failure": failure,
+                                                             "last_failure_class": INFRA_FAILURE_CLASS},
+                                    expected_version=task.version, project_id=task.data["project_id"],
+                                    actor=self.actor, note=f"run {run_id}: {len(ids)} consecutive platform fail-closed "
+                                                           f"denials (limit {PLATFORM_DENIAL_LIMIT}): INFRASTRUCTURE")
+            with self.engine.store.read() as u:
+                task = ReadView(u).projection("task", task.entity_id)
+        res = self.engine.transition(Command(
+            "task", task.entity_id, "T10", task.version, self.actor,
+            f"platform-denial-limit-T10:{run_id}:{task.version}", task.data["project_id"],
+            guard_inputs={"failure_class": INFRA_GUARD_CLASS},
+            payload={"trigger": "infra.limit", "reason": PLATFORM_LIMIT_REACHED, "run_id": run_id,
+                     "limit": PLATFORM_DENIAL_LIMIT, "platform_denials": len(ids), "decision_ids": ids}))
+        return {"failed": True, "state": res.state}
+
     def at_expiry(self, task: Any, run: Any) -> bool:
         """The lease reaper's hook for an expired lease (LeaseManager.at_expiry): True when the run is at its limit
         and its task was failed here by T10 (the reaper then applies no R14 + T08 restart); False otherwise."""
         run_id = getattr(run, "entity_id", None)
         if not isinstance(run_id, str) or task.data.get("current_run_id") != run_id or not self.reached(run_id):
             return False
+        if self.infra_stop(run_id) is not None:   # CR-0033: stopped by its platform DENYs: class INFRA
+            return bool(self.fail_infra(run_id).get("failed"))
         return bool(self.fail(run_id, why="the run's lease expired at its rejection limit before it was "
                                           "suspended").get("failed"))
 
 
-__all__ = ["FAILURE_CLASS", "LIMIT_RECORD", "REJECTION_LIMIT_REACHED", "RejectionLimitSuspension", "RunAdmission",
-           "SUSPEND_REASON"]
+__all__ = ["FAILURE_CLASS", "INFRA_FAILURE_CLASS", "LIMIT_RECORD", "PLATFORM_LIMIT_REACHED", "REJECTION_LIMIT_REACHED",
+           "RejectionLimitSuspension", "RunAdmission", "SUSPEND_REASON"]

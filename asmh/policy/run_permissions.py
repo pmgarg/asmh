@@ -18,14 +18,19 @@ logged as a `policy.decided` event (decide(), never recheck()).
   paths), handed to the deny floor beside the input and recorded in the decision log. Without it every write is
   DENY write_outside_workspace; a `workspace_root` in the tool params is DENY untrusted_workspace_root. A request for another run, lease or fencing token is refused
   before anything is decided.
-* ASK: exactly as the PEP handles it. A GRANTED approval for this (tool.call, tool, params digest) under the current
-  bundle answers ALLOW (reason `ask_approval_granted`); otherwise an ASK approval is requested once per scope and the
-  ASK decision is returned (the control plane suspends the run on it, T07); a DENIED or EXPIRED approval answers DENY.
+* ASK: with the PEP's approval lookups. A GRANTED approval for this (tool.call, tool, params digest) under the current
+  bundle answers ALLOW (reason `ask_approval_granted`); a DENIED or EXPIRED approval answers DENY (reasons
+  `ask_approval_denied|expired`, `ask_approval_denied_or_expired`); otherwise an ASK approval is requested once per
+  scope and the ASK decision is returned (the control plane suspends the run on it, T07). CR-0033 / CP27-03: a known
+  outcome is decided IN the engine's decision (`ask_outcome`), so the request has ONE logged decision and it is the
+  answer (was: the ASK was logged and the answer ALLOW was in no log, or a second DENY record followed it).
 * DENY after the run's rejection limit carries the reason `rejection_limit_reached`. The label is informational: the
   control plane's run endpoints (asmh.sched RejectionLimitSuspension, CP25-04) count the run's DENYs in the decision
   log themselves, refuse the run's every later request and suspend it (K2 T07 coupled with R05).
 
-The returned object is always the K6 decision the engine logged, or that decision with ALLOW for a granted ASK.
+The returned object is always the K6 decision the engine logged (a DENY at the run's limit labelled
+`rejection_limit_reached`). `refuse(run, request, reason=..., request_key=...)` logs a control-plane refusal (the loop
+monitor's LOOP_DETECTED, the run endpoints' refusal at the limit) as the request's decision (CR-0033 / CP27-03).
 
 Checkpoint 28 (CP27-03), settlement: the decider `settles` its requests. `decide(run, request, request_key=...,
 deadline=...)` hands the caller's request key and deadline to the engine, which logs ONE decision for the key (or
@@ -40,7 +45,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.policy.floor import Confinement
-from asmh.policy.pep import DEFAULT_REJECTION_LIMIT, ApprovalRequired, PolicyEnforcementPoint, RejectionLimitReached
+from asmh.policy.pep import DEFAULT_REJECTION_LIMIT, ApprovalRequired, PolicyEnforcementPoint
 
 ACTION_TYPE = "tool.call"
 
@@ -100,27 +105,18 @@ class RunPermissionDecider:
         inp = permission_input(run, request, ctx)
         conf = Confinement.from_mapping(thaw(ctx).get("confinement"))
         settle = {} if request_key is None else {"request_key": request_key, "deadline": deadline}
-        d = dict(self.engine.decide(inp, confinement=conf, **settle))     # logged (policy.decided) before anything is answered
+        outcome = self.pep.known_ask_outcome if self.pep.approvals is not None else None
+        # logged (policy.decided) before anything is answered; an ASK with a known approval outcome is decided by it
+        d = dict(self.engine.decide(inp, confinement=conf, ask_outcome=outcome, **settle))
         if d["decision"] == "DENY":
             return self._labelled(run, d)
-        if d["decision"] != "ASK":
+        if d["decision"] != "ASK" or self.pep.approvals is None:
             return d                                     # ALLOW, MODIFY (the runtime applies modified_action), DEFER
-        try:                                             # the PEP's ASK handling: grant, prior outcome, or request
-            self.pep._ask(inp, d, lambda action: None)
+        try:                                             # no outcome yet: the scope's approval request, once
+            self.pep.request_approval(inp, d)
         except ApprovalRequired:
-            return d
-        except PolicyDenied as e:
-            # cp22 Fpolicy-03: the PEP logged this DENY (its own policy.decided event, counted for the run); the
-            # answer is that logged decision, with the rejection limit when the run reached it
-            logged = e.extensions.get("decision") if isinstance(getattr(e, "extensions", None), Mapping) else None
-            out = dict(logged) if isinstance(logged, Mapping) and logged.get("decision") == "DENY" \
-                else _as(d, "DENY", "ask_approval_denied_or_expired")
-            if "ask_approval_denied_or_expired" not in out["reasons"]:
-                out["reasons"] = list(out["reasons"]) + ["ask_approval_denied_or_expired"]
-            if isinstance(e, RejectionLimitReached) or self.engine.run_denials(run.run_id) >= self.pep.rejection_limit:
-                out["reasons"] = list(out["reasons"]) + ["rejection_limit_reached"]
-            return out
-        return _as(d, "ALLOW", "ask_approval_granted")
+            pass
+        return d
 
     def settle(self, run: Any, request: Mapping[str, Any], *, request_key: str, cause: str,
                latency_ms: float = 0.0) -> dict[str, Any]:
@@ -130,15 +126,20 @@ class RunPermissionDecider:
                                                 latency_ms=latency_ms))
         return self._labelled(run, d) if d["decision"] == "DENY" else d
 
+    def refuse(self, run: Any, request: Mapping[str, Any], *, reason: str,
+               request_key: str | None = None) -> dict[str, Any]:
+        """CR-0033 / CP27-03: the control plane's own refusal of the request (`reason`, e.g. LOOP_DETECTED,
+        rejection_limit_reached), logged as the request's decision (PolicyEngine.refuse; settled under `request_key`
+        when given). Its input is the run view and the endpoint-checked request only (no port is called)."""
+        d = dict(self.engine.refuse(settlement_input(run, request), reasons=[reason], request_key=request_key))
+        return self._labelled(run, d) if d["decision"] == "DENY" else d
+
     def _labelled(self, run: Any, d: dict[str, Any]) -> dict[str, Any]:
+        if "rejection_limit_reached" in d["reasons"]:
+            return d
         if self.engine.run_denials(run.run_id) >= self.pep.rejection_limit:
             return {**d, "reasons": list(d["reasons"]) + ["rejection_limit_reached"]}
         return d
-
-
-def _as(d: Mapping[str, Any], decision: str, reason: str) -> dict[str, Any]:
-    out = {k: v for k, v in d.items() if k not in ("ask", "modified_action", "defer")}
-    return {**out, "decision": decision, "reasons": list(d["reasons"]) + [reason]}
 
 
 def run_permission_decider(engine: Any, *, context_of: Callable[[Any], Mapping[str, Any]], approvals: Any = None,

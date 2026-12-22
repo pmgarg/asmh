@@ -544,6 +544,12 @@ class SerializedRunEndpoints(RunEndpoints):
             self._sink.stale_request(uow, run, endpoint, {k: body.get(k) for k in ("lease_id", "fencing_token")},
                                      REJECTION_LIMIT_REACHED)
         if endpoint == "permission":
+            if getattr(self._policy, "settles", False) is True and callable(getattr(self._policy, "refuse", None)):
+                # CR-0033 / CP27-03 (K6 section 5): the refusal is the request's one LOGGED decision, settled under the
+                # request's key (a log that cannot be written answers nothing: 503); was a decision id in no log
+                key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
+                return Reply(200, dict(self._policy.refuse(run, dict(body), reason="rejection_limit_reached",
+                                                           request_key=key)))
             return Reply(200, self._deny(run, body, "rejection_limit_reached"))
         if endpoint == "heartbeat":
             return Reply(200, {"run_id": run.run_id, "status": "REVOKED"})
