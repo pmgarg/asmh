@@ -402,7 +402,8 @@ class PlaneLock:
 class OrderCheckedLock:
     """The state store's lock under the debug lock-order checker (PlaneLock.check_order): taking it (not already held
     by this thread) inside a protected store call of this thread is a violation (order: state store before protected
-    store). Otherwise the wrapped re-entrant lock, unchanged."""
+    store), and so is opening a lock-free store read there (`order_check`). Otherwise the wrapped re-entrant lock,
+    unchanged."""
 
     __slots__ = ("_lock", "_later_held", "_plane")
 
@@ -410,9 +411,14 @@ class OrderCheckedLock:
         self._lock, self._later_held, self._plane = lock, later_held, plane
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        self.order_check()
+        return self._lock.acquire(blocking, timeout)
+
+    def order_check(self) -> None:
+        """The check of `acquire`, also run by a state-store read that takes no lock (its own snapshot, checkpoint 28):
+        the store opened inside a protected store call of this thread is out of LOCK_ORDER."""
         if not owned_by_caller(self._lock) and self._later_held():
             self._plane.violation("the state store was read or written inside a protected store call")
-        return self._lock.acquire(blocking, timeout)
 
     def release(self) -> None:
         self._lock.release()
@@ -807,7 +813,8 @@ class ControlPlane:
         self.mutations = PlaneLock(check_order=self.lock_order_check)
         # its inner locks, in LOCK_ORDER: the state store's (a store.read()/transaction() open on this thread) and every
         # persistent protected store's (a call on it open on this thread)
-        self.mutations.inner(lambda: owned_by_caller(getattr(self.store, "_lock", None)))
+        self.mutations.inner(lambda: owned_by_caller(getattr(self.store, "_lock", None))
+                             or bool(getattr(self.store, "reading_here", lambda: False)()))
         self.mutations.inner(self._protected_held)
         if self.lock_order_check and callable(getattr(getattr(self.store, "_lock", None), "_is_owned", None)):
             # the state store's lock taken inside a protected store call is an inversion (N4-06)
