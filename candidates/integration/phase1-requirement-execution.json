@@ -764,6 +764,149 @@
     }
    ],
    "digest": "sha256:c211700c4065f10546b8ec7db434de6861d3c1661d7e4bf73a709eea0bb34d1f"
+  },
+  {
+   "format": "asmh-kvm-attempts/2",
+   "repository": "pmgarg/asmh",
+   "workflow": ".github/workflows/kvm-pf01-reference.yml",
+   "head_sha": "c220ac852653d982eac3fa1d7e8c722c754936f5",
+   "runs": [
+    {
+     "run_id": 51091144676,
+     "event": "push",
+     "head_repository": "pmgarg/asmh",
+     "run_attempt": 1,
+     "conclusion": "success",
+     "excluded": null,
+     "attempts": [
+      {
+       "attempt": 1,
+       "conclusion": "success",
+       "jobs": [
+        {
+         "job_id": 157761201953,
+         "job_name": "pf01-reference",
+         "conclusion": "success",
+         "started_at": "2026-12-22T15:07:21Z",
+         "completed_at": "2026-12-22T15:09:03Z",
+         "carried_from": null,
+         "runner_name": "pmgarg",
+         "steps": [
+          {
+           "number": 1,
+           "name": "Set up job",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:07:24Z",
+           "completed_at": "2026-12-22T15:07:42Z"
+          },
+          {
+           "number": 2,
+           "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:07:42Z",
+           "completed_at": "2026-12-22T15:08:12Z"
+          },
+          {
+           "number": 3,
+           "name": "Free runner cannot reach the paid runner's state (separation canary; no content read)",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:12Z",
+           "completed_at": "2026-12-22T15:08:13Z"
+          },
+          {
+           "number": 4,
+           "name": "PF-01 reference tool present on this commit",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:13Z",
+           "completed_at": "2026-12-22T15:08:13Z"
+          },
+          {
+           "number": 5,
+           "name": "Run astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:13Z",
+           "completed_at": "2026-12-22T15:08:14Z"
+          },
+          {
+           "number": 6,
+           "name": "Run uv sync --frozen",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:14Z",
+           "completed_at": "2026-12-22T15:08:22Z"
+          },
+          {
+           "number": 7,
+           "name": "KVM evidence provenance (CP25-06; the checkout's commit, tree and run, taken before any test runs)",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:22Z",
+           "completed_at": "2026-12-22T15:08:29Z"
+          },
+          {
+           "number": 8,
+           "name": "NFR-PF-01 load test on the reference host under controlled load (CR-0034; no model spend)",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:29Z",
+           "completed_at": "2026-12-22T15:08:54Z"
+          },
+          {
+           "number": 9,
+           "name": "PF-01 reference report",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:54Z",
+           "completed_at": "2026-12-22T15:08:54Z"
+          },
+          {
+           "number": 10,
+           "name": "KVM evidence artifact",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:54Z",
+           "completed_at": "2026-12-22T15:08:57Z"
+          },
+          {
+           "number": 19,
+           "name": "Post Run astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:57Z",
+           "completed_at": "2026-12-22T15:08:58Z"
+          },
+          {
+           "number": 20,
+           "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:58Z",
+           "completed_at": "2026-12-22T15:08:59Z"
+          },
+          {
+           "number": 21,
+           "name": "Complete job",
+           "status": "completed",
+           "conclusion": "success",
+           "started_at": "2026-12-22T15:08:59Z",
+           "completed_at": "2026-12-22T15:08:59Z"
+          }
+         ],
+         "stage": "SUCCESS",
+         "failed_step": null
+        }
+       ],
+       "stage": null
+      }
+     ]
+    }
+   ],
+   "digest": "sha256:d035addde6f2c2743a0bd958c702f97c2075e3a9def5b6f3e58ba6dc2a8830bc"
   }
  ],
  "records": [
@@ -15459,6 +15602,64 @@
     "receipts": {
      "role-sandbox/summary.json": {
       "sha256": "dda3158cd21f2b0cddd29baca67d434b8eb89180337b99f598f345511a3cbf72",
+      "verdict": "PASS"
+     }
+    }
+   }
+  },
+  {
+   "junit": "candidates/integration/phase1-execution/kvm-51091144676-kvm-pf01-reference.zip",
+   "sha256": "4198e3d4392b3b02ba9cd386d9625cc4e92154d6f31d995a58f1c0ea63722056",
+   "source": "KVM",
+   "ci_run": "https://github.com/pmgarg/asmh/actions/runs/51091144676/attempts/1",
+   "commit": "c220ac852653d982eac3fa1d7e8c722c754936f5",
+   "tree": "6adab530dfa1dc2c12ea539b6dc3a0656bb56bfb",
+   "dirty": false,
+   "github": {
+    "github_repository": "pmgarg/asmh",
+    "github_run_attempt": "1",
+    "github_run_id": "51091144676",
+    "github_sha": "c220ac852653d982eac3fa1d7e8c722c754936f5",
+    "github_workflow": "kvm-pf01-reference"
+   },
+   "nodes": {
+    "kvm:kvm-pf01-reference:AT-NFR-PF-01": "passed",
+    "kvm:kvm-pf01-reference:verdict": "passed"
+   },
+   "kvm": {
+    "repository": "pmgarg/asmh",
+    "workflow": ".github/workflows/kvm-pf01-reference.yml",
+    "workflow_name": "kvm-pf01-reference",
+    "run_id": 51091144676,
+    "run_attempt": 1,
+    "head_sha": "c220ac852653d982eac3fa1d7e8c722c754936f5",
+    "event": "push",
+    "job_id": 157761201953,
+    "job_name": "pf01-reference",
+    "job_conclusion": "success",
+    "runner_id": 22,
+    "runner_name": "pmgarg",
+    "runner_group_name": "Default",
+    "runner_labels": [
+     "asmh-free",
+     "kvm",
+     "linux",
+     "self-hosted"
+    ],
+    "runner_class": "self-hosted-kvm-asmh-free",
+    "artifact_id": 17560746621,
+    "artifact_name": "kvm-results-kvm-pf01-reference",
+    "artifact_digest": "sha256:4198e3d4392b3b02ba9cd386d9625cc4e92154d6f31d995a58f1c0ea63722056",
+    "zip": "candidates/integration/phase1-execution/kvm-51091144676-kvm-pf01-reference.zip",
+    "members": {
+     "pf01-reference.json": "968fa68f10aac3c0a130b979e4b724d7e2f28417d850c4a2a4dbf575375535cf",
+     "pf01-reference.log": "208e2a6586f732d4d1dd1e8485d421baa7245073d2be9b3b13e5a47c3db5c9a7",
+     "pf01-reference.xml": "97c164eae5ec31fd84d1713e4f07ad925a83c1c163d33773e40422066083ac66",
+     "provenance.json": "2d7bf89819d965c2c8a8b688f43e3ba45df1bca6f0b41978dd50b0ba1711e8c5"
+    },
+    "receipts": {
+     "pf01-reference.json": {
+      "sha256": "968fa68f10aac3c0a130b979e4b724d7e2f28417d850c4a2a4dbf575375535cf",
       "verdict": "PASS"
      }
     }
