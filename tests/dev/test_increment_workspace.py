@@ -27,6 +27,7 @@ from tests.dev.test_evidence import (  # noqa: F401 (B's synthetic-key fixtures)
     verifier,
 )
 from tests.dev.test_integration_flow import (
+    ART,
     CONTROLLER_OBSERVED,
     SVC,
     Clock,
@@ -88,7 +89,8 @@ def _baseline(p, impl, *, writer=INTEGRATION_CONTROLLER, seq=1):
     eid = p.evidence.append(p.prj, rid, p.commit, "PASS", CONTROLLER_OBSERVED)
     data = {"project_id": p.prj, "commit": p.commit, "tree": tree, "verified_commit": p.commit,
             "target_branch": "main", "merge_request": "mr-1", "intent": "int_1",
-            "config_digest": "sha256:" + "1" * 64, "build_artifacts": {}, "evidence": [eid], "integration": None,
+            "config_digest": "sha256:" + "1" * 64, "evidence": [eid], "integration": None,
+            "build_artifacts": {f"candidate:{p.commit}": ART},   # as record_baseline: the verified candidate archive
             "capability_register_digest": "sha256:" + "4" * 64, "sequence": seq}
     p.eng.put_record("verified_baseline", new_id("art"), data, project_id=p.prj, actor=writer,
                      idempotency_key=f"b{seq}")
