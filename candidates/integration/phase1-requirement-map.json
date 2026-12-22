@@ -14310,6 +14310,12 @@
        "id": "tests/dev/test_cp28_decision_settlement.py::test_a_hung_decision_thread_cannot_log_a_late_allow_or_a_second_record",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-pf01-reference:AT-NFR-PF-01",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "CR-0034 reference-host measurement: tests/dev/test_at_policy_runtime.py::test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99 run by tools/pf01_reference.py in .github/workflows/kvm-pf01-reference.yml on the owner's runner pmgarg under the controlled-load precondition (1-minute load <= 0.5 x nproc, no other Runner.Worker or firecracker/jailer, process table visible); the cell passes only when ingest-kvm re-derives from pf01-reference.json and pf01-reference.xml n 600, p95 < 50 ms, p99 < 250 ms, the node passed, host facts recorded and GitHub's job runner name pmgarg"
       }
      ],
      "positive": [
@@ -14372,11 +14378,12 @@
       "asmh/policy/run_permissions.py",
       "asmh/security/observed_controls.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); held PARTIAL until such a run on pmgarg is ingested (GitHub-hosted CI results of the load test are regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW",
      "independent_verdict": null,
      "limitations": [
-      "the SRS 'reference host' is not defined in the baseline; measured on the CI runner (ubuntu-24.04) and a 2-core pinned local host"
+      "the reference host is the runner pmgarg (CR-0034); no kvm-pf01-reference run of the candidate is ingested yet, so the p95/p99 bound is not yet shown on the reference host; CI (ubuntu-24.04, GitHub-hosted) and local measurements are regression signals only",
+      "the controlled-load precondition sees this host's process table and load average only: steal time from other VMs on a hypervisor, processes in other PID namespaces and CPU frequency/thermal state are not checked (CR-0034 residuals)"
      ],
      "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition",

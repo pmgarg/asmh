@@ -485,7 +485,10 @@ def test_the_approved_record_pins_the_overlay_and_names_every_step():
         for name in spec["precondition_steps"] + spec["test_steps"] + spec["after_failure_steps"]:
             assert f"`{name}`" in text, (wf, name)
     allow, why = RE.kvm_precondition_allow_list()
-    assert why is None and set(allow["workflows"]) == set(RE.KVM_WORKFLOWS)
+    # CR-0034 added kvm-pf01-reference to KVM_WORKFLOWS: CR-0031's allow-list is exactly the three workflows its record
+    # names, never the new one (a failed kvm-pf01-reference execution is never excluded)
+    assert why is None and set(allow["workflows"]) == set(RE.KVM_PRECONDITION_WORKFLOWS) \
+        == set(RE.KVM_WORKFLOWS) - {"kvm-pf01-reference"} == {"kvm-eval-trial", "kvm-verify-executor", "kvm-role-sandbox"}
     assert RE.KVM_PRECONDITION_POLICY == "A"
 
 
