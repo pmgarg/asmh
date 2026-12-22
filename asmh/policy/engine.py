@@ -527,7 +527,9 @@ class PolicyEngine:
         """CR-0033 / CP27-03: an ASK whose approval scope has a known outcome is decided by it, in this decision: a
         grant is ALLOW (reason ask_approval_granted, the ASK's obligations kept), a refusal or expiry is DENY (reasons
         ask_approval_denied|expired and ask_approval_denied_or_expired: expiry counts as deny, FR-POL-05). No known
-        outcome: the ASK. A lookup that fails raises (the caller fails closed; nothing is logged as granted).
+        outcome: the ASK. A lookup that fails raises (the caller fails closed; nothing is logged as granted). The
+        lookup (PolicyEnforcementPoint.known_ask_outcome) answers GRANTED only for a grant whose binds digest equals
+        the ASK's current binds digest (approvals.find_grant), so the grant this ALLOW rests on is bound to it.
         Checkpoint 28 cold review: the third element names the approval the outcome came from ({"approval_id",
         "outcome"}); the decision log records it beside the decision, so a logged ALLOW names its grant."""
         known = lookup(inp, out)
