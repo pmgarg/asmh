@@ -70,6 +70,10 @@ PLATFORM_DENIAL_LIMIT = 5         # CR-0033: consecutive platform fail-closed DE
 # checkpoint 28 cold review D4: the Conflict reason of a refusal (or a replay for a stopped run) whose request was
 # settled by a non-DENY: the caller answers no decision (a settled ALLOW is never answered once the run is refused)
 REQUEST_REFUSED = "REQUEST_REFUSED"
+# checkpoint 29 (CP27-03 R3): the reason of a counted DENY at (or past) the run's rejection limit. It is a reason OF THE
+# DECISION, added before the decision is logged and its settlement digest taken (`label_limit`), never to an answer
+# afterwards: K5 policy/decision has no other place for it and the answer must be the logged decision, byte for byte
+REJECTION_LIMIT_REACHED = "rejection_limit_reached"
 
 
 STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision",
@@ -374,8 +378,8 @@ class PolicyEngine:
 
     def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None,
                request_key: str | None = None, deadline: float | None = None,
-               ask_outcome: Callable[[Mapping[str, Any], Mapping[str, Any]], tuple[str, str] | None] | None = None
-               ) -> dict[str, Any]:
+               ask_outcome: Callable[[Mapping[str, Any], Mapping[str, Any]], tuple[str, str] | None] | None = None,
+               label_limit: int | None = None) -> dict[str, Any]:
         """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params).
         Checkpoint 28 (CP27-03): `request_key` names the caller's request; its decision is settled once (see the module
         docstring) and an already settled request is answered from the log without being decided again. `deadline`
@@ -383,7 +387,10 @@ class PolicyEngine:
         engine's deadline bounds the evaluation AND the log transaction. `ask_outcome(input, decision)` (CR-0033 /
         CP27-03, the run permission decider's approval lookup): for an ASK of the decision point, the known outcome of
         its approval scope, ("GRANTED" | "DENIED" | "EXPIRED", approval id) or None; a known outcome is the decision
-        logged and returned (`_ask_outcome`), so the request has ONE logged decision equal to its answer."""
+        logged and returned (`_ask_outcome`), so the request has ONE logged decision equal to its answer.
+        `label_limit` (checkpoint 29, CP27-03 R3; the run permission decider's rejection limit): a counted DENY that is
+        the run's `label_limit`-th counted DENY or later carries REJECTION_LIMIT_REACHED as its last reason IN the logged
+        decision (`_log_write`); a settled request is replayed exactly as logged, never relabelled."""
         start = time.perf_counter()
         own = start + self.deadline_s()
         deadline = own if deadline is None else min(own, deadline)
@@ -402,10 +409,11 @@ class PolicyEngine:
         inp, out, stage, audit = self._evaluate_audited(raw_input, confinement, deadline, decision_id, ask_outcome)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
         return self._log(inp, out, latency_ms, confinement, stage, request_key=request_key, deadline=deadline,
-                         started=start, audit=audit)
+                         started=start, audit=audit, label_limit=label_limit)
 
     def settle_fail_closed(self, raw_input: Mapping[str, Any], *, request_key: str, cause: str,
-                           latency_ms: float = 0.0, wait_s: float | None = None) -> dict[str, Any]:
+                           latency_ms: float = 0.0, wait_s: float | None = None,
+                           label_limit: int | None = None) -> dict[str, Any]:
         """Checkpoint 28 (CP27-03): settle the request `request_key` as DENY ["fail_closed", `cause`] (its platform
         cause: `endpoint_timeout`, `endpoint_error:<type>`, ...) unless it is settled already; returns the request's one
         logged decision (this DENY, or the decision that settled it first). Logged like every decision (K6 section 5).
@@ -423,10 +431,10 @@ class PolicyEngine:
         if list(self._decision_validator.iter_errors(out)):
             out = {**out, "reasons": ["fail_closed", "invalid_decision"]}
         return self._log(inp, out, round(float(latency_ms), 3), None, "settlement", request_key=request_key,
-                         wait_s=wait_s)
+                         wait_s=wait_s, label_limit=label_limit)
 
-    def refuse(self, raw_input: Mapping[str, Any], *, reasons: list[str], request_key: str | None = None
-               ) -> dict[str, Any]:
+    def refuse(self, raw_input: Mapping[str, Any], *, reasons: list[str], request_key: str | None = None,
+               label_limit: int | None = None) -> dict[str, Any]:
         """CR-0033 / CP27-03 (K6 section 5 "every decision is logged"): a DENY the control plane answers a run's
         request with before any policy step (its loop monitor's suspension LOOP_DETECTED, the run endpoints' refusal
         at the rejection limit) is logged like every decision (stage control_plane, counted like any DENY: it is no
@@ -445,7 +453,7 @@ class PolicyEngine:
                "bundle": active[0].ref() if active is not None else NO_BUNDLE}
         if list(self._decision_validator.iter_errors(out)):
             out = {**out, "reasons": ["fail_closed", "invalid_decision"]}
-        d = self._log(inp, out, 0.0, None, "control_plane", request_key=request_key)
+        d = self._log(inp, out, 0.0, None, "control_plane", request_key=request_key, label_limit=label_limit)
         if d.get("decision") != "DENY":
             raise Conflict(f"the request was settled as {d.get('decision')} before this refusal ({', '.join(reasons)}): "
                            f"a refusal answers no settled non-DENY", reason=REQUEST_REFUSED,
@@ -653,7 +661,7 @@ class PolicyEngine:
     def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float,
              confinement: Confinement | None = None, stage: str = "unknown", *, request_key: str | None = None,
              deadline: float | None = None, started: float | None = None, audit: Mapping[str, Any] | None = None,
-             wait_s: float | None = None) -> dict[str, Any]:
+             wait_s: float | None = None, label_limit: int | None = None) -> dict[str, Any]:
         """Log the decision (K6 section 5) and return it. Checkpoint 28 cold review D3, the decision's deadline bounds
         its WRITE, not only its evaluation: (1) a non-DENY waits for the decision log's lock only until its deadline
         (then it is logged as DENY fail_closed decision_deadline instead); (2) inside the log transaction the deadline
@@ -706,7 +714,8 @@ class PolicyEngine:
         try:
             try:
                 try:
-                    ev, out, payload, settled = self._write(draft, out, payload, request_key, deadline, started)
+                    ev, out, payload, settled = self._write(draft, out, payload, request_key, deadline, started,
+                                                            label_limit)
                 except _PastDeadline:
                     # checkpoint 28 (CP27-03): the non-DENY reached the deadline inside its own log transaction (a slow
                     # write, a lock wait): that transaction is rolled back and THIS is the decision, logged instead
@@ -717,7 +726,8 @@ class PolicyEngine:
                                "enforcement": enforcement("pdp_error")}
                     payload.pop("ask_approval", None)
                     draft = replace(draft, payload=payload)
-                    ev, out, payload, settled = self._write(draft, out, payload, request_key, None, started)
+                    ev, out, payload, settled = self._write(draft, out, payload, request_key, None, started,
+                                                            label_limit)
             except ValidationError:
                 raise
             except Exception as e:  # noqa: BLE001 - log unavailable: the caller must not execute
@@ -775,11 +785,12 @@ class PolicyEngine:
             self._catch_up(u)
 
     def _write(self, draft: EventDraft, out: Mapping[str, Any], payload: dict, request_key: str | None,
-               deadline: float | None, started: float | None = None
+               deadline: float | None, started: float | None = None, label_limit: int | None = None
                ) -> tuple[Any, Mapping[str, Any], dict, dict | None]:
         """`_log_write`, with its fallback when the run's stop record cannot be written."""
         try:
-            return self._log_write(draft, out, payload, request_key=request_key, deadline=deadline, started=started)
+            return self._log_write(draft, out, payload, request_key=request_key, deadline=deadline, started=started,
+                                   label_limit=label_limit)
         except Unavailable as e:
             if not e.extensions.get("stop_record_unwritten"):
                 raise
@@ -790,7 +801,7 @@ class PolicyEngine:
             _LOG.error("decision %s: %s; logged without the stop record (the run stays stopped by its "
                        "denial count)", out["decision_id"], e.detail)
             return self._log_write(draft, out, payload, stop_records=False, request_key=request_key,
-                                   deadline=deadline, started=started)
+                                   deadline=deadline, started=started, label_limit=label_limit)
 
     def _settled(self, logged: Mapping[str, Any], params_digest: str, action_type: str | None, *,
                  stopped: str | None = None) -> dict[str, Any]:
@@ -822,6 +833,19 @@ class PolicyEngine:
                                decision_id=out["decision_id"])
         return out
 
+    def _limit_label_due(self, run_id: Any, out: Mapping[str, Any], payload: Mapping[str, Any],
+                         request_key: str | None, limit: int) -> bool:
+        """Checkpoint 29 (CP27-03 R3): whether the DENY about to be logged is a counted DENY that is the run's `limit`-th
+        counted DENY or later (the index is caught up in the caller's log transaction) and does not carry the label yet.
+        A CR-0033 platform fail-closed DENY (judged on the record as it will be written) is not counted: never."""
+        if not isinstance(run_id, str) or not run_id or out.get("decision") != "DENY" \
+                or REJECTION_LIMIT_REACHED in out.get("reasons", ()):
+            return False
+        record = {**payload, "settlement": {"request_key": request_key}} if request_key is not None else payload
+        if platform_cause(record) is not None:
+            return False
+        return self.run_denials(run_id) + 1 >= int(limit)
+
     @staticmethod
     def _settlement(request_key: str, out: Mapping[str, Any]) -> dict[str, Any]:
         """What the log keeps of a settled decision so that it can be replayed exactly: its key, its obligations, its
@@ -836,13 +860,17 @@ class PolicyEngine:
 
     def _log_write(self, draft: EventDraft, out: Mapping[str, Any], payload: dict, *,
                    stop_records: bool = True, request_key: str | None = None,
-                   deadline: float | None = None, started: float | None = None
+                   deadline: float | None = None, started: float | None = None, label_limit: int | None = None
                    ) -> tuple[Any, Mapping[str, Any], dict, dict | None]:
         """One decision-log transaction (under ``self._lock``): (the appended event, the decision, its payload, None),
         or (the settling event, its decision, its payload, that decision) when the request ``request_key`` was
         settled already (nothing is written). ``stop_records=False``: the run admission barrier still decides (a
         stopped run gets a DENY) but writes no stop record (the fallback of ``_log`` when that record cannot be
-        written). ``deadline``: a non-DENY still in this transaction after it raises _PastDeadline (rolled back)."""
+        written). ``deadline``: a non-DENY still in this transaction after it raises _PastDeadline (rolled back).
+        ``label_limit`` (checkpoint 29, CP27-03 R3): a counted DENY that brings the run's counted DENYs (this one included,
+        as of this transaction) to ``label_limit`` or past it gets REJECTION_LIMIT_REACHED as its last reason HERE, before
+        the append and the settlement digest; a CR-0033 platform fail-closed DENY never does (a third reason would make
+        it a counted DENY)."""
         kw = {} if stop_records else {"write_stop": False}
         with self.store.transaction() as uow:
             # cp22 Fpolicy-03 (b): a DENY of these exact parameters for this run that another writer logged
@@ -877,6 +905,10 @@ class PolicyEngine:
                        "params_digest": out["params_digest"], "bundle": out["bundle"]}
                 payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
                            "enforcement": enforcement("history")}
+                draft = replace(draft, payload=payload)
+            if label_limit is not None and self._limit_label_due(run_id, out, payload, request_key, label_limit):
+                out = {**out, "reasons": list(out["reasons"]) + [REJECTION_LIMIT_REACHED]}
+                payload = {**payload, "reasons": out["reasons"]}
                 draft = replace(draft, payload=payload)
             if request_key is not None:
                 payload = {**payload, "settlement": self._settlement(request_key, out)}

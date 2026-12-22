@@ -26,10 +26,16 @@ logged as a `policy.decided` event (decide(), never recheck()).
   answer (was: the ASK was logged and the answer ALLOW was in no log, or a second DENY record followed it).
 * DENY after the run's rejection limit carries the reason `rejection_limit_reached`. The label is informational: the
   control plane's run endpoints (asmh.sched RejectionLimitSuspension, CP25-04) count the run's DENYs in the decision
-  log themselves, refuse the run's every later request and suspend it (K2 T07 coupled with R05).
+  log themselves, refuse the run's every later request and suspend it (K2 T07 coupled with R05). Checkpoint 29
+  (CP27-03 R3): the label is a reason OF THE LOGGED DECISION: the decider hands its limit to the engine
+  (`label_limit`), which adds it to a counted DENY at or past the limit before the decision is logged and its
+  settlement digest taken. The decider never changes a decision after the engine returned it (was: `_labelled`
+  appended it to the answer after the log, so the answer was in no log; a re-send, a restart or a platform DENY
+  settled after the limit was relabelled the same way). K5 policy/decision (additionalProperties false) and K1 leave
+  no other place in the B2 answer for it. A CR-0033 platform fail-closed DENY is never labelled (it is not counted).
 
-The returned object is always the K6 decision the engine logged (a DENY at the run's limit labelled
-`rejection_limit_reached`). `refuse(run, request, reason=..., request_key=...)` logs a control-plane refusal (the loop
+The returned object is always, exactly, the K6 decision the engine logged (body and settlement digest).
+`refuse(run, request, reason=..., request_key=...)` logs a control-plane refusal (the loop
 monitor's LOOP_DETECTED, the run endpoints' refusal at the limit) as the request's decision (CR-0033 / CP27-03).
 
 Checkpoint 28 (CP27-03), settlement: the decider `settles` its requests. `decide(run, request, request_key=...,
@@ -122,11 +128,10 @@ class RunPermissionDecider:
         settle = {} if request_key is None else {"request_key": request_key, "deadline": deadline}
         outcome = self.pep.known_ask_outcome if self.pep.approvals is not None else None
         # logged (policy.decided) before anything is answered; an ASK with a known approval outcome is decided by it
-        d = dict(self.engine.decide(inp, confinement=conf, ask_outcome=outcome, **settle))
-        if d["decision"] == "DENY":
-            return self._labelled(run, d)
+        d = dict(self.engine.decide(inp, confinement=conf, ask_outcome=outcome, label_limit=self.rejection_limit,
+                                    **settle))
         if d["decision"] != "ASK" or self.pep.approvals is None:
-            return d                                     # ALLOW, MODIFY (the runtime applies modified_action), DEFER
+            return d                                     # DENY, ALLOW, MODIFY (the runtime applies modified_action), DEFER
         try:                                             # no outcome yet: the scope's approval request, once
             self.pep.request_approval(inp, d)
         except ApprovalRequired:
@@ -153,9 +158,9 @@ class RunPermissionDecider:
         """The request's one logged decision when the caller could not take it from `decide` (see the module
         docstring): DENY ["fail_closed", cause], or the decision that settled the request first. `wait_s` bounds the
         wait for the decision log (cold review D3): not reached in time, Unavailable (nothing is answered)."""
-        d = dict(self.engine.settle_fail_closed(settlement_input(run, request), request_key=request_key, cause=cause,
-                                                latency_ms=latency_ms, wait_s=wait_s))
-        return self._labelled(run, d) if d["decision"] == "DENY" else d
+        return dict(self.engine.settle_fail_closed(settlement_input(run, request), request_key=request_key, cause=cause,
+                                                   latency_ms=latency_ms, wait_s=wait_s,
+                                                   label_limit=self.rejection_limit))
 
     def refuse(self, run: Any, request: Mapping[str, Any], *, reason: str,
                request_key: str | None = None, fail_closed: bool = False) -> dict[str, Any]:
@@ -165,17 +170,11 @@ class RunPermissionDecider:
         `fail_closed`: reasons ["fail_closed", reason] (the data-admission refusal). Cold review D4: a key settled by a
         non-DENY raises Conflict REQUEST_REFUSED (the engine never answers a refusal with it)."""
         reasons = ["fail_closed", reason] if fail_closed else [reason]
-        d = dict(self.engine.refuse(settlement_input(run, request), reasons=reasons, request_key=request_key))
+        d = dict(self.engine.refuse(settlement_input(run, request), reasons=reasons, request_key=request_key,
+                                    label_limit=self.rejection_limit))
         if d.get("decision") != "DENY":                  # defence in depth: an engine without the D4 rule
             raise Conflict("the request was settled by a non-DENY before this refusal", reason="REQUEST_REFUSED",
                            decision_id=d.get("decision_id"))
-        return self._labelled(run, d) if d["decision"] == "DENY" else d
-
-    def _labelled(self, run: Any, d: dict[str, Any]) -> dict[str, Any]:
-        if "rejection_limit_reached" in d["reasons"]:
-            return d
-        if self.engine.run_denials(run.run_id) >= self.pep.rejection_limit:
-            return {**d, "reasons": list(d["reasons"]) + ["rejection_limit_reached"]}
         return d
 
 
