@@ -16,7 +16,11 @@ permission, proposals and result. For every request, in this order:
     its `reason`; only LEASE_REASONS mean the run's lease is gone (the shim stops only on those). Checkpoint 29
     (review R1): a stored permission answer other than DENY is replayed only while the run's current admission holds
     and the decision log settled that decision for the key (the decider's `replay_refusal`); otherwise 409
-    REQUEST_REFUSED with no decision (`_replay`);
+    REQUEST_REFUSED with no decision (`_replay`). Checkpoint 29 cold review (P1-1, P2-1): every non-DENY permission
+    answer, a replay or the decision the engine replays for a re-send, is answered only as the request's authoritative
+    outcome (not superseded, released) and only inside the request's answer window counted from its FIRST receipt
+    (the window plus the settlement bound: K1 s2, 250 ms from the first send, fail closed); past it 409
+    REQUEST_REFUSED, no decision (`_answer_window_refusal`);
  7. the endpoint's effect is recorded through the `RunSink` port inside one state-store transaction together with
     the idempotency record, so a crash cannot record the effect without the replayable answer or the reverse.
     A sink whose heartbeat (lease renewal) / proposal / result effect is a write of the core engine (which opens its
@@ -148,6 +152,7 @@ class RunEndpoints:
         outer = getattr(self._received, "t", None)
         if outer is None:                           # cold review D3: the window starts at the request's receipt
             self._received.t = time.perf_counter()
+            self._received.wall = time.time()       # checkpoint 29 cold review P1-1: bound into the stored reply
         try:
             reply = self._handle(endpoint, run_id, token, idempotency_key, body)
             if endpoint == "permission" and outer is None:
@@ -157,7 +162,7 @@ class RunEndpoints:
             return Reply(e.status, e.problem())
         finally:
             if outer is None:
-                self._received.t = None
+                self._received.t = self._received.wall = None
 
     def _in_budget_reply(self, reply: Reply) -> None:
         """Checkpoint 29 (CP27-03 R2): the LAST check before a permission answer leaves the server, after the reply
@@ -272,8 +277,10 @@ class RunEndpoints:
                 else:
                     won = None
                     reply = self._effect(endpoint, uow, run, body, decision, pre)
-                    uow.idempotency.put(scope, body["idempotency_key"], digest,
-                                        {"status": reply.status, "body": reply.body})
+                    stored: dict[str, Any] = {"status": reply.status, "body": reply.body}
+                    if endpoint == "permission":       # checkpoint 29 cold review P1-1: the answer window's end
+                        stored["answer_by"] = self._answer_by()
+                    uow.idempotency.put(scope, body["idempotency_key"], digest, stored)
             if won is not None:                       # checkpoint 29 R1: replayed outside the transaction
                 return self._replay(endpoint, run, body, won)
             return reply
@@ -303,11 +310,48 @@ class RunEndpoints:
         if endpoint != "permission" or reply.status != 200 or not isinstance(reply.body, Mapping) \
                 or reply.body.get("decision") == "DENY":
             return reply                    # a DENY or a refusal authorizes nothing; other endpoints: no authority
-        why = self._replay_refusal(run, body, reply.body)
+        why = self._replay_refusal(run, body, reply.body) or self._stored_window_refusal(prior.response)
         if why is not None:
             raise Conflict(f"permission: the request's stored {reply.body.get('decision')} is not answered: {why}",
                            reason=REQUEST_REFUSED, decision_id=reply.body.get("decision_id"))
         return reply
+
+    # --------------------------------------------- checkpoint 29 cold review P1-1: the request's answer window
+    def _answer_by(self) -> float:
+        """The wall-clock end of this request's answer window: its first receipt plus the window and the settlement
+        bound (the same budget as the first answer, D3)."""
+        received = getattr(self._received, "wall", None)
+        return round((received if received is not None else time.time())
+                     + self._permission_timeout + self._settle_wait, 6)
+
+    @staticmethod
+    def _stored_window_refusal(response: Any) -> str | None:
+        """Why a stored non-DENY reply is past its answer window (`answer_by`, written with the reply), or None. A
+        reply without a readable `answer_by` (written before checkpoint 29, or altered) is past it (fail closed)."""
+        end = response.get("answer_by") if isinstance(response, Mapping) else None
+        if not isinstance(end, (int, float)) or isinstance(end, bool):
+            return "the stored reply names no answer window (fail closed)"
+        if time.time() > float(end):
+            return (f"the request's answer window ended {time.time() - float(end):.3f} s ago (from its first "
+                    f"receipt): no K1 caller can act on an answer now (K1 s2, fail closed)")
+        return None
+
+    def _answer_window_refusal(self, run: RunView, body: Mapping[str, Any], decision: Mapping[str, Any]) -> str | None:
+        """Why the settling decider's non-DENY `decision` may not be answered now (it is not the request's
+        authoritative outcome, or the request's answer window counted from its first receipt has passed: the engine
+        replays an earlier delivery's released decision for a re-send), or None. A settling decider without the
+        check refuses (fail closed); a failing check refuses."""
+        if decision.get("decision") == "DENY" or getattr(self._policy, "settles", False) is not True:
+            return None
+        check = getattr(self._policy, "answer_refusal", None)
+        if not callable(check):
+            return "the decider offers no answer check (fail closed)"
+        key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
+        try:
+            why = check(run, dict(body), request_key=key, answered=dict(decision), grace_s=self._settle_wait)
+        except Exception as e:                      # noqa: BLE001 - a check that cannot be made refuses the answer
+            return f"the answer check failed ({type(e).__name__}: {e})"
+        return None if why is None else str(why)
 
     def _replay_refusal(self, run: RunView, body: Mapping[str, Any], answered: Mapping[str, Any]) -> str | None:
         """Why a stored affirmative permission answer may not be replayed now, or None. A settling decider (one with
@@ -320,7 +364,7 @@ class RunEndpoints:
             return None
         key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
         try:
-            why = check(run, dict(body), request_key=key, answered=dict(answered))
+            why = check(run, dict(body), request_key=key, answered=dict(answered), grace_s=self._settle_wait)
         except Exception as e:                      # noqa: BLE001 - a check that cannot be made refuses the replay
             return f"the replay check failed ({type(e).__name__}: {e})"
         return None if why is None else str(why)
@@ -432,13 +476,24 @@ class RunEndpoints:
             elif decision["params_digest"] != body["params_digest"]:
                 cause = "endpoint_decision_for_other_params"
             else:
-                return self._in_budget(decision, budget_end)
+                return self._in_budget(self._answerable(run, body, decision), budget_end)
         settled = dict(self._policy.settle(run, dict(body), request_key=key, cause=cause,
                                            latency_ms=(time.perf_counter() - start) * 1000,
                                            wait_s=max(0.0, budget_end - time.perf_counter())))
         if message_issues("policy/decision", settled) or settled["params_digest"] != body["params_digest"]:
             raise Unavailable("the request's settled decision is not a decision for it (nothing is answered)")
-        return self._in_budget(settled, budget_end)
+        return self._in_budget(self._answerable(run, body, settled), budget_end)
+
+    def _answerable(self, run: RunView, body: Mapping[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+        """Checkpoint 29 cold review P1-1: a non-DENY is answered only as the request's authoritative outcome inside
+        its answer window from its FIRST receipt (`_answer_window_refusal`); otherwise 409 REQUEST_REFUSED, no
+        decision. Was: a re-send after the window (the reply lost, or answered 503 past the budget) got the request's
+        released ALLOW replayed by the engine inside the re-send's own budget."""
+        why = self._answer_window_refusal(run, body, decision)
+        if why is not None:
+            raise Conflict(f"permission: the request's {decision.get('decision')} is not answered: {why}",
+                           reason=REQUEST_REFUSED, decision_id=decision.get("decision_id"))
+        return decision
 
     @staticmethod
     def _in_budget(decision: dict[str, Any], budget_end: float) -> dict[str, Any]:

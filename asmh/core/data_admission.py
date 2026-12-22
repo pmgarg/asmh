@@ -48,6 +48,7 @@ from typing import Any, Callable, Iterator, Mapping
 from asmh.core.frozen import thaw
 from asmh.core.interfaces.digests import record_digest
 from asmh.core.interfaces.errors import PolicyDenied, ValidationError
+from asmh.core.statemachines import MACHINES
 
 SYNTHETIC_FIXTURE = "SYNTHETIC_FIXTURE"
 PUBLIC = "PUBLIC"
@@ -398,21 +399,43 @@ def effect_refusal(effect: str) -> str | None:
     return None
 
 
-# Checkpoint 29 (review R1, the D1 boundary): the K2 lifecycle entities whose rewrites are the control plane's own
-# bookkeeping of a run's stop and cleanup (a task's suspension, failure, expiry, lease renewal or revocation and
-# cancellation request; the run's coupled transitions; an approval's resolution; a project's hold). While the phase
-# profile is unusable such an entity may still be REWRITTEN without adding a class; every other record that names a class
-# (a product record: an ADR, a design or elicitation record, a memory entry, a requirement, evidence, ...) is rewritten
-# only inside a stop transition's scope (stop_scope): new product content is not written into a phase without a usable
-# profile, whatever class it keeps. Was: any rewrite that added no class committed (a run's proposal or any writer could
-# replace an existing SPEC record's content while nothing was admitted).
-LIFECYCLE_ENTITIES = frozenset({"task", "execution_run", "approval", "project"})
+# Checkpoint 29 (review R1, the D1 boundary; cold review P2-2): which existing records may be REWRITTEN without adding a
+# class while the phase profile is unusable. Every other record that names a class (a product record: an ADR, a design
+# or elicitation record, a memory entry, evidence, ...) is rewritten only inside a stop transition's scope
+# (stop_scope): new product content is not written into a phase without a usable profile, whatever class it keeps.
+# * LIFECYCLE_ENTITIES, DERIVED from the K2 contract (asmh.core.statemachines.MACHINES: every machine of
+#   state-machines.yaml, so a machine is never left out by a hand list): a K2 transition of the entity's own machine
+#   rewrites the entity's record (its state change; `transition_scope`, set by the transition function around that
+#   write only). Cold review P2-2: the hand list (task, execution_run, approval, project) refused the fail-safe
+#   transitions of the waiver (W03 expiry, W04 revocation, W05 stale), release (L04, L12, L16) and requirement (Q04
+#   superseded, Q05 withdrawn) machines while the profile was unusable. Start transitions stay refused (start_refusal).
+# * BOOKKEEPING_ENTITIES: the K2 entities whose same-state updates OUTSIDE a transition are the control plane's
+#   bookkeeping of a run's stop and cleanup (a lease renewal or revocation, a run checkpoint, an approval's resolution
+#   record, a project's hold). A requirement's or waiver's content is not rewritten outside its transitions.
+LIFECYCLE_ENTITIES = frozenset(MACHINES)
+BOOKKEEPING_ENTITIES = frozenset({"task", "execution_run", "approval", "project"})
+_TRANSITION_SCOPE: ContextVar[str | None] = ContextVar("asmh_data_transition_scope", default=None)
+
+
+@contextmanager
+def transition_scope(machine: str) -> Iterator[None]:
+    """The data rule's scope of ONE K2 transition's own write of its `machine` entity (this thread/context only)."""
+    if machine not in LIFECYCLE_ENTITIES:
+        raise ValueError(f"{machine} is not a K2 machine")
+    token = _TRANSITION_SCOPE.set(machine)
+    try:
+        yield
+    finally:
+        _TRANSITION_SCOPE.reset(token)
 
 
 def rewrite_allowed(entity_type: Any) -> bool:
     """True when an existing record of `entity_type` may be rewritten without adding a class while the phase profile is
-    unusable: a K2 lifecycle entity (LIFECYCLE_ENTITIES), or any entity inside a stop transition's scope."""
-    return _STOP_SCOPE.get() is not None or entity_type in LIFECYCLE_ENTITIES
+    unusable: inside a stop transition's scope (any entity); a K2 transition's own write of its machine's entity
+    (LIFECYCLE_ENTITIES, transition_scope); a bookkeeping update of BOOKKEEPING_ENTITIES."""
+    if _STOP_SCOPE.get() is not None or entity_type in BOOKKEEPING_ENTITIES:
+        return True
+    return entity_type in LIFECYCLE_ENTITIES and _TRANSITION_SCOPE.get() == entity_type
 
 
 def stop_audit_allowed(added: Any) -> bool:
@@ -475,8 +498,9 @@ def data_refusal(entity_type: str, data: Mapping[str, Any], previous_state: str 
         if not added and not rewrite_allowed(entity_type):      # checkpoint 29 R1: no product content rewrite
             return (f"{entity_type} write refused: an existing record classified {', '.join(sorted(listed | own))} "
                     f"is not rewritten in runtime phase {phase} while the governance phase profile is unusable "
-                    f"(CR-0029, fail closed): only the K2 lifecycle records of a stop or cleanup "
-                    f"({', '.join(sorted(LIFECYCLE_ENTITIES))}) and a stop transition's own writes commit: {problem}")
+                    f"(CR-0029, fail closed): only a K2 transition's own record ({', '.join(sorted(LIFECYCLE_ENTITIES))}), "
+                    f"the bookkeeping of a stop or cleanup ({', '.join(sorted(BOOKKEEPING_ENTITIES))}) and a stop "
+                    f"transition's own writes commit: {problem}")
     else:
         if entity_type == "task" and "data_classes" in data:
             why = class_refusal(data.get("data_classes"), phase)

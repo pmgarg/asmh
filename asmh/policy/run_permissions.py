@@ -154,31 +154,31 @@ class RunPermissionDecider:
         return None if why is None else str(why)
 
     def replay_refusal(self, run: Any, request: Mapping[str, Any], *, request_key: str,
-                       answered: Mapping[str, Any]) -> str | None:
+                       answered: Mapping[str, Any], grace_s: float = 0.0) -> str | None:
         """Checkpoint 29 (review R1, CP27-01 / CP26-02 class): why the request's STORED affirmative answer (`answered`,
         an ALLOW / MODIFY / ASK / DEFER the run endpoints stored for its idempotency key) may not be replayed now, or
         None. The replay is an authorization only under the run's CURRENT admission, re-checked here exactly as
         `decide` checks it before deciding: the run's data admission (`admission_of`: governance phase profile, the
         owner-signed admission re-verified with the register, the committed classes), the run admission barrier (its
         stop record, limit binding and denials in the durable log: PolicyEngine.admission_refusal), and the decision
-        log itself: the policy.decided event the engine settled under `request_key` must be this answer (decision id,
-        decision, params digest, run). The stored reply is trusted for nothing else. Nothing is logged or settled
-        here (a refused replay is answered with no decision by the caller, as D4's REQUEST_REFUSED)."""
+        log itself (`answer_refusal`). The stored reply is trusted for nothing else. Nothing is logged or settled here
+        (a refused replay is answered with no decision by the caller, as D4's REQUEST_REFUSED)."""
         why = self._admission_problem(run, request)
         if why is not None:
             return f"{DATA_ADMISSION_REFUSED}: {why}"
         why = self.engine.admission_refusal(run.run_id)
         if why is not None:
             return f"the run admits no new action: {why}"
-        from asmh.policy.engine import settled_decision_id
-        with self.engine.store.read() as u:
-            ev = u.events.find(settled_decision_id(request_key), request_key)
-        logged = thaw(ev.payload) if ev is not None and ev.type == "policy.decided" else {}
-        ans = thaw(answered)
-        if not logged or any(logged.get(k) != ans.get(k) for k in ("decision_id", "decision", "params_digest")) \
-                or logged.get("run_id") != run.run_id:
-            return "the decision log settled no such decision for the request (the stored answer is not the logged one)"
-        return None
+        return self.answer_refusal(run, request, request_key=request_key, answered=answered, grace_s=grace_s)
+
+    def answer_refusal(self, run: Any, request: Mapping[str, Any], *, request_key: str,
+                       answered: Mapping[str, Any], grace_s: float = 0.0) -> str | None:
+        """Checkpoint 29 cold review (P2-1, P1-1): why the non-DENY `answered` may not be answered for the request now,
+        or None: it must be the request's AUTHORITATIVE outcome in the decision log (PolicyEngine.answer_refusal: the
+        record the engine settled under `request_key`, of this run, not superseded AND released) and inside the
+        request's answer window (the release's bound deadline plus `grace_s`, the caller's settlement bound). Was:
+        the stored answer was compared with the settled record only, so a superseded or unreleased ALLOW replayed."""
+        return self.engine.answer_refusal(request_key, answered, grace_s=grace_s, run_id=run.run_id)
 
     def settle(self, run: Any, request: Mapping[str, Any], *, request_key: str, cause: str,
                latency_ms: float = 0.0, wait_s: float | None = None) -> dict[str, Any]:

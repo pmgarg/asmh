@@ -14242,6 +14242,18 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "checkpoint 29 review R1 (D1 boundary): with an unusable profile an existing product record (SPEC) is not rewritten (engine, service and agent actor; direct store); a stop transition's own rewrite, a lifecycle rewrite of the task and the run's T07 at its limit still commit. Pre-fix: the product rewrites committed."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_a_k2_records_content_outside_a_transition_and_product_records_stay_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "checkpoint 29 cold review P2-2 negative side: with the profile unusable a waiver's or requirement's content rewrite outside a transition, a product record rewrite (engine and direct store) stay refused."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "checkpoint 29 cold review P2-2: with the phase profile unusable the K2 fail-safe transitions W03/W04/W05, Q04/Q05, L04/L12/L16 commit (lifecycle set derived from the K2 machines; a transition rewrites its own record). Pre-fix: PolicyDenied."
       }
      ],
      "positive": [
@@ -14354,6 +14366,86 @@
        "node": "tests/dev/test_cp29_reply_cache_admission.py::test_r1_write_rule_refuses_product_rewrites_and_keeps_stop_cleanup",
        "scenario": "profile-problem-stop-still-commits",
        "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-L04"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-L12"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-L16"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-Q04"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-Q05"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-W03"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-W04"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "absent-W05"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-L04"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-L12"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-L16"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-Q04"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-Q05"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-W03"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-W04"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_fail_safe_lifecycle_transitions_commit_while_the_profile_is_unusable",
+       "scenario": "profile-problem-k2-fail-safe-transition-commits",
+       "case": "altered-with-metadata-W05"
       }
      ],
      "negative": [
@@ -15266,6 +15358,16 @@
        "node": "tests/dev/test_cp29_reply_cache_admission.py::test_r1_write_rule_refuses_product_rewrites_and_keeps_stop_cleanup",
        "scenario": "profile-problem-direct-store-product-rewrite-refused",
        "case": "older-copy"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_a_k2_records_content_outside_a_transition_and_product_records_stay_refused",
+       "scenario": "profile-problem-k2-record-content-rewrite-refused",
+       "case": "waiver"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_2_a_k2_records_content_outside_a_transition_and_product_records_stay_refused",
+       "scenario": "profile-problem-k2-record-content-rewrite-refused",
+       "case": "requirement"
       }
      ],
      "artefacts": [],
@@ -15295,7 +15397,7 @@
       "asmh/adapters/runflow.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance. Checkpoint 28 (CP27-01): a phase profile PROBLEM (absent, empty, altered with its own metadata, older copy, alternate path or root) refuses EVERY class, ordinary classes included, on every direct path (class_refusal checks the profile first, then requires each named K5 class in the admitted set): state store, artifact store, evidence store, protected store, sealed log, the engine write rule and the direct RoutedGateway (which also refuses any call while the profile is unusable); no byte written or forwarded; the pinned profile still admits the ordinary classes. Checkpoint 28 cold review D1/D2 (tests/dev/test_cp28_cold_review_fixes.py): a phase profile problem refuses only what ADMITS or MOVES data. The engine write rule (data_refusal, with the record's committed data as `previous`) and the state store's class gate refuse a record created with a class or a class added to an existing record, but commit a rewrite of an existing record that adds no class; a K2 stop transition (STOP_TRANSITIONS: T05/T07/T08/T09/T10/T13/T15/T18-T21, R02/R05/R09/R11/R13-R16) may create its own audit record (escalation approval, EVIDENCE_AUDIT) in its transaction (stop_scope); the outbox refuses effects that start an execution environment (runtime.negotiate/start/resume, sandbox.create, run.create_*, verification.enqueue) and performs cleanup, and the transition engine refuses the K2 lease/start/resume transitions (T03, T04, R01, R03, R04, R06, R07). So a run at its limit with no usable profile is SUSPENDED (T07) or FAILED_TERMINAL (T10), lease expiry and cancellation commit, no new run starts, and a new class is still refused on every probe (absent, empty, altered with its own metadata, older copy, alternate path, alternate root). D2: every B2 tool call is first checked against the run's data admission (ControlPlane.run_data_admission; arm sessions: profile + session classes): refused, one logged DENY [fail_closed, data_admission_refused] (ordinary, counted; not a CR-0033 platform cause), settled under the request key. Held, not for signing (checkpoint 28 re-review sections 2, 3 R1 and 4 CP26-02): missing is the proof of current re-admission on the cached/replay path: the B2 endpoint (asmh/adapters/endpoints.py) returns a persisted earlier reply for a matching idempotency key before a new decision, and the run's current data admission/phase profile is rechecked only on the decision path (asmh/policy/run_permissions.py), so a retry after the profile/attestation is revoked or altered, or the admission closed, is not yet shown to produce no new authorization or effect (same key, fresh key, restart) on the composed flow. Builder verdict only; unchanged in checkpoint 29 (R1 is an E03 item). Checkpoint 29 (review R1, tests/dev/test_cp29_reply_cache_admission.py): a STORED affirmative permission answer (ALLOW, MODIFY, ASK, DEFER) is replayed only under the run's CURRENT admission: RunEndpoints._replay asks the decider's replay_refusal (the run's data admission, the run admission barrier, and the decision log's settled decision for the request key equal to the stored answer); refused, 409 REQUEST_REFUSED with no decision, nothing logged, settled or executed (same key, fresh key, after a restart, through the real K1 shim and through the K4 route, whose own reply cache no longer answers the five B2 endpoints); a valid retry is the same decision settled once. While the phase profile is unusable an existing PRODUCT record is no longer rewritten (only K2 lifecycle records and a stop transition's own writes, data_admission.rewrite_allowed).",
+     "verdict_reason": "CR-0025 (owner decision 2026-12-20, Option A: classification-based reading; \"Maintain the synthetic/public-data-only restriction throughout Phase 1\"). Classification routing proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a seeded production record of a CUSTOMER_DATA-classified run is refused with zero upstream bytes (user turn, system prompt, tool transcript; under-declaring composer); missing, empty, malformed and non-K5 classes are refused; a class is forwarded only to the route that names it; personal-data-shaped values are removed from every position of a public prompt. Checkpoint 27 (CP26-02): the phase 1 restriction is an authoritative admission control independent of encryption readiness: the runtime phase's profile (asmh/core/data_admission.py, keyed by RUNTIME_PHASE) refuses CUSTOMER_DATA on every route of every plane (development, unproved, proved; the private route naming the class included) and admits only projects whose human owner attested SYNTHETIC_FIXTURE or PUBLIC provenance (write-once record:data_admission bound to the project's request and repository, verified against its own committed event at every use); enforced at the runtime start/resume, every gateway build and every model call (classification transitions mid-run stop the next call), the dependency controller, arm trials, and as a class floor in RoutedGateway for every caller; the engine refuses the class on a task record. CR-0029 (owner decision 2026-12-21 11:07:43 UTC, CP26-02 option A + R3-a): a project's data are admitted only by the owner's statement signed OFFLINE with the OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline), verified against the reviewer register (ACTIVE key of that identity and role; the signer a human owner of the directory and of the project; every statement field equal to the plane's committed project, the runtime phase and the pinned phase profile), stored in the write-once record and re-verified at every use (a revoked or removed key stops the next call); the phase profile is the owner-protected governance/phase-profile.json pinned by sha256 in the code (absent, empty, altered, older or alternate: every admission and use refused); every store (state, protected, artifact, evidence, sealed logs) refuses CUSTOMER_DATA and any class the profile does not admit in phase 1 whatever the data protection status. Builder verdict only, for independent re-review; CR approval is not requirement acceptance. Checkpoint 28 (CP27-01): a phase profile PROBLEM (absent, empty, altered with its own metadata, older copy, alternate path or root) refuses EVERY class, ordinary classes included, on every direct path (class_refusal checks the profile first, then requires each named K5 class in the admitted set): state store, artifact store, evidence store, protected store, sealed log, the engine write rule and the direct RoutedGateway (which also refuses any call while the profile is unusable); no byte written or forwarded; the pinned profile still admits the ordinary classes. Checkpoint 28 cold review D1/D2 (tests/dev/test_cp28_cold_review_fixes.py): a phase profile problem refuses only what ADMITS or MOVES data. The engine write rule (data_refusal, with the record's committed data as `previous`) and the state store's class gate refuse a record created with a class or a class added to an existing record, but commit a rewrite of an existing record that adds no class; a K2 stop transition (STOP_TRANSITIONS: T05/T07/T08/T09/T10/T13/T15/T18-T21, R02/R05/R09/R11/R13-R16) may create its own audit record (escalation approval, EVIDENCE_AUDIT) in its transaction (stop_scope); the outbox refuses effects that start an execution environment (runtime.negotiate/start/resume, sandbox.create, run.create_*, verification.enqueue) and performs cleanup, and the transition engine refuses the K2 lease/start/resume transitions (T03, T04, R01, R03, R04, R06, R07). So a run at its limit with no usable profile is SUSPENDED (T07) or FAILED_TERMINAL (T10), lease expiry and cancellation commit, no new run starts, and a new class is still refused on every probe (absent, empty, altered with its own metadata, older copy, alternate path, alternate root). D2: every B2 tool call is first checked against the run's data admission (ControlPlane.run_data_admission; arm sessions: profile + session classes): refused, one logged DENY [fail_closed, data_admission_refused] (ordinary, counted; not a CR-0033 platform cause), settled under the request key. Held, not for signing (checkpoint 28 re-review sections 2, 3 R1 and 4 CP26-02): missing is the proof of current re-admission on the cached/replay path: the B2 endpoint (asmh/adapters/endpoints.py) returns a persisted earlier reply for a matching idempotency key before a new decision, and the run's current data admission/phase profile is rechecked only on the decision path (asmh/policy/run_permissions.py), so a retry after the profile/attestation is revoked or altered, or the admission closed, is not yet shown to produce no new authorization or effect (same key, fresh key, restart) on the composed flow. Builder verdict only; unchanged in checkpoint 29 (R1 is an E03 item). Checkpoint 29 (review R1, tests/dev/test_cp29_reply_cache_admission.py): a STORED affirmative permission answer (ALLOW, MODIFY, ASK, DEFER) is replayed only under the run's CURRENT admission: RunEndpoints._replay asks the decider's replay_refusal (the run's data admission, the run admission barrier, and the decision log's settled decision for the request key equal to the stored answer); refused, 409 REQUEST_REFUSED with no decision, nothing logged, settled or executed (same key, fresh key, after a restart, through the real K1 shim and through the K4 route, whose own reply cache no longer answers the five B2 endpoints); a valid retry is the same decision settled once. While the phase profile is unusable an existing PRODUCT record is no longer rewritten (only K2 lifecycle records and a stop transition's own writes, data_admission.rewrite_allowed). Checkpoint 29 cold review (Z07, P2-1 / P2-2): a replayed affirmative answer is also checked against the engine's authoritative outcome (superseded or unreleased: refused); with the profile unusable every K2 machine's own transitions (lifecycle set derived from the K2 contract) still commit (W03/W04/W05, Q04/Q05, L04/L12/L16), while a K2 record's content outside a transition and product records stay refused.",
      "independent_verdict": null,
      "limitations": [
       "CR-0025: no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run of an admitted project reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted); the owner's provenance attestation is the phase 1 control",
@@ -15612,7 +15714,7 @@
        "id": "tests/dev/test_cp29_durable_late_settlement.py::test_control_a_timely_allow_is_answered_and_replays_identically_after_every_restart",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "checkpoint 29 (CP27-03 R2): positive control on the composed B2 path: a decision inside its window is answered, released, logged once and replayed identically by the same endpoints, restarted endpoints, a restarted plane and a new engine."
+       "reason": "checkpoint 29 (CP27-03 R2): positive control on the composed B2 path: a decision inside its window is answered, released, logged once and replayed identically by the same endpoints, restarted endpoints, a restarted plane and a new engine; cold review P1-1: past the request's answer window every B2 path answers no decision while the log still replays it."
       },
       {
        "id": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_not_final_by_its_deadline_never_authorizes_on_any_replay_or_restart",
@@ -15624,7 +15726,7 @@
        "id": "tests/dev/test_cp29_durable_late_settlement.py::test_late_reply_commit_is_never_answered_past_the_budget",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "checkpoint 29 (CP27-03 R2): the endpoint's reply transaction COMMIT ends past the server's budget: no ALLOW is answered past it (503); the timely released decision is the one re-sent (exactly once). Pre-fix: 200 ALLOW after ~0.4 s."
+       "reason": "checkpoint 29 (CP27-03 R2; cold review P1-1): the endpoint's reply transaction COMMIT ends past the server's budget: no ALLOW is answered past it (503) and, its answer not delivered in time, the re-send past the request's answer window (K1 s2, from its first receipt) gets no decision (409 REQUEST_REFUSED): executed at most once (here never). Pre-fix: 200 ALLOW after ~0.4 s; before the cold review: the re-send got the ALLOW."
       },
       {
        "id": "tests/dev/test_cp29_durable_late_settlement.py::test_a_writer_that_dies_between_its_decision_record_and_its_release_fails_closed",
@@ -15648,7 +15750,7 @@
        "id": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_the_release_fact",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "checkpoint 29 (CP27-03 R2): trust anchor probes of the release fact: absent, empty, older copy, alternate scope and alternate key are no release (superseded, DENY); a forged consistent release is the named store-writer residual (control and altered cases answer ALLOW)."
+       "reason": "checkpoint 29 (CP27-03 R2): trust anchor probes of the release fact: absent, empty, older copy, alternate scope and alternate key are no release (superseded, DENY); a forged consistent release (cold review P1-2: also binding a forged future deadline) is the named store-writer residual (control and altered cases answer ALLOW inside the window)."
       },
       {
        "id": "tests/dev/test_cp29_durable_late_settlement.py::test_trust_anchor_a_forged_release_never_revives_a_superseded_decision",
@@ -15661,6 +15763,108 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "checkpoint 29 (CP27-03 R2): equivalent defect on the PEP's own path (no request key): a late COMMIT is not answered and is durably superseded, so a restarted engine's run index sees a platform DENY, not the ALLOW. Pre-fix: ALLOW in the index."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_concurrent_resends_inside_and_past_the_window_get_at_most_one_authorization",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-1: concurrent re-sends of a lost reply get the same decision inside the window, none past it; one settlement."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_engine_replay_route_past_the_window_hands_out_nothing",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-1: reply lost (503), re-send past the window: the engine replays the released ALLOW but the endpoint answers no decision (409). Pre-fix: 200 ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_positive_lost_reply_resend_inside_the_window_is_exactly_once",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-1 positive control: reply lost (503 at once), the real shim re-sends inside its window and gets the request's one decision, settled once."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_positive_shim_retries_a_fast_failure_inside_its_window",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "checkpoint 29 cold review P1-1 positive: a fast 503 is re-sent with the same key inside the window (timeout = time left) and a timely ALLOW is acted on."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_reviewer_probe_shim_never_acts_on_an_answer_after_its_window",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-1: the reviewer's probe on the composed path with the real K1 shim: reply COMMIT 0.4 s late (503); the shim does not re-send after its 250 ms (counted from the first send) and acts on nothing. Pre-fix: deliveries [(503, 0.41 s), (200 ALLOW)], the shim returned ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_server_replays_no_authorization_past_the_answer_window",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-1: after the late reply (503) every B2 re-send (same endpoints, other endpoints, restarted plane) past the request's answer window is 409 REQUEST_REFUSED, nothing new settled. Pre-fix: 200 ALLOW from the reply cache."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_shim_a_valid_allow_that_arrives_late_is_a_local_deny",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "checkpoint 29 cold review P1-1 (K1 s2 at the shim): a schema-valid ALLOW arriving 0.3 s after the send is a local DENY. Pre-fix: ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_shim_does_not_resend_after_its_window_and_bounds_each_attempt",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "checkpoint 29 cold review P1-1: no re-send after the operation's 250 ms; each attempt bounded by the time left. Pre-fix: three sends of 250 ms each."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_2_endpoint_path_late_release_then_resend_is_the_superseding_deny",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-2 on the composed endpoint: late release COMMIT, then the re-send is the superseding platform DENY. Pre-fix: 503 then 200 ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_2_reviewer_probe_a_release_committed_past_the_deadline_never_authorizes",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-2: the reviewer's probe: only the release COMMIT delayed 0.4 s: the decider is not answered (Unavailable), the record is superseded (cause late_release), every reader answers the one platform DENY. Pre-fix: ALLOW at 0.41 s vs a 0.198 s deadline."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_2_writer_dead_after_a_late_release_hands_nothing_out_after_restart",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P1-2: the writer dies after a late release COMMIT: the restarted plane hands nothing out (the release binds the request's deadline). Pre-fix: 200 ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_1_an_unreleased_record_is_not_replayed_before_any_engine_saw_it",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P2-1: an unreleased record (no release row, not yet superseded) is not replayed. Pre-fix: replayed."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_1_positive_a_released_answer_inside_its_window_is_replayed",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P2-1 positive control: the genuine release inside the window replays the same decision once."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_1_reviewer_probe_superseded_timely_allow_is_not_replayed",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P2-1: timely ALLOW without its release row (pre-checkpoint-29 store) superseded by a new engine: replay_refusal and the endpoint refuse the stored ALLOW. Pre-fix: replay_refusal None, 200 ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_p3_an_input_without_action_type_gets_the_requests_outcome_not_a_key_reuse",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review P3: an input without action type on an unresolved key gets the request's authoritative outcome (the superseding DENY). Pre-fix: Conflict IDEMPOTENCY_KEY_REUSED."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_answer_window",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review: trust-anchor probes of the answer window (stored answer_by absent, empty, older copy, altered; release fact under an alternate scope / key): no ALLOW past the window. Pre-fix: 200 ALLOW."
+      },
+      {
+       "id": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_one_anchor_altered_alone_is_not_enough",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "checkpoint 29 cold review: the stored answer_by or the release fact's deadline_at altered alone (with its digest) hands out nothing past the window."
       }
      ],
      "positive": [
@@ -15677,6 +15881,21 @@
       {
        "node": "tests/dev/test_cp29_durable_late_settlement.py::test_control_a_timely_allow_is_answered_and_replays_identically_after_every_restart",
        "scenario": "timely-allow-replays-after-restart",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_positive_lost_reply_resend_inside_the_window_is_exactly_once",
+       "scenario": "lost-reply-resend-in-window-same-decision",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_positive_shim_retries_a_fast_failure_inside_its_window",
+       "scenario": "shim-retry-in-window-acts",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_1_positive_a_released_answer_inside_its_window_is_replayed",
+       "scenario": "replay-in-window-same-decision",
        "case": null
       }
      ],
@@ -15850,6 +16069,91 @@
        "node": "tests/dev/test_cp29_durable_late_settlement.py::test_a_decision_without_a_request_key_committed_late_is_superseded_in_the_log",
        "scenario": "late-unkeyed-decision-is-no-allow-after-restart",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_reviewer_probe_shim_never_acts_on_an_answer_after_its_window",
+       "scenario": "shim-acts-on-no-answer-past-k1-window",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_server_replays_no_authorization_past_the_answer_window",
+       "scenario": "late-reply-replay-past-window-no-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_engine_replay_route_past_the_window_hands_out_nothing",
+       "scenario": "engine-replay-past-window-no-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_shim_a_valid_allow_that_arrives_late_is_a_local_deny",
+       "scenario": "shim-late-valid-allow-is-deny",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_1_shim_does_not_resend_after_its_window_and_bounds_each_attempt",
+       "scenario": "shim-no-resend-after-k1-window",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_2_reviewer_probe_a_release_committed_past_the_deadline_never_authorizes",
+       "scenario": "late-release-commit-not-answered",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_2_endpoint_path_late_release_then_resend_is_the_superseding_deny",
+       "scenario": "late-release-resend-no-allow",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p1_2_writer_dead_after_a_late_release_hands_nothing_out_after_restart",
+       "scenario": "dead-writer-late-release-no-allow-after-restart",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_1_reviewer_probe_superseded_timely_allow_is_not_replayed",
+       "scenario": "replay-check-honours-supersession",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p2_1_an_unreleased_record_is_not_replayed_before_any_engine_saw_it",
+       "scenario": "replay-check-needs-the-release",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_answer_window",
+       "scenario": "answer-window-anchor-probe-no-allow",
+       "case": "absent"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_answer_window",
+       "scenario": "answer-window-anchor-probe-no-allow",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_answer_window",
+       "scenario": "answer-window-anchor-probe-no-allow",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_answer_window",
+       "scenario": "answer-window-anchor-probe-no-allow",
+       "case": "altered_with_metadata"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_answer_window",
+       "scenario": "answer-window-anchor-probe-no-allow",
+       "case": "alternate_path"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_trust_anchor_answer_window",
+       "scenario": "answer-window-anchor-probe-no-allow",
+       "case": "alternate_root"
+      },
+      {
+       "node": "tests/dev/test_cp29_cold_review_fixes.py::test_p3_an_input_without_action_type_gets_the_requests_outcome_not_a_key_reuse",
+       "scenario": "malformed-replay-gets-authoritative-outcome",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -15867,11 +16171,11 @@
       "asmh/security/observed_controls.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); that run now exists and is ingested: kvm-pf01-reference run 51091144676 on pmgarg (code-identical head c220ac85 of candidate ec587d72; 600 samples, p50 14.63 ms, p95 20.19 ms, p99 23.32 ms: p95 < 50 ms and p99 < 250 ms met; the checkpoint 28 independent re-review verified the artifact digest and accepts the measurement as reported on the reference runner, runner labels not independently confirmed through the host API). The row is still held PARTIAL, as the reviewer keeps it (checkpoint 28 re-review sections 3 and 5): R2, durable late settlement (a non-DENY committed after its deadline is refused only through the engine's process-local late set, so a new engine after a restart could treat the persisted ALLOW as authoritative; being fixed in checkpoint 29), and the end-to-end deadline (the 250 ms bound is not shown on the full composed stack: the endpoint budget check precedes the reply-cache write and the composition post-check, so a late return past 250 ms is not excluded); the percentile measurement is performance, not permission correctness (GitHub-hosted CI results of the load test remain regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW Checkpoint 28 cold review D3 (tests/dev/test_cp28_cold_review_fixes.py): the decision's deadline bounds its WRITE: a non-DENY waits for the decision log's lock only until its deadline, is checked after the append and again after COMMIT (a non-DENY committed late is logged but never answered or replayed by the engine: Unavailable, 503); the endpoint's fail-closed settlement waits a bounded time (PERMISSION_SETTLE_WAIT_S, then 503); the window starts at the request's receipt; the server budget (PERMISSION_DECISION_WINDOW_S 200 ms + 20 ms settlement) is shorter than the shim's frozen 250 ms K1 timeout by PERMISSION_TRANSPORT_MARGIN_S (30 ms); logged latency_ms is measured through the append. Reviewer probe B (commit delayed 0.4 s): pre-fix 200 ALLOW after 827 ms, now 503 within the budget and never replayed. Checkpoint 28 (Y12, composed Pi path, tests/dev/test_cp28_decision_store_contention.py): a decision no longer waits for unrelated store READS: SqliteStateStore.read runs each read in its own WAL snapshot on a read-only connection to the same file (writes still one at a time). Measured on test_cp19_durable_human_wait[pi-runtime] (unloaded host): over 3 runs before, 7 DENY endpoint_timeout, 2 DENY decision_deadline, 3 no-decision (503) answers and 2 ALLOWs answered after the shim's 250 ms; over 5 runs after, none (max 194 ms receipt to answer). A decision whose log write coincides with another write transaction longer than its window (transition guards P10/T12/I01 measured up to 1.26 s) is still settled fail-closed (logged DENY or no decision, never an ALLOW). Checkpoint 29 (CP27-03 R2): the deadline outcome of a settled request is durable: a non-DENY record is the request's decision only with its engine's release fact (written after its COMMIT, before the deadline); otherwise it is superseded by ONE logged platform DENY fail_closed decision_deadline that every reader (engine replay after any restart, run counts, B2 endpoints and reply cache) answers; no non-DENY permission answer leaves the server past its budget (tests/dev/test_cp29_durable_late_settlement.py). Builder verdict unchanged (held for the reference-host run).",
+     "verdict_reason": "CR-0034 (owner decision 2026-12-22 01:25:29 UTC, \"Your runner pmgarg\") defines the NFR-PF-01 reference host as the self-hosted runner pmgarg (self-hosted, linux, kvm, asmh-free) and the measurement as the AT-NFR-PF-01 load test node run there under controlled load; the reference-host evidence is the KVM cell kvm:kvm-pf01-reference:AT-NFR-PF-01, executed only by an ingested kvm-pf01-reference KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID); that run now exists and is ingested: kvm-pf01-reference run 51091144676 on pmgarg (code-identical head c220ac85 of candidate ec587d72; 600 samples, p50 14.63 ms, p95 20.19 ms, p99 23.32 ms: p95 < 50 ms and p99 < 250 ms met; the checkpoint 28 independent re-review verified the artifact digest and accepts the measurement as reported on the reference runner, runner labels not independently confirmed through the host API). The row is still held PARTIAL, as the reviewer keeps it (checkpoint 28 re-review sections 3 and 5): R2, durable late settlement (a non-DENY committed after its deadline is refused only through the engine's process-local late set, so a new engine after a restart could treat the persisted ALLOW as authoritative; being fixed in checkpoint 29), and the end-to-end deadline (the 250 ms bound is not shown on the full composed stack: the endpoint budget check precedes the reply-cache write and the composition post-check, so a late return past 250 ms is not excluded); the percentile measurement is performance, not permission correctness (GitHub-hosted CI results of the load test remain regression signals only, not NFR-PF-01 evidence). Builder evidence unchanged: load test of the decision point with the shipped phase 1 bundle (4 concurrent callers, 600 decisions, durable SQLite decision log, wall time per decide() incl. lock waits and the log write, no warm-up discarded, every counted decision answered by the decision point) meets p95 < 50 ms and p99 < 250 ms; slower decisions time out to DENY fail_closed within the deadline: hung PDP, byte-by-byte PDP (absolute per-query deadline), a slow pipeline step and a history read waiting behind another writer (checkpoint 27); checkpoint 28 (CP27-03): the deadline also bounds the decision-log transaction (a non-DENY still uncommitted at its deadline is rolled back and logged as DENY fail_closed decision_deadline), and the B2 endpoint's 250 ms window settles ONE logged decision per request (its DENY fail_closed endpoint_timeout, or the decision logged first), so a slow log write or a hung decision thread never answers or logs a late ALLOW Checkpoint 28 cold review D3 (tests/dev/test_cp28_cold_review_fixes.py): the decision's deadline bounds its WRITE: a non-DENY waits for the decision log's lock only until its deadline, is checked after the append and again after COMMIT (a non-DENY committed late is logged but never answered or replayed by the engine: Unavailable, 503); the endpoint's fail-closed settlement waits a bounded time (PERMISSION_SETTLE_WAIT_S, then 503); the window starts at the request's receipt; the server budget (PERMISSION_DECISION_WINDOW_S 200 ms + 20 ms settlement) is shorter than the shim's frozen 250 ms K1 timeout by PERMISSION_TRANSPORT_MARGIN_S (30 ms); logged latency_ms is measured through the append. Reviewer probe B (commit delayed 0.4 s): pre-fix 200 ALLOW after 827 ms, now 503 within the budget and never replayed. Checkpoint 28 (Y12, composed Pi path, tests/dev/test_cp28_decision_store_contention.py): a decision no longer waits for unrelated store READS: SqliteStateStore.read runs each read in its own WAL snapshot on a read-only connection to the same file (writes still one at a time). Measured on test_cp19_durable_human_wait[pi-runtime] (unloaded host): over 3 runs before, 7 DENY endpoint_timeout, 2 DENY decision_deadline, 3 no-decision (503) answers and 2 ALLOWs answered after the shim's 250 ms; over 5 runs after, none (max 194 ms receipt to answer). A decision whose log write coincides with another write transaction longer than its window (transition guards P10/T12/I01 measured up to 1.26 s) is still settled fail-closed (logged DENY or no decision, never an ALLOW). Checkpoint 29 (CP27-03 R2): the deadline outcome of a settled request is durable: a non-DENY record is the request's decision only with its engine's release fact (written after its COMMIT, before the deadline); otherwise it is superseded by ONE logged platform DENY fail_closed decision_deadline that every reader (engine replay after any restart, run counts, B2 endpoints and reply cache) answers; no non-DENY permission answer leaves the server past its budget (tests/dev/test_cp29_durable_late_settlement.py). Builder verdict unchanged (held for the reference-host run). Checkpoint 29 cold review of the integration (Z07): the K1 shim now gives the permission OPERATION 250 ms from its first send (no re-send after it, no answer acted on after it); the B2 endpoints answer a non-DENY (first answer or replay) only as the request's authoritative outcome (not superseded, released) inside its answer window from its first receipt (bound durably into the release fact and the stored reply); a release whose own COMMIT ends after the deadline is superseded (D3 check (3) restored). Builder verdict unchanged (PARTIAL): the end-to-end composed-stack measurement on the reference host and the store-writer residual remain.",
      "independent_verdict": null,
      "limitations": [
       "the controlled-load precondition sees this host's process table and load average only: steal time from other VMs on a hypervisor, processes in other PID namespaces and CPU frequency/thermal state are not checked (CR-0034 residuals)",
-      "checkpoint 29: the release fact (store idempotency table, scope asmh.policy.release) is trusted as the policy engine's; a holder of the store's write access can forge a consistent release for an unreleased late record (the CP22-03 whole-store class); a release whose own COMMIT ends after the deadline makes an in-time decision whose answer is not given past the server's budget (503) and is replayed to the runtime's re-send (a lost delivery)",
+      "checkpoint 29: the release fact (store idempotency table, scope asmh.policy.release, binding the request's deadline_at) and the stored reply's answer_by are trusted as the engine's / endpoint's; a holder of the store's write access can forge both consistently (the CP22-03 whole-store class); a writer that dies between a late release COMMIT and its supersession leaves an ALLOW in the log and the run index that no B2 reader answers (cold review P1-2 residual); a B2 re-send is answered only inside the request's answer window (K1 s2), so a control-plane restart slower than that window answers a lost reply's re-send with no decision",
       "the reference host is the runner pmgarg (CR-0034): kvm-pf01-reference run 51091144676 is ingested (p95 20.19 ms, p99 23.32 ms) for candidate ec587d72; a later candidate needs its own reference run; CI (ubuntu-24.04, GitHub-hosted) and local measurements are regression signals only",
       "held PARTIAL for R2 (durable deadline settlement across an engine/store restart) and the unmeasured end-to-end 250 ms deadline on the composed B2 stack (checkpoint 28 re-review): not a latency shortfall"
      ],

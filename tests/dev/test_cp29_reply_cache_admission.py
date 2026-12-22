@@ -305,13 +305,14 @@ def test_r1_retry_after_restart_with_admission_invalidated_gets_no_decision(tmp_
 
 def test_r1_positive_retry_after_restart_is_the_same_decision(tmp_path, base_registry):
     """POSITIVE control: after a restart with the admission unchanged, the same key is answered with the same decision
-    (same id and body) and nothing new is settled."""
+    (same id and body) and nothing new is settled. Checkpoint 29 cold review P1-1: a re-send is answered only inside
+    the request's answer window (K1 s2), so the restarted plane is up before the request."""
     w = Run(tmp_path, base_registry)
     key = "k-" + new_id("evt")
     body = _body(w, key, ALLOWED)
-    r1 = _send(w, w.b2, key, ALLOWED, body)
     q = _plane(tmp_path / "plane.db", w.clock, base_registry, prj=w.p.prj)
     _, b2 = _endpoints(q)
+    r1 = _send(w, w.b2, key, ALLOWED, body)
     n0 = len(_decided(q.store, w.run))
     r2 = _send(w, b2, key, ALLOWED, body)
     assert r2.status == 200 and r2.body == r1.body, r2  # AT-NFR-PR-06: POSITIVE restart-replay-admitted-same-decision

@@ -223,18 +223,25 @@ def assert_superseded(store, w: Run, key: str, answer: dict[str, Any]) -> dict[s
 # ===================================================================================================== controls
 def test_control_a_timely_allow_is_answered_and_replays_identically_after_every_restart(tmp_path, base_registry):
     """Positive control: a decision inside its window is answered, logged once and replayed identically by the same
-    endpoints, restarted endpoints (caller), a restarted plane (store + engine) and a new engine's public entry."""
+    endpoints, restarted endpoints (caller), a restarted plane (store + engine) and a new engine's public entry.
+    Checkpoint 29 cold review P1-1: a B2 re-send is answered only inside the request's answer window (K1 s2: 250 ms
+    from the first send), so the restarted plane is brought up before the request (as a restart inside the window
+    would be) and, past the window, every B2 path answers no decision while the log still replays the decision."""
     w, _ = world(tmp_path, base_registry)
+    q, b2 = restarted(w, base_registry)                 # up before the request: its re-send is inside the window
     r = send(w, "k-timely")
     assert r.status == 200 and r.body["decision"] == "ALLOW" and executed(r) == 1, r
     (rec,) = records(w.p.store, w, "k-timely")
     assert rec["decision_id"] == r.body["decision_id"] == settled_decision_id(rk(w, "k-timely"))
     assert send(w, "k-timely").body == r.body
     assert send(w, "k-timely", b2=_endpoints(w.p)[1]).body == r.body
-    q, b2 = restarted(w, base_registry)
     assert send(w, "k-timely", p=q, b2=b2).body == r.body
     assert probe(base_registry, q.store, w, "k-timely") == r.body  # AT-NFR-PF-01: POSITIVE timely-allow-replays-after-restart
     assert len(records(q.store, w, "k-timely")) == 1
+    time.sleep(0.3)                                     # past the request's answer window (cold review P1-1)
+    for x in (send(w, "k-timely"), send(w, "k-timely", p=q, b2=b2)):
+        assert x.status == 409 and "decision" not in x.body and x.body["reason"] == "REQUEST_REFUSED", x
+    assert probe(base_registry, q.store, w, "k-timely") == r.body and len(records(q.store, w, "k-timely")) == 1
 
 
 def test_control_a_late_evaluation_is_one_platform_deny_before_and_after_restart(tmp_path, base_registry):
@@ -263,20 +270,26 @@ def test_control_a_late_evaluation_is_one_platform_deny_before_and_after_restart
 @pytest.mark.parametrize("hold, allowed", [(0.05, True), (0.35, False)])
 def test_control_store_lock_paused_on_either_side_of_the_deadline(tmp_path, base_registry, hold, allowed):
     """The durable store's lock held by another thread while the request is decided: released before the deadline,
-    the decision is ALLOW (answered, logged, replayed after restart); released after it, never an ALLOW anywhere."""
+    the decision is ALLOW (answered, logged, replayed after restart); released after it, never an ALLOW anywhere.
+    Checkpoint 29 cold review P1-1: B2 replays of the ALLOW are inside the request's answer window (the restarted
+    plane is up before the request); past the window B2 answers no decision."""
     w, paced = world(tmp_path, base_registry)
     eng = w.p.cp.policy_engine
+    q, b2 = restarted(w, base_registry)                 # up before the request: its re-send is inside the window
     t0 = time.monotonic()
     th = hold_store_lock(paced.inner, hold)
     r = send(w, "k-held")
     th.join(5)
+    early = [send(w, "k-held"), send(w, "k-held", p=q, b2=b2)] if allowed else []
     quiesce(eng, t0, hold + 0.1)
-    q, b2 = restarted(w, base_registry)
-    replays = [send(w, "k-held"), send(w, "k-held", p=q, b2=b2)]
+    replays = early or [send(w, "k-held"), send(w, "k-held", p=q, b2=b2)]
     fresh = probe(base_registry, q.store, w, "k-held")
     if allowed:
         assert r.status == 200 and r.body["decision"] == "ALLOW", r
         assert all(x.body == r.body for x in replays) and fresh == r.body
+        time.sleep(0.3)
+        late = [send(w, "k-held"), send(w, "k-held", p=q, b2=b2)]
+        assert all(x.status == 409 and "decision" not in x.body for x in late), late
     else:
         assert executed(r) == 0 and not any(executed(x) for x in replays), (r, replays)
         assert fresh["decision"] == "DENY" and fresh["reasons"][0] == "fail_closed", fresh
@@ -322,8 +335,11 @@ def test_a_decision_not_final_by_its_deadline_never_authorizes_on_any_replay_or_
 def test_late_reply_commit_is_never_answered_past_the_budget(tmp_path, base_registry):
     """The decision is final in time (its record and release committed inside the window) but the endpoint's reply
     transaction ends its COMMIT past the server's budget: no ALLOW is answered past the budget (503: the runtime
-    fails closed and re-sends). The request's authoritative outcome is the timely, released ALLOW: the re-send gets
-    exactly that decision (a lost delivery, as for a lost reply), so the runtime executes it exactly once.
+    fails closed). The request's logged outcome is the timely, released ALLOW, but its answer was not delivered in
+    time: checkpoint 29 cold review P1-1, the re-send (after the request's answer window, counted from its first
+    receipt) is answered with NO decision (409 REQUEST_REFUSED), so the runtime executes it at most once (here: never;
+    K1 s2: no caller can act on an answer past 250 ms from its first send). Was: the re-send got the ALLOW from the
+    reply cache (the cold review's probe: the K1 shim returned ALLOW at 0.465 s).
     Pre-fix: 200 ALLOW answered ~0.4 s after receipt (past the 0.22 s budget and the shim's 0.25 s timeout)."""
     w, _ = world(tmp_path, base_registry)
     reply_store = Paced(w.b2._store)
@@ -337,10 +353,10 @@ def test_late_reply_commit_is_never_answered_past_the_budget(tmp_path, base_regi
     (rec,) = records(w.p.store, w, "k-late-reply")
     assert rec["decision"] == "ALLOW"                                  # decided and released in time
     again = send(w, "k-late-reply")
-    assert again.status == 200 and again.body["decision_id"] == rec["decision_id"], again
-    assert executed(first) + executed(again) == 1                      # exactly once
+    assert again.status == 409 and "decision" not in again.body and again.body["reason"] == "REQUEST_REFUSED", again
+    assert executed(first) + executed(again) == 0                      # at most once: its answer was never in time
     q, b2 = restarted(w, base_registry)
-    assert send(w, "k-late-reply", p=q, b2=b2).body == again.body
+    assert send(w, "k-late-reply", p=q, b2=b2).status == 409
     assert len(records(q.store, w, "k-late-reply")) == 1
 
 
@@ -497,12 +513,14 @@ def test_trust_anchor_the_release_fact(tmp_path, base_registry, probe_case):
     CONTROL: the genuine release -> the ALLOW replays. ABSENT (deleted; also a store copy taken between the record and
     its release), EMPTY ({}), OLDER COPY (the release of an earlier request's decision copied under this id): the
     record is superseded, DENY. ALTERED WITH ITS OWN METADATA: a forged release consistent with a late, unreleased
-    record is honoured (the named residual: a store writer), but never against a record already superseded.
-    ALTERNATE PATH (the release under another scope) and ALTERNATE ROOT (keyed by the request key instead of the
-    decision id): ignored, DENY."""
+    record (and, checkpoint 29 cold review P1-2, binding a forged future deadline) is honoured (the named residual: a
+    store writer), but never against a record already superseded. ALTERNATE PATH (the release under another scope)
+    and ALTERNATE ROOT (keyed by the request key instead of the decision id): ignored, DENY. The restarted plane is up
+    before the request, so its re-send of the genuine release is inside the request's answer window (P1-1)."""
     from asmh.policy.api import RELEASE_SCOPE, release_fact
     w, paced = world(tmp_path, base_registry)
     eng = w.p.cp.policy_engine
+    q, b2 = restarted(w, base_registry)                 # up before the request (P1-1: re-send inside the window)
     db = w.tmp / "plane.db"
     reply_store = Paced(w.b2._store)
     w.b2._store = reply_store
@@ -537,7 +555,7 @@ def test_trust_anchor_the_release_fact(tmp_path, base_registry, probe_case):
                  (RELEASE_SCOPE, did, old[2], old[3])))
     else:
         import json
-        fact = release_fact(ev)
+        fact = release_fact(ev, deadline_at=time.time() + 600)        # consistent, with a forged deadline (P1-2)
         scope, k = RELEASE_SCOPE, did
         if probe_case == "alternate_path":
             scope = f"b2:{w.run}:permission"
@@ -545,7 +563,6 @@ def test_trust_anchor_the_release_fact(tmp_path, base_registry, probe_case):
             k = rk(w, key)
         _tamper(db, ("INSERT INTO idempotency(scope, key, request_digest, response) VALUES (?,?,?,?)",
                      (scope, k, record_digest(fact), json.dumps(fact, sort_keys=True))))
-    q, b2 = restarted(w, base_registry)
     r = send(w, key, p=q, b2=b2)
     if probe_case in ("control", "altered_with_metadata"):
         # control: the genuine release; altered with its own metadata: the named residual (a store writer)
@@ -572,7 +589,7 @@ def test_trust_anchor_a_forged_release_never_revives_a_superseded_decision(tmp_p
     did = settled_decision_id(rk(w, "k-superseded"))
     with w.p.store.read() as u:
         ev = u.events.find(did, rk(w, "k-superseded"))
-    fact = release_fact(ev)
+    fact = release_fact(ev, deadline_at=time.time() + 600)
     _tamper(w.tmp / "plane.db", ("INSERT INTO idempotency(scope, key, request_digest, response) VALUES (?,?,?,?)",
                                  (RELEASE_SCOPE, did, record_digest(fact), json.dumps(fact, sort_keys=True))))
     q, b2 = restarted(w, base_registry)

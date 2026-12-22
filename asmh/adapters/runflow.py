@@ -714,6 +714,14 @@ class LoopCheckedDecider:
             return check(run, request, **kw)
         return "the policy decider offers no replay check (fail closed)" if self.settles else None
 
+    def answer_refusal(self, run: RunView, request: Mapping[str, Any], **kw: Any) -> str | None:
+        """Checkpoint 29 cold review (P1-1 / P2-1): the answer check of the policy decider it passes calls to (no
+        trajectory record, no loop observation). A settling decider without one refuses (fail closed)."""
+        check = getattr(self.inner, "answer_refusal", None)
+        if callable(check):
+            return check(run, request, **kw)
+        return "the policy decider offers no answer check (fail closed)" if self.settles else None
+
     def decide(self, run: RunView, request: Mapping[str, Any], **settlement: Any) -> Mapping[str, Any]:
         if self.effects is None:
             if self.trajectory is not None:

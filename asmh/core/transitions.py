@@ -26,7 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.core.data_admission import STOP_TRANSITIONS, data_refusal, start_refusal, stop_scope
+from asmh.core.data_admission import (STOP_TRANSITIONS, data_refusal, start_refusal, stop_scope,
+                                      transition_scope)
 from asmh.core.enablement import RUNTIME_PHASE, refusal
 from asmh.core.entities import DEFAULT_DATA_CLASS, EntitySchemaViolation, Overlay, check_write, is_core_entity
 from asmh.core.evaluation import evaluation_refusal
@@ -725,22 +726,26 @@ class TransitionEngine:
             # what the recorder answers is the fact of THIS transition (e.g. the approver of this approval of the
             # current version): it replaces what an earlier transition recorded (a re-approval after a change)
             data.update(thaw(recorder(ReadView(u), cmd, cur, data) or {}))
-        why = refusal(machine, tr.to, data, cur.state, self.enabled_phase, previous=cur.data) or \
-            evaluation_refusal(machine, cur.data, data, cmd.actor)
-        if why:
-            raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
-        after = {"entity_type": machine, "entity_id": cur.entity_id, "state": tr.to, "version": cur.version + 1,
-                 "data": data}
-        check_write(machine, cur.entity_id, tr.to, cur.version + 1, data, overlays=self.entity_overlays)
-        payload = {"projection": after, "from": cur.state, "to": tr.to, "trigger": tr.trigger,
-                   "command": {"transition_id": cmd.transition_id, "subject_id": cmd.subject_id,
-                               "payload": thaw(cmd.payload)}}
-        ev = u.events.append(EventDraft(cmd.project_id, EVENT_TYPE[machine], machine, cur.entity_id, cmd.actor,
-                                        payload, subject_version=cur.version + 1, causation_id=causation,
-                                        correlation_id=cmd.correlation_id,
-                                        idempotency_key=cmd.idempotency_key if causation is None else None,
-                                        fencing_token=cmd.fencing_token if causation is None else None,
-                                        transition_id=tr.id))
+        # checkpoint 29 cold review P2-2: this K2 transition's own write of its entity (the data rule's transition
+        # scope: a K2 lifecycle record is rewritten by its machine's transition while the phase profile is unusable,
+        # adding no class; the engine's check and the store's own check of the appended event)
+        with transition_scope(machine):
+            why = refusal(machine, tr.to, data, cur.state, self.enabled_phase, previous=cur.data) or \
+                evaluation_refusal(machine, cur.data, data, cmd.actor)
+            if why:
+                raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
+            after = {"entity_type": machine, "entity_id": cur.entity_id, "state": tr.to, "version": cur.version + 1,
+                     "data": data}
+            check_write(machine, cur.entity_id, tr.to, cur.version + 1, data, overlays=self.entity_overlays)
+            payload = {"projection": after, "from": cur.state, "to": tr.to, "trigger": tr.trigger,
+                       "command": {"transition_id": cmd.transition_id, "subject_id": cmd.subject_id,
+                                   "payload": thaw(cmd.payload)}}
+            ev = u.events.append(EventDraft(cmd.project_id, EVENT_TYPE[machine], machine, cur.entity_id, cmd.actor,
+                                            payload, subject_version=cur.version + 1, causation_id=causation,
+                                            correlation_id=cmd.correlation_id,
+                                            idempotency_key=cmd.idempotency_key if causation is None else None,
+                                            fencing_token=cmd.fencing_token if causation is None else None,
+                                            transition_id=tr.id))
         p = u.projections.put(projection(machine, cur.entity_id, tr.to, cur.version + 1, data, ev.seq),
                               expected_version=cur.version)
         for call in tr.effects:

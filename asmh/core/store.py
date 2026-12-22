@@ -187,8 +187,9 @@ def _phase_class_gate(draft: EventDraft, current: Callable[[str, str], Any] | No
     entity_id)`, the projection committed in the writing transaction, read before this event's own projection is put)
     that did not carry this class. An existing record rewritten with its own class (a suspension, a failure, a lease
     expiry, a cancellation) is no admission and still commits, so a run can always be stopped; checkpoint 29 (review
-    R1): only a K2 lifecycle record or a write inside a stop transition (data_admission.rewrite_allowed), never a
-    product record's new content. With the verified
+    R1, cold review P2-2): only a K2 transition's own write of its entity, a bookkeeping update of a run's lifecycle
+    records or a write inside a stop transition (data_admission.rewrite_allowed), never a product record's new
+    content. With the verified
     profile every tag is checked as before. Without `current` every write counts as an admission (fail closed)."""
     payload = draft.payload if isinstance(draft.payload, Mapping) else {}
     after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None

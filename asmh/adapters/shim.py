@@ -8,7 +8,9 @@ The shim is the runtime's only route to the control plane, and only through the 
 * sends a heartbeat every 30 s; on REVOKED, a 409 naming a lease reason (sdk.LEASE_REASONS), or two failed heartbeats in a row it stops the runtime and then
   refuses every further request (K1 s5, A-LLD-01); a paused worker that wakes up therefore cannot act;
 * asks for tool permission with a 250 ms deadline and treats anything but a schema-valid ALLOW or MODIFY for the
-  same params digest as DENY (fail closed, K1 s2);
+  same params digest as DENY (fail closed, K1 s2). Checkpoint 29 (cold review P1-1): the 250 ms are the permission
+  OPERATION's, counted from its first send: a re-send of the same key happens only inside them, every attempt and
+  back-off is bounded by what is left, and an answer that arrives after them is not acted on (local DENY);
 * runs tool commands with idle and absolute timeouts in their own process group and kills the group on timeout;
   output above the cap is written to `.asmh/outputs/<n>.txt` and replaced by a 500-character preview (FR-RT-11,
   LLD C12.2);
@@ -110,7 +112,11 @@ class Shim:
                 "idempotency_key": key or f"{self.cfg.run_id}:{new_id('evt')}"}
 
     # ---------------------------------------------------------------------------------------------- transport
-    def _post(self, endpoint: str, body: dict[str, Any], *, timeout_s: float | None = None) -> tuple[int, Any]:
+    def _post(self, endpoint: str, body: dict[str, Any], *, timeout_s: float | None = None,
+              window_end: float | None = None) -> tuple[int, Any]:
+        """Deliver `body` (at-least-once, the SAME idempotency key on every attempt). `window_end` (a monotonic instant,
+        checkpoint 29 cold review P1-1): the operation's own deadline; no attempt starts after it, each attempt's
+        timeout and each back-off are bounded by the time left, so no re-send outlives the operation's window."""
         if self._stopped is not None:
             raise RunRevoked(self._stopped)
         op = OP_BY_ENDPOINT[endpoint]
@@ -122,11 +128,17 @@ class Shim:
             validate_message(op.request, body, what=f"shim {endpoint} message")
         last: tuple[int | None, Any] = (None, None)
         for attempt in range(self.cfg.retries):
+            timeout = timeout_s or self.cfg.request_timeout_s
+            if window_end is not None:
+                left = window_end - time.monotonic()
+                if left <= 0:
+                    break                          # the operation's window has passed: no further delivery
+                timeout = min(timeout, left)
             try:
-                status, resp = self._send(endpoint, body["idempotency_key"], body, timeout_s or self.cfg.request_timeout_s)
+                status, resp = self._send(endpoint, body["idempotency_key"], body, timeout)
             except (OSError, TimeoutError) as e:
                 last = (None, str(e))
-                time.sleep(min(0.05 * (2 ** attempt), 1.0))
+                self._back_off(attempt, window_end)
                 continue
             if lease_lost(status, resp):
                 self._stop("STALE_OR_REVOKED_LEASE")
@@ -135,10 +147,17 @@ class Shim:
                 raise DeliveryFailed(endpoint, status, resp)
             if status >= 500:
                 last = (status, resp)
-                time.sleep(min(0.05 * (2 ** attempt), 1.0))
+                self._back_off(attempt, window_end)
                 continue
             return status, resp
         raise DeliveryFailed(endpoint, last[0], last[1])
+
+    @staticmethod
+    def _back_off(attempt: int, window_end: float | None) -> None:
+        pause = min(0.05 * (2 ** attempt), 1.0)
+        if window_end is not None:
+            pause = min(pause, max(0.0, window_end - time.monotonic()))
+        time.sleep(pause)
 
     # ---------------------------------------------------------------------------------------------- heartbeat
     def heartbeat(self, progress: str | None = None) -> str:
@@ -187,14 +206,25 @@ class Shim:
         Checkpoint 28 cold review D3: this K1 timeout (PERMISSION_TIMEOUT_S, 250 ms) is the outer bound. The control
         plane's own window (PERMISSION_DECISION_WINDOW_S, from its receipt of the request) plus its settlement bound
         (PERMISSION_SETTLE_WAIT_S) is shorter by PERMISSION_TRANSPORT_MARGIN_S, so a decision the server answers at
-        its edge reaches this call before the local fail-closed DENY; whatever arrives later is not waited for."""
+        its edge reaches this call before the local fail-closed DENY; whatever arrives later is not waited for.
+
+        Checkpoint 29 (cold review P1-1; K1 s2 "permission: 250 ms, fail closed"): the 250 ms are the OPERATION's,
+        counted from its first send, not each delivery attempt's. A delivery that failed at once (5xx, a refused
+        connection) is re-sent with the same idempotency key only inside them, with the time left as its timeout; and
+        an answer that arrives after them, also a schema-valid ALLOW (a transport that did not enforce its timeout, a
+        re-send answered from the server's reply cache), is NOT acted on: local DENY NO_DECISION_FAIL_CLOSED. Was:
+        every attempt had its own 250 ms, so a re-send after a late 503 was answered ALLOW ~0.47 s after the first
+        send and the runtime acted on it."""
         params = dict(params)
         pd = record_digest(params)
         body = self._header()
         body.update({"tool": tool, "params": params, "params_digest": pd})
+        window_end = time.monotonic() + PERMISSION_TIMEOUT_S
         try:
-            status, decision = self._post("permission", body, timeout_s=PERMISSION_TIMEOUT_S)
+            status, decision = self._post("permission", body, timeout_s=PERMISSION_TIMEOUT_S, window_end=window_end)
         except DeliveryFailed:
+            return {"decision": "DENY", "reasons": ["NO_DECISION_FAIL_CLOSED"], "params_digest": pd}
+        if time.monotonic() > window_end:                # answered after the operation's window: not acted on
             return {"decision": "DENY", "reasons": ["NO_DECISION_FAIL_CLOSED"], "params_digest": pd}
         if (status != 200 or not isinstance(decision, dict) or message_issues("policy/decision", decision)
                 or decision.get("params_digest") != pd):
