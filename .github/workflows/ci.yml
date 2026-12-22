@@ -75,15 +75,15 @@ jobs:
     name: ${{ format('python-shard ({0}){1}', matrix.shard, github.event_name == 'push' && ' [push]' || '') }}
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    # The developer and acceptance suite in 4 parallel shards (owner 2026-12-14 18:14 UTC: CI wall time). The shards
-    # split whole test FILES (tools/run_tests.py --shard, balanced on tools/test_timings.json) and together run every
-    # file exactly once; each refuses any skip or xfail. The required check stays `python` (below), green only when
-    # every shard is green.
+    # The developer and acceptance suite in 12 parallel shards (owner 2026-12-14 18:14 and 2026-12-22 05:42 UTC: CI wall
+    # time). The shards split whole test FILES (tools/run_tests.py --shard, balanced on tools/test_timings.json; refresh
+    # it with --update-timings when shard times drift) and together run every file exactly once;
+    # each refuses any skip or xfail. The required check stays `python` (below), green only when every shard is green.
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
@@ -113,9 +113,9 @@ jobs:
         run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
         run: bash asmh/verify/images/browser/build.sh
-      - name: Developer and acceptance tests, shard ${{ matrix.shard }}/4 (no skips or xfails allowed; grader tests may not skip)
+      - name: Developer and acceptance tests, shard ${{ matrix.shard }}/12 (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
-        run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/4
+        run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/12
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         # CP25-03: the report carries each node's scenario-hit record; the sidecar copy is uploaded with it (optional:
