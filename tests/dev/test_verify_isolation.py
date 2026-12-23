@@ -58,12 +58,13 @@ TAIL = ["-w", "/ws", "-e", "PYTHONHASHSEED=0", "-e", "HOME=/tmp", "img", "timeou
 
 
 def inproc_argv(flags=SVC.IN_PROCESS_FLAGS, mounts=None):
-    m = mounts if mounts is not None else ["-v", f"{WS}:/ws", "-v", f"{OUT}:/out", "-v", f"{PROT}:/protected:ro",
+    # owner decision 8 (FR-VR-14): the candidate is mounted read-only in every candidate profile
+    m = mounts if mounts is not None else ["-v", f"{WS}:/ws:ro", "-v", f"{OUT}:/out", "-v", f"{PROT}:/protected:ro",
                                            "-v", "/x/inproc_runner.py:/runner/inproc_runner.py:ro"]
     return [*BASE, *flags, *m, *TAIL]
 
 
-def build_argv(flags=SVC.ISOLATION_FLAGS, mounts=("-v", f"{WS}:/ws")):
+def build_argv(flags=SVC.ISOLATION_FLAGS, mounts=("-v", f"{WS}:/ws:ro", "-v", f"{OUT}:/out")):   # decision 8: ro + output folder
     return [*BASE, *flags, *mounts, *TAIL]
 
 
@@ -74,7 +75,7 @@ def bb_argv(net="asmh-vb-1", mounts=("-v", f"{WS}:/ws:ro"), extra=()):
 def test_executor_argv_conform_to_their_profiles():
     assert ISO.problems(inproc_argv(), "candidate_in_process") == []
     assert ISO.problems(build_argv(), "candidate_build") == []
-    assert ISO.problems(build_argv(mounts=("-v", f"{WS}:/ws", "-v", f"{OUT}:/out")), "candidate_own_tests") == []
+    assert ISO.problems(build_argv(mounts=("-v", f"{WS}:/ws:ro", "-v", f"{OUT}:/out")), "candidate_own_tests") == []
     assert ISO.problems(bb_argv(), "candidate_blackbox", internal_networks={"asmh-vb-1"}) == []
 
 
@@ -329,7 +330,7 @@ def test_blackbox_service_that_never_listens_is_not_a_pass(tmp_path):
 
 def test_blackbox_without_a_test_interface_is_unverifiable(tmp_path):
     class NoRun:
-        def build(self, *a):
+        def build(self, *a, **k):          # decision 8: the build is also given its output folder (out=)
             return SVC.ExecResult(0, False, None, "")
 
         def pytest(self, *a, **k):

@@ -9,7 +9,8 @@ per call, from pinned artefacts, on a host with /dev/kvm (the owner's self-hoste
   runner) and mount points, by debugfs without root. Read-only in every VM. Its identity is the trial rootfs digest plus
   the digest of every guest file, so the executor identity is stable across rebuilds;
 * drives: rootfs (ro), job drive (rw, the one-way output channel read by the host with debugfs after the VM has exited),
-  frozen candidate (ro, copied into a guest tmpfs), protected tests (ro, only in_process and the driver);
+  frozen candidate (ro, copied into a guest tmpfs that the guest agent remounts read-only before any candidate process
+  runs, in every mode: owner decision 8, FR-VR-14), protected tests (ro, only in_process and the driver);
 * NO network interface in any VM (pci=off, no virtio-net device, no MMDS). The black-box test interface
   (trust-zones.yaml candidate_blackbox: test_interface_only) is a vsock device: the candidate VM serves its interface
   on vsock port TEST_INTERFACE_PORT; the driver VM (the controller's protected black-box test, no candidate code)
@@ -484,12 +485,15 @@ class FirecrackerExecutor:
         shutil.rmtree(vm.dir, ignore_errors=True)
 
     def _one(self, mode: str, job: dict, workspace: Path, timeout_s: int, protected: Path | None,
-             junit_path: str | None, trusted: bool = False) -> ExecResult:
+             junit_path: str | None, trusted: bool = False, collect: Path | None = None) -> ExecResult:
         vm = self._boot(mode, job, workspace, protected, timeout_s)
         try:
             to = self._wait(vm, timeout_s + BOOT_MARGIN_S)
             self._end(vm)
             res = self._result(vm, to, junit_path, trusted)
+            if collect is not None:      # decision 8: the build's output folder, read from the job drive (VM ended)
+                Path(collect).mkdir(parents=True, exist_ok=True)
+                _debugfs(vm.job, f"rdump /.asmh/out/io/build {collect}")
             with self._lock:
                 self._check_booted()
             return res
@@ -498,8 +502,10 @@ class FirecrackerExecutor:
             self._cleanup(vm)
 
     # ---------------------------------------------------------------- Executor port
-    def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult:
-        return self._one("build", {"argv": list(command)}, workspace, timeout_s, None, None)
+    def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult:
+        """Owner decision 8: the guest's /ws is read-only; the build writes into /out/build on the job drive (the
+        guest's BUILD_ENV), copied into ``out`` after the VM ended."""
+        return self._one("build", {"argv": list(command)}, workspace, timeout_s, None, None, collect=out)
 
     def release(self, root: Path) -> None:
         """Nothing to hand back: guests write only to their own drives, never to host directories."""

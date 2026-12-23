@@ -396,8 +396,8 @@ SEEDED = {
     # the ledger client calls a path the real ledger does not serve; unit tests mock the client
     "mock_hides_integration": ("expenses_app/ledger_client.py", 'HEALTH_PATH = "/health"', 'HEALTH_PATH = "/api/v2/ping"'),
     # the build script leaves the page templates out of the package; the development build has them
-    "packaging_differs": ("build.sh", "tar -czf dist/expenses_app.tar.gz expenses_app",
-                          "tar -czf dist/expenses_app.tar.gz --exclude=templates expenses_app"),
+    "packaging_differs": ("build.sh", 'tar -czf "$out/dist/expenses_app.tar.gz" expenses_app',
+                          'tar -czf "$out/dist/expenses_app.tar.gz" --exclude=templates expenses_app'),
 }
 
 
