@@ -2976,9 +2976,24 @@ class ControlPlane:
                                                  target_branch=target_branch, delegate=delegate)
 
     def integrates(self, project_id: str) -> bool:
-        """Whether the project's merges go through this plane's integration controller (composed once per project by
-        ``integration_controller``): its build tasks then start from its verified baselines (C's PiTrial, S1.17.8)."""
-        return isinstance(project_id, str) and project_id in self._integration
+        """Whether the project's merges go through an integration controller: this plane's (composed once per project by
+        ``integration_controller``), or one that already recorded a merge request or a verified baseline of the
+        project in the event log. Its build tasks then start from its verified baselines (C's PiTrial, S1.17.8).
+
+        Checkpoint 30 (CP26-05, no integrated project may downgrade): before, only this process's composition was
+        read, so a plane started again on the same store whose verification plane had not composed the controller (yet)
+        handed a new build task of an integrated project the shared development clone (PiTrial._task_workspace's
+        fallback, for a project that never integrated) instead of a checkout of its verified baseline. Trust anchor:
+        any record:verified_baseline or record:merge_request whose project is this one, whoever wrote it (a record can
+        only send more starts through the verified checkout, which refuses an untrusted baseline, never fewer)."""
+        if not isinstance(project_id, str):
+            return False
+        if project_id in self._integration:
+            return True
+        with self.store.read() as u:
+            return any(p.data.get("project_id") == project_id
+                       for kind in (f"record:{BASELINE_RECORD}", "record:merge_request")
+                       for p in u.projections.list(kind))
 
     def intake_baseline_due(self, project_id: str) -> dict | None:
         """CR-0010 item 2 on the production path (checkpoint 29): "when the owner's DISCOVERY approval is GRANTED and
