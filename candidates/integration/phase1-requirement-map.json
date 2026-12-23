@@ -205,10 +205,62 @@
      "pass_condition": "From inside a sandbox, every route to the event-log store (filesystem, network, credentials) fails; inspection of identity grants shows no sandbox principal with write rights.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_integration_flow.py::test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: B's SandboxManager on the plane's outbox never creates a sandbox whose host paths reach the state dir (the filesystem route refused at creation)"
+      },
+      {
+       "id": "tests/dev/test_integration_flow.py::test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: the builder sandbox gets only its Z4 profile stores (context ro, workspace rw, no state store) and the proxy-only network"
+      },
+      {
+       "id": "tests/dev/test_event_log_isolation.py::test_the_store_audit_reports_every_write_route_and_the_store_refuses_to_open_there",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "identity grants: the store audit reports every write route by permissions/ownership and the store refuses to open where a non-control-plane identity could write"
+      },
+      {
+       "id": "tests/dev/test_event_log_isolation.py::test_every_untrusted_role_vm_refuses_any_host_path_reaching_the_state_dir",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "filesystem: every Z4 role VM plan whose host path is, contains, sits inside or links to the state dir is refused"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_integration_flow.py::test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox",
+       "scenario": "builder-sandbox-gets-only-its-profiles-stores-and-the-proxy-network",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_event_log_isolation.py::test_the_store_audit_reports_every_write_route_and_the_store_refuses_to_open_there",
+       "scenario": "owner-only-store-outside-the-sandbox-roots-has-no-write-route",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_integration_flow.py::test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created",
+       "scenario": "sandbox-mounting-the-state-dir-never-created",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_event_log_isolation.py::test_the_store_audit_reports_every_write_route_and_the_store_refuses_to_open_there",
+       "scenario": "world-writable-store-refused-to-open",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_event_log_isolation.py::test_every_untrusted_role_vm_refuses_any_host_path_reaching_the_state_dir",
+       "scenario": "role-vm-host-path-reaching-the-state-dir-refused",
+       "case": "builder"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/contracts/trust-zones.yaml",
@@ -217,12 +269,14 @@
       "asmh/security/roles.py",
       "asmh/security/sandbox.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "host side proven: on the composed plane a sandbox whose host paths reach the state dir is never created and the builder sandbox gets only its profile stores and the proxy-only network; the store audit finds every write route and the store refuses to open where a sandbox identity could write; every Z4 role VM plan reaching the state dir is refused (component). Not proven: \"from inside a sandbox, every route (filesystem, network, credentials) fails\" needs the in-VM probe of the role sandbox (KVM); its reports carry state:* and egress:control_plane_store cells, but tests/dev/kvm_role_sandbox_at.py has no AT-FR-CP-03 test, so no REAL marked assertion exists",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "in-sandbox routes need the kvm-role-sandbox run and an AT-FR-CP-03 assertion over its state:/egress: cells"
+     ],
+     "blocked_on": "KVM",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_event_log_isolation.py::test_every_untrusted_role_vm_refuses_any_host_path_reaching_the_state_dir",
       "tests/dev/test_event_log_isolation.py::test_no_profile_outside_the_control_plane_mounts_the_log",
@@ -315,10 +369,56 @@
      "pass_condition": "Fault-injection suite (kill -9 at 20 random points per run type) shows zero divergence between rebuilt and reference state, and no task stuck in LEASED or RUNNING beyond one lease TTL.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPONENT",
+     "nodes": [
+      {
+       "id": "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "kill -9 at random points per run type (IMPLEMENTATION, PLANNING, VERIFICATION) of a real subprocess over the durable store: zero divergence between rebuilt and reference state and nothing stuck in LEASED/RUNNING past one lease TTL"
+      },
+      {
+       "id": "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "negative: a broken chain stops recovery read-only"
+      },
+      {
+       "id": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "the composed plane's kill -9 drill (RunPlatform over ControlPlane), IMPLEMENTATION runs"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
+       "scenario": "kill-9-at-random-points-no-divergence-and-nothing-stuck",
+       "case": "IMPLEMENTATION"
+      },
+      {
+       "node": "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
+       "scenario": "kill-9-at-random-points-no-divergence-and-nothing-stuck",
+       "case": "PLANNING"
+      },
+      {
+       "node": "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
+       "scenario": "kill-9-at-random-points-no-divergence-and-nothing-stuck",
+       "case": "VERIFICATION"
+      },
+      {
+       "node": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence",
+       "scenario": "composed-kill-9-drill-no-divergence-and-nothing-stuck",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only",
+       "scenario": "broken-chain-stops-recovery-read-only",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/budget.py",
@@ -329,12 +429,14 @@
       "tests/dev/test_composed_crash_drill.py",
       "tests/dev/test_crash_recovery.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "kill -9 at random points per run type shows zero divergence and nothing stuck past one lease TTL on the durable engine (component); the composed-plane drill covers IMPLEMENTATION runs only, and the level tool does not trace RunPlatform to the ControlPlane root (COMPONENT). Missing: a composed fault-injection drill per run type (PLANNING, VERIFICATION) through ControlPlane with 20 kill points each",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "no composed per-run-type kill -9 drill"
+     ],
+     "blocked_on": "CODE",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence",
       "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only",
@@ -1046,10 +1148,38 @@
      "pass_condition": "Exhaustive test of all 144 state pairs: listed transitions succeed when guards hold, all others are rejected.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_01_all_144_task_state_pairs_on_the_composed_control_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_01_all_144_task_state_pairs_on_the_composed_control_plane",
+       "scenario": "listed-transition-commits-when-guards-hold",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_01_all_144_task_state_pairs_on_the_composed_control_plane",
+       "scenario": "listed-transition-refused-only-by-its-own-failing-guards",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_01_all_144_task_state_pairs_on_the_composed_control_plane",
+       "scenario": "unlisted-pair-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_01_all_144_task_state_pairs_on_the_composed_control_plane",
+       "scenario": "unlisted-pair-rejection-logged-and-no-effect",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/evaluation.py",
@@ -1059,12 +1189,14 @@
       "asmh/sched/scheduler.py",
       "asmh/sched/task_effects.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "all 144 (from, to) task-state pairs on the composed ControlPlane (production engine, A/B/C guards and effects): every listed transition from each of its from-states commits when its own guards hold and is refused only by the guards that failed; every unlisted pair is rejected (Conflict \"not enabled\"), logged as request.rejected and leaves the entity unchanged",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "a listed transition is placed in its from-state by a fixture write of the entity (the engine's own _write_entity); guards that do not hold in that synthetic state are made to hold only for the failed predicates, after the refusal was asserted"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
       "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
@@ -1127,22 +1259,133 @@
      "pass_condition": "Transition-table tests for each machine pass; illegal transitions are rejected.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_the_gate_machine_on_the_composed_control_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_the_release_machine_is_refused_on_the_phase_1_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "listed-transition-commits-when-guards-hold",
+       "case": "execution_run"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "listed-transition-commits-when-guards-hold",
+       "case": "approval"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "listed-transition-commits-when-guards-hold",
+       "case": "waiver"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "listed-transition-commits-when-guards-hold",
+       "case": "requirement"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "listed-transition-commits-when-guards-hold",
+       "case": "side_effect_intent"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_the_gate_machine_on_the_composed_control_plane",
+       "scenario": "every-gate-change-is-a-listed-k2-edge-in-the-log",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-rejected",
+       "case": "execution_run"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-logged-and-no-effect",
+       "case": "execution_run"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-rejected",
+       "case": "approval"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-logged-and-no-effect",
+       "case": "approval"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-rejected",
+       "case": "waiver"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-logged-and-no-effect",
+       "case": "waiver"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-rejected",
+       "case": "requirement"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-logged-and-no-effect",
+       "case": "requirement"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-rejected",
+       "case": "side_effect_intent"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_engine_machine_tables_on_the_composed_control_plane",
+       "scenario": "illegal-transition-logged-and-no-effect",
+       "case": "side_effect_intent"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_the_gate_machine_on_the_composed_control_plane",
+       "scenario": "gate-transition-without-a-k2-edge-refused-and-the-gate-stays",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_machines.py::test_at_fr_sm_02_the_release_machine_is_refused_on_the_phase_1_composed_plane",
+       "scenario": "release-entity-refused-in-phase-1",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/transitions.py",
       "asmh/sched/scheduler.py",
       "asmh/sched/task_effects.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "composed transition-table tests pass for execution_run, approval, waiver, requirement and side_effect_intent (every listed transition commits when its guards hold, every illegal one is rejected, logged and has no effect) and for the gate machine (GateService on the composed plane: every recorded change is a listed K2 edge; a change with no K2 edge is refused and the gate stays); task is AT-FR-SM-01. Not proven: the release machine is disabled until phase 4 on the phase 1 plane (no release entity can be created), so its table has no composed test; gate edges G06/G08 need a waiver, off in phase 1 (component only: tests/dev/test_gate_evaluator.py::test_transition_mapping_follows_k2_gate_machine)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "release machine table: phase 4 (asmh.core.enablement R31)",
+      "gate G06/G08 (WAIVED) not reachable on the phase 1 composed plane"
+     ],
+     "blocked_on": "PHASE",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_retry_backoff.py::test_backoff_never_bypasses_the_retry_guards",
@@ -1389,10 +1632,38 @@
      "pass_condition": "Cancel tests with a non-responsive adapter show authority revoked at the timeout, the task CANCELLED, and dependants BLOCKED.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_05_a_silent_adapter_is_cancelled_by_revocation_at_the_timeout_and_dependants_block",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_05_a_silent_adapter_is_cancelled_by_revocation_at_the_timeout_and_dependants_block",
+       "scenario": "task-cancelled-after-revocation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_05_a_silent_adapter_is_cancelled_by_revocation_at_the_timeout_and_dependants_block",
+       "scenario": "dependants-blocked-after-cancel",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_05_a_silent_adapter_is_cancelled_by_revocation_at_the_timeout_and_dependants_block",
+       "scenario": "not-cancelled-before-termination-or-revocation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_05_a_silent_adapter_is_cancelled_by_revocation_at_the_timeout_and_dependants_block",
+       "scenario": "authority-revoked-at-the-timeout",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/cancellation.py",
@@ -1401,12 +1672,12 @@
       "asmh/sched/task_effects.py",
       "tests/dev/test_cancellation.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed ControlPlane an adapter that never answers runtime.cancel: the task is not CANCELLED before termination or revocation; at the cancel timeout the run's authority is revoked (its identity no longer verifies), then the task is CANCELLED and its dependants BLOCKED",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_cancellation.py::test_non_responsive_adapter_is_cancelled_by_revocation_at_the_timeout",
       "tests/dev/test_cancellation.py::test_responsive_adapter_confirms_and_the_task_is_cancelled_with_dependants_blocked",
@@ -1434,22 +1705,80 @@
      "pass_condition": "Tests for each cause produce FAILED_TERMINAL, an escalation record and BLOCKED dependants.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_a_terminal_run_failure_fails_terminal_escalates_and_blocks_dependants",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_the_retry_limit_fails_terminal_escalates_blocks_and_only_the_owners_decision_reopens",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_a_terminal_run_failure_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "terminal-cause-fails-terminal-escalates-and-blocks",
+       "case": "POLICY_DENIAL"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_a_terminal_run_failure_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "terminal-cause-fails-terminal-escalates-and-blocks",
+       "case": "UNRECOVERABLE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_a_terminal_run_failure_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "terminal-cause-fails-terminal-escalates-and-blocks",
+       "case": "INFRA_LIMIT"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_the_retry_limit_fails_terminal_escalates_blocks_and_only_the_owners_decision_reopens",
+       "scenario": "retry-limit-fails-terminal-escalates-and-blocks",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_the_retry_limit_fails_terminal_escalates_blocks_and_only_the_owners_decision_reopens",
+       "scenario": "the-owners-recorded-decision-reopens",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_a_terminal_run_failure_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "a-retryable-class-is-not-a-terminal-cause",
+       "case": "POLICY_DENIAL"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_a_terminal_run_failure_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "a-retryable-class-is-not-a-terminal-cause",
+       "case": "UNRECOVERABLE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_a_terminal_run_failure_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "a-retryable-class-is-not-a-terminal-cause",
+       "case": "INFRA_LIMIT"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_06_the_retry_limit_fails_terminal_escalates_blocks_and_only_the_owners_decision_reopens",
+       "scenario": "reopen-without-a-recorded-human-decision-refused",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/transitions.py",
       "asmh/sched/scheduler.py",
       "asmh/sched/task_effects.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "for each terminal cause (POLICY_DENIAL, UNRECOVERABLE, INFRA_LIMIT, and the retry limit) on the composed ControlPlane: the task goes FAILED_TERMINAL, one escalation is requested and dependants are BLOCKED; a retryable class is not terminal; reopening without a recorded human decision is refused and the owner's recorded decision reopens",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_retry_backoff.py::test_backoff_never_bypasses_the_retry_guards",
@@ -1679,10 +2008,113 @@
      "pass_condition": "CI model-checks the combined task and run machines (validate_contracts CHK-02) with zero invariant violations; fault-injection tests for cancellation during an external operation, invalidation of an active task, verification suspension and no compliant runtime pass.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_cancel_during_an_external_operation_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_invalidating_an_active_task_couples_the_run_and_refuses_the_late_result",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_no_compliant_runtime_fails_terminal_escalates_and_blocks_dependants",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_a_fault_inside_the_coupled_transaction_applies_neither_machine",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_chk02_model_check_of_the_composed_engines_combined_machines",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_cancel_during_an_external_operation_on_the_composed_plane",
+       "scenario": "cancel-during-external-operation-leaves-the-intent-running",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_invalidating_an_active_task_couples_the_run_and_refuses_the_late_result",
+       "scenario": "invalidation-couples-the-run-in-one-transaction",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "scenario": "verification-suspension-keeps-the-completed-run",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "scenario": "verification-suspension-resumes-to-verifying",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_no_compliant_runtime_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "no-compliant-runtime-fails-terminal-with-escalation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_a_fault_inside_the_coupled_transaction_applies_neither_machine",
+       "scenario": "coupled-pair-commits-together",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_chk02_model_check_of_the_composed_engines_combined_machines",
+       "scenario": "chk02-composed-model-has-zero-invariant-violations",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_cancel_during_an_external_operation_on_the_composed_plane",
+       "scenario": "dependant-of-a-live-intent-never-ready",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_invalidating_an_active_task_couples_the_run_and_refuses_the_late_result",
+       "scenario": "late-result-of-an-invalidated-task-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "scenario": "suspended-verification-never-resumes-as-running",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_no_compliant_runtime_fails_terminal_escalates_and_blocks_dependants",
+       "scenario": "dependant-of-a-terminal-task-never-ready",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_a_fault_inside_the_coupled_transaction_applies_neither_machine",
+       "scenario": "coupled-transaction-fault-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_a_fault_inside_the_coupled_transaction_applies_neither_machine",
+       "scenario": "coupled-transaction-fault-applies-neither-machine",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_chk02_model_check_of_the_composed_engines_combined_machines",
+       "scenario": "chk02-planted-coupling-defect-detected",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/transitions.py",
@@ -1690,12 +2122,14 @@
       "tests/dev/test_combined_machines.py",
       "tools/run_contract_validator.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "CHK-02 (the frozen validator's product model and invariants) run over the combined task and run machines of the composed engine's own K2 tables: product equal to the contract's edge for edge, zero invariant violations, a planted coupling defect detected; fault-injection on the composed ControlPlane: cancel during an external operation (intent stays RUNNING, dependants never READY), invalidation of an active task (T20 and R09 in one transaction, the late result refused), verification suspension (completed run kept, T11 refused, T22 resumes to VERIFYING), no compliant runtime (T21 FAILED_TERMINAL with escalation, dependants blocked), and a fault inside the coupled transaction applies neither machine",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "CHK-02 is run in-test over the composed engine's tables; the CI contract-validator job runs it over the frozen contracts"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_combined_machines.py::test_every_model_edge_is_one_engine_transaction_with_the_same_result",
       "tests/dev/test_combined_machines.py::test_fault_cancel_during_an_external_operation_keeps_dependants_blocked_until_the_intent_ends",
@@ -1965,21 +2399,137 @@
      "pass_condition": "CHK-16 passes; the early_phase_fallbacks variant completes each fallback path and rejects the same path without its approval.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_structural_only_and_single_version_fallbacks_refuse_the_work_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_judged_review_human.py::test_without_a_human_decision_the_check_is_unverifiable_and_one_review_is_requested",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "HUMAN_REVIEW fallback for a judged check before phase 4 (composed): without the human decision the check is UNVERIFIABLE, never PASS"
+      },
+      {
+       "id": "tests/dev/test_judged_review_human.py::test_a_human_reviewer_decides_pass_and_fail_bound_to_the_exact_snapshot",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "HUMAN_REVIEW fallback completes (composed): the entitled human reviewer's decision, through B's approval, decides the judged check"
+      },
+      {
+       "id": "tests/dev/test_judged_review_human.py::test_the_operator_a_service_an_agent_or_a_human_without_the_role_never_decides",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "HUMAN_REVIEW fallback refused without its approval (composed): operator, service, agent or a human without the role never decides"
+      },
+      {
+       "id": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "an uncalibrated judge's rubric score on the composed plane is HUMAN_REVIEW (AWAITING_HUMAN), never PASS"
+      },
+      {
+       "id": "tests/dev/test_capability_register.py::test_packaged_register_is_the_frozen_contract_and_passes_chk16",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CHK-16 over the packaged capability register (the frozen contract): no problem"
+      },
+      {
+       "id": "tests/dev/test_capability_register.py::test_chk16_rejects_a_use_before_availability_without_fallback_or_story",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CHK-16 negative: a use before availability without fallback or delivering story is rejected"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "scenario": "expert-review-route-completes-with-its-review",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "scenario": "manual-design-record-completes-with-its-review",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_structural_only_and_single_version_fallbacks_refuse_the_work_on_the_composed_plane",
+       "scenario": "phase-1-available-assurance-passes-the-capability-guard",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_judged_review_human.py::test_a_human_reviewer_decides_pass_and_fail_bound_to_the_exact_snapshot",
+       "scenario": "judged-check-completes-with-the-human-reviewers-decision",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
+       "scenario": "uncalibrated-judge-score-routes-to-human-review",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_capability_register.py::test_packaged_register_is_the_frozen_contract_and_passes_chk16",
+       "scenario": "chk16-passes-on-the-packaged-register",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "scenario": "expert-review-route-refused-without-its-granted-review",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "scenario": "manual-design-record-refused-without-its-granted-review",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_structural_only_and_single_version_fallbacks_refuse_the_work_on_the_composed_plane",
+       "scenario": "structural-only-and-single-version-work-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_structural_only_and_single_version_fallbacks_refuse_the_work_on_the_composed_plane",
+       "scenario": "refused-work-stays-pending",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_judged_review_human.py::test_without_a_human_decision_the_check_is_unverifiable_and_one_review_is_requested",
+       "scenario": "judged-check-without-the-human-review-never-passes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_judged_review_human.py::test_the_operator_a_service_an_agent_or_a_human_without_the_role_never_decides",
+       "scenario": "judged-check-decision-refused-without-an-entitled-human-reviewer",
+       "case": "who0"
+      },
+      {
+       "node": "tests/dev/test_capability_register.py::test_chk16_rejects_a_use_before_availability_without_fallback_or_story",
+       "scenario": "chk16-rejects-a-use-before-availability-without-fallback",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/arch/capabilities.py",
       "asmh/arch/contracts/capability-availability.yaml"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "CHK-16 passes on the packaged (frozen) capability register and rejects a use before availability without a fallback (static contract check, component by nature); on the composed plane each phase 1 fallback path of the early_phase_fallbacks variant completes with its approval and is refused without it: expert-review route for level 2 research (P05), manual design record with a REVIEW approval (P07), HUMAN_REVIEW for an uncalibrated judge (a judged check is decided only by the entitled human reviewer; operator, service, agent or a human without the role is refused; the rubric score is HUMAN_REVIEW), and the refusal fallbacks (TRACE_DISCOVERY STRUCTURAL_ONLY and N-version SINGLE_VERSION work is never READY)",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "CHK-16 nodes are component (a static check of the packaged register)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_api_cli.py::test_unwired_components_fail_closed",
       "tests/dev/test_capability_register.py::test_chk16_rejects_a_use_before_availability_without_fallback_or_story",
@@ -2008,22 +2558,186 @@
      "pass_condition": "Structural tests STR-01 to STR-10 pass against the reference kernel, and from phase 1 against the durable engine as conformance tests; the validator's mutation tests NT-S01 to NT-S09 are detected (CHK-19).",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str01_every_operation_is_classified_and_the_runtime_class_is_exactly_b2",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "STR-01 against the durable engine: every operation classified, the runtime class is exactly the B2 endpoints"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str01_an_unclassified_or_misclassified_operation_fails_the_build",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "STR-01 negative: an unclassified or misclassified operation fails the build"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effect",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-02 against the durable engine (composed): every required field refuses wrong types and absence with no effect"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-03 (composed): every runtime endpoint refuses a bad fencing token with no effect"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_other_leases_bearers_and_expiry",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-03 (composed): other leases, bearers and expiry refused with no effect"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str03_positive_control_the_current_holder_passes_the_gate",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-03 positive control (composed): the current lease holder passes the single gate"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str04_every_query_leaves_the_state_unchanged",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-04 (composed): every query leaves the state unchanged"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str05_every_human_operation_refuses_forged_or_unentitled_callers_with_no_effect",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-05 (composed): forged or unentitled callers refused with no effect"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str06_spelling_variants_of_a_run_id_never_reach_the_run",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-06 (composed): spelling variants of a run id never reach the run"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str07_every_agent_writable_claim_field_is_registered_with_its_control",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "STR-07: every agent-writable claim field is registered with its control"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str07_an_unregistered_agent_status_field_fails_the_build",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "STR-07 negative: an unregistered agent status field is found"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str08_authority_uses_compare_the_binding",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "STR-08: authority uses compare the binding"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str09_an_approval_bound_to_one_version_does_not_authorise_the_next",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-09 (composed): an approval bound to one version does not authorise the next"
+      },
+      {
+       "id": "tests/dev/test_structural_conformance.py::test_str10_generated_runtime_sequences_keep_the_invariants",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "STR-10 (composed): generated runtime sequences keep the invariants; chain verifies and rebuild equals live"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str01_every_operation_is_classified_and_the_runtime_class_is_exactly_b2",
+       "scenario": "str01-runtime-class-is-exactly-the-b2-endpoints",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str03_positive_control_the_current_holder_passes_the_gate",
+       "scenario": "str03-current-lease-holder-passes-the-gate",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str04_every_query_leaves_the_state_unchanged",
+       "scenario": "str04-every-query-leaves-the-state-unchanged",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str07_every_agent_writable_claim_field_is_registered_with_its_control",
+       "scenario": "str07-every-agent-claim-field-registered-with-its-control",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str08_authority_uses_compare_the_binding",
+       "scenario": "str08-authority-uses-compare-the-binding",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str10_generated_runtime_sequences_keep_the_invariants",
+       "scenario": "str10-chain-verifies-and-rebuild-equals-live",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str01_an_unclassified_or_misclassified_operation_fails_the_build",
+       "scenario": "str01-unclassified-operation-fails-the-build",
+       "case": "<lambda>-outside the five"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effect",
+       "scenario": "str02-mistyped-or-absent-field-refused-with-no-effect",
+       "case": "sqlite-result"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token",
+       "scenario": "str03-bad-fencing-token-refused-with-no-effect",
+       "case": "sqlite-result-stale"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str03_every_runtime_endpoint_refuses_other_leases_bearers_and_expiry",
+       "scenario": "str03-other-lease-bearer-or-expiry-refused-with-no-effect",
+       "case": "sqlite-result"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str05_every_human_operation_refuses_forged_or_unentitled_callers_with_no_effect",
+       "scenario": "str05-forged-or-unentitled-caller-refused-with-no-effect",
+       "case": "sqlite-forged-session-statuses1"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str06_spelling_variants_of_a_run_id_never_reach_the_run",
+       "scenario": "str06-run-id-spelling-variant-never-reaches-the-run",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str07_an_unregistered_agent_status_field_fails_the_build",
+       "scenario": "str07-unregistered-agent-status-field-is-found",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str09_an_approval_bound_to_one_version_does_not_authorise_the_next",
+       "scenario": "str09-old-binding-does-not-authorise-the-next-version",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_structural_conformance.py::test_str10_generated_runtime_sequences_keep_the_invariants",
+       "scenario": "str10-no-call-accepted-outside-the-current-lease",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/claims.py",
       "asmh/sched/admission.py",
       "tests/dev/test_structural_conformance.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "STR-01 to STR-10 run against the durable engine as conformance tests (STR-02..06, 09, 10 on the composed plane; STR-01, 07, 08 are static checks of the packaged contracts and source, component by nature), each with a marked assertion. Not carried by mapped evidence: the reference-kernel run of STR-01..10 and the detection of the mutation tests NT-S01..NT-S09 are CHK-19 of the frozen validator (design/baseline/tools/validate_contracts.py), executed by the CI contract-validator-full job; that output is not a test-results artifact the checklist ingests, and no marked assertion can carry it (the validator has no asmh/ data flow). Needs an evidence route for the validator job (reviewer or evidence-tool decision)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "NT-S01..NT-S09 (CHK-19) evidenced only by the CI contract-validator-full job on the reference kernel"
+     ],
+     "blocked_on": "REVIEW",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_planner_admission.py::test_a_planner_can_raise_a_task_risk_class_but_never_lower_it_below_the_project",
       "tests/dev/test_planner_admission.py::test_a_project_without_a_known_risk_class_admits_no_task",
@@ -2589,21 +3303,70 @@
      "pass_condition": "Register entries change only on evidence events; a seeded non-converging project is put on hold after the configured cycles with an escalation.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_08_register_entries_change_only_on_evidence_events_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: a seeded project that never verifies is not held before the configured cycles and is held (CONVERGENCE_STALLED) after three cycles without gain, with one escalation requested"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_08_register_entries_change_only_on_evidence_events_on_the_composed_plane",
+       "scenario": "verified-on-a-signed-evidence-event",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_08_register_entries_change_only_on_evidence_events_on_the_composed_plane",
+       "scenario": "regressed-on-a-stale-evidence-event",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held",
+       "scenario": "non-converging-project-held-after-the-configured-cycles",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held",
+       "scenario": "hold-carries-an-escalation",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_08_register_entries_change_only_on_evidence_events_on_the_composed_plane",
+       "scenario": "a-declared-status-is-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_08_register_entries_change_only_on_evidence_events_on_the_composed_plane",
+       "scenario": "no-status-change-without-an-evidence-event",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held",
+       "scenario": "not-held-before-the-configured-cycles",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/composition.py",
       "asmh/sched/convergence.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane register entries change only on evidence events (a declared status is refused, nothing changes without an evidence event, VERIFIED on a signed evidence event, REGRESSED on a stale one); a seeded non-converging project is held (CONVERGENCE_STALLED) after the configured three cycles with one escalation, and not before",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_cp19_convergence_cycles.py::test_an_open_cycle_without_cycle_facts_is_refused_never_skipped",
       "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held",
@@ -2633,10 +3396,49 @@
      "pass_condition": "SR-24 rule tests pass; in the change scenario a capability regression is selected before the new feature. Reviewer 3 case RX3-05 is rejected: no IMPLEMENTATION or REPAIR task before a planning cycle.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_10_rx3_05_no_build_task_before_a_planning_cycle_and_sr24_selects_at_most_three_affordable",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "change scenario on the composed plane: a capability VERIFIED from B's signed store turns REGRESSED and the next planning cycle selects its repair before the new feature; a GROWTH label on it is refused"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_10_rx3_05_no_build_task_before_a_planning_cycle_and_sr24_selects_at_most_three_affordable",
+       "scenario": "sr24-at-most-three-affordable-priorities-in-order",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_10_rx3_05_no_build_task_before_a_planning_cycle_and_sr24_selects_at_most_three_affordable",
+       "scenario": "build-task-admitted-after-the-planning-cycle",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth",
+       "scenario": "regression-selected-before-the-new-feature",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_tg_10_rx3_05_no_build_task_before_a_planning_cycle_and_sr24_selects_at_most_three_affordable",
+       "scenario": "rx3-05-build-task-before-a-planning-cycle-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth",
+       "scenario": "growth-label-on-a-regressed-capability-refused",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/admission.py",
@@ -2645,12 +3447,14 @@
       "asmh/sched/planning.py",
       "tests/dev/test_sr24_planning.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "composed: RX3-05 rejected (no build task before a planning cycle) and admitted after it; SR-24 selects at most three affordable priorities in order (budget_fit 0 excluded); in the change scenario the capability regression is selected before the new feature and a GROWTH label on it is refused. Not composed: the remaining SR-24 rule tests (growth slot after three repair cycles, tie and limit rules) run on the planner alone (tests/dev/test_sr24_planning.py, component)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "SR-24 growth-slot and tie rules component only"
+     ],
+     "blocked_on": "CODE",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth",
       "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
@@ -2852,21 +3656,119 @@
      "pass_condition": "FA-J03-a to f rejected or detected (branch-only evidence, combined failure, moved target before and after authorisation, conflict, mismatched result); FA-J03-p merges and reconciles MATCH.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_a_branch_only_evidence_is_refused_and_the_merge_tree_integration_authorises",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_b_a_candidate_that_fails_combined_with_the_moved_target_is_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_c_a_target_moved_after_integration_and_before_authorisation_is_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_e_a_conflicting_candidate_is_never_authorised",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "FA-J03-p: the exact merge tree is verified, merged under I01 and reconciliation is MATCH with no problems or incidents, on the composed plane with B's signed evidence"
+      },
+      {
+       "id": "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "FA-J03-d: the target moves after authorisation; the I01 recheck aborts the merge intent (ABORTED), on the composed plane"
+      },
+      {
+       "id": "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "FA-J03-f: a merge result with the tested tree but other parents is detected as a mismatch, blocks promotion and opens an incident, on the composed plane"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_a_branch_only_evidence_is_refused_and_the_merge_tree_integration_authorises",
+       "scenario": "j03-a-exact-merge-tree-integration-authorises",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_c_a_target_moved_after_integration_and_before_authorisation_is_refused",
+       "scenario": "j03-c-reintegrated-on-the-moved-head-authorises",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence",
+       "scenario": "j03-p-merges-and-reconciles-match",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_a_branch_only_evidence_is_refused_and_the_merge_tree_integration_authorises",
+       "scenario": "j03-a-branch-only-evidence-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_b_a_candidate_that_fails_combined_with_the_moved_target_is_refused",
+       "scenario": "j03-b-combined-failure-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_c_a_target_moved_after_integration_and_before_authorisation_is_refused",
+       "scenario": "j03-c-target-moved-before-authorisation-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
+       "scenario": "j03-d-target-moved-after-authorisation-aborted-at-the-recheck",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_tg15.py::test_at_fr_tg_15_j03_e_a_conflicting_candidate_is_never_authorised",
+       "scenario": "j03-e-conflicting-candidate-never-authorised",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch",
+       "scenario": "j03-f-mismatched-merge-result-detected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch",
+       "scenario": "j03-f-mismatch-blocks-promotion",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch",
+       "scenario": "j03-f-mismatch-opens-an-incident",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/integration/githost.py",
       "asmh/verify/integration.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane with a real git host and B's signed evidence (needs Docker and the grader): FA-J03-a branch-only evidence refused (J03) while the exact-merge-tree integration authorises; -b a combined failure on the merge tree refused; -c a target moved before authorisation refused and the reintegration on the moved head authorises; -d a target moved after authorisation aborted at the I01 recheck; -e a conflicting candidate never authorised; -f a mismatched merge result detected, promotion blocked, incident opened; FA-J03-p merges and reconciles MATCH",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "each test of the J03 file takes about 20 s (Docker verification runs)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_controller.py::test_j03_a_branch_verification_without_merge_tree_integration_is_refused",
       "tests/dev/test_integration_controller.py::test_j03_b_two_changes_that_pass_alone_fail_together",
@@ -5367,10 +6269,80 @@
      "pass_condition": "The K1 conformance suite passes for the first adapter; the control plane has no runtime-specific code paths outside adapters.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the conformance suite (sandbox probes, tool-policy hook, cancel, tool behaviour, subagents) passes for the first adapter (Pi) through the composed control plane; every declared capability is effective afterwards"
+      },
+      {
+       "id": "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "negative: an incomplete conformance suite for the first adapter starts no run of the composed plane"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_rt01.py::test_at_fr_rt_01_no_runtime_specific_code_path_outside_adapters_and_a_k1_only_adapter_runs_on_the_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l3a_rt01.py::test_at_fr_rt_01_the_composed_plane_cancels_a_k1_only_adapter_through_k1_cancel",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "scenario": "k1-conformance-suite-passes-for-the-pi-adapter-on-the-composed-plane",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "scenario": "every-declared-capability-is-effective-after-the-suite",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt01.py::test_at_fr_rt_01_no_runtime_specific_code_path_outside_adapters_and_a_k1_only_adapter_runs_on_the_plane",
+       "scenario": "k1-only-adapter-runs-on-the-unchanged-composed-plane",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt01.py::test_at_fr_rt_01_the_composed_plane_cancels_a_k1_only_adapter_through_k1_cancel",
+       "scenario": "planes-k1-cancel-ends-the-k1-only-adapters-run",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "scenario": "unqualified-first-adapter-starts-no-run",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run",
+       "scenario": "incomplete-conformance-suite-starts-no-run",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt01.py::test_at_fr_rt_01_no_runtime_specific_code_path_outside_adapters_and_a_k1_only_adapter_runs_on_the_plane",
+       "scenario": "no-runtime-specific-code-path-outside-adapters",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt01.py::test_at_fr_rt_01_no_runtime_specific_code_path_outside_adapters_and_a_k1_only_adapter_runs_on_the_plane",
+       "scenario": "planted-runtime-specific-path-outside-adapters-is-found",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt01.py::test_at_fr_rt_01_the_composed_plane_cancels_a_k1_only_adapter_through_k1_cancel",
+       "scenario": "runtime-not-ended-before-the-planes-cancel",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/endpoints.py",
@@ -5380,12 +6352,15 @@
       "asmh/adapters/shim.py",
       "asmh/adapters/wiring.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "the conformance suite passes for the first adapter (Pi) through the composed control plane (sandbox probes, tool-policy hook asked of the plane's own decider, cancel through R09/runtime.cancel, tool behaviour; every declared capability effective) and an unqualified or incompletely qualified adapter starts no run; no production module outside asmh/adapters imports a runtime-specific module or name or branches on a runtime's declared name (derived from the concrete AdapterBase subclasses; a planted path is found), and a K1-only adapter that is neither Pi nor the container adapter is negotiated, started, heartbeats, delivers its result and is cancelled through the unchanged ControlPlane",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "Pi declares no resume or telemetry capability, so the suite checks those as absent for it; the K1 contract tests of every operation run on the test ProcessAdapter (tests/dev/test_k1_contract.py, component)",
+      "the Pi qualification test needs Docker and the asmh-pi-runtime image and takes about 60 s"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
       "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
@@ -5434,10 +6409,138 @@
      "pass_condition": "Negotiation tests with each missing capability reject the runtime and log the reason.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "egress_control"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "secret_isolation"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "fs_confinement"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "subprocess_containment"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "cancel"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "resume"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "tool_policy_hook"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "runtime-covering-every-required-capability-accepted",
+       "case": "telemetry"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "egress_control"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "egress_control"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "secret_isolation"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "secret_isolation"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "fs_confinement"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "fs_confinement"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "subprocess_containment"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "subprocess_containment"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "cancel"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "cancel"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "resume"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "resume"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "tool_policy_hook"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "tool_policy_hook"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-rejects-the-runtime",
+       "case": "telemetry"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3a_rt.py::test_at_fr_rt_02_each_missing_capability_rejects_the_runtime_for_the_task_and_logs_the_reason",
+       "scenario": "missing-capability-reason-logged",
+       "case": "telemetry"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/conformance.py",
@@ -5445,12 +6548,12 @@
       "asmh/adapters/runflow.py",
       "asmh/adapters/trial.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "for each of the eight K1 capabilities, on the composed ControlPlane's production scheduler with C's RuntimeCatalogue/RuntimeGuards: a task requiring the capability is never leased on the one runtime lacking it (T03 refused on runtime_negotiable, no run, no launch) and the refusal naming the missing capability is in the hash-chained log (record:runtime_rejection, written once); with the probe recorded the same task is leased on that runtime. Checkpoint 30 fix: the scheduler's T03 dry run logged nothing before (asmh/sched/scheduler.py Scheduler._log_runtime_rejection)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 (E06, lane L3a): docstring and assertions of each mapped function read against the pass condition; every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
       "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed",

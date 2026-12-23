@@ -162,7 +162,7 @@ def test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandato
     first, second = scorer.scores_of(job)
     assert first.id == ack["committed"]["id"] and first.status == "AWAITING_HUMAN"
     r = first.record
-    assert r["mandatory_all_pass"] is False and r["weighted_score"] == 1.0 and r["verdict"] == "HUMAN_REVIEW"
+    assert r["mandatory_all_pass"] is False and r["weighted_score"] == 1.0 and r["verdict"] == "HUMAN_REVIEW"  # AT-FR-SM-14: POSITIVE uncalibrated-judge-score-routes-to-human-review
     assert first.would_pass is False and scorer.outcome(first.id) == "UNVERIFIABLE"
     assert {x.split(":")[0] for x in second.resets} == {"RB-SCOPE", "RB-WORDING"}, second.resets   # ABSENT, ALTERED
     assert "not current signed controller-observed evidence" in " ".join(second.resets)

@@ -41,6 +41,7 @@ from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-ex
 _LOG = logging.getLogger(__name__)
 
 SCHEDULER = {"id": "scheduler", "kind": "service"}
+RUNTIME_REJECTION = "runtime_rejection"           # record: why no registered runtime may run a READY task (FR-RT-02)
 LIVE_INTENT = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
 
 
@@ -349,11 +350,38 @@ class Scheduler:
                 if t.state != "READY":
                     continue
             lease = self._cmd(t, "T03", f"T03:{t.entity_id}:{t.version}")
-            if not self.engine.check(lease):
+            failed = self.engine.check(lease)
+            if not failed:
                 self._fire(lease, moved)
                 if t.entity_id in moved["T03"]:
                     self._port(self.on_leased, t.entity_id)
+            else:
+                self._log_runtime_rejection(t, failed)
         return moved
+
+    def _log_runtime_rejection(self, t, failed: list[str]) -> None:
+        """FR-RT-02 (checkpoint 30, AT-FR-RT-02 "reject the runtime and log the reason"): T03's runtime_negotiable is
+        the comparison of every registered runtime's probe-backed capability declaration with the task's required
+        policies; ``check`` is a dry run that logs nothing, so a READY task held because no runtime covers its policies
+        was refused silently. Its refusal reason is recorded as the task's ``record:runtime_rejection`` (one
+        hash-chained event per CHANGE of reason: a later tick with the same reason writes nothing). The record is the
+        scheduler's own (actor SCHEDULER), read by nothing as authority: the lease decision stays the guard's."""
+        why = [f for f in failed if f.split(":", 1)[0].strip() == "runtime_negotiable"]
+        if not why:
+            return
+        with self.engine.store.read() as u:
+            prev = u.projections.get(f"record:{RUNTIME_REJECTION}", t.entity_id)
+        data = {"task_id": t.entity_id, "task_version": t.version,
+                "required_policies": sorted(thaw(t.data.get("required_policies") or [])), "reason": why[0]}
+        if prev is not None and {k: thaw(prev.data).get(k) for k in ("required_policies", "reason")} == \
+                {k: data[k] for k in ("required_policies", "reason")}:
+            return
+        try:
+            self.engine.put_record(RUNTIME_REJECTION, t.entity_id, data, project_id=self.project_id,
+                                   actor=SCHEDULER, idempotency_key=f"runtime-rejection:{prev.version if prev else 0}",
+                                   expected_version=prev.version if prev is not None else 0)
+        except Conflict:
+            pass                                           # another pass recorded it first; the next tick re-checks
 
     def _recover(self, t, moved: dict[str, list[str]]) -> None:
         """C03.5: replan or escalate at once when the diagnosis says so; retry only after the backoff."""

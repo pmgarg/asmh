@@ -94,7 +94,7 @@ def refused(w, machine, eid, tid, why):
 # --------------------------------------------------------------------------------------------- the register
 def test_packaged_register_is_the_frozen_contract_and_passes_chk16():
     assert register_bytes() == (BASE / "05-contracts/capability-availability.yaml").read_bytes()
-    assert register_problems(register()) == []
+    assert register_problems(register()) == []  # AT-FR-SM-14: POSITIVE chk16-passes-on-the-packaged-register
 
 
 def test_chk16_rejects_a_use_before_availability_without_fallback_or_story():
@@ -106,7 +106,7 @@ def test_chk16_rejects_a_use_before_availability_without_fallback_or_story():
     ]:
         r = copy.deepcopy(register())
         mutate(r)
-        assert any(msg in p for p in register_problems(r)), msg
+        assert any(msg in p for p in register_problems(r)), msg  # AT-FR-SM-14: NEGATIVE chk16-rejects-a-use-before-availability-without-fallback
         with pytest.raises(ValueError):
             CapabilityRegister(reg=r)
 

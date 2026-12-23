@@ -808,13 +808,13 @@ def test_a_regressed_capability_is_planned_before_new_growth(store, evidence):
     sig = lambda imp, gain, sev=0.0: {"importance": imp, "severity": sev, "dependency_criticality": 0.5,
                                       "repair_cost": 0.3, "regression_history": 0.2, "budget_fit": 1,
                                       "expected_gain": gain, "evidence_uncertainty": 0.1}
-    with pytest.raises(ValidationError, match="derived REPAIR"):
+    with pytest.raises(ValidationError, match="derived REPAIR"):  # AT-FR-TG-10: NEGATIVE growth-label-on-a-regressed-capability-refused
         caps.plan_cycle(p.prj, [{"objective": "grow approvals", "class": "GROWTH", "capability": "CAP-1",
                                  "signals": sig(0.9, 0.9)}], actor=SVC, idempotency_key="plan-bad")
     sel = caps.plan_cycle(p.prj, [{"objective": "Add CSV export", "class": "GROWTH", "signals": sig(0.9, 0.9)},
                                   {"objective": "Restore approvals", "class": "REPAIR", "capability": "CAP-1",
                                    "signals": sig(0.7, 0.4, 0.6)}], actor=SVC, idempotency_key="plan-2")
-    assert sel[0] == "Restore approvals"
+    assert sel[0] == "Restore approvals"  # AT-FR-TG-10: POSITIVE regression-selected-before-the-new-feature
     planning = caps.register(p.prj)["planning"]
     assert [c["selected"] for c in planning["candidates"]] == [True, True]
 
@@ -2141,7 +2141,7 @@ def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_p
     p.cp.dispatcher.drain()
     plan = sandbox_plan(p.eng, run)
     assert plan["status"] == "ACTIVE" and plan["profile"] == "builder" and backend.created == [run]
-    assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}
+    assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}  # AT-FR-CP-03: POSITIVE builder-sandbox-gets-only-its-profiles-stores-and-the-proxy-network
     assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
     p.cp.dispatcher.drain()
     assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
@@ -2158,7 +2158,7 @@ def test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created(s
     run = p.proj("task", impl).data["current_run_id"]
     p.clock.advance(days=30)
     p.cp.dispatcher.drain()
-    assert backend.created == [] and sandbox_plan(p.eng, run) is None
+    assert backend.created == [] and sandbox_plan(p.eng, run) is None  # AT-FR-CP-03: NEGATIVE sandbox-mounting-the-state-dir-never-created
     with p.store.read() as u:
         (row,) = [o for o in u.outbox.items() if o.effect == "sandbox.create"]
     assert row.state != "DONE" and row.last_error                               # refused, retried, then parked
