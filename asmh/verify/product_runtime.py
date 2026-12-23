@@ -43,7 +43,7 @@ from typing import Callable, Mapping
 from asmh.core.api import ValidationError
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
-from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, _copy, candidate_view,
+from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
                                  snapshot_problems, tree_view_problems)
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
