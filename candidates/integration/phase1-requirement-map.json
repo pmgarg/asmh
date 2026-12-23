@@ -2085,6 +2085,26 @@
        "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_07_a_new_policy_bundle_version_invalidates_exactly_its_linked_tasks_and_stales_its_approvals",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_adr_version_invalidates_exactly_its_linked_tasks_stales_its_approval_and_gate_and_replans",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_code_baseline_invalidates_the_tasks_built_on_the_previous_one_and_stales_its_gate",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_protected_suite_version_invalidates_its_linked_tasks_and_stales_its_gate",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_sm07_fanout.py::test_an_ordinary_merge_adr_edit_or_new_test_that_nothing_depends_on_opens_no_planning_task",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -2112,6 +2132,36 @@
        "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_07_a_new_policy_bundle_version_invalidates_exactly_its_linked_tasks_and_stales_its_approvals",
        "scenario": "policy-version-invalidates-linked-tasks-and-stales-bound-approvals",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_adr_version_invalidates_exactly_its_linked_tasks_stales_its_approval_and_gate_and_replans",
+       "scenario": "decision-version-invalidates-linked-tasks-stales-bound-approval-and-gate",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_adr_version_invalidates_exactly_its_linked_tasks_stales_its_approval_and_gate_and_replans",
+       "scenario": "decision-version-invalidates-linked-tasks-stales-bound-approval-and-gate",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_code_baseline_invalidates_the_tasks_built_on_the_previous_one_and_stales_its_gate",
+       "scenario": "code-baseline-version-invalidates-linked-tasks-and-stales-bound-gate",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_code_baseline_invalidates_the_tasks_built_on_the_previous_one_and_stales_its_gate",
+       "scenario": "code-baseline-version-invalidates-linked-tasks-and-stales-bound-gate",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_protected_suite_version_invalidates_its_linked_tasks_and_stales_its_gate",
+       "scenario": "test-suite-version-invalidates-linked-tasks-and-stales-bound-gate",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_protected_suite_version_invalidates_its_linked_tasks_and_stales_its_gate",
+       "scenario": "test-suite-version-invalidates-linked-tasks-and-stales-bound-gate",
+       "case": "sqlite"
       }
      ],
      "negative": [
@@ -2129,22 +2179,69 @@
        "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_07_a_new_policy_bundle_version_invalidates_exactly_its_linked_tasks_and_stales_its_approvals",
        "scenario": "unlinked-task-untouched-by-policy-version",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_adr_version_invalidates_exactly_its_linked_tasks_stales_its_approval_and_gate_and_replans",
+       "scenario": "unlinked-task-approval-gate-untouched-by-decision-version",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_adr_version_invalidates_exactly_its_linked_tasks_stales_its_approval_and_gate_and_replans",
+       "scenario": "unlinked-task-approval-gate-untouched-by-decision-version",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_code_baseline_invalidates_the_tasks_built_on_the_previous_one_and_stales_its_gate",
+       "scenario": "unlinked-task-gate-approvals-untouched-by-code-baseline",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_code_baseline_invalidates_the_tasks_built_on_the_previous_one_and_stales_its_gate",
+       "scenario": "unlinked-task-gate-approvals-untouched-by-code-baseline",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_protected_suite_version_invalidates_its_linked_tasks_and_stales_its_gate",
+       "scenario": "unlinked-task-gate-approvals-untouched-by-test-suite-version",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_protected_suite_version_invalidates_its_linked_tasks_and_stales_its_gate",
+       "scenario": "unlinked-task-gate-approvals-untouched-by-test-suite-version",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_an_ordinary_merge_adr_edit_or_new_test_that_nothing_depends_on_opens_no_planning_task",
+       "scenario": "ordinary-merge-without-dependents-opens-no-planning-task",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_sm07_fanout.py::test_an_ordinary_merge_adr_edit_or_new_test_that_nothing_depends_on_opens_no_planning_task",
+       "scenario": "ordinary-merge-without-dependents-opens-no-planning-task",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/transitions.py",
+      "asmh/gates/service.py",
       "asmh/policy/approvals.py",
       "asmh/sched/composition.py",
+      "asmh/sched/design_stage.py",
+      "asmh/sched/integration/controller.py",
       "asmh/sched/project.py",
       "asmh/sched/replanner.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "composed plane, two of five dependency types: REQUIREMENT (Q04: exactly the bound approvals STALE, unlinked ones unchanged, the dependent task INVALIDATED, one PLANNING task; gates: tests/dev/test_gates_stale_composed.py) and POLICY (bundle activation -> ControlPlane.announce_policy_bundle: the task with a POLICY dependency on the old bundle and its dependant INVALIDATED, the bound ASK approval STALE, an unrelated task untouched, in the announcement's transaction). Not proven, PRODUCTION DEFECT: DECISION, COMMIT and TEST new versions are never announced on the composed plane (Replanner.new_version's only production caller is announce_policy_bundle); probe /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp30/l2a-probe-sm07-decision-version.py (run: python probe.py <worktree>): a new ADR version (design_stage.submit_adr) leaves a task whose dependency_refs name it PENDING and writes no record:dependency_version. Evidence STALE is derived (asmh.thread.evidence.stale_reasons against the plane's versions provider) and is not asserted per type on the composed plane",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "composed ControlPlane, all five dependency types announced through A's one Replanner fan-out: REQUIREMENT (K2 Q04: exactly the bound approvals STALE, unlinked ones unchanged, the dependent task INVALIDATED, one PLANNING task; gates: tests/dev/test_gates_stale_composed.py); POLICY (bundle activation -> ControlPlane.announce_policy_bundle: the task with a POLICY dependency on the old bundle and its dependant INVALIDATED, the bound ASK approval STALE, an unrelated task untouched); cp30 D7 fixed the production defect L2a found (only the policy bundle was ever announced): DECISION (design_stage.submit_adr new version -> the plane engine's record observer Replanner.announce_record_version in the ADR write's transaction: the task whose dependency_refs name the ADR and its dependant INVALIDATED with T20's evidence.mark_stale, the REVIEW approval bound to the ADR STALE, the gate bound to the DECISION node STALE (G07), one PLANNING task; an unlinked task, the other ADR's approval and an unrelated gate unchanged); COMMIT (a new record:verified_baseline from the integration controller's record_baseline -> the previous baseline's commit announced as changed: tasks built on it and their dependants INVALIDATED, the gate bound to it STALE, unlinked task/gate and every approval unchanged); TEST (a new protected test admitted to D's store -> ControlPlane.announce_test_suite, from the protected_test.submit committer and the test_suite_version maintenance job: linked tasks INVALIDATED, gate bound to the suite STALE, unlinked unchanged). Every marked case on memory and sqlite stores. An announcement nothing depends on (two ordinary merges, an ADR edit nobody cites, a new protected test nothing names) writes its record:dependency_version and opens NO PLANNING task (FR-SM-07 obliges replanning for dependents; anything dependent still replans, fail closed)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": "CODE",
-     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
+     "limitations": [
+      "COMMIT and TEST: no production approval kind binds a code baseline or the protected suite digest (B's subject binds providers), so for these two types only 'unlinked approvals unchanged' is asserted; A04 is offered to every live approval and B's guard decides",
+      "trace-graph reach (links other than the task's own dependency references and the gate's binds) is proven at component level (tests/dev/test_invalidation_fanout.py::test_trace_graph_reach_invalidates_tasks_without_a_direct_reference); on the composed plane B's trace_impact is composed and called but not asserted per type",
+      "evidence STALE: asserted as T20's evidence.mark_stale on each invalidated task; evidence status itself is derived (asmh.thread.evidence) and not asserted per type"
+     ],
+     "blocked_on": null,
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion; CP30 D7: DECISION/COMMIT/TEST announced on the composed plane (production fix), cases marked in tests/dev/test_cp30_sm07_fanout.py",
      "unreviewed_candidates": [
       "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction",
       "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction",

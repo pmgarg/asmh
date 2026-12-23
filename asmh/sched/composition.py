@@ -82,7 +82,7 @@ from asmh.sched.triggers import TriggerRouter
 from asmh.sched.waits import PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, parked_disposition_id, wait_binds
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
-from asmh.sched.replanner import TASK_LIVE, Replanner
+from asmh.sched.replanner import TASK_LIVE, Replanner, latest_announced, stable_id
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds, verification_closed
 from asmh.sched.budget import BudgetControl
@@ -99,6 +99,7 @@ from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation
+from asmh.verify.api import PROTECTED_SUITE_ID
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
@@ -929,6 +930,10 @@ class ControlPlane:
         # checkpoint 24 (FR-GT-05, S1.11.3): a record versioned in place (a design compilation, research plan, ADR,
         # interface contract, ...) re-offers A04 / W05 to the live approvals and waivers whose subject it is, IN THE
         # SAME TRANSACTION as the new version (B's dependency_new_version guard decides: binds digest changed)
+        # checkpoint 30 (D7, FR-SM-07): a new version of a decision (record:architecture_decision) or a new code baseline
+        # (record:verified_baseline) is announced through the replanner's fan-out IN its own write's transaction (before
+        # the subject re-check, so an approval the fan-out stales counts as a dependent that replans)
+        self.engine.record_observers.append(self.replanner.announce_record_version)
         self.engine.record_observers.append(_restale_subject_of)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
@@ -1034,6 +1039,44 @@ class ControlPlane:
                 self.engine, project_id=pid, node={"type": "POLICY", "id": POLICY_NODE_ID, "version": digest},
                 actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=f"policy-version:{digest}")
         return out
+
+    def announce_test_suite(self, project_id: str) -> dict[str, list[str]]:
+        """Checkpoint 30 (D7, FR-SM-07): announce the project's protected test suite in force (D's ProtectedTestStore: the
+        suite version is its digest; the store lives outside the state store) as a new TEST dependency version
+        (Replanner.new_version: tasks with a TEST dependency on the suite -> T20, gates bound to it -> STALE, approvals
+        offered A04, replanning when anything depended), naming the previously announced version. Idempotent per digest
+        (one record per version; an announcement another caller just wrote returns {}). The digest is read before the
+        state store is touched (LOCK_ORDER: never a state-store write inside a protected store call). Called after every
+        protected_test.submit commit (the plane's only admission path) and by the `test_suite_version` maintenance job
+        (an admission whose announcement did not commit is announced at the next run). No store composed: {}."""
+        store = self.protected_store_of(project_id) if self.protected_store_of else None
+        if store is None:
+            return {}
+        digest = store.suite_digest()
+        if not isinstance(digest, str) or not digest:
+            raise Unavailable(f"protected store of {project_id} gave no suite digest (fail closed)")
+        node = {"type": "TEST", "id": PROTECTED_SUITE_ID, "version": digest}
+        out: dict[str, list[str]] = {}
+        for attempt in range(2):
+            with self.store.read() as u:
+                prev = latest_announced(ReadView(u), project_id, "TEST", PROTECTED_SUITE_ID)
+            if prev == digest:
+                return out                   # announced by the plane (now, or by another caller meanwhile)
+            # attempt 1: a record or idempotency key at the version's stable id that the plane did not write (a forged
+            # announcement replayed or in the way) never suppresses the fan-out: announce under a fresh id
+            rid = None if attempt == 0 else stable_id(
+                "art", f"{project_id}:TEST:{PROTECTED_SUITE_ID}:{digest}:{new_id('evt')}")
+            try:
+                out = self.replanner.new_version(
+                    self.engine, project_id=project_id, node=node, actor={"id": CONTROL_PLANE, "kind": "service"},
+                    idempotency_key=f"test-suite-version:{digest}" + (f":{rid}" if rid else ""),
+                    previous_version=prev, record_id=rid)
+            except Conflict:
+                out = {}
+        with self.store.read() as u:
+            if latest_announced(ReadView(u), project_id, "TEST", PROTECTED_SUITE_ID) == digest:
+                return out
+        raise Conflict(f"protected suite version {digest} of {project_id} could not be announced (fail closed)")
 
     def compose_data_protection(self, *, data_root: Any, signer: Any, operations_project: str,
                                 backups_root: Any = None, drills_root: Any = None,
@@ -3215,6 +3258,8 @@ class ControlPlane:
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
         if self.policy_engine is not None:
             jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
+        if self.protected_store_of is not None:          # checkpoint 30 (D7, FR-SM-07): a new protected suite version
+            jobs.register("test_suite_version", 60.0, lambda: self.announce_test_suite(project_id))
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
         jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
@@ -3326,6 +3371,10 @@ class ControlPlane:
                     raise ValidationError(f"proposal kind {kind} offered twice ({offered[kind]}, then {owner})")
                 committers[kind], offered[kind] = fn, owner
         self.proposal_owners = offered
+        if "protected_test.submit" in committers:
+            # checkpoint 30 (D7, FR-SM-07): an admitted protected test is a new version of the project's protected suite;
+            # it is announced (fan-out) as soon as D's committer returns, outside the protected store's call
+            committers["protected_test.submit"] = self._announcing_suite(committers["protected_test.submit"])
 
         def budget_of(view: ReadView, run_id: str) -> float | None:
             acc = budget_account(view, "run", run_id)
@@ -3338,6 +3387,19 @@ class ControlPlane:
 
         return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
                                 profiles_of=self.profiles_of, budget_of=budget_of)
+
+    def _announcing_suite(self, committer: Callable[[Any], Any]) -> Callable[[Any], Any]:
+        """D's protected_test.submit committer, then the announcement of the suite version it made (announce_test_suite).
+        A failed announcement is not swallowed: the commit stands (the store is append-only) and the maintenance job
+        announces it at its next run."""
+        def submit(ctx: Any) -> Any:
+            out = committer(ctx)                          # D's committer admitted into the task's project's store
+            task = thaw(getattr(ctx, "task", None))
+            pid = task.get("project_id") if isinstance(task, dict) else None
+            if isinstance(pid, str):
+                self.announce_test_suite(pid)
+            return out
+        return submit
 
     # ------------------------------------------------------------------------------------------- D rubric scoring
     def judge_registry(self, project_id: str) -> JudgeRegistry:

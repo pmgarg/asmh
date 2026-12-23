@@ -656,7 +656,11 @@ def derive_product_verdict(obs, manifest) -> dict:
             if f.get("mandatory", True):
                 reasons.append(f"exploration finding {f.get('class')} at {f.get('where')}")
     definite = [r for r in reasons if not any(t in r for t in ("MISSING", "UNKNOWN", "NOT_RUN"))]
-    return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons}
+    pending = OR.pending_review_reasons((obs or {}).get("checks"), reasons)
+    # cp30 (V06): the reasons that only wait on a requested human review (compare_sessions: not a regression); named only
+    # when there are any, so a verdict without a pending review is exactly the reference kernel's
+    return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons,
+            **({OR.AWAITING_REVIEW: pending} if pending else {})}
 
 
 def route_defect(cls) -> str:

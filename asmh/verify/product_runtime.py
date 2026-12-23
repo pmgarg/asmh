@@ -39,6 +39,7 @@ from typing import Callable, Mapping
 
 from asmh.core.api import ValidationError
 from asmh.verify import product_deps as PD
+from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
 from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, _copy
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
@@ -779,13 +780,31 @@ def runtime_verdict(obs: Mapping, manifest: Mapping) -> dict:
             reasons.append(f"check {c.get('id')}: {'NOT_RUN (UNVERIFIABLE)' if r.get('verdict') == 'UNVERIFIABLE' else r.get('verdict')} "
                            f"{r.get('reason', '')}")
     definite = [r for r in reasons if not any(t in r for t in ("MISSING", "UNKNOWN", "NOT_RUN"))]
-    return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons}
+    pending = pending_review_reasons(obs.get("checks"), reasons)
+    return {"verdict": "PASS" if not reasons else ("FAIL" if definite else "UNVERIFIABLE"), "reasons": reasons,
+            **({AWAITING_REVIEW: pending} if pending else {})}
+
+
+def awaiting_review_only(session: Mapping) -> bool:
+    """cp30 (V06): True when a session is UNVERIFIABLE and EVERY one of its reasons is a mandatory check waiting on a requested
+    human review (the verdict's ``awaiting_review`` reasons, set by run_checks from the controller's judge port only). Such a
+    session is undecided, not failed: it never PASSes, and it is validated again once the human decided. A definite failure, an
+    empty or absent mark, or any other reason (also next to a pending review) is False (fail closed)."""
+    reasons = [str(r) for r in session.get("reasons") or []]
+    pending = {str(r) for r in session.get("awaiting_review") or []}
+    return session.get("verdict") == "UNVERIFIABLE" and bool(reasons) and bool(pending) and set(reasons) <= pending
 
 
 def compare_sessions(baseline: Mapping, candidate: Mapping, kind: str) -> list[dict]:
     """PACKAGING (development build vs packaged release) or INTEGRATION (candidate alone vs merged tree): anything that passed in the
-    baseline and does not pass in the candidate is a mandatory defect, with both sessions' reasons as reproduction."""
-    if baseline["verdict"] == "PASS" and candidate["verdict"] != "PASS":
+    baseline and does not pass in the candidate is a mandatory defect, with both sessions' reasons as reproduction.
+
+    cp30 (V06): a candidate that is not PASS only because a human review of ITS source is still requested (the merge target
+    moved after the candidate's own tree was reviewed: the merge tree is a new snapshot and needs its own review) has not
+    regressed; it is undecided (`awaiting_review_only`). No defect is reported for it: a ticket would need a human to close it
+    and stall the merge, while the session itself stays UNVERIFIABLE (nothing merges) and is run again once the review is
+    decided. Any other non-PASS reason is still a regression."""
+    if baseline["verdict"] == "PASS" and candidate["verdict"] != "PASS" and not awaiting_review_only(candidate):
         return [{"class": "PACKAGING_DIFFERENCE" if kind == "PACKAGING" else "REGRESSION_AFTER_INTEGRATION", "where": kind.lower(),
                  "reproduction": {"baseline": list(baseline["reasons"]), "candidate": list(candidate["reasons"])}, "mandatory": True,
                  "route": "IMPLEMENTATION_REPAIR"}]

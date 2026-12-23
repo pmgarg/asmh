@@ -23,7 +23,7 @@ Every projection change is an event, so `rebuild()` reproduces the projections f
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping
 
 from asmh.core.data_admission import (STOP_TRANSITIONS, changed_fields, data_refusal, start_refusal, stop_scope,
@@ -222,6 +222,15 @@ class EffectContext:
     def patch(self, **fields: Any) -> None:
         self._patch.update(fields)
 
+    def acting_as(self, actor: Mapping[str, str]) -> "EffectContext":
+        """The same transaction and causing event, with `actor` as the actor of the writes and nested transitions made
+        through the returned context (checkpoint 30: the replanner's announcement of a dependency version is the
+        replanner's act, not the act of whoever wrote the record it observes). It cannot patch the entity."""
+        cmd = replace(self.command, actor=dict(actor))
+        ctx = EffectContext(self._e, self._u, cmd, self.machine, self.entity_id, self.event_id, self.effect, self.arg)
+        ctx.patch = _no_patch                                        # type: ignore[method-assign]
+        return ctx
+
     def outbox(self, effect: str, args: Mapping[str, Any]) -> None:
         """Record post-commit work for an outbox effect of the K2 effect registry (never performed here)."""
         reg = self._e.k2.effect_registry.get(effect)
@@ -265,6 +274,10 @@ class EffectContext:
         finally:
             self._e._nesting -= 1
         return True
+
+
+def _no_patch(**_fields: Any) -> None:
+    raise ValidationError("a context acting as another actor may not patch the entity")
 
 
 EffectFn = Callable[[EffectContext], None]

@@ -214,13 +214,20 @@ def test_any_failure_rolls_back_the_version_change_and_every_mark():
 def test_a_change_no_task_depends_on_still_plans_once_and_announcements_are_idempotent():
     w = World()
     pol = "sha256:" + "cd" * 32
+    # checkpoint 30 (D7, FR-SM-07 "that a task or evidence depends on"): a new version NOTHING depends on is announced
+    # (its record is written) but opens no PLANNING task: before, every such announcement (every merge, once code
+    # baselines were announced) opened one. The name of this test predates that; the node id is cited, so it stays.
     assert w.announce("POLICY", pol, "7", key="k1") == {"T20": [], "A04": [], "W05": []}
-    assert len(w.planning_tasks()) == 1
+    assert w.planning_tasks() == []
     assert w.announce("POLICY", pol, "7", key="k1") == {}          # replay: nothing done twice
     with pytest.raises(Conflict):
         w.announce("POLICY", pol, "7", key="k2")                   # one announcement per version
     with pytest.raises(Exception):
         w.announce("SPREADSHEET", "x", "1")                        # not one of the five dependency types
+    assert w.planning_tasks() == []
+    # the same announcement with an approval that depends on it (the owner's guard moves it) still replans, once
+    apr = w.approval([pol])
+    assert w.announce("POLICY", pol, "8", key="k3") == {"T20": [], "A04": [apr], "W05": []}
     assert len(w.planning_tasks()) == 1
 
 

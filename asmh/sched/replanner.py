@@ -30,6 +30,19 @@ What is affected (no guessing: only links that exist):
 * evidence status and trace-link status are derived from the versions in force (B), so they read STALE as soon as
   the new version commits; other owners' in-transaction marks (gate state) plug in as `marks`;
 * exactly one PLANNING task per project is opened for the change (planning_task.create deduplicates).
+
+Checkpoint 30 (D7, FR-SM-07; L2a's production defect: only the policy bundle was ever announced): the composed plane
+announces every new version of the four non-K2 dependency types from where it learns of it. A decision (a new version of
+a record:architecture_decision) and a code baseline (a new record:verified_baseline: the previous baseline's commit is
+what changed) are announced by `announce_record_version`, a record observer of the plane engine, IN the record write's
+transaction (`announce_in`); a test suite (the protected store's digest, outside the state store) by
+ControlPlane.announce_test_suite through `new_version`; a policy bundle by ControlPlane.announce_policy_bundle.
+
+Replanning only for what depends on the change (FR-SM-07: "that a task or evidence depends on"; K2 T20 opens PLANNING for
+each invalidated task through its own effect): an announced version that moved nothing (no task, approval, waiver or gate,
+no trace-graph link to the changed node) opens NO planning task (an ordinary merge, an edit of a decision nobody cites).
+Anything that did depend still replans, also without an invalidated task (fail closed). The requirement path (K2 Q04/Q05/
+P06, effect invalidation.fan_out) keeps opening its PLANNING task in every case, as before.
 """
 from __future__ import annotations
 
@@ -112,11 +125,15 @@ class Replanner:
             raise Conflict(f"invalidation.fan_out has no rule for a {ctx.machine} (fail closed)")
         self._fan_out(ctx, project_id, changed)
 
-    def _fan_out(self, ctx: EffectContext, project_id: str, changed: list[dict]) -> dict[str, list[str]]:
+    def _fan_out(self, ctx: EffectContext, project_id: str, changed: list[dict], *,
+                 replan_always: bool = True) -> dict[str, list[str]]:
         reached: set[str] = {c["id"] for c in changed}
+        linked = False                                    # the trace graph links something to a changed node
         if self.impact is not None:
             for c in changed:
-                reached.update(n["id"] for n in self.impact(ctx.view, project_id, c) if isinstance(n.get("id"), str))
+                nodes = [n["id"] for n in self.impact(ctx.view, project_id, c) if isinstance(n.get("id"), str)]
+                linked = linked or bool(nodes)
+                reached.update(nodes)
         tasks = [t for t in ctx.view.projections("task") if t.data.get("project_id") == project_id]
         deps = {t.entity_id: task_dependencies(t.data) for t in tasks}
         hit: list[str] = []
@@ -137,15 +154,20 @@ class Replanner:
                 if a.data.get("project_id") == project_id and a.state in live:
                     if ctx.transition(machine, a.entity_id, trans, guard_inputs=fact, if_enabled=True):
                         moved[trans].append(a.entity_id)
+        marked = False
         for mark in self.marks:
-            mark(ctx, [dict(c) for c in changed])
-        if not moved["T20"]:                               # no task carried the change: plan it anyway, once
+            marked = bool(mark(ctx, [dict(c) for c in changed])) or marked
+        dependents = bool(hit or moved["A04"] or moved["W05"] or marked or linked)
+        if not moved["T20"] and (replan_always or dependents):
+            # no task carried the change (T20's own effect opens PLANNING for an invalidated task): plan it once. A new
+            # version of a non-K2 dependency nothing depends on (cp30: an ordinary merge) opens no planning task
             open_planning_task(ctx, project_id, "PLANNING", reason=changed, dedupe=True)
         return moved
 
     # ------------------------------------------------------------------------------------------------ service
     def new_version(self, engine: Any, *, project_id: str, node: Mapping[str, Any], actor: Mapping[str, str],
-                    idempotency_key: str, previous_version: str | None = None) -> dict[str, list[str]]:
+                    idempotency_key: str, previous_version: str | None = None,
+                    record_id: str | None = None) -> dict[str, list[str]]:
         """Announce a new version of a decision, code baseline, policy bundle or test suite (or a requirement known
         only by id) and fan out in the SAME transaction. Idempotent on (node, key)."""
         n = thaw(node)
@@ -157,9 +179,117 @@ class Replanner:
         changed = [{"type": n["type"], "id": n["id"], "version": str(n["version"])}]
 
         def then(ctx: EffectContext) -> None:
-            out.update(self._fan_out(ctx, project_id, changed))
+            out.update(self._fan_out(ctx, project_id, changed, replan_always=False))
 
-        rid = stable_id("art", f"{project_id}:{n['type']}:{n['id']}:{n['version']}")   # one record per version
+        rid = record_id or stable_id("art", f"{project_id}:{n['type']}:{n['id']}:{n['version']}")   # one per version
         engine.put_record(RECORD, rid, {**changed[0], "previous_version": previous_version}, project_id=project_id,
                           actor=actor, idempotency_key=idempotency_key, expected_version=0, then=then)
         return out
+
+    def announce_in(self, ctx: EffectContext, *, project_id: str, node: Mapping[str, Any],
+                    previous_version: str | None = None) -> dict[str, list[str]]:
+        """`new_version` inside an open transaction (a record observer of the record that IS the new version, FR-GT-05):
+        the announcement record:dependency_version (one per version, write-once) and the fan-out, both caused by the
+        record's event and attributed to the replanner service."""
+        n = thaw(node)
+        if n.get("type") not in DEPENDENCY_TYPES or not isinstance(n.get("id"), str) or "version" not in n:
+            raise ValidationError(f"a dependency version names type {DEPENDENCY_TYPES}, id and version")
+        if not is_id(project_id):
+            raise ValidationError("project_id")
+        changed = [{"type": n["type"], "id": n["id"], "version": str(n["version"])}]
+        rid = stable_id("art", f"{project_id}:{n['type']}:{n['id']}:{n['version']}")
+        rc = ctx.acting_as(REPLANNER)
+        if ctx.view.projection(f"record:{RECORD}", rid) is None:
+            rc.put_entity(f"record:{RECORD}", rid, "RECORDED",
+                          {**changed[0], "previous_version": previous_version, "project_id": project_id}, 0)
+        # a record already at that id (written by someone else before this version existed) never suppresses the
+        # fan-out: the observer sees each record version once, so this version has not been fanned out yet (fail closed)
+        return self._fan_out(rc, project_id, changed, replan_always=False)
+
+    @staticmethod
+    def _earlier_commit(ctx: EffectContext) -> Any:
+        return _earlier_commit_of(ctx.view, ctx.machine, ctx.entity_id)
+
+    def announce_record_version(self, ctx: EffectContext) -> None:
+        """Record observer (TransitionEngine.record_observers) of the composed plane: a new version of a decision or a code
+        baseline is announced in the transaction that writes it (FR-SM-07, FR-GT-05).
+
+        * record:architecture_decision version >= 2 -> DECISION <ADR id>, version = the record version (the trace node's
+          version, asmh.sched.trace_nodes), previous = version - 1;
+        * record:verified_baseline created (version 1) with sequence >= 1 -> COMMIT <the commit of the project's previous
+          baseline>, version = the new baseline's commit: the code every task built on the previous baseline rests on.
+          Baseline 0 (no previous baseline) and a first ADR version change nothing that existed;
+        * record:verified_baseline rewritten in place (version >= 2) with another commit -> COMMIT <its earlier commit>.
+        Every other record: nothing."""
+        p = ctx.view.projection(ctx.machine, ctx.entity_id)
+        if p is None:
+            return
+        pid = p.data.get("project_id") or ctx.command.project_id
+        if ctx.machine == ADR_RECORD and p.version >= 2:
+            self.announce_in(ctx, project_id=pid,
+                             node={"type": "DECISION", "id": ctx.entity_id, "version": str(p.version)},
+                             previous_version=str(p.version - 1))
+        elif ctx.machine == BASELINE_RECORD and p.version >= 2:
+            # a baseline rewritten in place (the integration controller never does; any other put_record caller could):
+            # if its commit changed, the code it named changed (fail closed: announced like a new baseline)
+            old = self._earlier_commit(ctx)
+            new = p.data.get("commit")
+            if isinstance(old, str) and isinstance(new, str) and old != new:
+                self.announce_in(ctx, project_id=pid, node={"type": "COMMIT", "id": old, "version": new},
+                                 previous_version=old)
+        elif ctx.machine == BASELINE_RECORD and p.version == 1:
+            seq = p.data.get("sequence")
+            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1 or not isinstance(p.data.get("commit"), str):
+                return
+            prior = [b.data for b in ctx.view.projections(BASELINE_RECORD) if b.entity_id != ctx.entity_id
+                     and b.data.get("project_id") == pid and isinstance(b.data.get("sequence"), int)
+                     and b.data["sequence"] < seq and isinstance(b.data.get("commit"), str)]
+            if not prior:
+                return
+            prev = max(prior, key=lambda d: d["sequence"])["commit"]
+            if prev != p.data["commit"]:
+                self.announce_in(ctx, project_id=pid, node={"type": "COMMIT", "id": prev, "version": p.data["commit"]},
+                                 previous_version=prev)
+
+
+TRUSTED_ANNOUNCERS = (("asmh-replanner", "service"), ("asmh-control-plane", "service"))
+
+
+def announced_by_plane(view: Any, record_id: str) -> bool:
+    """Trust anchor of an announcement: exactly one committed event (write-once), intact by its own hash, payload digest
+    and the next event's link (ReadView.record_provenance), whose actor is the replanner or the control plane service.
+    Anything else (written by another caller of put_record, rewritten, versioned in place) is no announcement."""
+    try:
+        evs = view.record_provenance(f"record:{RECORD}", record_id)
+    except Conflict:
+        return False
+    if len(evs) != 1:
+        return False
+    a = thaw(evs[0].envelope.get("actor")) or {}
+    return (a.get("id"), a.get("kind")) in TRUSTED_ANNOUNCERS
+
+
+def _earlier_commit_of(view: Any, entity_type: str, entity_id: str) -> Any:
+    """The `commit` the record held before its latest committed write (its provenance; a refused provenance: None)."""
+    try:
+        evs = view.record_provenance(entity_type, entity_id)
+    except Conflict:
+        return None
+    datas = [((thaw(e.payload).get("projection") or {}).get("data") or {}) for e in evs]
+    datas = [d for d in datas if isinstance(d, Mapping)]
+    return datas[-2].get("commit") if len(datas) >= 2 else None
+
+
+def latest_announced(view: Any, project_id: str, typ: str, ident: str) -> str | None:
+    """The latest version of (typ, ident) the PLANE announced in the project (announced_by_plane): the announced version
+    no later announcement names as its previous one (announcements are write-once and chain by previous_version).
+    None: never announced by the plane."""
+    anns = [thaw(r.data) for r in view.projections(f"record:{RECORD}") if r.data.get("project_id") == project_id
+            and r.data.get("type") == typ and r.data.get("id") == ident and announced_by_plane(view, r.entity_id)]
+    named = {a.get("previous_version") for a in anns}
+    heads = sorted(str(a["version"]) for a in anns if a.get("version") not in named)
+    return heads[-1] if heads else None
+
+
+ADR_RECORD = "record:architecture_decision"
+BASELINE_RECORD = "record:verified_baseline"

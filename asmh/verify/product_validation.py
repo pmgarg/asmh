@@ -160,7 +160,7 @@ class ProductValidationService:
             sep = sb.separation()
             problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
             if problems:
-                v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
+                v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
                      "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
             return obs, v, sep, sb.artifact, list(sb.log)
 
