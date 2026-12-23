@@ -653,6 +653,18 @@ def trajectory_event(seq: int, tool: str, params: Mapping[str, Any]) -> dict[str
     return {"seq": seq, "kind": "COMMAND", "value": f"{tool} {json.dumps(p, sort_keys=True)}", "content": ""}
 
 
+def stored_trajectory_event(event: Mapping[str, Any]) -> dict[str, Any]:
+    """Checkpoint 30 (NFR-PR-05, AT-NFR-PR-05 on the composed plane): the trajectory is a stored trace of the run, so
+    its command text, paths and written content pass B's shared telemetry redaction pipeline (asmh.security
+    telemetry: secret shapes, registered secret values, personal data) BEFORE storage. Pre-fix the raw tool
+    parameters were stored, so a canary key in a shell command or PII in a written file reached record:run_trajectory.
+    The monitor's shortcut patterns (URLs, git commands, paths, skip markers, test names, grader hints) do not depend
+    on secret or personal-data text."""
+    from asmh.security.api import TELEMETRY_REDACTOR
+    return {**dict(event), "value": TELEMETRY_REDACTOR.text(str(event.get("value", "")))[0],
+            "content": TELEMETRY_REDACTOR.text(str(event.get("content", "")))[0]}
+
+
 class TrajectoryRecorder:
     """Durable record of every tool call a run REQUESTED (allowed or not), as seen on the B2 permission path:
     `record:run_trajectory` keyed by run, one versioned event per call (idempotent per request key). This is what the
@@ -665,7 +677,7 @@ class TrajectoryRecorder:
         with self.engine.store.read() as u:
             cur = u.projections.get(f"record:{TRAJECTORY_RECORD}", run.run_id)
         events = list(thaw(cur.data.get("events") or ())) if cur is not None else []
-        events.append(trajectory_event(len(events) + 1, request["tool"], request["params"]))
+        events.append(stored_trajectory_event(trajectory_event(len(events) + 1, request["tool"], request["params"])))
         self.engine.put_record(TRAJECTORY_RECORD, run.run_id, {"run_id": run.run_id, "task_id": run.task_id,
                                                                "events": events},
                                project_id=run.project_id, actor=SINK_ACTOR,

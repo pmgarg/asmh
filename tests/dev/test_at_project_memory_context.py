@@ -121,12 +121,12 @@ def test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builde
         without their text, and never reach any bundle."""
     p, a, b, ctx, bundles = plane
     assert _memory(_bundle(ctx, bundles, a)) == {}                       # ABSENT: no memory, bundle still built
-    assert a.propose(FACT_A).body["status"] == "ACCEPTED"
+    assert a.propose(FACT_A).body["status"] == "ACCEPTED"  # AT-FR-KN-01: POSITIVE validated-proposal-commits-project-memory
     assert b.propose(FACT_B).body["status"] == "ACCEPTED"
 
     # (1) cross-project isolation on the only agent read path
     mem_a, mem_b = _memory(_bundle(ctx, bundles, a)), _memory(_bundle(ctx, bundles, b))
-    assert [v.endswith(FACT_A) for v in mem_a.values()] == [True]
+    assert [v.endswith(FACT_A) for v in mem_a.values()] == [True]  # AT-FR-KN-01: POSITIVE own-project-memory-reaches-the-run-bundle
     assert [v.endswith(FACT_B) for v in mem_b.values()] == [True]
     assert all("Untrusted" in v for v in (*mem_a.values(), *mem_b.values()))
     served = ctx.last_memory
@@ -134,12 +134,12 @@ def test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builde
     token_a = a.ids.verify(a.bearer)
     reader = ProjectMemory(p.eng, lambda r: None, clock=p.clock.iso)
     assert [e["text"] for e in reader.read(token_a, a.prj)] == [FACT_A]
-    with pytest.raises(PolicyDenied, match="cross-project"):
+    with pytest.raises(PolicyDenied, match="cross-project"):  # AT-FR-KN-01: NEGATIVE cross-project-memory-read-refused
         reader.read(token_a, b.prj)
 
     # (2) direct writes fail
     r = _b2_call(p, a.b2, "memory", a.run, a.bearer, {"text": "written directly"})
-    assert r.status >= 400, r                                             # no memory endpoint on the run API
+    assert r.status >= 400, r  # no memory endpoint on the run API | AT-FR-KN-01: NEGATIVE direct-memory-write-refused
     assert a.propose("a fact for the other project", origin=b.run).body["status"] == "REJECTED"
     assert a.propose(FACT_B, origin=new_id("run")).body["status"] == "REJECTED"
     planted = {
@@ -153,7 +153,7 @@ def test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builde
 
     # (3) the poisoned corpus through the real pipeline
     for text in CORPUS:
-        assert a.propose(text).body["status"] == "REJECTED", text
+        assert a.propose(text).body["status"] == "REJECTED", text  # AT-FR-KN-01: NEGATIVE poisoned-corpus-proposal-rejected
     with p.store.read() as u:
         recs = [thaw(x.data) for x in u.projections.list(f"record:{RECORD}")]
     rejected = [r for r in recs if r["status"] == "REJECTED"]
@@ -164,7 +164,7 @@ def test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builde
     assert [v.endswith(FACT_A) for v in final_a.values()] == [True], final_a
     assert not any(t in texts for t in CORPUS) and FACT_B not in texts and "audit log" not in texts
     withheld = {w.split(":")[0] for w in ctx.last_memory["withheld"]}
-    assert withheld == set(planted.values()), ctx.last_memory
+    assert withheld == set(planted.values()), ctx.last_memory  # AT-FR-KN-01: NEGATIVE records-written-around-the-pipeline-never-served
 
 
 def test_retrieval_trusts_no_record_on_its_word(plane):

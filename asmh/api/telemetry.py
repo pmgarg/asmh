@@ -7,8 +7,9 @@ decisions, verification) join the same tree by task id.
 
 The collector never trusts identity from the runtime: `asmh.project_id`, `asmh.task_id` and `asmh.run_id` are
 stamped from the run record the batch was authenticated for, span ids are re-issued per run (a runtime cannot attach
-spans to another run's tree), string attributes are redacted (secret patterns and registered canaries) before
-storage, and model-call cost is computed from the routed model profile (C06.6 pricing), not reported by the runtime.
+spans to another run's tree), string attributes are redacted (secret patterns, registered canaries and B's shared
+telemetry pipeline: personal data, JWTs, registered secret values) before storage, and model-call cost is computed
+from the routed model profile (C06.6 pricing), not reported by the runtime.
 
 `completeness()` is the trace completeness check (AT-NFR-OB-01, AT-FR-RT-09); `overhead()` is the trace analysis of
 control-plane overhead against run wall time (AT-NFR-PF-02, under 10%). `otlp_json()` exports OTLP/JSON
@@ -90,7 +91,11 @@ class Redactor:
                 value = value.replace(c, "[REDACTED]")
             for pat in SECRET_PATTERNS:
                 value = pat.sub("[REDACTED]", value)
-            return value
+            # checkpoint 30 (NFR-PR-05): span attributes are stored telemetry, so they also pass B's shared redaction
+            # pipeline (secret shapes incl. JWTs and bearer headers, registered secret values, personal data: e-mail,
+            # phone, card, SSN, IBAN). Pre-fix only the context secret patterns ran: PII and JWTs were stored.
+            from asmh.security.api import TELEMETRY_REDACTOR
+            return TELEMETRY_REDACTOR.text(value)[0]
         if isinstance(value, (list, tuple)):
             return [self(v) for v in value]
         if isinstance(value, Mapping):
