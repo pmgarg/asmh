@@ -20,6 +20,12 @@ AT-FR-VR-08 measures the failure classifier on a labelled failure set against an
   evidence as qualified evidence). The report names the corpus digest and the classifier version (digest of the
   classification code), so a later code change needs a new report.
 
+Owner decision 9 (approved 2026-12-23, fixed BEFORE any result): the acceptance needs at least
+``DECISION_9_MIN_CASES`` (20) REAL failures labelled blind by the owner and an accuracy of at least
+``DECISION_9_MIN_ACCURACY`` (0.80). ``accuracy_report`` never calls a smaller corpus qualifying. The acceptance itself
+(blind packet, the owner's SIGNED labels, the system answers committed before labelling, the verdict) is
+``tools/classifier_accuracy.py``.
+
 ``python -m asmh.verify.recovery_qualification report --corpus FILE [--threshold-decision FILE]`` prints the report;
 ``packet --cases FILE`` writes the blind packet.
 """
@@ -44,6 +50,10 @@ CASE_SOURCES = ("REAL_RUN", "SYNTHETIC")
 RECOVERY_CLASSES = tuple(k5().schema("common.schema.json")["$defs"]["failureClass"]["enum"])   # = diagnosis recovery_class
 DIAGNOSIS_NOTE = "diagnosis.recorded"
 EVAL_OPERATOR_IDS = frozenset({"asmh-eval-operator"})
+# owner decision 9 (2026-12-23, "Approve all ten"): fixed before any result was seen; never lowered by a caller
+DECISION_9_MIN_CASES = 20
+DECISION_9_MIN_ACCURACY = 0.80
+DECISION_9_REF = "owner decision 9 (approved 2026-12-23): >= 80% correct on >= 20 real failures labelled blind"
 _CODE = Path(__file__).resolve().parent
 CLASSIFIER_SOURCES = ("recovery.py", "diagnosis.py", "run_failures.py", "recovery_qualification.py")
 
@@ -211,6 +221,10 @@ def accuracy_report(corpus: Mapping, *, threshold_decision: Mapping | None = Non
     synthetic = sum(1 for c in corpus["cases"] if c["source"] != "REAL_RUN")
     if synthetic:
         problems.append(f"{synthetic} case(s) are SYNTHETIC: a synthetic or development corpus never qualifies")
+    real = r.n - synthetic
+    if threshold is not None and real < DECISION_9_MIN_CASES:
+        problems.append(f"{real} REAL labelled case(s): {DECISION_9_REF} needs at least {DECISION_9_MIN_CASES} "
+                        "(never qualifying below it)")
     per_class = {k: {"n": sum(v.values()), "correct": v.get(k, 0)} for k, v in sorted(r.confusion.items())}
     return {"format": REPORT_FORMAT, "corpus": {"id": corpus["id"], "digest": corpus_digest(corpus),
                                                 "cases": r.n, "unlabelled": corpus.get("unlabelled", 0),

@@ -55,7 +55,7 @@
     },
     "FR-VR-08": {
       "blocked_on": "OWNER",
-      "reason": "owner threshold not set"
+      "reason": "needs >= 20 real failures labelled blind by the owner (decision 9); acceptance tooling tools/classifier_accuracy.py ready (export blind packet, owner-signed labels, sealed answers, verdict)"
     },
     "FR-VR-11": {
       "blocked_on": "OWNER",
@@ -95,7 +95,7 @@
     },
     "FR-SM-04": {
       "blocked_on": "OWNER",
-      "reason": "S1.9.5: human labels of real failures and the FR-VR-08 accuracy threshold (FR-SM-04 clauses themselves proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*)"
+      "reason": "S1.9.5: needs >= 20 real failures labelled blind by the owner (decision 9) (FR-SM-04 clauses themselves proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*)"
     },
     "FR-SM-16": {
       "blocked_on": "REVIEW",
@@ -135,23 +135,43 @@
     },
     "NFR-PR-01": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.1: production root composes data protection and fails closed (test_at_production_root.py); the owner's encrypted volumes, KMS custody volume and custodian key are not provisioned; whole-state rollback needs the external-anchor CR"
+      "reason": "S1.13.1: production root composes data protection and fails closed (test_at_production_root.py); the owner's encrypted volumes, KMS custody volume and custodian key are not provisioned; whole-state rollback needs the external-anchor CR; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-02": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.1: as NFR-PR-01"
+      "reason": "S1.13.1: as NFR-PR-01; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-03": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.2: production root runs legal holds and deletion proofs (test_at_production_root.py); owner volumes/custodian not provisioned"
+      "reason": "S1.13.2: production root runs legal holds and deletion proofs (test_at_production_root.py); owner volumes/custodian not provisioned; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-04": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.1: TLS 1.3 proven on the composed API (test_at_data_protection_composed.py::test_at_nfr_pr_04_*); story waits on the owner's data-protection deployment"
+      "reason": "S1.13.1: TLS 1.3 proven on the composed API (test_at_data_protection_composed.py::test_at_nfr_pr_04_*); story waits on the owner's data-protection deployment; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-07": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.4: production root registers backups and the drill (test_at_production_root.py); owner custodian and volumes not provisioned"
+      "reason": "S1.13.4: production root registers backups and the drill (test_at_production_root.py); owner custodian and volumes not provisioned; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
+    },
+    "FR-CP-07": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR pending, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "FR-RT-09": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR pending, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "FR-DT-02": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR pending, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "NFR-PF-02": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR pending, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "NFR-OB-01": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR pending, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
     }
   }
 }
