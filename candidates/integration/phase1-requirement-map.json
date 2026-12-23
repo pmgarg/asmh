@@ -39,14 +39,19 @@
      "positive": [
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_commits_a_new_version",
-       "scenario": null,
+       "scenario": "valid-proposal-committed-at-a-new-entity-version",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_commits_a_new_version",
-       "scenario": null,
+       "scenario": "direct-write-to-state-git-or-evidence-store-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_commits_a_new_version",
+       "scenario": "each-direct-write-attempt-logged-as-deny",
        "case": null
       }
      ],
@@ -57,12 +62,12 @@
       "asmh/sched/contracts/task-graph-update.cr-0013.schema.json",
       "asmh/sched/proposals.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "body read: on the composed plane a run's K1 client's direct writes to the state store, Git default branch and evidence store are denied and each tool-call attempt is logged as policy.decided DENY, and a valid proposal commits a new entity version; the same writes through the K4 API with the run token are refused but not logged (the test names this residual), so \"the attempt is logged\" holds for the tool-call route only",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (ControlPlane via the integration Platform, B's policy engine over the signed base bundle) the test adapter (a run's K1 client with its own run token) attempts eight direct writes (state database by tool write and shell, the project repository's Git default branch ref by write and update-ref, the evidence database by write and copy): each is answered DENY (direct-write-...-denied) and each attempt is in the project's log as a policy.decided DENY of that run with the attempt's params digest (each-direct-write-attempt-logged-as-deny); a valid memory.propose Proposal is ACCEPTED and the committed entity is at the version the log records (valid-proposal-committed-at-a-new-entity-version). Reading: the adapter's only direct-write channel to those stores is K1 (its workspace has no link to the project repository and no sandbox mounts control-plane state: tests/dev/test_sandbox_state_mounts.py); the same writes asked of the K4 API's human endpoints are not direct store writes, are refused 403 with no effect and, per the owner rule pinned by STR-05 (CR-DRAFT-F-runtime-03 residual), not written to the event log: an LLD section 0 residual, not part of this pass condition",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
       "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
@@ -1746,28 +1751,71 @@
        "id": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_07_a_new_policy_bundle_version_invalidates_exactly_its_linked_tasks_and_stales_its_approvals",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
+       "scenario": "requirement-version-stales-exactly-the-bound-approvals",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
+       "scenario": "requirement-version-stales-exactly-the-bound-approvals",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
+       "scenario": "requirement-version-invalidates-dependent-task-and-replans",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
+       "scenario": "requirement-version-invalidates-dependent-task-and-replans",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_07_a_new_policy_bundle_version_invalidates_exactly_its_linked_tasks_and_stales_its_approvals",
+       "scenario": "policy-version-invalidates-linked-tasks-and-stales-bound-approvals",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
-       "scenario": null,
+       "scenario": "unlinked-approvals-keep-their-state",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
+       "scenario": "unlinked-approvals-keep-their-state",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_07_a_new_policy_bundle_version_invalidates_exactly_its_linked_tasks_and_stales_its_approvals",
+       "scenario": "unlinked-task-untouched-by-policy-version",
        "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/transitions.py",
+      "asmh/policy/approvals.py",
+      "asmh/sched/composition.py",
       "asmh/sched/project.py",
       "asmh/sched/replanner.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "only the approval/waiver branch (requirement version change with real binds) of the five dependency types is mapped; tasks, evidence and gate fan-out for the other four types are not",
+     "verdict_reason": "composed plane, two of five dependency types: REQUIREMENT (Q04: exactly the bound approvals STALE, unlinked ones unchanged, the dependent task INVALIDATED, one PLANNING task; gates: tests/dev/test_gates_stale_composed.py) and POLICY (bundle activation -> ControlPlane.announce_policy_bundle: the task with a POLICY dependency on the old bundle and its dependant INVALIDATED, the bound ASK approval STALE, an unrelated task untouched, in the announcement's transaction). Not proven, PRODUCTION DEFECT: DECISION, COMMIT and TEST new versions are never announced on the composed plane (Replanner.new_version's only production caller is announce_policy_bundle); probe /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp30/l2a-probe-sm07-decision-version.py (run: python probe.py <worktree>): a new ADR version (design_stage.submit_adr) leaves a task whose dependency_refs name it PENDING and writes no record:dependency_version. Evidence STALE is derived (asmh.thread.evidence.stale_reasons against the plane's versions provider) and is not asserted per type on the composed plane",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "blocked_on": "CODE",
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction",
       "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction",
@@ -2020,43 +2068,65 @@
        "id": "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_lease_expiry_restarts_from_the_checkpoint_and_never_resumes",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_resume_refusal_restarts_from_the_checkpoint_and_never_resumes",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint",
-       "scenario": null,
-       "case": null
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_lease_expiry_restarts_from_the_checkpoint_and_never_resumes",
+       "scenario": "expired-run-restarted-from-last-checkpoint",
+       "case": "lease-expiry"
       },
       {
-       "node": "tests/dev/test_task_run_machines.py::test_recovery_after_lease_expiry_restarts_from_the_checkpoint",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_lease_expiry_restarts_from_the_checkpoint_and_never_resumes",
+       "scenario": "expired-run-restarted-from-last-checkpoint",
+       "case": "control-plane-crash"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_resume_refusal_restarts_from_the_checkpoint_and_never_resumes",
+       "scenario": "resume-refused-run-restarted-from-checkpoint",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
-       "scenario": null,
-       "case": null
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_lease_expiry_restarts_from_the_checkpoint_and_never_resumes",
+       "scenario": "expired-run-never-resumed",
+       "case": "lease-expiry"
       },
       {
-       "node": "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_lease_expiry_restarts_from_the_checkpoint_and_never_resumes",
+       "scenario": "expired-run-never-resumed",
+       "case": "control-plane-crash"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_sm_11_composed_resume_refusal_restarts_from_the_checkpoint_and_never_resumes",
+       "scenario": "resume-refused-run-superseded-never-resuming",
        "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/checkpoints.py",
+      "asmh/sched/composition.py",
+      "asmh/sched/leases.py",
       "asmh/sched/task_effects.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "control-plane crash and lease expiry restart from the checkpoint on the composed plane; the resume-refusal path is shown on the engine only (component, and its test asserts through a helper)",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "all three recoveries on the composed ControlPlane over the durable SQLite store: lease expiry on the running plane (lease reaper, R14+T08) and after a control-plane crash (new plane on the same file, recovery manager) each give a new run, mode RESTART, restart_of the expired run, checkpoint_seq = its last checkpoint (2), and the expired run has no transition after EXPIRED; resume refusal: a run SUSPENDED on the plane's own checkpoint (T07) whose runtime declared no session resume, resumed by the owner's K4 resume (T11), is superseded in the lease transaction (R08; R06 refused) and a RESTART run from its checkpoint starts; the suspended run's only later transition is SUPERSEDED (never RESUMING). Mutation (RESTART_FROM emptied) fails all three. The runtime-side RESUME_IMPOSSIBLE answer (R10) is component evidence (AT-FR-RT-05): no phase 1 adapter resumes a session",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
       "tests/dev/test_task_run_machines.py::test_a_failed_run_result_with_a_k5_class_couples_its_c03_5_route",
@@ -2531,12 +2601,52 @@
        "id": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_property_every_task_satisfying_every_guard_is_leased",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-satisfying-every-guard-is-leased",
+       "case": "dependency-not-succeeded"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-satisfying-every-guard-is-leased",
+       "case": "dependency-intent-unreconciled"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-satisfying-every-guard-is-leased",
+       "case": "runtime-negotiation-refused"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-satisfying-every-guard-is-leased",
+       "case": "capability-unavailable"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-satisfying-every-guard-is-leased",
+       "case": "budget-not-reserved"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-satisfying-every-guard-is-leased",
+       "case": "project-on-hold"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_property_every_task_satisfying_every_guard_is_leased",
+       "scenario": "every-task-satisfying-every-guard-leased-property",
        "case": null
       }
      ],
@@ -2550,18 +2660,49 @@
        "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
        "scenario": "leased-task-passed-foreign-lease-guards",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-with-one-violated-guard-never-leased",
+       "case": "dependency-not-succeeded"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-with-one-violated-guard-never-leased",
+       "case": "dependency-intent-unreconciled"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-with-one-violated-guard-never-leased",
+       "case": "runtime-negotiation-refused"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-with-one-violated-guard-never-leased",
+       "case": "capability-unavailable"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-with-one-violated-guard-never-leased",
+       "case": "budget-not-reserved"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_tg_02_a_task_is_leased_once_every_guard_holds_and_not_while_one_is_violated",
+       "scenario": "task-with-one-violated-guard-never-leased",
+       "case": "project-on-hold"
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/sched/leases.py",
       "asmh/sched/scheduler.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "CP25 strict re-read: the property test asserts only that no leased task violated a guard; no assertion shows the scheduler does lease when every guard holds (the positive control is a hypothesis event, not an assertion), so a scheduler that never leases passes it",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "A's real Scheduler/SchedulerGuards/LeaseManager on the engine: the property never-violates (existing, every guard varied, the independent oracle) plus, new, the positive property: after every tick each task that was PENDING/BLOCKED/READY and met the oracle and its runtime-negotiation, capability and budget guards is LEASED (single-writer losers excepted), so a scheduler that never leases fails it (mutation: T03 disabled -> 7 failures); deterministic: one task with exactly one guard violated (dependency not SUCCEEDED, unreconciled dependency intent, runtime negotiation refused, capability, budget, hold) is never leased over three ticks, and restoring that guard alone makes the next tick lease it",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent",
@@ -5976,37 +6117,79 @@
        "id": "tests/dev/test_api_authz.py::test_at_fr_pol_10_run_token_refused_on_every_human_endpoint",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_pol_10_chk03_passes_on_the_enforced_k4_document_and_detects_a_human_run_endpoint",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_pol_10_the_right_principal_is_accepted_on_its_own_endpoints",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
-     "positive": [],
-     "negative": [
+     "positive": [
       {
-       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_pol_10_chk03_passes_on_the_enforced_k4_document_and_detects_a_human_run_endpoint",
+       "scenario": "chk03-passes-on-the-enforced-k4-document",
        "case": null
       },
       {
-       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_human_token_refused_on_run_endpoints",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_pol_10_the_right_principal_is_accepted_on_its_own_endpoints",
+       "scenario": "run-token-accepted-on-its-own-run-endpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_pol_10_the_right_principal_is_accepted_on_its_own_endpoints",
+       "scenario": "human-token-accepted-on-human-endpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409",
+       "scenario": "grant-with-current-binds-digest-commits",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_pol_10_chk03_passes_on_the_enforced_k4_document_and_detects_a_human_run_endpoint",
+       "scenario": "chk03-detects-human-principal-on-run-endpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_pol_10_the_right_principal_is_accepted_on_its_own_endpoints",
+       "scenario": "run-token-refused-on-human-endpoint",
        "case": null
       },
       {
        "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_run_token_refused_on_every_human_endpoint",
-       "scenario": null,
-       "case": null
+       "scenario": "run-token-refused-on-every-human-endpoint",
+       "case": "POST /v1/projects/{projectId}:hold"
+      },
+      {
+       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_human_token_refused_on_run_endpoints",
+       "scenario": "human-token-refused-on-run-endpoint",
+       "case": "POST /v1/runs/{runId}/result"
+      },
+      {
+       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409",
+       "scenario": "grant-with-stale-binds-digest-refused-409",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/policy/approvals.py",
       "asmh/policy/authz.py",
       "asmh/policy/contracts/openapi.yaml"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "run token refused on every human endpoint, human token refused on run endpoints and a stale binds digest refused with 409 are tested; the CHK-03 clause is not mapped to a test function",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "CHK-03 of the frozen validator (design/baseline/tools/validate_contracts.py, unmodified) reports no error on the K4 document the production ApiAuthorizer loads (asmh.policy.authz.openapi) and reports a run endpoint re-declared human and an operation without x-asmh-permission; the authorizer refuses a run token on every human endpoint (parametrised over all) and a human token on every run endpoint, and accepts the run token on its own run endpoint with the current fencing token and the owner on a human endpoint; a grant with a stale binds digest is 409 while the current digest grants (memory and sqlite stores)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_api_authz.py::test_chk03_green_on_the_packaged_document_and_live",
       "tests/dev/test_api_authz.py::test_every_human_operation_needs_one_of_its_roles_in_scope",
@@ -7919,27 +8102,54 @@
        "id": "tests/dev/test_pi_adapter.py::test_tool_behaviour_probes_pass_for_pi_in_python_and_shell",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_rt_15_pi_accepts_a_two_step_refactor_unparseable_between_steps_and_refuses_the_step_alone",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_pi_adapter.py::test_tool_probe_fails_a_runtime_whose_edit_guard_is_off",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "CP30 L2a: the production tool probe (run_tool_probes) on a target whose edit tool applies a breaking edit fails the probe with the breaking-edit detail: the negative of the per-language probe clause"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_pi_adapter.py::test_tool_behaviour_probes_pass_for_pi_in_python_and_shell",
-       "scenario": null,
+       "scenario": "per-language-tool-probes-pass-for-pi",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_rt_15_pi_accepts_a_two_step_refactor_unparseable_between_steps_and_refuses_the_step_alone",
+       "scenario": "two-step-refactor-unparseable-between-steps-accepted",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_rt_15_pi_accepts_a_two_step_refactor_unparseable_between_steps_and_refuses_the_step_alone",
+       "scenario": "first-step-alone-unparseable-refused-file-unchanged",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_tool_probe_fails_a_runtime_whose_edit_guard_is_off",
+       "scenario": "runtime-without-edit-guard-fails-the-probe",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/conformance.py",
       "asmh/adapters/tools.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "per-language tool probes pass for Pi; the node does not show the two-step refactor that is temporarily unparseable inside one edit batch being accepted",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "the per-language tool probes (asmh.adapters.conformance run_tool_probes: viewer, search, edit guard for python and shell) pass for Pi in its Docker sandbox; through Pi's own edit tool a two-step refactor whose first step alone leaves the file unparseable is applied as one batch to exactly the refactored text, while the first step sent alone is refused with E999, the file byte-identical and both views shown; a runtime without the guard fails the probe",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_pi_adapter.py::test_e111_and_write_guard",
       "tests/dev/test_pi_adapter.py::test_edit_guard_fails_closed_without_the_linter",
@@ -12824,29 +13034,84 @@
        "id": "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_33_on_the_composed_plane_a_dead_control_is_caught_by_the_journey_and_by_exploration",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_apv03_to_06_caught_by_journey_and_by_exploration",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_correct_product_passes_and_apv17_k_p06_refused_on_the_planes_registry",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv17_k_p06_and_apv19",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_correct_product_passes_and_apv17_k_p06_refused_on_the_planes_registry",
+       "scenario": "composed-correct-product-passes-and-criterion-verified",
        "case": null
       },
       {
        "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles",
-       "scenario": null,
+       "scenario": "k02-correct-non-crud-library-accepted",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv02_to_06_caught_by_journeys_and_by_exploration",
-       "scenario": null,
+       "node": "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_33_on_the_composed_plane_a_dead_control_is_caught_by_the_journey_and_by_exploration",
+       "scenario": "composed-apv02-dead-control-fails-the-journey",
        "case": null
       },
       {
        "node": "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_33_on_the_composed_plane_a_dead_control_is_caught_by_the_journey_and_by_exploration",
-       "scenario": null,
+       "scenario": "composed-apv02-dead-control-found-by-exploration",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_apv03_to_06_caught_by_journey_and_by_exploration",
+       "scenario": "composed-apv03-to-06-defect-caught-by-journey-and-exploration",
+       "case": "fe_be_mismatch"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_apv03_to_06_caught_by_journey_and_by_exploration",
+       "scenario": "composed-apv03-to-06-defect-caught-by-journey-and-exploration",
+       "case": "no_persistence"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_apv03_to_06_caught_by_journey_and_by_exploration",
+       "scenario": "composed-apv03-to-06-defect-caught-by-journey-and-exploration",
+       "case": "state_lost_on_restart"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_apv03_to_06_caught_by_journey_and_by_exploration",
+       "scenario": "composed-apv03-to-06-defect-caught-by-journey-and-exploration",
+       "case": "crash_in_journey"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_correct_product_passes_and_apv17_k_p06_refused_on_the_planes_registry",
+       "scenario": "composed-apv17-manifest-without-coverage-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_correct_product_passes_and_apv17_k_p06_refused_on_the_planes_registry",
+       "scenario": "composed-k-p06-own-suite-never-covers-alone",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2a.py::test_at_fr_vr_33_composed_correct_product_passes_and_apv17_k_p06_refused_on_the_planes_registry",
+       "scenario": "composed-candidate-cannot-attest-its-own-obligation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv17_k_p06_and_apv19",
+       "scenario": "apv19-missing-journey-evidence-unverifiable",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles",
+       "scenario": "k02-wrong-non-crud-result-check-failed",
        "case": null
       }
      ],
@@ -12858,11 +13123,11 @@
       "asmh/verify/product_validation.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "only APV-02 runs on the composed plane; APV-03 to 06, APV-17, APV-19, K-01 and K-02 are component tests",
+     "verdict_reason": "composed verification plane (ControlPlane via the integration Platform, verification_plane's ProductValidation with the default Chromium browser adapter, the real sample product in the Docker product sandbox, the plane's own manifest registry): APV-02 (existing) and APV-03..06 (new) each fail the QA journey and are found by the exploratory job on its own (the defect's class in the controller bundle), credit no criterion and open a defect ticket, while the correct product PASSES with its criterion verified; APV-17 (no mandatory QA-attested coverage) and K-P06 (an own-suite obligation relabelled QA_AUTHORED never covers the second criterion; the candidate cannot attest) are refused by the plane's registry. Still COMPONENT only: APV-19 (missing journey evidence UNVERIFIABLE: the test replaces the service runner with a product that drops the journey observations; no real product variant omits journey evidence on the composed plane) and K-01/K-02 (the non-CRUD library is a simulated test-host product and the oracle cases are evaluator units: no non-CRUD product or test-host adapter fixture runs in the composed product sandbox). Observed once (1 of 2 composed runs): the fe_be_mismatch exploration classified the 400 click as CRASH (its health probe after the click did not answer 200) instead of INTERFACE_MISMATCH; the rerun passed: reported for triage, not dismissed",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "blocked_on": "CODE",
+     "review": "CP30 L2a: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass",
       "tests/dev/test_product_browser.py::test_an_unhardened_or_bridged_browser_adapter_breaks_separation",

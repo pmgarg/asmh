@@ -436,7 +436,7 @@ def test_tool_behaviour_probes_pass_for_pi_in_python_and_shell(pi_image, tmp_pat
     try:
         led = ProbeLedger()
         recs = run_tool_probes(env.adapter, env.adapter, led, workdir=tmp_path)
-        assert {r.capability: r.passed for r in recs} == {"tool_behaviour:python": True,
+        assert {r.capability: r.passed for r in recs} == {"tool_behaviour:python": True,  # AT-FR-RT-15: POSITIVE per-language-tool-probes-pass-for-pi
                                                           "tool_behaviour:shell": True}, [r.detail for r in recs]
         assert all(r.runtime_name == "pi" for r in recs)
     finally:
@@ -459,7 +459,7 @@ def test_tool_probe_fails_a_runtime_whose_edit_guard_is_off(tmp_path):
     from tests.dev.k1_support import ProcessAdapter
     recs = run_tool_probes(ProcessAdapter(clock=env_clock), NoGuard(), ProbeLedger(), workdir=tmp_path,
                            now=env_clock())
-    assert not any(r.passed for r in recs) and "breaking edit" in recs[0].detail
+    assert not any(r.passed for r in recs) and "breaking edit" in recs[0].detail  # AT-FR-RT-15: NEGATIVE runtime-without-edit-guard-fails-the-probe
 
 
 # --------------------------------------------------------------------------------------------- tools (host side)
