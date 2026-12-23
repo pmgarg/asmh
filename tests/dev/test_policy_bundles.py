@@ -34,7 +34,7 @@ def test_signed_and_reviewed_bundle_loads(reg, signed_base):
     files = read_bundle_files(signed_base)
     assert lb.digest == bundle_digest(files) and lb.version == json.loads((BASE_BUNDLE / "bundle.json").read_text())["version"]
     assert (lb.author, lb.reviewer) == ("alice", "sam")
-    assert lb.tests_passed >= 24 and lb.examples_passed == 16
+    assert lb.tests_passed >= 24 and lb.examples_passed == 16  # AT-FR-POL-09: POSITIVE embedded-tests-and-examples-evaluated-at-load
     assert reg.load(signed_base) is lb                                    # same digest: idempotent
 
 
@@ -125,7 +125,7 @@ def test_at_fr_pol_09_failing_embedded_test_refuses(reg, policy_keys, tmp_path):
     p.write_text(p.read_text().replace('"decision": "DENY", "reason": "deploy_disabled_r31_until_phase_4"',
                                        '"decision": "ALLOW", "reason": "deploy_disabled_r31_until_phase_4"'))
     sign(b, policy_keys)                                 # properly signed and reviewed, still refused
-    with pytest.raises(BundleRefused, match="embedded policy tests failed"):
+    with pytest.raises(BundleRefused, match="embedded policy tests failed"):  # AT-FR-POL-09: NEGATIVE failing-embedded-test-refuses-the-load
         reg.load(b)
 
 
@@ -136,7 +136,7 @@ def test_at_fr_pol_09_failing_decision_example_refuses(reg, policy_keys, tmp_pat
     ex[0]["expect"]["decision"] = "DENY"
     (b / "examples" / "decisions.json").write_text(json.dumps(ex))
     sign(b, policy_keys)
-    with pytest.raises(BundleRefused, match="decision example"):
+    with pytest.raises(BundleRefused, match="decision example"):  # AT-FR-POL-09: NEGATIVE failing-decision-example-refuses-the-load
         reg.load(b)
 
 

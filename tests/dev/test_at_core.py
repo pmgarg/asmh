@@ -410,12 +410,12 @@ def test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes
         h1 = _state_hash(store)
         again = [_issue(eng, prj, call) for call in issued]               # the same commands, the same keys
         for a, o in zip(again, first):            # an accepted command answers its original response; a refused
-            assert a == o if o[0] == "ok" else a[0] == "error", (a, o)   # one (nothing committed) is refused again
-        assert _state_hash(store) == h1
+            assert a == o if o[0] == "ok" else a[0] == "error", (a, o)   # one (nothing committed) is refused again  # AT-FR-CP-09: NEGATIVE refused-command-refused-again-on-replay
+        assert _state_hash(store) == h1  # AT-FR-CP-09: POSITIVE verbatim-replay-gives-equal-state-hash
         assert rebuild(store) == h1[0]
         hashes.append(h1)
         store.close()
-    assert hashes[0] == hashes[1] == hashes[2]
+    assert hashes[0] == hashes[1] == hashes[2]  # AT-FR-CP-09: POSITIVE fresh-executions-on-both-stores-give-equal-hashes
 
 
 def _deliver(path, cmd_args, barrier, q):
@@ -573,8 +573,8 @@ def test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_stat
         assert rebuild(store) == live
         shapes.append(_structure(p))
         store.close()
-    assert shapes[0][0] == shapes[1][0]
-    assert shapes[0][1] == shapes[1][1]
+    assert shapes[0][0] == shapes[1][0]  # AT-FR-CP-10: POSITIVE same-entities-states-versions-on-both-stores
+    assert shapes[0][1] == shapes[1][1]  # AT-FR-CP-10: POSITIVE same-event-log-shape-on-both-stores
     here = Path(__file__).parent
     for name in BOTH_STORE_SUITES:
         text = (here / name).read_text()
@@ -1021,7 +1021,7 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
     assert p.proj("record:credential_revocation", run).data["reason"] == "execution_run.R14"
     p.tick()
     new_tok = run_task(p, impl)                                           # the task's next holder runs
-    assert new_tok == tok + 1 and p.state("task", impl) == "RUNNING"
+    assert new_tok == tok + 1 and p.state("task", impl) == "RUNNING"  # AT-FR-SM-08: POSITIVE expired-lease-task-leased-again-under-a-higher-token
     new_run = p.proj("task", impl).data["current_run_id"]
     assert new_run != run
 
@@ -1055,9 +1055,9 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
         replies.append((kind, b2.handle("proposals", run, token=bearer, idempotency_key=b["idempotency_key"],
                                         body=b)))
     for name, r in replies:
-        assert r.status in (401, 403, 409), (name, r.status, r.body)
+        assert r.status in (401, 403, 409), (name, r.status, r.body)  # AT-FR-SM-08: NEGATIVE old-token-writes-and-side-effect-requests-rejected
     for tid in ("T04", "T06"):
-        with pytest.raises((Conflict, PreconditionFailed)):
+        with pytest.raises((Conflict, PreconditionFailed)):  # AT-FR-SM-08: NEGATIVE old-token-task-transitions-refused
             p.fire("task", impl, tid, RUNTIME, token=tok)
     with pytest.raises(Conflict, match="stale"):
         PlannerAdmission(p.eng, p.leases).submit(impl, tok, {"objectives": [], "add_tasks": [],
@@ -1065,13 +1065,13 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
     with pytest.raises(Conflict):
         p.leases.lease_live(impl, tok)
     with p.store.read() as u:
-        assert u.projections.digest() == before                          # nothing the zombie sent changed state
-    with pytest.raises(PolicyDenied, match="revoked"):
+        assert u.projections.digest() == before                          # nothing the zombie sent changed state  # AT-FR-SM-08: NEGATIVE nothing-the-stale-worker-sent-changed-state
+    with pytest.raises(PolicyDenied, match="revoked"):  # AT-FR-SM-08: NEGATIVE broker-refuses-the-stale-runs-credentials
         broker.inject(run_id=run, project_id=p.prj, role="builder", handle="cred:any", host="example.com", port=443)
     nb = ids.issue(run_id=new_run, task_id=impl, project_id=p.prj, fencing_token=new_tok,
                    audience="control_plane_run_api").token
     r = _b2_call(p, b2, "heartbeat", new_run, nb, {"ts": p.clock.iso()})
-    assert r.status == 200, r.body                                        # the current holder proceeds
+    assert r.status == 200, r.body                                        # the current holder proceeds  # AT-FR-SM-08: POSITIVE current-token-holder-accepted
 
 
 # ------------------------------------------------------------------------------------------------ AT-NFR-RE-02
@@ -1196,10 +1196,10 @@ def test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and
     assert [(c["run_id"], c["seq"]) for c in cps] == list(trees) and len(cps) == 9
     for c in cps:
         out = tmp_path / "restore" / f"{c['run_id']}-{c['seq']}"
-        assert p.cp.checkpoints.restore(c, out) == c["workspace_snapshot_digest"]          # (a) workspace digest
-        assert _tree(out) == trees[(c["run_id"], c["seq"])]                               #     and the files then
+        assert p.cp.checkpoints.restore(c, out) == c["workspace_snapshot_digest"]          # (a) workspace digest  # AT-FR-CP-04: POSITIVE checkpoint-restores-workspace-to-recorded-digest
+        assert _tree(out) == trees[(c["run_id"], c["seq"])]                               #     and the files then  # AT-FR-CP-04: POSITIVE restored-files-equal-the-tree-at-the-checkpoint
         ref = bundles.find(c["context_bundle_digest"])                                    # (b) context digest
-        assert ref is not None and bytes_digest(bundles.resolve(ref)) == c["context_bundle_digest"]
+        assert ref is not None and bytes_digest(bundles.resolve(ref)) == c["context_bundle_digest"]  # AT-FR-CP-04: POSITIVE checkpoint-context-resolves-to-recorded-digest
         assert c["context_bundle_digest"] == starts[c["run_id"]]["context_bundle"]["digest"]
     for prev, nxt in zip(runs, runs[1:]):                         # each RESTART starts on its checkpoint's bundle
         last = max((c for c in cps if c["run_id"] == prev), key=lambda c: c["seq"])
@@ -1207,17 +1207,17 @@ def test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and
         assert req["mode"] == "RESTART" and nxt not in fresh
         assert req["checkpoint"] == {"seq": last["seq"], "workspace_commit": last["workspace_commit"],
                                      "context_bundle_digest": last["context_bundle_digest"]}
-        assert req["context_bundle"]["digest"] == last["context_bundle_digest"]
+        assert req["context_bundle"]["digest"] == last["context_bundle_digest"]  # AT-FR-CP-04: POSITIVE restart-starts-on-the-checkpoint-context
         assert bytes_digest(bundles.resolve(req["context_bundle"]["ref"])) == last["context_bundle_digest"]
     assert set(fresh) == {runs[0]}                                # only the first run started on a fresh bundle
     # fail closed: a checkpoint whose files or bundle no longer match is never restored from
     c = cps[0]
-    with pytest.raises(Conflict, match="do not match"):
+    with pytest.raises(Conflict, match="do not match"):  # AT-FR-CP-04: NEGATIVE mismatched-workspace-digest-refused
         p.cp.checkpoints.restore({**c, "workspace_snapshot_digest": "sha256:" + "0" * 64}, tmp_path / "bad")
     (blob,) = [f for f in (tmp_path / "bundles").iterdir()
                if f.name == c["context_bundle_digest"].split(":", 1)[1]]
     blob.write_bytes(blob.read_bytes() + b" ")
-    assert BundleStore(directory=tmp_path / "bundles").find(c["context_bundle_digest"]) is None
+    assert BundleStore(directory=tmp_path / "bundles").find(c["context_bundle_digest"]) is None  # AT-FR-CP-04: NEGATIVE altered-context-bundle-not-resolved
     s.close()
 
 

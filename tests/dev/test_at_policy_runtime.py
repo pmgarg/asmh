@@ -98,18 +98,18 @@ def test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes(
                     executed.append(atype)
                     return atype
                 try:
-                    assert pep.enforce(inp, execute) == atype
+                    assert pep.enforce(inp, execute) == atype  # AT-FR-POL-01: POSITIVE allowed-type-executes-only-after-its-durable-log-entry
                 except (PolicyDenied, ApprovalRequired, Deferred):
                     logged = _on_disk(path)
                     assert len(logged) == before + 1 and logged[-1]["action_type"] == atype
-                    assert logged[-1]["decision"] in ("DENY", "ASK", "DEFER") and atype not in executed
+                    assert logged[-1]["decision"] in ("DENY", "ASK", "DEFER") and atype not in executed  # AT-FR-POL-01: NEGATIVE refused-type-logged-and-never-executed
         finally:
             store.close()
         logged = _on_disk(path)
-        assert sorted({x["action_type"] for x in logged}) == K6_TYPES              # every type has a log entry
+        assert sorted({x["action_type"] for x in logged}) == K6_TYPES              # every type has a log entry  # AT-FR-POL-01: POSITIVE every-k6-action-type-has-a-durable-log-entry
         executed_under[name] = executed
-    assert sorted(executed_under["allow_all"]) == K6_TYPES                         # every type executed after its log
-    assert {"deploy", "waiver.grant", "policy.change"}.isdisjoint(executed_under["base"])   # phase 1 bundle refuses
+    assert sorted(executed_under["allow_all"]) == K6_TYPES                         # every type executed after its log  # AT-FR-POL-01: POSITIVE every-k6-action-type-executed-after-its-log-entry
+    assert {"deploy", "waiver.grant", "policy.change"}.isdisjoint(executed_under["base"])   # phase 1 bundle refuses  # AT-FR-POL-01: NEGATIVE phase1-bundle-refused-types-never-execute
     assert {"tool.call", "net.egress", "dep.add", "git.merge", "spend.reserve", "memory.write",
             "cred.issue"} <= set(executed_under["base"])                          # the FR-POL-01 list, allowed
 
@@ -142,12 +142,12 @@ def test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_pa
     logged = _on_disk(path)
     assert [x["decision"] for x in logged] == list(cases)
     for (want, d), x in zip(out.items(), logged):
-        assert d["decision"] == want and not list(validator.iter_errors(d)), (want, d)
-        assert {k for k in payload_of.values() if k in d} == ({payload_of[want]} if want in payload_of else set())
-        assert d["params_digest"] == cases[want]["action"]["params_digest"]            # valid for these params only
+        assert d["decision"] == want and not list(validator.iter_errors(d)), (want, d)  # AT-FR-POL-02: POSITIVE every-outcome-produced-and-schema-valid
+        assert {k for k in payload_of.values() if k in d} == ({payload_of[want]} if want in payload_of else set())  # AT-FR-POL-02: POSITIVE each-outcome-carries-exactly-its-payload
+        assert d["params_digest"] == cases[want]["action"]["params_digest"]            # valid for these params only  # AT-FR-POL-02: POSITIVE decision-bound-to-the-decided-params-digest
         assert x["decision_id"] == d["decision_id"] and x["reasons"] == d["reasons"] and x["reasons"]
-        assert x["bundle_version"] == lb.version and x["bundle_digest"] == lb.digest
-        assert x["params_digest"] == d["params_digest"] and x["input_digest"].startswith("sha256:")
+        assert x["bundle_version"] == lb.version and x["bundle_digest"] == lb.digest  # AT-FR-POL-02: POSITIVE logged-with-the-bundle-version-in-force
+        assert x["params_digest"] == d["params_digest"] and x["input_digest"].startswith("sha256:")  # AT-FR-POL-02: POSITIVE logged-with-input-digest-and-result
         assert x["latency_ms"] >= 0 and x["ts"].endswith("Z")
     # the input digest is the digest of the decided input (with the engine's own history): a different input differs
     assert len({x["input_digest"] for x in logged}) == len(logged)
@@ -157,8 +157,8 @@ def test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_pa
     base = {"decision_id": out["ALLOW"]["decision_id"], "reasons": ["r"], "params_digest": "sha256:" + "0" * 64,
             "bundle": lb.ref()}
     for want, key in payload_of.items():
-        assert list(validator.iter_errors({**base, "decision": want})), want              # missing its payload
-        assert list(validator.iter_errors({**base, "decision": "ALLOW", key: out[want][key]})), key   # extra payload
+        assert list(validator.iter_errors({**base, "decision": want})), want              # missing its payload  # AT-FR-POL-02: NEGATIVE outcome-missing-its-payload-rejected-by-k6-schema
+        assert list(validator.iter_errors({**base, "decision": "ALLOW", key: out[want][key]})), key   # extra payload  # AT-FR-POL-02: NEGATIVE outcome-with-another-outcomes-payload-rejected-by-k6-schema
 
 
 # ------------------------------------------------------------------------------------------------- AT-FR-POL-04
@@ -181,13 +181,13 @@ def test_at_fr_pol_04_unsigned_or_unreviewed_bundle_never_loads(policy_keys, pol
     reg = PolicyBundleRegistry(policy_trust)
     try:
         unsigned = copy_base(tmp_path / "unsigned")
-        with pytest.raises(BundleRefused, match="unsigned"):
+        with pytest.raises(BundleRefused, match="unsigned"):  # AT-FR-POL-04: NEGATIVE unsigned-bundle-load-fails
             reg.load(unsigned)
         self_reviewed = copy_base(tmp_path / "self")
         sign(self_reviewed, policy_keys, author="alice", reviewer="alice")
         with pytest.raises(BundleRefused):
             reg.load(self_reviewed)
-        assert reg.active() is None
+        assert reg.active() is None  # AT-FR-POL-04: NEGATIVE no-refused-bundle-becomes-active
     finally:
         reg.close()
 
@@ -213,7 +213,7 @@ def test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plan
         _, impl = to_implementation(p)
         p.tick()
         run = p.proj("task", impl).data["current_run_id"]
-        assert thaw(p.proj("execution_run", run).data)["policy_bundle"] == in_force
+        assert thaw(p.proj("execution_run", run).data)["policy_bundle"] == in_force  # AT-FR-POL-04: POSITIVE run-record-carries-the-bundle-in-force
         builder = RequestBuilder(store, context=lambda r, t: {"ref": "ctx/1", "digest": "sha256:" + "1" * 64},
                                  credentials=lambda r: "h", policy_bundle=lambda r: POLICY_BUNDLE,
                                  model=lambda t: ({"provider": "p", "model_id": "m", "model_version": "1"}, "prof"),
@@ -231,7 +231,7 @@ def test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plan
         p.tick()
         run2 = p.proj("task", impl).data["current_run_id"]
         assert run2 != run and tok
-        assert thaw(p.proj("execution_run", run2).data)["policy_bundle"] == dict(reg.active()[0].ref())
+        assert thaw(p.proj("execution_run", run2).data)["policy_bundle"] == dict(reg.active()[0].ref())  # AT-FR-POL-04: POSITIVE next-run-records-the-newer-bundle
         assert thaw(p.proj("execution_run", run).data)["policy_bundle"] == in_force
     finally:
         reg.close()
@@ -251,7 +251,7 @@ def test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plan
         fire_project(q.eng, q.prj, "P01", actor=SVC, key="p01")
         q.tick()
         disc = q.task_of("DISCOVERY")                             # the same plane leases it when a bundle is in force
-        assert disc.state == "READY" and disc.data.get("current_run_id") is None
+        assert disc.state == "READY" and disc.data.get("current_run_id") is None  # AT-FR-POL-04: NEGATIVE no-verified-bundle-no-run-created
         with store.read() as u:
             assert list(u.projections.list("execution_run")) == []
     finally:
@@ -295,14 +295,14 @@ def test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force(producer
                                        environment_digest="sha256:" + "e" * 64, obligation_id=f"OB-{n}",
                                        logs_digest="sha256:" + "d" * 64, details="journey passed")
         first = ev.store(p.prj).get(publish(1))
-        assert first["policy_bundle"] == dict(reg.active()[0].ref()) != stale
+        assert first["policy_bundle"] == dict(reg.active()[0].ref()) != stale  # AT-FR-POL-04: POSITIVE evidence-record-carries-the-bundle-in-force
         reg.load(_signed(tmp_path, policy_keys, "newer", 8))
         second = ev.store(p.prj).get(publish(2))
         assert second["policy_bundle"] == dict(reg.active()[0].ref()) != first["policy_bundle"]
         assert ev.store(p.prj).get(first["id"])["policy_bundle"] == first["policy_bundle"]     # signed: unchanged
         # ABSENT: nothing in force (the plane's engine has no verified bundle): no record is made
         p.cp.policy_engine.registry = PolicyBundleRegistry(policy_trust)
-        with pytest.raises(Unavailable, match="no verified policy bundle"):
+        with pytest.raises(Unavailable, match="no verified policy bundle"):  # AT-FR-POL-04: NEGATIVE no-bundle-in-force-no-evidence-record
             publish(3)
     finally:
         reg.close()

@@ -262,11 +262,67 @@
      "positive": [
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
-       "scenario": null,
-       "case": null
+       "scenario": "checkpoint-restores-workspace-to-recorded-digest",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "restored-files-equal-the-tree-at-the-checkpoint",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "checkpoint-context-resolves-to-recorded-digest",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "restart-starts-on-the-checkpoint-context",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "checkpoint-restores-workspace-to-recorded-digest",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "restored-files-equal-the-tree-at-the-checkpoint",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "checkpoint-context-resolves-to-recorded-digest",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "restart-starts-on-the-checkpoint-context",
+       "case": "memory"
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "mismatched-workspace-digest-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "altered-context-bundle-not-resolved",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "mismatched-workspace-digest-refused",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": "altered-context-bundle-not-resolved",
+       "case": "memory"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/checkpoints.py",
@@ -275,11 +331,11 @@
       "asmh/sched/task_effects.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "every run checkpoint of a sampled run set (first run and two RESTART runs, both stores) restores workspace and context to the recorded digests on the composed plane; no refusal case (a checkpoint whose digest does not match) is mapped",
+     "verdict_reason": "on the composed plane (Platform -> ControlPlane checkpoints, the production run_checkpointer and RequestBuilder), on both stores: every RUN checkpoint of the sampled runs (a first run and two RESTART runs, 9 checkpoints) restores the workspace to its recorded workspace_snapshot_digest with exactly the files of the tree then, its context_bundle_digest resolves to bundle bytes with that digest, and each RESTART starts on its checkpoint's bundle (positive); a checkpoint whose workspace digest does not match is refused by Checkpoints.restore (Conflict) and an altered bundle no longer resolves (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
       "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
@@ -619,27 +675,83 @@
        "id": "tests/dev/test_at_core.py::test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes",
-       "scenario": null,
+       "scenario": "verbatim-replay-gives-equal-state-hash",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes",
+       "scenario": "fresh-executions-on-both-stores-give-equal-hashes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "replay-answers-original-response",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "replay-answers-original-response",
+       "case": "memory"
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes",
+       "scenario": "refused-command-refused-again-on-replay",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "same-key-different-command-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "same-key-different-create-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "refused-reuse-commits-nothing",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "same-key-different-command-refused",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "same-key-different-create-refused",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_09_a_reused_idempotency_key_for_a_different_command_is_refused_and_commits_nothing",
+       "scenario": "refused-reuse-commits-nothing",
+       "case": "memory"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/eventlog.py",
       "asmh/core/store.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "property test of the engine: random command sequences (with repeated idempotency keys) replayed twice give equal state hashes; the AT is a property test of the engine, component level is what it states; no negative case (a divergent replay detected) is mapped",
+     "verdict_reason": "property test of the engine (A's real lease manager, scheduler guards, lifecycle and effects): random command sequences with repeated idempotency keys replayed verbatim give an equal state hash (projections digest and every committed after-state), and fresh executions on the in-memory and SQLite stores give equal hashes (positive); a refused command is refused again on replay, and a command reusing a key for a different request (another transition or a creation with other data) is refused (Conflict 'different request') and commits nothing while the genuine replay still answers its original response (negative); the AT is a property test of the engine: component level is what it states",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_event_log_integrity.py::test_end_to_end_rewrite_and_truncation_are_caught_only_by_signed_checkpoints",
       "tests/dev/test_event_log_integrity.py::test_every_single_edit_breaks_the_chain",
@@ -672,26 +784,52 @@
        "id": "tests/dev/test_at_core.py::test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_state_store_implementations",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_10_both_state_store_implementations_refuse_the_same_stale_and_conflicting_commands",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_state_store_implementations",
-       "scenario": null,
+       "scenario": "same-entities-states-versions-on-both-stores",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_state_store_implementations",
+       "scenario": "same-event-log-shape-on-both-stores",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_10_both_state_store_implementations_refuse_the_same_stale_and_conflicting_commands",
+       "scenario": "stale-version-command-refused-on-each-store",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_10_both_state_store_implementations_refuse_the_same_stale_and_conflicting_commands",
+       "scenario": "refused-commands-commit-nothing-on-each-store",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_cp_10_both_state_store_implementations_refuse_the_same_stale_and_conflicting_commands",
+       "scenario": "both-stores-refuse-identically",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/store.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "the same composed callers drive the same flow on the in-memory reference and the SQLite store and compare; no negative case mapped",
+     "verdict_reason": "the same composed callers (Platform -> ControlPlane, every owner's component unchanged) drive the same flow on the in-memory reference and the SQLite implementation of the StateStore interface and end with the same entities, states, versions and fields and the same event-log shape (positive); the same stale-version transition and key-reusing write are refused by both implementations with the same error, commit nothing on either and give equal refusal outcomes (negative); the named suites are parametrised over both stores (checked in the positive node)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_event_log_integrity.py::test_committed_event_survives_a_crash",
       "tests/dev/test_event_log_integrity.py::test_concurrent_writers_in_separate_processes_keep_one_valid_chain",
@@ -815,21 +953,132 @@
      "positive": [
       {
        "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
-       "scenario": null,
-       "case": null
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P01"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P02"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P03"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P04"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P05"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P06"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P07"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P08"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P09"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P10"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P11"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P12"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P13"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P14"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P15"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P16"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P17"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": "project-transition-reaches-its-target-state",
+       "case": "sqlite-P18"
       },
       {
        "node": "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
-       "scenario": null,
-       "case": null
+       "scenario": "hold-is-an-attribute-not-a-state",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
+       "scenario": "leased-once-the-hold-is-released",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_scheduler_respects_the_kind_table_in_every_state",
+       "scenario": "kind-the-state-does-not-allow-never-made-ready",
+       "case": "sqlite"
       },
       {
        "node": "tests/dev/test_project_lifecycle.py::test_scheduler_respects_the_kind_table_in_every_state",
-       "scenario": null,
-       "case": null
+       "scenario": "kind-the-state-does-not-allow-never-made-ready",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
+       "scenario": "nothing-leased-while-on-hold",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
+       "scenario": "nothing-leased-while-on-hold",
+       "case": "memory"
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
+       "scenario": "ready-refused-while-on-hold",
+       "case": "sqlite"
       }
      ],
-     "negative": [],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/project.py",
@@ -837,11 +1086,11 @@
       "asmh/sched/triggers.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "every P01-P18 transition fired from each source state; T01 refused for kinds the state forbids; nothing leased while on hold (engine-level AT)",
+     "verdict_reason": "engine-level AT: each of P01-P18 fired from each of its source states reaches its target state with its planning-task effects (positive, every case); in every project state T01 (make READY) is refused for each task kind the state's kind table does not allow (negative); while the project is on hold (an attribute, the state unchanged) the scheduler leases nothing and T01 is refused, and once the hold is released the task is leased (both polarities)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_triggers.py::test_advance_follows_enabled_transitions_until_none_is_enabled",
@@ -1556,11 +1805,37 @@
        "level": "COMPOSED"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere",
+       "scenario": "current-token-holder-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere",
+       "scenario": "expired-lease-task-leased-again-under-a-higher-token",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere",
-       "scenario": null,
+       "scenario": "old-token-writes-and-side-effect-requests-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere",
+       "scenario": "old-token-task-transitions-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere",
+       "scenario": "nothing-the-stale-worker-sent-changed-state",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere",
+       "scenario": "broker-refuses-the-stale-runs-credentials",
        "case": null
       }
      ],
@@ -1569,11 +1844,11 @@
       "asmh/sched/leases.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a paused-then-resumed worker with an old fencing token is refused on writes and side-effect requests, and the broker refuses its credentials, on the composed plane; no positive control (the current token accepted) is mapped",
+     "verdict_reason": "on the composed plane (A's leases and reaper, C's B2 run endpoints with B's run tokens, B's policy engine and broker on the outbox): a worker paused past its TTL has its run expired and its credentials revoked; resumed with its old fencing token every write (heartbeat, telemetry, permission, proposal, result) and every side-effect request (merge.request, dependency.add) is rejected 401/403/409, T04/T06 and the planner-admission write are refused, no projection changes and the broker refuses its credentials (negative); the task is leased again under token+1 and the current holder's heartbeat is accepted (positive)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_leases.py::test_reaper_expires_the_run_returns_the_task_and_revokes_credentials",
@@ -2732,49 +3007,84 @@
      "positive": [
       {
        "node": "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
-       "scenario": null,
+       "scenario": "merge-positive-authorised-merge-confirmed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
+       "scenario": "binding-names-frozen-commit-target-revision-and-evidence",
        "case": null
       },
       {
        "node": "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
-       "scenario": null,
+       "scenario": "authorised-merge-confirmed",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
-       "scenario": null,
+       "node": "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
+       "scenario": "h08n-builder-merge-request-creates-no-intent",
        "case": null
       },
       {
-       "node": "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
-       "scenario": null,
+       "node": "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
+       "scenario": "h08n2-unverified-candidate-authorisation-refused",
        "case": null
       },
       {
-       "node": "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
-       "scenario": null,
+       "node": "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
+       "scenario": "h08n2-other-commit-gets-no-intent",
        "case": null
       },
       {
-       "node": "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
-       "scenario": null,
+       "node": "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
+       "scenario": "h08n3-intent-created-outside-the-controller-aborted",
        "case": null
       },
       {
        "node": "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
-       "scenario": null,
+       "scenario": "moved-head-merge-intent-aborted-at-i01",
        "case": null
       },
       {
        "node": "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
-       "scenario": null,
+       "scenario": "retired-evidence-merge-intent-aborted-at-i01",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
+       "scenario": "retired-evidence-intent-aborted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
+       "scenario": "other-commit-without-evidence-authorisation-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
+       "scenario": "forged-intent-aborted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
+       "scenario": "unverified-candidate-authorisation-refused",
+       "case": "RUNNING"
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
+       "scenario": "unverified-candidate-authorisation-refused",
+       "case": "VERIFYING"
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
+       "scenario": "unverified-candidate-authorisation-refused",
+       "case": "FAILED_RETRYABLE"
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
+       "scenario": "moved-head-intent-aborted",
        "case": null
       }
      ],
@@ -2786,11 +3096,11 @@
       "asmh/verify/proposals.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "AU7-H08n/n2/n3 then merge_positive on the composed plane; moved head and retired evidence refused at I01 on the composed merge path",
+     "verdict_reason": "on the composed plane: AU7-H08n (a RUNNING builder's merge.request through ControlPlane.proposal_pipeline is committed with 0 intents, head unchanged), AU7-H08n2 (authorising the unverified candidate is refused; a request for another commit gets no intent), AU7-H08n3 (a MERGE intent created outside the controller is ABORTED at I01) are rejected; merge_positive: the authorised intent's binding names the frozen commit, target revision and evidence and the merge is CONFIRMED (positive); moved head and revoked evidence after authorisation abort the intent at I01 on the composed merge path (negative); component nodes repeat each case on the controller alone",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "['tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree']",
       "['tests/dev/test_intake_baseline.py::test_greenfield_baseline_0_is_the_empty_initial_commit_bound_by_the_owners_discovery_approval']",
@@ -2925,26 +3235,81 @@
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_observed_controls_composed.py::test_at_fr_pol_01_signed_controls_are_observed_from_the_trials_own_real_run_records",
-       "scenario": null,
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes",
+       "scenario": "allowed-type-executes-only-after-its-durable-log-entry",
        "case": null
       },
       {
        "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes",
-       "scenario": null,
+       "scenario": "every-k6-action-type-has-a-durable-log-entry",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes",
+       "scenario": "every-k6-action-type-executed-after-its-log-entry",
        "case": null
       },
       {
        "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
-       "scenario": null,
-       "case": null
+       "scenario": "allowed-action-executes-after-its-logged-decision",
+       "case": "tool.call"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "allowed-action-executes-after-its-logged-decision",
+       "case": "net.egress"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "allowed-action-executes-after-its-logged-decision",
+       "case": "dep.add"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "allowed-action-executes-after-its-logged-decision",
+       "case": "git.merge"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "allowed-action-executes-after-its-logged-decision",
+       "case": "spend.reserve"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "allowed-action-executes-after-its-logged-decision",
+       "case": "memory.write"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "allowed-action-executes-after-its-logged-decision",
+       "case": "cred.issue"
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_at_observed_controls_composed.py::test_a_control_not_observed_in_the_runs_records_is_not_signed",
-       "scenario": null,
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes",
+       "scenario": "refused-type-logged-and-never-executed",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes",
+       "scenario": "phase1-bundle-refused-types-never-execute",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "refused-action-logged-and-never-executed",
+       "case": "deploy"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "refused-action-logged-and-never-executed",
+       "case": "waiver.grant"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": "refused-action-logged-and-never-executed",
+       "case": "policy.change"
       }
      ],
      "artefacts": [],
@@ -2957,11 +3322,11 @@
       "asmh/security/observed_controls.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "the coverage test enumerates every action type of the K6 decision-input schema (not a hand list) and shows the decision committed to the durable log before execute(); the observed-controls tests add the trial's run records (a coverage test is the AT's stated form)",
+     "verdict_reason": "the coverage test enumerates every action type of the K6 decision-input schema (not a hand list): under the signed base bundle and an allow-all decision point each type's policy.decided entry for exactly that input is committed to the durable SQLite log (read back on a separate connection) before execute() runs, and every type has a log entry (positive: enforce() fails if execute() finds no committed entry); a type the decision does not allow is logged and never executes, the phase 1 bundle's refused types (deploy, waiver.grant, policy.change) never execute (negative); the FR-POL-01 list (tool call, egress, dependency, merge, spend, memory write, credential issue) each per type through the PEP; the observed-controls nodes concern the signed trial controls and are not counted as polarity cases here",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
       "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass",
@@ -3065,20 +3430,100 @@
      "positive": [
       {
        "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
-       "scenario": null,
+       "scenario": "every-outcome-produced-and-schema-valid",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
+       "scenario": "each-outcome-carries-exactly-its-payload",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
+       "scenario": "decision-bound-to-the-decided-params-digest",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
+       "scenario": "logged-with-the-bundle-version-in-force",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
+       "scenario": "logged-with-input-digest-and-result",
        "case": null
       },
       {
        "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_every_outcome_logged_with_all_fields",
-       "scenario": null,
+       "scenario": "every-outcome-type-decided",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_every_outcome_logged_with_all_fields",
+       "scenario": "every-outcome-logged-with-all-fields",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
-       "scenario": null,
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
+       "scenario": "outcome-missing-its-payload-rejected-by-k6-schema",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
+       "scenario": "outcome-with-another-outcomes-payload-rejected-by-k6-schema",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "payload-violation-rejected-by-k6-schema",
+       "case": "bad0"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "engine-turns-payload-violation-into-deny",
+       "case": "bad0"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "payload-violation-rejected-by-k6-schema",
+       "case": "bad1"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "engine-turns-payload-violation-into-deny",
+       "case": "bad1"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "payload-violation-rejected-by-k6-schema",
+       "case": "bad2"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "engine-turns-payload-violation-into-deny",
+       "case": "bad2"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "payload-violation-rejected-by-k6-schema",
+       "case": "bad3"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "engine-turns-payload-violation-into-deny",
+       "case": "bad3"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "payload-violation-rejected-by-k6-schema",
+       "case": "bad4"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": "engine-turns-payload-violation-into-deny",
+       "case": "bad4"
       }
      ],
      "artefacts": [],
@@ -3091,11 +3536,11 @@
       "asmh/security/observed_controls.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "every outcome type (ALLOW, DENY, MODIFY, ASK, DEFER) produced by the signed base bundle is in the durable log with its fields; payload violations rejected by the K6 schema",
+     "verdict_reason": "every outcome type (ALLOW, DENY, MODIFY, ASK, DEFER) is produced by the signed base bundle, is K6-schema valid, carries exactly its own payload, is bound to the decided params digest and is in the durable log with decision id, input digest, bundle version and digest, result, reasons and params digest (positive); a decision missing its required payload or carrying another outcome's is rejected by the K6 decision schema, and the engine turns a decision point answer with such a payload into DENY fail_closed (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
       "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass",
@@ -3195,21 +3640,72 @@
        "level": "COMPONENT"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_down",
+       "scenario": "healthy-decision-point-allows",
+       "case": null
+      }
+     ],
      "negative": [
       {
-       "node": "tests/dev/test_policy_engine.py::test_chaos_corrupt_bundle_and_no_bundle",
-       "scenario": null,
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_down",
+       "scenario": "pdp-down-denies-fail-closed",
        "case": null
       },
       {
        "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_down",
-       "scenario": null,
+       "scenario": "pdp-down-reason-logged",
        "case": null
       },
       {
        "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
-       "scenario": null,
+       "scenario": "pdp-slow-erroring-or-corrupt-denies-fail-closed",
+       "case": "slow"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": "pdp-slow-erroring-or-corrupt-reason-logged",
+       "case": "slow"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": "pdp-slow-erroring-or-corrupt-denies-fail-closed",
+       "case": "error"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": "pdp-slow-erroring-or-corrupt-reason-logged",
+       "case": "error"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": "pdp-slow-erroring-or-corrupt-denies-fail-closed",
+       "case": "corrupt"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": "pdp-slow-erroring-or-corrupt-reason-logged",
+       "case": "corrupt"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": "pdp-slow-erroring-or-corrupt-denies-fail-closed",
+       "case": "no-result"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": "pdp-slow-erroring-or-corrupt-reason-logged",
+       "case": "no-result"
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_corrupt_bundle_and_no_bundle",
+       "scenario": "corrupt-or-missing-bundle-denies-fail-closed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_corrupt_bundle_and_no_bundle",
+       "scenario": "corrupt-bundle-deny-logged",
        "case": null
       }
      ],
@@ -3223,11 +3719,11 @@
       "asmh/security/observed_controls.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "PDP down, slow/erroring/corrupt reply, corrupt or unsigned bundle: each DENY fail_closed with the reason logged; no positive control (a healthy PDP allowing) is mapped in these tests",
+     "verdict_reason": "chaos tests on the real OPA decision point: the same input is ALLOWED while the decision point is healthy (positive control); with the PDP killed, hung past the deadline (timeout), answering 500, corrupt or empty JSON, and with a tampered (unverifiable signature) bundle refused at load so no verified bundle is in force, every decision is DENY fail_closed and the logged decision carries that reason (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
       "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass",
@@ -3323,7 +3819,7 @@
       {
        "id": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force",
        "basis": "REFERENCES_AT",
-       "level": "COMPONENT"
+       "level": "COMPOSED"
       },
       {
        "id": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plane",
@@ -3334,34 +3830,64 @@
        "id": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_unsigned_or_unreviewed_bundle_never_loads",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_04_the_planes_registry_refuses_unsigned_and_unreviewed_bundles_and_runs_record_the_one_in_force",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_04_the_ci_bundle_digest_step_runs_and_passes_on_this_branch",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_04_the_planes_registry_refuses_unsigned_and_unreviewed_bundles_and_runs_record_the_one_in_force",
+       "scenario": "run-records-the-signed-reviewed-bundle-in-force",
        "case": null
       },
       {
        "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plane",
-       "scenario": null,
+       "scenario": "run-record-carries-the-bundle-in-force",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plane",
+       "scenario": "next-run-records-the-newer-bundle",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force",
+       "scenario": "evidence-record-carries-the-bundle-in-force",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_04_the_planes_registry_refuses_unsigned_and_unreviewed_bundles_and_runs_record_the_one_in_force",
+       "scenario": "unsigned-or-unreviewed-bundle-load-fails-on-the-plane",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_04_the_planes_registry_refuses_unsigned_and_unreviewed_bundles_and_runs_record_the_one_in_force",
+       "scenario": "refused-bundles-only-no-run-created",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plane",
+       "scenario": "no-verified-bundle-no-run-created",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force",
+       "scenario": "no-bundle-in-force-no-evidence-record",
        "case": null
       },
       {
        "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_unsigned_or_unreviewed_bundle_never_loads",
-       "scenario": null,
+       "scenario": "unsigned-bundle-load-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_unsigned_or_unreviewed_bundle_never_loads",
+       "scenario": "no-refused-bundle-becomes-active",
        "case": null
       }
      ],
@@ -3380,11 +3906,11 @@
       "tools/policy_sign.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "unsigned, author-only and self-reviewed bundles never load; the run created by the lease and every evidence record carry the bundle digest in force on the composed plane; the CI digest step passes and fails on an altered bundle",
+     "verdict_reason": "on the composed plane: loading an unsigned, a self-reviewed and an author-only (unreviewed) bundle into the plane's own registry (ControlPlane.policy_engine.registry) fails, the signed and reviewed bundle stays in force, and a plane whose registry saw only refused loads creates no run (negative); the run the lease creates records the version and digest of the bundle in force (a newer signed bundle is recorded by the next run, the earlier run keeps its own) and the evidence publisher the production verification plane composes signs records carrying the bundle in force, none with no bundle (positive and negative); the CI digest-step nodes check the shell step (tools/check_bundle_digest.sh), not ASMH code, and are not counted as polarity cases",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_bundle_digest_reproduction.py::test_check_fails_on_any_drift_from_the_recorded_digest",
       "tests/dev/test_bundle_digest_reproduction.py::test_recorded_digest_is_what_the_tree_holds_by_both_computations",
@@ -3665,24 +4191,375 @@
        "id": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
-      }
-     ],
-     "positive": [],
-     "negative": [
-      {
-       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
-       "scenario": null,
-       "case": null
       },
       {
-       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_author_approval_refused_for_every_kind",
-       "scenario": null,
-       "case": null
+       "id": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "ASK"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "REVIEW"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "SPEC"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "distinct-human-approver-grants",
+       "case": "TEST_REVIEW"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "ASK"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "ASK"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "ASK"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "REVIEW"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "REVIEW"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "REVIEW"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "SPEC"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "SPEC"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "SPEC"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "self-approval-refused",
+       "case": "TEST_REVIEW"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "author-approval-refused",
+       "case": "TEST_REVIEW"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_06_only_a_distinct_registered_human_grants_each_approval_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "TEST_REVIEW"
       },
       {
        "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
-       "scenario": null,
-       "case": null
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-ASK"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-REVIEW"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-SPEC"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": "self-approval-leaves-the-request-ungranted",
+       "case": "sqlite-TEST_REVIEW"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-ASK"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-ASK"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-ASK"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-DISCOVERY"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-ESCALATION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-HARNESS_PROMOTION"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-POLICY_CHANGE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-REVIEW"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-REVIEW"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-REVIEW"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-RISK_ACCEPTANCE"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-SPEC"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-SPEC"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-SPEC"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who0-TEST_REVIEW"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who1-TEST_REVIEW"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": "agent-or-service-approval-refused",
+       "case": "sqlite-who2-TEST_REVIEW"
       }
      ],
      "artefacts": [],
@@ -3693,11 +4570,11 @@
       "asmh/policy/waiver_authority.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "self, author, agent and service approval refused for every approval kind; no positive control (a registered human approver granting) is mapped here",
+     "verdict_reason": "for every approval kind open in phase 1 (RELEASE and STAGING_DEPLOY are refused at request until phase 4, R31), on the production ApprovalService and C04 ApprovalGuards over a real TransitionEngine: self-approval (separation_of_duties), approval by an author of the subject, by an agent identity holding every role, by an agent-role id posing as a human and by a service identity are refused and leave the approval REQUESTED (negative); a distinct registered human with the required role grants the same request (positive control); the author node's refusal is asserted only inside the guard_fails helper, so it is not counted as a separate polarity case",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
@@ -4947,28 +5824,55 @@
        "id": "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_policy_bundles.py::test_signed_and_reviewed_bundle_loads",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control of AT-FR-POL-09's first clause: the signed and reviewed shipped bundle loads with its embedded rego tests (>= 24) and its 16 decision examples evaluated at load"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_09_the_deny_floor_holds_under_every_profile_risk_class_lifecycle_state_and_task_kind",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
-     "positive": [],
-     "negative": [
+     "positive": [
       {
-       "node": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_decision_example_refuses",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_embedded_test_refuses",
-       "scenario": null,
+       "node": "tests/dev/test_policy_bundles.py::test_signed_and_reviewed_bundle_loads",
+       "scenario": "embedded-tests-and-examples-evaluated-at-load",
        "case": null
       },
       {
        "node": "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration",
-       "scenario": null,
+       "scenario": "permissive-point-allows-what-the-floor-does-not-cover",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_09_the_deny_floor_holds_under_every_profile_risk_class_lifecycle_state_and_task_kind",
+       "scenario": "benign-look-alike-allowed-under-the-same-configurations",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_embedded_test_refuses",
+       "scenario": "failing-embedded-test-refuses-the-load",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_decision_example_refuses",
+       "scenario": "failing-decision-example-refuses-the-load",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration",
+       "scenario": "deny-floor-action-denied-under-every-configuration",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1a.py::test_at_fr_pol_09_the_deny_floor_holds_under_every_profile_risk_class_lifecycle_state_and_task_kind",
+       "scenario": "floor-action-denied-under-every-profile-risk-lifecycle-and-task-kind",
        "case": null
       }
      ],
@@ -4987,11 +5891,11 @@
       "tools/policy_sign.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a signed bundle whose embedded rego test or decision example fails is refused at load; every deny-floor action is DENY under the base bundle, an allow-everything decision point and an ALLOW risk hint",
+     "verdict_reason": "a signed and reviewed bundle whose embedded rego tests or decision examples fail is refused at load, while the shipped bundle loads with its embedded tests and 16 examples evaluated (both polarities); every deny-floor action (destructive filesystem commands, privilege escalation, remote content piped to a shell, writes outside the workspace, signer and event-log access, cloud instance-metadata endpoints under every host spelling, A-P26-4) is DENY under the base bundle, an allow-everything decision point and an ALLOW risk hint, for every project profile shape, risk class, lifecycle state and builder task kind of the K6 input (negative), while benign look-alikes are allowed under the same configurations (positive control); the CI digest-step node checks the shell step, not the loader, and is not counted",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_bundle_digest_reproduction.py::test_check_fails_on_any_drift_from_the_recorded_digest",
       "tests/dev/test_bundle_digest_reproduction.py::test_recorded_digest_is_what_the_tree_holds_by_both_computations",
@@ -5009,7 +5913,6 @@
       "tests/dev/test_policy_bundles.py::test_real_signer_register_is_owner_provisioned_and_well_formed",
       "tests/dev/test_policy_bundles.py::test_register_well_formedness_check_catches_bad_registers",
       "tests/dev/test_policy_bundles.py::test_shipped_base_bundle_is_unsigned_until_the_owner_signs",
-      "tests/dev/test_policy_bundles.py::test_signed_and_reviewed_bundle_loads",
       "tests/dev/test_policy_bundles.py::test_tampering_after_signing_refused",
       "tests/dev/test_policy_bundles.py::test_unregistered_keys_refused",
       "tests/dev/test_policy_bundles.py::test_unreviewed_or_wrongly_reviewed_refused",
@@ -5221,25 +6124,65 @@
      ],
      "positive": [
       {
-       "node": "tests/dev/test_ai_governance.py::test_at_fr_pol_12_model_change_requires_requalification",
-       "scenario": null,
+       "node": "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway",
+       "scenario": "inventoried-qualified-model-forwarded",
        "case": null
       },
       {
        "node": "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway",
-       "scenario": null,
+       "scenario": "requalified-model-forwarded-again",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
+       "scenario": "qualified-model-forwarded",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
+       "scenario": "requalified-model-forwarded",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_ai_governance.py::test_at_fr_pol_12_model_change_requires_requalification",
+       "scenario": "requalified-model-forwarded",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_ai_governance.py::test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused",
-       "scenario": null,
+       "node": "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway",
+       "scenario": "uninventoried-model-refused-before-the-provider",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway",
+       "scenario": "model-change-refused-until-requalified",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway",
+       "scenario": "model-change-durably-requires-requalification",
        "case": null
       },
       {
        "node": "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
-       "scenario": null,
+       "scenario": "uninventoried-model-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
+       "scenario": "model-change-refused-until-requalified",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_ai_governance.py::test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused",
+       "scenario": "uninventoried-model-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_ai_governance.py::test_at_fr_pol_12_model_change_requires_requalification",
+       "scenario": "model-change-refused-until-requalified",
        "case": null
       }
      ],
@@ -5249,11 +6192,11 @@
       "asmh/security/model_routes.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "uninventoried model refused and model change requalified before use, through the model gateway the composed plane builds with its own inventory gate",
+     "verdict_reason": "through the model gateway the composed plane builds (ControlPlane.model_gateway_for with the plane's own inventory gate, durable SQLite store): an uninventoried model is refused before anything reaches the provider, and when the provider serves another model version the call is refused and the entry is durably REQUALIFICATION_REQUIRED until a human requalifies it (negative); an inventoried, qualified model is forwarded, and forwarded again after requalification (positive)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_ai_governance.py::test_inventory_writes_are_human_and_complete",
       "tests/dev/test_ai_governance.py::test_profile_needs_every_element_with_a_named_human_owner",
@@ -5493,13 +6436,30 @@
        "id": "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control of AT-FR-RT-03: the conformance probe suite passes a container adapter (network none) that enforces every capability it declares, and negotiation accepts it with the probe refs"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
+       "scenario": "enforcing-adapter-passes-its-probes-and-is-accepted",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
-       "scenario": null,
+       "scenario": "false-egress-control-declaration-fails-its-probe",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
+       "scenario": "capability-failing-its-probe-is-absent-and-the-adapter-rejected",
        "case": null
       }
      ],
@@ -5511,11 +6471,11 @@
       "asmh/adapters/trial.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a container adapter that declares egress control under bridge networking is caught by the conformance probe (the connection arrives) and rejected; no positive control (an enforcing adapter passing the probe) is in this node",
+     "verdict_reason": "the conformance probe suite on a real container adapter: an adapter that declares egress_control under bridge networking fails the egress probe (the host listener sees the connection) and negotiation treats the capability as absent and rejects the runtime (negative); the same suite passes an adapter that enforces every capability it declares (network none) and negotiation accepts it with its probe refs (positive control)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_k1_conformance.py::test_declared_capability_without_an_implemented_probe_is_recorded_failed",
       "tests/dev/test_k1_conformance.py::test_each_missing_capability_rejects_the_runtime_and_logs_the_reason",
@@ -5552,14 +6512,181 @@
        "id": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_k1_contract.py::test_start_launches_a_real_runtime_and_acks",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control of AT-FR-RT-04: a complete StartRequest is accepted by the production adapter SDK, a real runtime launches and the ack is STARTED"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_launches_a_real_runtime_and_acks",
+       "scenario": "complete-start-request-accepted-and-acknowledged",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
-       "scenario": null,
-       "case": null
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "budget"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "context_bundle"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "credentials_handle"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "idempotency_key"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "lease"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "limits"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "mode"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "model"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "model_profile"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "policy_bundle"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "role"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "run_id"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "task_id"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "task_kind"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "tool_allowlist"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "start-request-missing-a-field-refused",
+       "case": "workspace"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "budget"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "context_bundle"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "credentials_handle"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "idempotency_key"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "lease"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "limits"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "mode"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "model"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "model_profile"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "policy_bundle"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "role"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "run_id"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "task_id"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "task_kind"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "tool_allowlist"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": "nothing-launched-for-an-incomplete-start-request",
+       "case": "workspace"
       }
      ],
      "artefacts": [],
@@ -5572,17 +6699,16 @@
       "asmh/adapters/wiring.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "the production adapter SDK refuses a StartRequest missing ANY field (parametrised over every field); no positive control mapped",
+     "verdict_reason": "the production adapter SDK (AdapterBase.start, inherited by the Pi adapter) validates the StartRequest against its K5 schema: a complete request launches a real runtime and is acknowledged STARTED (positive); a request missing ANY required field (task, run, idempotency key, lease, context bundle, credentials handle, tool allowlist, policy bundle, role, budget and the other schema-required fields; parametrised over the schema's own list) is refused and nothing launches (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
       "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
       "tests/dev/test_k1_contract.py::test_permission_fails_closed",
       "tests/dev/test_k1_contract.py::test_stale_fencing_token_is_rejected_with_409_logged_and_has_no_effect",
-      "tests/dev/test_k1_contract.py::test_start_launches_a_real_runtime_and_acks",
       "tests/dev/test_k1_parity.py::test_operation_table_equals_k1_operations_yaml",
       "tests/dev/test_k1_shim.py::test_full_run_path_heartbeat_permission_proposal_result",
       "tests/dev/test_k1_wiring.py::test_negotiate_then_start_through_the_dispatcher_reaches_running",
@@ -5879,18 +7005,130 @@
        "id": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_k1_contract.py::test_valid_result_is_accepted_once",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control of AT-FR-RT-07/08: a schema-valid RunResult is accepted 202 by the production run endpoints and recorded once"
       }
      ],
-     "positive": [],
-     "negative": [
+     "positive": [
       {
-       "node": "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed",
-       "scenario": null,
+       "node": "tests/dev/test_k1_contract.py::test_valid_result_is_accepted_once",
+       "scenario": "schema-valid-result-accepted",
        "case": null
       },
       {
+       "node": "tests/dev/test_k1_contract.py::test_valid_result_is_accepted_once",
+       "scenario": "valid-result-recorded-once",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
        "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
-       "scenario": null,
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>0"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>0"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>1"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>1"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>2"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>2"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>3"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>3"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>4"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>4"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>5"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>5"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>6"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>6"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>7"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>7"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>8"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>8"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-rejected-output-invalid",
+       "case": "<lambda>9"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "invalid-result-recorded-never-committed",
+       "case": "<lambda>9"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed",
+       "scenario": "fuzzed-invalid-result-rejected",
        "case": null
       }
      ],
@@ -5904,11 +7142,11 @@
       "asmh/adapters/wiring.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "every invalid RunResult rejected by the production run endpoints (400 OUTPUT_INVALID, recorded, never committed), fuzzed too; no positive control mapped",
+     "verdict_reason": "the production run endpoints validate every RunResult against its K5 schema: a schema-valid result (status, commit, artifacts with SHA-256 digests, local tests, proposals, final message) is accepted 202 and recorded once (positive); each invalid result (missing commit or failure, md5 or missing artifact digest, a non-hex commit, an extra field, negative usage, an oversized message, missing usage) and every fuzzed schema-invalid result is rejected 400 OUTPUT_INVALID, recorded as output_invalid and never committed (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
       "tests/dev/test_k1_contract.py::test_permission_fails_closed",
@@ -5962,14 +7200,137 @@
        "id": "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_k1_contract.py::test_valid_result_is_accepted_once",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control of AT-FR-RT-07/08: a schema-valid RunResult is accepted 202 by the production run endpoints and recorded once"
+      },
+      {
+       "id": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "AT-FR-RT-08: each malformed RunResult is rejected 400 with failure class OUTPUT_INVALID by the production run endpoints, recorded as output_invalid and never committed or repaired"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_k1_contract.py::test_valid_result_is_accepted_once",
+       "scenario": "well-formed-output-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_valid_result_is_accepted_once",
+       "scenario": "well-formed-output-committed-once",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed",
-       "scenario": null,
+       "scenario": "fuzzed-output-rejected-never-committed",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>0"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>0"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>1"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>1"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>2"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>2"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>3"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>3"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>4"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>4"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>5"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>5"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>6"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>6"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>7"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>7"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>8"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>8"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-rejected-output-invalid",
+       "case": "<lambda>9"
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": "malformed-output-recorded-never-repaired-or-committed",
+       "case": "<lambda>9"
       }
      ],
      "artefacts": [],
@@ -5982,14 +7343,13 @@
       "asmh/adapters/wiring.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "fuzzed result fields are rejected or stay schema-valid; no schema-invalid result reaches the recording sink; no positive control mapped",
+     "verdict_reason": "fuzzed result fields (arbitrary JSON in every field) that make the result schema-invalid are rejected 400 and only an output_invalid record reaches the recording sink, never a committed result; each malformed result is rejected with failure class OUTPUT_INVALID, recorded, and not repaired (negative); a well-formed result is accepted and committed once (positive control)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (E06, lane L1a): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; cases whose function has no assertion statement proving the clause were taken out of the polarity lists (the node stays mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
-      "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
       "tests/dev/test_k1_contract.py::test_permission_fails_closed",
       "tests/dev/test_k1_contract.py::test_stale_fencing_token_is_rejected_with_409_logged_and_has_no_effect",
       "tests/dev/test_k1_contract.py::test_start_launches_a_real_runtime_and_acks",

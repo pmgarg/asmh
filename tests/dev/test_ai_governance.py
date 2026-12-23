@@ -51,7 +51,7 @@ def test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused(inv):
     inv.qualify(provider="api.anthropic.com", model_id="claude-haiku-5-5", model_version="2026-10-01",
                 evidence=["conformance-probe:sha256:" + "a" * 64], actor=OWNER, at=AT)
     assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200
-    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):
+    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):  # AT-FR-POL-12: NEGATIVE uninventoried-model-refused
         g.handle("/v1/messages", {}, req("claude-opus-5-5"))
     assert len(up.calls) == 1
 
@@ -61,7 +61,7 @@ def test_at_fr_pol_12_model_change_requires_requalification(inv):
     inv.qualify(provider="api.anthropic.com", model_id="claude-haiku-5-5", model_version="2026-10-01",
                 evidence=["probe-1"], actor=OWNER, at=AT)
     g, up = gw(inv, version="2026-12-01")                       # provider now serves a different version
-    with pytest.raises(PolicyDenied, match="requalification"):
+    with pytest.raises(PolicyDenied, match="requalification"):  # AT-FR-POL-12: NEGATIVE model-change-refused-until-requalified
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
     assert inv.entry("api.anthropic.com", "claude-haiku-5-5")["qualification"]["status"] == "REQUALIFICATION_REQUIRED"
     g_old, _ = gw(inv, version="2026-10-01")
@@ -72,7 +72,7 @@ def test_at_fr_pol_12_model_change_requires_requalification(inv):
                     evidence=["probe-2"], actor={"id": "asmh-router", "kind": "service"}, at=AT)
     inv.qualify(provider="api.anthropic.com", model_id="claude-haiku-5-5", model_version="2026-12-01",
                 evidence=["probe-2"], actor=OWNER, at=AT)
-    assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200
+    assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200  # AT-FR-POL-12: POSITIVE requalified-model-forwarded
     assert len(up.calls) == 1
 
 
