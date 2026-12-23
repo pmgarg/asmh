@@ -5,11 +5,13 @@ Drives (attached by the host in this order, every one listed in /workspace/.asmh
   vda  rootfs, read-only (the pinned trial rootfs plus these guest files)
   vdb  job drive, read-write: .asmh/job.json from the host, .asmh/out/ results for the host (read with debugfs after
        the VM has exited; the guest has no other output channel)
-  vdc  frozen candidate, read-only (mounted ro,noload), copied to the tmpfs /ws
+  vdc  frozen candidate, read-only (mounted ro,noload), copied to the tmpfs /ws, which stays root-owned and is
+       remounted READ-ONLY before any candidate process runs, in every mode (owner decision 8, FR-VR-14)
   vdd  protected tests, read-only (only modes in_process and driver)
 
 Modes (job["mode"]):
-  build / own_tests  the candidate's command as uid 10001 (no capabilities, no_new_privs) in /ws
+  build / own_tests  the candidate's command as uid 10001 (no capabilities, no_new_privs) in the read-only /ws; a
+                     build writes only into its output folder /out/build (BUILD_ENV), which the host reads back
   in_process         the trusted runner (/runner/inproc_runner.py) as uid 0 holding ONLY CAP_SETUID/CAP_SETGID; its
                      child drops to 10001 before importing candidate code; the report goes to /out/res (uid 0)
   service            the candidate's service as uid 10001 on 127.0.0.1:<port> (environment: ENV plus the validated
@@ -48,6 +50,9 @@ RUNNER_CAPS = ["setpriv", "--inh-caps=-all", "--bounding-set=-all,+setuid,+setgi
 DISK_CONTROL_PORT = 1022            # < 1024: only the root agent can bind it (CR-0022 stop-and-list request)
 DISK_LIST = "/opt/asmh/disk_list.py"
 WORK = "/mnt/work"                  # the rootfs is read-only: under the agent's /mnt tmpfs
+# owner decision 8: the build's separate output folder (on the job drive, read back by the host) and Python's bytecode
+# cache under it, so a compileall rebuild of the read-only /ws works
+BUILD_ENV = {"ASMH_BUILD_OUT": "/out/build", "PYTHONPYCACHEPREFIX": "/out/build/pycache"}
 
 
 def run(*a, **kw):
@@ -71,8 +76,11 @@ def mounts(job):
         os.rmdir("/ws/lost+found")         # made by mkfs on the host, not part of the candidate (kept if not empty)
     except OSError:
         pass
-    run("chown", "-R", "-h", f"{CAND_UID}:{CAND_UID}", "/ws")
-    os.chmod("/ws", 0o777)
+    # owner decision 8 (FR-VR-14): the candidate copy belongs to root, readable by all, and is remounted read-only
+    # before any candidate process runs (before: chowned to the candidate uid and writable)
+    run("chown", "-R", "-h", "0:0", "/ws")
+    run("chmod", "-R", "a+rX,go-w", "/ws")
+    run("mount", "-o", "remount,ro", "/ws")
     if job.get("protected"):
         os.makedirs("/mnt/protected")
         run("mount", "-t", "ext4", "-o", "ro,noload,nosuid,nodev,noexec", "/dev/vdd", "/mnt/protected")
@@ -81,6 +89,9 @@ def mounts(job):
     io = os.path.join(OUT, "io")
     os.makedirs(io)
     os.chmod(io, 0o1777)        # sticky: the candidate side cannot rename or replace the runner's report directory
+    if job.get("mode") == "build":
+        os.makedirs(BUILD_ENV["ASMH_BUILD_OUT"].replace("/out", io, 1))
+        os.chown(BUILD_ENV["ASMH_BUILD_OUT"].replace("/out", io, 1), CAND_UID, CAND_UID)
     run("mount", "--bind", io, "/out")
     run("mount", "--bind", "/opt/asmh", "/runner")
     run("mount", "-o", "remount,bind,ro", "/runner")
@@ -183,6 +194,7 @@ def prepare_work(d):
     if d["start"] == "candidate":
         run("cp", "-a", "/ws/.", WORK + "/")
     run("chown", "-R", "-h", f"{CAND_UID}:{CAND_UID}", WORK)
+    run("chmod", "-R", "u+w", WORK)     # the product's writable working copy (CR-0022); /ws itself stays read-only
     list_work(d, "disk_start.json")
 
 
@@ -213,7 +225,6 @@ def service(job):
     d = disk_job(job)
     if d is not None:
         prepare_work(d)
-    run("mount", "-o", "remount,ro", "/ws")           # the candidate under black-box test holds its code read-only
     port, vport = int(job["port"]), int(job["vsock_port"])
     env = service_env(job)
     control = None
@@ -282,7 +293,9 @@ def main():
     run("ip", "link", "set", "lo", "up")
     mounts(job)
     mode = job["mode"]
-    if mode in ("build", "own_tests"):
+    if mode == "build":
+        rc = timed(job["argv"], job["timeout_s"], extra_env=BUILD_ENV)
+    elif mode == "own_tests":
         rc = timed(job["argv"], job["timeout_s"])
     elif mode == "in_process":
         rc = timed(job["argv"], job["timeout_s"], drop=False, caps=RUNNER_CAPS)

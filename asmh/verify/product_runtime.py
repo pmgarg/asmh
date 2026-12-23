@@ -3,7 +3,10 @@
 The verification controller validates the EXACT subject in a product sandbox of its own:
 
 * BUILD runs the manifest's build command on the frozen candidate snapshot in the isolated runner (no network) and records the
-  artifact digest; the development build skips packaging and uses the source snapshot itself;
+  artifact digest; the development build skips packaging and uses the source snapshot itself. Owner decision 8 (FR-VR-14): the
+  snapshot is mounted READ-ONLY at /ws and the build writes only into its own output folder /out (``$ASMH_BUILD_OUT``); the
+  manifest's ``build.artifact`` is a path relative to that output folder. A build that writes into the source fails (EROFS);
+  every container that mounts the snapshot mounts it read-only and the snapshot is re-hashed after the build and the install;
 * INSTALL runs the install script COMMITTED in the frozen revision in a FRESH product container (P09 §2.1);
 * START launches the product, READY and HEALTH probe it, DEPENDENCIES checks every dependency the manifest declares PLUS every one
   the running product reports (RV12-APV-a);
@@ -39,7 +42,8 @@ from typing import Callable, Mapping
 
 from asmh.core.api import ValidationError
 from asmh.verify import product_deps as PD
-from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, _copy
+from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view, snapshot_problems,
+                                 tree_view_problems)
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 PRODUCT_USER = "10001:10001"
@@ -189,6 +193,7 @@ class ProductSandbox:
     # dependencies fails INSTALL (fail closed); one that declares none is unaffected
     dependencies: object = None
     _installed: object = None
+    _src_digests: dict | None = None
 
     # ------------------------------------------------------------------ setup and teardown
     def __enter__(self) -> "ProductSandbox":
@@ -281,23 +286,31 @@ class ProductSandbox:
     def _build(self, _a) -> dict:
         b = self.manifest.get("build") if isinstance(self.manifest.get("build"), Mapping) else {}
         if not self.packaged:
-            self.artifact_path = _copy(self.snapshot, self._work / "dev")
+            self.artifact_path = self.snapshot.root          # the frozen snapshot itself (read-only, never copied)
             self.artifact = "dev:" + self.snapshot.digest
             return {"status": "PASS", "artifact": self.artifact}
         cmd, out = b.get("command"), b.get("artifact")
         if not isinstance(cmd, list) or not all(isinstance(x, str) for x in cmd) or not isinstance(out, str) \
                 or out.startswith("/") or ".." in out.split("/"):
             return {"status": "FAIL", "error": "build needs a command list and a relative artifact path"}
-        ws = _copy(self.snapshot, self._work / "build")
-        ws.chmod(0o777)
-        for d in ws.rglob("*"):
-            if d.is_dir():
-                d.chmod(0o777)
-        r = _docker("run", "--rm", "--network", "none", *HARDENING, "-v", f"{ws}:/ws", "-w", "/ws", "-e", "HOME=/tmp",
+        # owner decision 8 (FR-VR-14): the candidate read-only at /ws; the build's separate output folder at /out
+        src, want = candidate_view(self.snapshot, self._work / "build-src")
+        bout = self._work / "build-out"
+        bout.mkdir()
+        bout.chmod(0o777)
+        r = _docker("run", "--rm", "--network", "none", *HARDENING, "-v", f"{src}:/ws:ro",
+                    "-v", f"{bout}:/out", "-w", "/ws", "-e", "HOME=/tmp", "-e", "ASMH_BUILD_OUT=/out",
+                    "-e", "PYTHONPYCACHEPREFIX=/out/pycache",
                     self.image, "timeout", "-s", "KILL", str(int(b.get("timeout_s", 300))), *cmd, timeout=int(b.get("timeout_s", 300)) + 60)
-        art = ws / out
-        if r.returncode != 0 or not art.is_file():
-            return {"status": "FAIL", "exit": r.returncode, "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
+        why = tree_view_problems(src, want) + snapshot_problems(self.snapshot)
+        if why:
+            raise ValidationError(why[0])
+        art = bout / out
+        # the artifact is a regular file INSIDE the output folder (a build-made symlink is never followed out of it)
+        inside = not any(p.is_symlink() for p in [art, *art.parents] if p.is_relative_to(bout) and p != bout)
+        if r.returncode != 0 or not inside or not art.is_file():
+            return {"status": "FAIL", "exit": r.returncode, "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]
+                    + ("" if inside else "\nthe artifact path leaves the build output folder through a symlink")}
         dist = self._work / "artifact"
         dist.mkdir()
         self.artifact_path = dist / art.name
@@ -309,7 +322,10 @@ class ProductSandbox:
         if self.artifact_path is None:
             return {"status": "NOT_RUN"}
         script = (self.manifest.get("install") or {}).get("script")
-        src = _copy(self.snapshot, self._work / "src")
+        # owner decision 8: the candidate as committed, mounted read-only (for this session's product container)
+        src = self._work / "src"
+        if self._src_digests is None:
+            src, self._src_digests = candidate_view(self.snapshot, src)
         if not isinstance(script, str) or not (src / script).is_file():
             return {"status": "FAIL", "error": f"install script {script!r} is not committed in the frozen revision"}
         try:      # the admitted dependencies, installed by B's controller outside the product (fail closed)
@@ -330,6 +346,9 @@ class ProductSandbox:
                 self._deps[name] = self._run_idle(f"dep-{name}", m, alias=name, image=spec.image, command=spec.command)
         self._product = self._run_idle("product", mounts, alias="product")
         r = _docker("exec", self._product, "sh", f"/src/{script}", arg, INSTALL_ROOT, timeout=600)
+        why = tree_view_problems(src, self._src_digests) + snapshot_problems(self.snapshot)
+        if why:
+            raise ValidationError(why[0])
         return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
                 "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
 

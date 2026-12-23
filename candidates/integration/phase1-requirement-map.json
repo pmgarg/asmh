@@ -13385,23 +13385,196 @@
      "pass_condition": "Verifier sandboxes mount the candidate read-only; evidence records list unsupported claims under gaps.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_composed_build_output_only_in_the_output_folder_candidate_unchanged_after_every_job",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed (ControlPlane via the build-job port, real Docker): T12 on a read-only candidate, build output only in the output folder, tree unchanged after every job, every candidate mount read-only, supported claim no gap"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_own_tests_and_in_process_candidate_code_cannot_write_into_the_candidate",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "real Docker executor: own test write fails (EROFS probe passes, writer reported), in-process candidate code gets EROFS"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_the_product_build_writes_only_into_its_output_folder",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "real product sandbox: packaged build writes only $ASMH_BUILD_OUT, /ws mounted ro, snapshot unchanged"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_every_verifier_launch_site_is_observed_mounting_the_candidate_read_only",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "every docker-run launch site enumerated from the code (AST) observed in real runs; candidate content mounted only read-only"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_composed_a_build_that_writes_into_the_candidate_is_reported_and_t12_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: a build writing into the candidate fails BUILD_ERROR (EROFS log), reported in own_test_failures, no T12"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_composed_unsupported_claims_are_recorded_under_gaps",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: an unsupported claim is the obligation set's gap and T12 is refused on no_unresolved_gap"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_a_writable_candidate_mount_is_refused_before_any_container_runs",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "isolation profile refuses a writable /ws for every candidate profile before docker runs"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_the_microvm_candidate_drive_is_read_only_and_the_guest_remounts_the_workspace_read_only",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "microVM config check refuses a writable candidate drive in every mode; guest agent remounts /ws ro (static)"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_a_build_that_writes_into_the_candidate_fails_read_only_and_is_reported",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "real Docker executor: build writing into the candidate fails BUILD_ERROR with the Read-only file system log"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_a_job_that_changed_the_tree_it_was_given_is_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "the controller re-hashes each job's tree after the job; a changed tree ends the verification FR-VR-14"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_a_product_build_that_writes_into_the_candidate_fails_read_only",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "real product sandbox: a build writing ./dist into the source fails with Read-only file system"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr14_readonly.py::test_the_after_job_tree_check_holds_against_the_five_trust_anchor_probes",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "production _ReadOnlyJobs/candidate_view: an emptied, rolled-back or altered-with-forged-metadata tree after a job ends the verification; unrecorded or aliased trees are refused"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_composed_build_output_only_in_the_output_folder_candidate_unchanged_after_every_job",
+       "scenario": "composed-read-only-candidate-passes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_own_tests_and_in_process_candidate_code_cannot_write_into_the_candidate",
+       "scenario": "in-process-candidate-write-erofs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_the_product_build_writes_only_into_its_output_folder",
+       "scenario": "product-build-output-folder",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_every_verifier_launch_site_is_observed_mounting_the_candidate_read_only",
+       "scenario": "every-launch-site-read-only",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_composed_a_build_that_writes_into_the_candidate_is_reported_and_t12_refused",
+       "scenario": "composed-build-write-erofs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_composed_unsupported_claims_are_recorded_under_gaps",
+       "scenario": "composed-unsupported-claim-gap",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_a_writable_candidate_mount_is_refused_before_any_container_runs",
+       "scenario": "writable-candidate-mount-refused",
+       "case": "build"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_a_writable_candidate_mount_is_refused_before_any_container_runs",
+       "scenario": "writable-candidate-mount-refused",
+       "case": "own_tests"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_a_writable_candidate_mount_is_refused_before_any_container_runs",
+       "scenario": "writable-candidate-mount-refused",
+       "case": "in_process"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_a_writable_candidate_mount_is_refused_before_any_container_runs",
+       "scenario": "writable-candidate-mount-refused",
+       "case": "blackbox"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_the_microvm_candidate_drive_is_read_only_and_the_guest_remounts_the_workspace_read_only",
+       "scenario": "microvm-writable-candidate-drive-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_a_build_that_writes_into_the_candidate_fails_read_only_and_is_reported",
+       "scenario": "build-write-erofs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_own_tests_and_in_process_candidate_code_cannot_write_into_the_candidate",
+       "scenario": "own-test-write-erofs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_a_job_that_changed_the_tree_it_was_given_is_refused",
+       "scenario": "changed-tree-after-job-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_a_product_build_that_writes_into_the_candidate_fails_read_only",
+       "scenario": "product-build-write-erofs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_the_after_job_tree_check_holds_against_the_five_trust_anchor_probes",
+       "scenario": "changed-tree-after-job-refused",
+       "case": "empty"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_the_after_job_tree_check_holds_against_the_five_trust_anchor_probes",
+       "scenario": "changed-tree-after-job-refused",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr14_readonly.py::test_the_after_job_tree_check_holds_against_the_five_trust_anchor_probes",
+       "scenario": "changed-tree-after-job-refused",
+       "case": "altered_with_metadata"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/verify/build_jobs.py",
+      "asmh/verify/guest/verify_agent.py",
+      "asmh/verify/isolation.py",
+      "asmh/verify/microvm.py",
       "asmh/verify/product_deps.py",
+      "asmh/verify/product_runtime.py",
       "asmh/verify/service.py",
       "asmh/verify/system.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "owner decision 8 (approved 2026-12-23: follow FR-VR-14 as written; the candidate is read-only in every verifier container and builds get a separate output folder). Verifier sandboxes mount the candidate read-only: on the composed plane (ControlPlane through the build-job port, real Docker executor) a verification of a correct candidate passes T12 with its claim supported and no gap, the rebuild's output (a .pyc under /out/pycache) is recorded only in the build output folder, the candidate tree each job was given is byte-identical to the frozen commit after every build, own-test, in-process and black-box job, and every container mount holding candidate content is read-only (composed-read-only-candidate-passes); a candidate whose build writes into its own tree fails BUILD_ERROR with the 'Read-only file system' log, is reported in the obligation set's own_test_failures and T12 is not fired (composed-build-write-erofs). Evidence records list unsupported claims under gaps: a claim naming no passing criterion is the obligation set's only gap and T12 is refused on no_unresolved_gap (composed-unsupported-claim-gap). Component cases with the real executors: a writable /ws is refused by the isolation profile of every candidate profile before any container runs; the candidate's own test and in-process candidate code get EROFS; a job whose tree changed ends the verification FR-VR-14; the packaged product build writes only into $ASMH_BUILD_OUT and one writing into the source fails EROFS; every docker-run launch site in asmh/verify and asmh/adapters is enumerated from the code (AST) and observed in a real run mounting candidate content read-only, except the builder agent's own container (named); a microVM config with a writable candidate drive is refused in every mode and the guest agent remounts /ws read-only (static: no KVM here)",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "microVM path (FirecrackerExecutor, guest agent) checked statically and by config only; its read-only /ws and build output collection need a KVM workflow run (REAL level), not claimed here",
+      "CR-0022 black-box working directory /work (start=candidate) is a writable per-test copy the PRODUCT writes under test (owner-approved CR-0022); the code it runs comes from the read-only /ws",
+      "product manifests: build.artifact is now relative to the build output folder ($ASMH_BUILD_OUT); a product whose build.sh writes ./dist fails its packaged build (RELEASE_CANDIDATE/STAGING stages only)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "CP30 D5: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "['tests/dev/test_cancellation.py::test_verifying_task_waits_for_the_verification_stop']",
       "['tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree']",

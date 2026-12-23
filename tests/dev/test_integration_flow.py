@@ -2858,7 +2858,9 @@ http.server.ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080")))
 '''
 TRIAL_FILES = {
     "server.py": TRIAL_SERVER,
-    "build.sh": "#!/bin/sh\nset -eu\nrm -rf dist && mkdir -p dist\ntar -czf dist/product.tar.gz server.py calc\n",
+    # owner decision 8: the verifier mounts the source read-only; the build writes into its output folder
+    "build.sh": ("#!/bin/sh\nset -eu\nout=\"${ASMH_BUILD_OUT:?}\"\nmkdir -p \"$out/dist\"\n"
+                 "tar -czf \"$out/dist/product.tar.gz\" server.py calc\n"),
     "install.sh": ("#!/bin/sh\n# install.sh ARTIFACT TARGET\nset -eu\nmkdir -p \"$2\"\n"
                    "if [ -d \"$1\" ]; then cp -R \"$1/server.py\" \"$1/calc\" \"$2/\"; else tar -xzf \"$1\" -C \"$2\"; fi\n"),
 }

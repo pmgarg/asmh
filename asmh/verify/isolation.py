@@ -3,10 +3,16 @@ trust-zone profile it claims BEFORE it runs. CHK-12 proves the profile table obe
 actual `docker run` argv obeys the profile, so a drifted flag tuple, an extra mount or a widened capability is a refusal,
 never a weaker run (fail closed: PolicyDenied, the controller records UNVERIFIABLE).
 
+Owner decision 8 (2026-12-23, FR-VR-14; trust-zones.yaml mounts frozen_candidate mode ro in every candidate profile):
+the candidate is mounted READ-ONLY at /ws in EVERY profile that runs candidate code; a build writes only into its
+separate output folder /out (ASMH_BUILD_OUT, PYTHONPYCACHEPREFIX under it; build profile only). A writable /ws is refused.
+
 Profiles (design/baseline/05-contracts/trust-zones.yaml):
-  candidate_build       frozen candidate only, no network (stricter than registry_proxy_only), no protected store
-  candidate_own_tests   level 1: the candidate's own tests, candidate code throughout; no protected store, no network
-  candidate_in_process  frozen candidate + ONE per-criterion test subset ro + the trusted runner ro, network none,
+  candidate_build       frozen candidate ro + its own empty output folder /out rw, no network (stricter than
+                        registry_proxy_only), no protected store
+  candidate_own_tests   level 1: the candidate's own tests (frozen candidate ro, report directory /out); no protected
+                        store, no network
+  candidate_in_process  frozen candidate ro + ONE per-criterion test subset ro + the trusted runner ro, network none,
                         result directory written by the trusted runner (ISO-2 exception); only CAP_SETUID/CAP_SETGID
   candidate_blackbox    frozen candidate ro, network = a per-run internal network (test_interface_only), no protected
                         store; CR-0022: plus /work rw, only the controller's size-capped per-test volume (a test
@@ -23,20 +29,23 @@ PROFILES = ("candidate_build", "candidate_own_tests", "candidate_in_process", "c
 UNTRUSTED = frozenset({"candidate_build", "candidate_own_tests", "candidate_in_process", "candidate_blackbox"})
 # container target -> required mode ("rw" / "ro") per profile
 MOUNTS = {
-    "candidate_build": {"/ws": "rw"},
-    "candidate_own_tests": {"/ws": "rw", "/out": "rw"},
-    "candidate_in_process": {"/ws": "rw", "/protected": "ro", "/runner/inproc_runner.py": "ro", "/out": "rw"},
+    "candidate_build": {"/ws": "ro", "/out": "rw"},           # /out: the build's separate output folder (decision 8)
+    "candidate_own_tests": {"/ws": "ro", "/out": "rw"},
+    "candidate_in_process": {"/ws": "ro", "/protected": "ro", "/runner/inproc_runner.py": "ro", "/out": "rw"},
     "candidate_blackbox": {"/ws": "ro", "/work": "rw"},      # /work: CR-0022, only the controller's per-test volume
     "blackbox_driver": {"/protected": "ro", "/out": "rw"},
 }
-REQUIRED_MOUNTS = {"candidate_build": {"/ws"}, "candidate_own_tests": {"/ws", "/out"},
+REQUIRED_MOUNTS = {"candidate_build": {"/ws", "/out"}, "candidate_own_tests": {"/ws", "/out"},
                    "candidate_in_process": {"/ws", "/protected", "/runner/inproc_runner.py"},
                    "candidate_blackbox": {"/ws"}, "blackbox_driver": {"/protected", "/out"}}
 CAP_ADD = {"candidate_in_process": {"SETUID", "SETGID"}}
 USERS = {"candidate_in_process": "0:0"}                       # the trusted runner drops the candidate side to 10001
 DEFAULT_USER = "10001:10001"
 ENV_ALLOWED = frozenset({"PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "TZ", "HOME",
-                         "ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S", "ASMH_TARGET_PORTS"})
+                         "ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S", "ASMH_TARGET_PORTS",
+                         "ASMH_BUILD_OUT", "PYTHONPYCACHEPREFIX"})
+# decision 8: the build's output folder (and Python's bytecode cache under it); only the build profile sets them
+BUILD_ONLY_ENV = frozenset({"ASMH_BUILD_OUT", "PYTHONPYCACHEPREFIX"})
 ENV_DRIVER_ONLY = frozenset({"ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S",
                              "ASMH_TARGET_PORTS"})
 FORBIDDEN_FLAGS = ("--privileged", "--pid", "--uts", "--userns", "--device", "--volumes-from", "--mount",
@@ -147,7 +156,8 @@ def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str]
         elif name in launch_names and profile == "candidate_blackbox" and name not in ENV_ALLOWED \
                 and _reserved(name) is None:
             continue
-        elif name not in ENV_ALLOWED or (name in ENV_DRIVER_ONLY and profile != "blackbox_driver"):
+        elif name not in ENV_ALLOWED or (name in ENV_DRIVER_ONLY and profile != "blackbox_driver") \
+                or (name in BUILD_ONLY_ENV and profile != "candidate_build"):
             p.append(f"environment variable {name!r} not allowed for {profile}")
     seen: dict[str, str] = {}
     for v in vals("-v") + vals("--volume"):
