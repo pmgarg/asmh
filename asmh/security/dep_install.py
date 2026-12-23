@@ -205,6 +205,13 @@ class EngineDependencyAdmissions:
             return "the policy decision is for another project"
         if p.get("action_type") != "dep.add" or p.get("decision") not in ("ALLOW", "ASK"):
             return f"the policy decision is {p.get('action_type')} {p.get('decision')}, not an ALLOW or ASK of dep.add"
+        # checkpoint 30 (checkpoint 29 review R2b): the raw record is a grant only as the FINAL settled decision (the
+        # policy module's shared resolver): one superseded by its platform DENY (its COMMIT ended after its deadline:
+        # never answered), unresolved, or with any record under its superseding decision id, authorises nothing
+        from asmh.policy.api import settled_authority_refusal   # asmh.policy imports asmh.security.api: import late
+        why = settled_authority_refusal(u, ev)
+        if why:
+            return why
         action = (p.get("input_redacted") or {}).get("action") or {}
         params = action.get("params")
         if not isinstance(params, Mapping) or record_digest(dict(params)) != p.get("params_digest"):
