@@ -350,7 +350,7 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
             elif not recs:
                 # no record names the cell, but the workflow's KVM attempt history may hold failed executions
                 k = RE.kvm_node(n)
-                wf = k[0] if k else "kvm-eval-trial" if n.startswith(RE.KVM_TEST_PREFIX) else None
+                wf = k[0] if k else RE.kvm_test_workflow(n)
                 fails = [r for r in results.get(f"kvm:{wf}:verdict", []) if r.get("attempt_failure")] if wf else []
                 if fails:
                     reasons.append(f"{aid}: {n} failed in KVM: its workflow's attempt history lists "

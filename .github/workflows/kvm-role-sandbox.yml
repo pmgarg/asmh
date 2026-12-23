@@ -7,7 +7,8 @@ on:
   push:
     branches: ["phase1/ws-b-*"]
     paths: ["asmh/security/**", "tools/role_sandbox.py", "tools/agent_vm_exercise.py", "tools/signer_exercise.py",
-            "tools/bench_env.py", "tools/build_trial_rootfs.sh", ".github/workflows/kvm-role-sandbox.yml"]
+            "tools/bench_env.py", "tools/build_trial_rootfs.sh", "tests/dev/kvm_role_sandbox_at.py",
+            ".github/workflows/kvm-role-sandbox.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -68,6 +69,16 @@ jobs:
         run: |
           uv run --frozen python -I -B tools/role_sandbox.py all --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/kvm-results/role-sandbox"
+      # checkpoint 29 (E04/E06, cp29-Z06): the per-AT positive and negative assertions over THIS job's role reports,
+      # each cell's expectation re-derived from the production role matrix (asmh.security.roles.role_matrix), as a
+      # JUnit report with scenario hits, so a requirement row can name a marked assertion that ran at REAL level
+      - name: Role sandbox acceptance assertions (JUnit, scenario hits)
+        if: steps.tool.outputs.present == 'true'
+        env:
+          ASMH_ROLE_SANDBOX_OUT: ${{ runner.temp }}/kvm-results/role-sandbox
+        run: |
+          uv run --frozen python -m pytest -q -p no:cacheprovider -p tests.dev.scenario_hits \
+            --junitxml="$RUNNER_TEMP/kvm-results/kvm-role-sandbox.xml" tests/dev/kvm_role_sandbox_at.py
       - name: Role sandbox report
         if: always() && steps.tool.outputs.present == 'true'
         run: |
