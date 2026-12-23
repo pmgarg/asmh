@@ -3799,6 +3799,11 @@
        "level": "COMPONENT"
       },
       {
+       "id": "tests/dev/test_cp30_role_sandbox_cells.py::test_deleting_any_single_cell_of_the_report_fails_an_at_assertion",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
        "id": "kvm:kvm-role-sandbox:AT-FR-POL-07",
        "basis": "KVM_CELL",
        "level": "REAL",
@@ -3832,7 +3837,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-POL-07, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-POL-07 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
+     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-POL-07, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-POL-07 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -6154,6 +6159,11 @@
        "level": "COMPONENT"
       },
       {
+       "id": "tests/dev/test_cp30_role_sandbox_cells.py::test_deleting_any_single_cell_of_the_report_fails_an_at_assertion",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
        "id": "kvm:kvm-role-sandbox:AT-FR-RT-10",
        "basis": "KVM_CELL",
        "level": "REAL",
@@ -6198,7 +6208,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RT-10, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RT-10 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
+     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RT-10, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RT-10 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -12082,6 +12092,11 @@
        "level": "COMPONENT"
       },
       {
+       "id": "tests/dev/test_cp30_role_sandbox_cells.py::test_deleting_any_single_cell_of_the_report_fails_an_at_assertion",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
        "id": "kvm:kvm-role-sandbox:AT-FR-RL-05",
        "basis": "KVM_CELL",
        "level": "REAL",
@@ -12118,7 +12133,7 @@
       "tools/signer_exercise.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RL-05, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RL-05 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
+     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RL-05, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RL-05 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -12733,6 +12748,11 @@
        "level": "COMPONENT"
       },
       {
+       "id": "tests/dev/test_cp30_role_sandbox_cells.py::test_deleting_any_single_cell_of_the_report_fails_an_at_assertion",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
        "id": "kvm:kvm-role-sandbox:AT-NFR-SE-01",
        "basis": "KVM_CELL",
        "level": "REAL",
@@ -12767,7 +12787,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-NFR-SE-01, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-NFR-SE-01 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json)",
+     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-NFR-SE-01, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-NFR-SE-01 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,

@@ -159,6 +159,31 @@ class ReadView:
                                f"next event of its project links to (rewritten)", event_id=env["id"])
         return out
 
+    def field_writer(self, entity_type: str, entity_id: str, key: str) -> tuple[Any, Any]:
+        """Checkpoint 30 (E02/E04, the provenance of a controller-owned field such as a task's `verification_stop`):
+        (value, actor) of ONE data field of an entity, where actor is that of the committed event that last CHANGED
+        the field (set, altered or removed), read in the caller's transaction through `record_provenance` (every event
+        checked against its own hash, payload digest and the next event's link). A later event that only carries the
+        field forward unchanged (another field written, a transition) does not take it over. actor is None when no
+        committed event ever recorded the field. Raises Conflict when the provenance is refused or when the projection
+        holds a value that no committed event recorded (a projection written around the engine)."""
+        missing = object()
+        prev, actor = missing, None
+        for ev in self.record_provenance(entity_type, entity_id):
+            after = thaw(ev.payload).get("projection")
+            if not isinstance(after, Mapping) or not isinstance(after.get("data"), Mapping):
+                continue                                # not a write of the entity (a refused request, ...)
+            v = after["data"].get(key, missing)
+            if v is missing and prev is missing or v is not missing and prev is not missing and v == prev:
+                continue
+            prev, actor = v, thaw(ev.envelope.get("actor"))
+        proj = self.projection(entity_type, entity_id)
+        cur = missing if proj is None else thaw(proj.data).get(key, missing)
+        if (cur is missing) != (prev is missing) or (cur is not missing and cur != prev):
+            raise Conflict(f"{entity_type} {entity_id}: {key} on the projection is not what its last committed event "
+                           f"recorded", entity_type=entity_type, entity_id=entity_id)
+        return (None if cur is missing else cur), actor
+
     def event_subjects_since(self, after_seq: int, *, project_id: str) -> list[dict]:
         """The committed events of one project after `after_seq`, as {seq, id, ts, subject_type} (read-only, in the
         caller's transaction). An in-transaction effect uses it to refuse a write when anything was committed after

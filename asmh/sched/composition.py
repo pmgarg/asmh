@@ -84,7 +84,7 @@ from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
 from asmh.sched.replanner import TASK_LIVE, Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
-from asmh.sched.task_effects import TaskRunEffects, task_binds
+from asmh.sched.task_effects import TaskRunEffects, task_binds, verification_closed
 from asmh.sched.budget import BudgetControl
 from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
@@ -1778,9 +1778,10 @@ class ControlPlane:
         def verified(key):
             def guard(ctx):
                 d = thaw(ctx.entity.data)
-                obs, stop = d.get("obligation_set"), d.get("verification_stop")
-                if isinstance(stop, Mapping) and stop.get("run_id") == d.get("current_run_id"):
-                    return False, "the verification job of this run was stopped: a late result never counts (A02)"
+                obs = d.get("obligation_set")
+                closed = verification_closed(d)         # a stop of this run (A02) or, checkpoint 30, a cancel request
+                if closed:
+                    return False, closed
                 if obs is None or obs.get("by") != VERIFICATION_CONTROLLER:
                     return False, "no obligation set recorded by the verification controller"
                 pid = d.get("project_id") or ctx.command.project_id        # review A08: only observations that

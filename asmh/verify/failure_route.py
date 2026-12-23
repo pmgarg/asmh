@@ -283,6 +283,8 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     stop = d.get("verification_stop")
     if isinstance(stop, Mapping) and stop.get("run_id") == run_id:
         return {"task": task_id, "action": "NONE", "reason": "the verification job of this run was stopped (T19 decides)"}
+    if d.get("cancel_requested"):           # checkpoint 30 (E04): no repair or T10 of a task the owner cancels
+        return {"task": task_id, "action": "NONE", "reason": "a cancel of the task was requested (T19 decides)"}
     failed = failed_obligations(obs)
     if not failed:
         own = own_tests_failed(obs)
