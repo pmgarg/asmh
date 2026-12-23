@@ -112,7 +112,7 @@ def test_an_unreported_routing_change_refuses_the_start_and_calls_no_model(tmp_p
     p, s, _ = composed(tmp_path, kind, accepted=accepted, tbl=table(eval_report_ref=None))
     try:
         run, state = attempt(p)
-        assert state != "RUNNING" and p.adapter.launches == 0     # no runtime process: no model call was possible
+        assert state != "RUNNING" and p.adapter.launches == 0     # no runtime process: no model call was possible; AT-FR-MR-03: NEGATIVE unreported-routing-change-refused
         assert _record(p, ROUTING_RECORD, p.prj) is None and _record(p, ROUTE_RECORD, run) is None
     finally:
         p.close()
@@ -128,7 +128,7 @@ def test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_t
         _, run, _ = started(p)
         pin = thaw(_record(p, ROUTING_RECORD, p.prj).data)
         assert pin["digest"] == table_digest(tbl) and pin["previous"] == table_digest(accepted)
-        assert pin["eval_report_ref"] == good["report_digest"]
+        assert pin["eval_report_ref"] == good["report_digest"]  # AT-FR-MR-03: POSITIVE routing-change-with-covering-report-recorded
     finally:
         p.close()
         s.close()
@@ -175,7 +175,7 @@ def test_without_an_accepted_table_the_first_table_itself_needs_a_report(tmp_pat
     p, s, _ = composed(tmp_path, "memory", accepted=None, tbl=table(eval_report_ref=None))
     try:
         run, state = attempt(p)
-        assert state != "RUNNING" and p.adapter.launches == 0
+        assert state != "RUNNING" and p.adapter.launches == 0  # AT-FR-MR-03: NEGATIVE first-table-without-report-refused
     finally:
         p.close()
         s.close()
