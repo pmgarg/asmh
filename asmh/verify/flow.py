@@ -41,6 +41,7 @@ from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
 from asmh.verify.service import LEVEL4_PENDING, own_test_failures
+from asmh.thread.api import obligation_set_problem
 
 MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job before T10 (run 31)
 
@@ -123,6 +124,9 @@ def task_verification_guards(*, evidence_store_of: Callable[[str], Any], current
         obs = d.get("obligation_set")
         if not isinstance(obs, Mapping) or obs.get("by") != CONTROLLER["id"]:
             return False, "no obligation set recorded by the verification controller"
+        why = obligation_set_problem(ctx.view, ctx.entity.entity_id)   # checkpoint 30: the controller's own record
+        if why:
+            return False, why
         if obs.get("gaps"):
             return False, f"unresolved gaps in the verification run: {list(obs['gaps'])[:5]}"
         pid = d.get("project_id") or ctx.command.project_id

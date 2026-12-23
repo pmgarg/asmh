@@ -96,6 +96,7 @@ from asmh.security.api import (DependencyController, EngineRunLeases, IsolationR
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
                                dependency_committers, require_paid_composition, sandbox_effects, transport_paid)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
+                             obligation_set_problem,
                              thread_effects, trace_guards,
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
@@ -1938,6 +1939,9 @@ class ControlPlane:
                     return False, closed
                 if obs is None or obs.get("by") != VERIFICATION_CONTROLLER:
                     return False, "no obligation set recorded by the verification controller"
+                why = obligation_set_problem(ctx.view, ctx.entity.entity_id)    # checkpoint 30: the controller's
+                if why:                                                         # own record (provenance)
+                    return False, why
                 pid = d.get("project_id") or ctx.command.project_id        # review A08: only observations that
                 store = self.evidence_store_of(pid) if self.evidence_store_of else None   # resolve in B's store
                 current = self._current_versions(pid, d)
@@ -3100,8 +3104,24 @@ class ControlPlane:
                                "params_digest": record_digest(prm)},
                     "subject": thaw(subject), "project": part["project"], "budget": part["budget"],
                     "data_classes": [], "context": part["context"], "history": {"prior_denials_same_params": 0}}
+        def effect_admission(inp: Mapping[str, Any]) -> str | None:
+            # checkpoint 30 (CP26-02 / CR-0029): the PEP asks the project's CURRENT data admission (as policy_input
+            # does at decision time) and, for a requester that is a committed run, the run's (its task's classes), as
+            # the last step before the controller's effect (admission record, install)
+            run_id = (inp.get("subject") or {}).get("run_id") if isinstance(inp, Mapping) else None
+            try:
+                self.data_admission(project_id)
+                if isinstance(run_id, str) and run_id:
+                    with self.store.read() as u:
+                        committed = u.projections.get("execution_run", run_id) is not None
+                    if committed:
+                        self.run_data_admission(run_id)
+            except PolicyDenied as e:
+                return str(e)
+            return None
         ctl = DependencyController(self.engine, project_id=project_id,
-                                   pep=PolicyEnforcementPoint(self.policy_engine, approvals=self.approvals),
+                                   pep=PolicyEnforcementPoint(self.policy_engine, approvals=self.approvals,
+                                                              admission=effect_admission),
                                    approvals=self.approvals, registry=registry, org=org,
                                    admission_policy=admission_policy, wheelhouse=wheelhouse,
                                    policy_input=policy_input, environment=environment, clock=self.clock.dt)

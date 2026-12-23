@@ -207,16 +207,20 @@ def test_class_removal_is_refused(tmp_path, base_registry, monkeypatch, case):
 # ========================================== (3) what stop and lifecycle bookkeeping needs still commits (positive)
 @pytest.mark.parametrize("case", ["absent", "altered-with-metadata"])
 def test_stop_and_lifecycle_bookkeeping_still_commits(tmp_path, base_registry, monkeypatch, case):
-    """With the profile unusable: the run's heartbeat renews its lease (B2), the controller records a failure on the
-    task and holds the project, and at the rejection limit the run's task is suspended (T07 with its checkpoint and
-    escalation audit record), all through the real control plane."""
+    """With the profile unusable: the lease manager's lease write still commits (the store's write rule admits the
+    lease bookkeeping fields; checkpoint 30: the B2 heartbeat route itself no longer renews, the run's current data
+    admission does not hold, so it answers REVOKED), the controller records a failure on the task and holds the
+    project, and at the rejection limit the run's task is suspended (T07 with its checkpoint and escalation audit
+    record), all through the real control plane."""
     w = Run(tmp_path, base_registry)
     eng, prj = w.p.cp.engine, w.p.prj
     _use_profile(case, tmp_path, monkeypatch)
     exp0 = w.p.proj("task", w.impl).data["lease_expires"]
     w.clock.advance(seconds=30)
     r = _b2_call(w.p, w.b2, "heartbeat", w.run, w.bearer, {"ts": w.p.clock.iso()})
-    assert r.status == 200, r.body.get("detail")
+    assert r.status == 200 and r.body["status"] == "REVOKED", r.body
+    assert w.p.proj("task", w.impl).data["lease_expires"] == exp0
+    w.p.cp.leases.renew(w.impl, w.p.proj("task", w.impl).data["lease_token"])
     assert w.p.proj("task", w.impl).data["lease_expires"] > exp0  # AT-NFR-PR-06: POSITIVE profile-problem-lease-renewal-commits
     t = w.p.proj("task", w.impl)
     eng.record_data("task", w.impl, {"last_failure": {"source": "test", "run_id": w.run}},

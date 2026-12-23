@@ -435,6 +435,12 @@ class RunEndpoints:
     # ------------------------------------------------------------------------------------------------- effects
     def _effect(self, endpoint, uow, run: RunView, body, decision, pre=None) -> Reply:
         if endpoint == "heartbeat":
+            if isinstance(pre, Mapping) and pre.get("status") == "REVOKED":
+                # checkpoint 30 (CP26-02 / CR-0029): the sink refused the renewal (the run's current data admission
+                # does not hold): REVOKED, K1 s5, the shim stops the runtime; nothing was renewed
+                ack = {"run_id": run.run_id, "status": "REVOKED"}
+                validate_message("runtime/heartbeat-ack", ack)
+                return Reply(200, ack)
             self._sink.heartbeat(uow, run, body)
             expires = pre["expires_at"] if isinstance(pre, Mapping) and "expires_at" in pre else run.expires_at
             ack = {"run_id": run.run_id, "status": "OK", "expires_at": rfc3339(expires)}   # the renewed expiry

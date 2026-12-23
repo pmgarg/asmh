@@ -18,9 +18,9 @@ __all__ = ["CONTROLLER", "EVIDENCE_PREDICATE", "LIFECYCLE", "REVOCATION_PREDICAT
            "evidence_statement", "evidence_status", "revocation_record", "satisfies_gate", "sign_revocation",
            "stale_reasons", "ArtifactStore", "EvidenceStore", "subject_key", "Node", "TraceGraph", "edge_rules",
            "triple_allowed", "ProjectMemory", "context_entries", "MEMORY_WINDOW_SHARE", "CHARS_PER_TOKEN"]
-from asmh.thread.guards import evidence_current_signed, evidence_guards  # noqa: F401,E402
+from asmh.thread.guards import evidence_current_signed, evidence_guards, obligation_set_problem  # noqa: F401,E402
 
-__all__ += ["evidence_current_signed", "evidence_guards"]
+__all__ += ["evidence_current_signed", "evidence_guards", "obligation_set_problem"]
 from asmh.thread.invalidation import mark_stale, thread_effects, trace_impact  # noqa: F401,E402
 
 __all__ += ["mark_stale", "thread_effects", "trace_impact"]
