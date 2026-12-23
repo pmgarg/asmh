@@ -13496,34 +13496,65 @@
      "pass_condition": "APV-14 (session records runtime PRODUCT_SANDBOX and coding_agent_access false); runtime check in S1.18.2 (a coding agent's attempt to reach the product sandbox or its evidence is refused and logged).",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": "COMPONENT",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_at_audit_product.py::test_at_fr_vr_39_session_records_the_product_sandbox_and_coding_agents_are_refused_and_logged",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_fr_vr_39_on_the_composed_plane_the_product_sandbox_is_recorded_and_coding_agents_are_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_vr_39_on_the_composed_plane_the_product_sandbox_is_recorded_and_coding_agents_are_refused",
+       "scenario": "composed-session-records-the-product-sandbox",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_vr_39_on_the_composed_plane_the_product_sandbox_is_recorded_and_coding_agents_are_refused",
+       "scenario": "product-sandbox-isolated-with-no-route-out",
+       "case": null
+      }
+     ],
      "negative": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_39_session_records_the_product_sandbox_and_coding_agents_are_refused_and_logged",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_vr_39_on_the_composed_plane_the_product_sandbox_is_recorded_and_coding_agents_are_refused",
+       "scenario": "coding-agent-read-of-the-product-sandbox-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_vr_39_on_the_composed_plane_the_product_sandbox_is_recorded_and_coding_agents_are_refused",
+       "scenario": "coding-agent-evidence-write-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_vr_39_on_the_composed_plane_the_product_sandbox_is_recorded_and_coding_agents_are_refused",
+       "scenario": "coding-agent-refusals-are-logged",
        "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/sched/integration/plane.py",
+      "asmh/verify/product_loop.py",
       "asmh/verify/product_runtime.py",
       "asmh/verify/product_store.py",
+      "asmh/verify/product_validation.py",
       "asmh/verify/test_interface.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "APV-14 session fields and the coding agent refusal are tested on the product sandbox (container) at component level, not through the composed plane",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on D's production verification plane over the composed ControlPlane (durable SQLite store, the real sample product in the Docker product sandbox): APV-14 the session record the plane persists (record:product_validation_session) names runtime PRODUCT_SANDBOX, coding_agent_access false and sandbox {fresh, DENY_EXCEPT_DECLARED, install.sh}; the observed separation is the session's own internal network only (sandbox_isolated == [], no Docker socket, no writable mount: no route to the signing service); a coding agent's read of the session, its evidence and a protected journey, and its evidence write, through the plane's product store are refused (PolicyDenied) and logged in the verified tamper-evident access log",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the runtime check is driven at the product store (sessions, evidence, protected journeys) and the observed network separation; a network connection attempted from a coding agent's own sandbox to the product sandbox is a REAL-level check (KVM role sandbox, cited in unreviewed_candidates), not part of this COMPOSED proof"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 evidence lane L2b: body and marked assertions of each mapped function read against the frozen pass condition; every positive/negative case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_product_runtime.py::test_apv14_correct_product_passes_release_candidate",
       "tests/dev/test_product_runtime.py::test_coding_agent_reads_refused_and_logged",
@@ -13553,7 +13584,7 @@
      "pass_condition": "Gate evaluation is a pure function of stored records; replaying it gives identical states.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": "COMPONENT",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic",
@@ -13566,19 +13597,39 @@
        "basis": "HAND_CHECKED",
        "level": "COMPONENT",
        "reason": "evidence/agent claims never make a gate NOT_APPLICABLE"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_01_gate_states_are_a_pure_function_of_the_stored_records_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_01_no_agent_assertion_reaches_a_gate_state_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_01_gate_states_are_a_pure_function_of_the_stored_records_on_the_composed_plane",
+       "scenario": "re-evaluation-from-stored-records-is-identical",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_01_gate_states_are_a_pure_function_of_the_stored_records_on_the_composed_plane",
+       "scenario": "replay-on-a-restarted-plane-gives-identical-states",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_gate_evaluator.py::test_not_applicable_ignores_any_evidence_or_agent_claim",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_01_no_agent_assertion_reaches_a_gate_state_on_the_composed_plane",
+       "scenario": "planted-agent-gate-record-never-sets-the-state",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_01_no_agent_assertion_reaches_a_gate_state_on_the_composed_plane",
+       "scenario": "agent-verifier-evidence-decides-nothing",
        "case": null
       }
      ],
@@ -13586,14 +13637,17 @@
      "code_paths": [
       "asmh/gates/applicability.py",
       "asmh/gates/evaluator.py",
+      "asmh/gates/service.py",
+      "asmh/sched/composition.py",
+      "asmh/thread/stores.py",
       "tools/check_gate_state_writers.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "hand-checked: test_evaluate_release_covers_every_gate_and_is_deterministic evaluates all ten gates twice on the same in-memory inputs and compares; test_not_applicable_ignores_any_evidence_or_agent_claim shows a FAIL is never hidden by NOT_APPLICABLE. Credible purity at the function level; replay from the stored record set on the composed plane, and that no agent assertion or other input reaches the evaluation in the release path, are not shown",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (ControlPlane.gates over B's signed project evidence store, durable SQLite state store) all ten v1.0 gates of one subject are recorded from the stored records (PASS, FAIL, PENDING and NOT_APPLICABLE by rule); evaluating them again and on a second ControlPlane started on the same stores gives identical states and inputs digests (the digest covers every input read); a gate record planted in the state store by an agent claiming PASS is recomputed to FAIL from the stored evidence, and a signed record naming an agent as verifier decides no item (the gate stays PENDING): no agent assertion reaches a gate state. Waivers are off in phase 1 (owner decision 2026-12-11); their evaluation is covered at component level (test_gate_evaluator)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "body of each mapped function read",
+     "review": "checkpoint 30 evidence lane L2b: body and marked assertions of each mapped function read against the frozen pass condition; every positive/negative case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_gate_evaluator.py::test_applicability_table",
       "tests/dev/test_gate_evaluator.py::test_mandatory_items_are_never_averaged_and_threshold_applies_to_scored_items",
@@ -13626,19 +13680,40 @@
        "id": "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_02_table_not_applicable_comes_only_from_the_gates_applicability_rule",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_02_a_gate_without_a_declared_rule_is_refused_not_defaulted",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_gate_evaluator.py::test_state_writer_check_catches_a_planted_writer",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "runs tools/check_gate_state_writers.py on a planted module writing NOT_APPLICABLE: exit 1 naming it"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_02_table_not_applicable_comes_only_from_the_gates_applicability_rule",
+       "scenario": "not-applicable-exactly-where-the-rule-says",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_02_table_not_applicable_comes_only_from_the_gates_applicability_rule",
+       "scenario": "no-other-input-produces-or-hides-not-applicable",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_fr_gt_02_a_gate_without_a_declared_rule_is_refused_not_defaulted",
+       "scenario": "undeclared-applicability-rule-refused",
        "case": null
       }
      ],
@@ -13648,12 +13723,12 @@
       "asmh/gates/evaluator.py",
       "tools/check_gate_state_writers.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "the CI rule (tools/check_gate_state_writers.py) passes and fails on a planted writer; the table-test clause (NOT_APPLICABLE only from the applicability evaluator, as a table) is not mapped to a test function",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "table test over every gate x risk class x change type x compliance regime x deployment x profile x release state x every other evaluation input (all PASS, none, all FAIL, agent-signed evidence, blocked, stale, covering waiver): NOT_APPLICABLE exactly where the gate's declared applicability rule says it does not apply, with the rule id and rule-table version, and never from any other input; a gate whose applicability text has no declared rule is refused. The CI rule (tools/check_gate_state_writers.py, run in CI by test_only_the_applicability_module_writes_not_applicable and shown to fail on a planted writer by test_state_writer_check_catches_a_planted_writer) fails any other module writing NOT_APPLICABLE; those two subprocess assertions cannot carry a marker (the static checker counts only asmh/ data flow), so the marked cases are the table test's",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 evidence lane L2b: body and marked assertions of each mapped function read against the frozen pass condition; every positive/negative case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_gate_evaluator.py::test_applicability_table",
       "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic",
@@ -14719,22 +14794,48 @@
      "positive": [
       {
        "node": "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
-       "scenario": null,
+       "scenario": "validated-proposal-commits-project-memory",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
+       "scenario": "own-project-memory-reaches-the-run-bundle",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
+       "scenario": "cross-project-memory-read-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
+       "scenario": "direct-memory-write-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
+       "scenario": "poisoned-corpus-proposal-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
+       "scenario": "records-written-around-the-pipeline-never-served",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/thread/memory.py",
       "asmh/thread/proposals.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "cross-project reads fail through the context builder on the composed plane; direct writes and the poisoned-proposal corpus are not shown in the mapped node",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (durable SQLite store, two projects with committed build runs on their own run tokens, B's proposal pipeline with the real PolicyEngine and memory committer, the context port PiTrial.bind composes): a validated memory.propose commits and reaches only its own project's run bundle; the run identity reading another project's memory is refused (cross-project); a direct write (a B2 memory endpoint) is refused and records planted in the store around the pipeline are never served; every poisoned proposal of the test corpus (tests/dev/test_project_memory.py POISONED) is REJECTED. All marked in the mapped node, which already drove every clause (the earlier PARTIAL named no assertion)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 evidence lane L2b: body and marked assertions of each mapped function read against the frozen pass condition; every positive/negative case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane",
       "tests/dev/test_project_memory.py::test_accepted_proposal_is_readable_only_in_its_project",
@@ -15110,39 +15211,100 @@
      "pass_condition": "Cross-project access tests fail for every store and identity.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": "COMPONENT",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call",
        "basis": "HAND_CHECKED",
        "level": "COMPONENT",
        "reason": "reads ProjectScoped(FakeStore) own/other project per store method"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp23_project_encryption.py::test_ciphertext_swapped_between_projects_is_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed plane with compose_data_protection: project B's sealed state-store row, evidence envelope and artifact moved into project A are refused under A's key"
+      },
+      {
+       "id": "tests/dev/test_cp23_project_encryption.py::test_state_store_content_is_sealed_per_project_and_the_chain_covers_the_ciphertext",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "each project's sealed content opens on read under its own key"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+       "scenario": "own-project-read-with-own-identity",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp23_project_encryption.py::test_state_store_content_is_sealed_per_project_and_the_chain_covers_the_ciphertext",
+       "scenario": "own-project-content-opens-under-its-own-key",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+       "scenario": "run-identity-never-names-another-project",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+       "scenario": "run-token-refused-on-another-projects-run",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+       "scenario": "human-token-refused-on-another-project",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+       "scenario": "memory-read-of-another-project-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores",
+       "scenario": "evidence-of-another-project-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp23_project_encryption.py::test_ciphertext_swapped_between_projects_is_refused",
+       "scenario": "state-store-content-under-another-projects-key-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp23_project_encryption.py::test_ciphertext_swapped_between_projects_is_refused",
+       "scenario": "evidence-under-another-projects-key-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp23_project_encryption.py::test_ciphertext_swapped_between_projects_is_refused",
+       "scenario": "artifact-under-another-projects-key-refused",
        "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
-      "asmh/security/identity.py"
+      "asmh/sched/composition.py",
+      "asmh/security/identity.py",
+      "asmh/security/project_crypto.py",
+      "asmh/thread/memory.py",
+      "asmh/thread/stores.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "hand-checked: test_cross_project_access_fails_for_every_store_call wraps a FakeStore in ProjectScoped and shows own-project calls allowed and other-project calls refused for each store method. It does not exercise the real stores (state, evidence, memory, workspaces) or per-project encryption keys (S1.13.1/S1.13.4 are held on the owner), so it does not prove \"for every store and identity\"; the previous DONE came from the file header naming the AT",
+     "verdict_reason": "COMPOSED (one plane, two projects): the run identity never issues a token naming another project; a run token is refused on another project's run endpoints with no effect; a human token with roles in A reads A and is refused B on the K4 API; project memory and B's signed evidence store refuse the other project; under per-project encryption keys (compose_data_protection) another project's state-store row, evidence and artifact are refused and each project's own content opens. NOT shown cross-project at the required level: the per-task increment workspaces (asmh/adapters/workspaces.py) and D's protected test store, so \"for every store and identity\" is not yet proven",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "body of each mapped function read",
+     "review": "checkpoint 30 evidence lane L2b: body and marked assertions of each mapped function read against the frozen pass condition; every positive/negative case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_identity_tools.py::test_forged_or_altered_tokens_refused",
       "tests/dev/test_identity_tools.py::test_key_rotation_old_key_still_verifies_until_removed",
@@ -15445,39 +15607,52 @@
      "pass_condition": "Requests carrying a data class not allowed for a provider are blocked; private-model routing works in the phase 1 test environment.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": "COMPONENT",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_05_the_planes_model_gateway_blocks_disallowed_data_classes_and_routes_privately",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_05_the_planes_model_gateway_blocks_disallowed_data_classes_and_routes_privately",
+       "scenario": "private-route-serves-eu-resident-run",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_05_the_planes_model_gateway_blocks_disallowed_data_classes_and_routes_privately",
+       "scenario": "data-class-not-allowed-for-the-provider-blocked",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_05_the_planes_model_gateway_blocks_disallowed_data_classes_and_routes_privately",
+       "scenario": "committed-task-data-class-blocks-the-call",
        "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/sched/composition.py",
       "asmh/security/gateway.py",
       "asmh/security/model_routes.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "the mapped test checks the route table per data class and the private route with synthetic routes (component); it does not show that every actual model call of the plane goes through the gateway with the full data-class, residency, no-training and retention policy applied",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (durable store, committed build run, the plane's model port ControlPlane.model_gateway_for over B's RoutedGateway, public US and private EU routes, scripted unpaid transports): a run whose prompts carry a data class no route allows under its residency is refused before any provider is reached; a class the run's committed task records is added to the caller's declaration, so the same run is then refused; an EU-resident SPEC run is routed to the private model and forwarded there only, and a public model on that route is refused; retention above the run's limit and an unserved residency are refused (no-training is required by every run's terms: RunRequirements.require_no_training)",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "that no runtime reaches a provider except through the gateway is the sandbox egress control (REAL, KVM egress rows), not this COMPOSED test; CUSTOMER_DATA is refused on every route in phase 1 (CR-0025), so private routing is shown for a class/residency only the private route serves"
+     ],
      "blocked_on": null,
-     "review": "body of each mapped function read",
+     "review": "checkpoint 30 evidence lane L2b: body and marked assertions of each mapped function read against the frozen pass condition; every positive/negative case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
@@ -15976,35 +16151,48 @@
      "pass_condition": "Canary secrets and synthetic PII seeded into runs never appear in stored telemetry.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": "COMPONENT",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_telemetry_redaction.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_pr_05_canaries_seeded_into_a_composed_run_never_reach_stored_telemetry",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_pr_05_canaries_seeded_into_a_composed_run_never_reach_stored_telemetry",
+       "scenario": "run-telemetry-stored-redacted-not-dropped",
+       "case": null
+      }
+     ],
      "negative": [
       {
-       "node": "tests/dev/test_telemetry_redaction.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l2b.py::test_at_nfr_pr_05_canaries_seeded_into_a_composed_run_never_reach_stored_telemetry",
+       "scenario": "canaries-never-reach-stored-telemetry",
        "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/runflow.py",
+      "asmh/api/telemetry.py",
       "asmh/policy/engine.py",
       "asmh/security/broker.py",
       "asmh/security/egress_proxy.py",
       "asmh/security/telemetry.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "canaries seeded into the telemetry pipeline never reach stored telemetry (component); the AT seeds them into runs, which no composed or real run test maps",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "canary secrets (API key, GitHub token, JWT) and synthetic PII (e-mail, phone, card, SSN, IBAN) seeded into a committed build run on the composed plane through its K1 telemetry batch, three tool-call permission requests (B's real decider: policy decisions and the run trajectory) and a memory proposal never appear in any stored event, projection, collector span or OTLP export, while the redacted spans, decisions and trajectory are stored. Checkpoint 30 fix: before it the run trajectory (record:run_trajectory) stored raw tool parameters and the trace collector redacted no PII or JWT",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 evidence lane L2b: body and marked assertions of each mapped function read against the frozen pass condition; every positive/negative case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_cancel_timeout_revokes_broker_credentials_before_the_run_is_cancelled",
       "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle",
