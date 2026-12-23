@@ -13641,12 +13641,49 @@
        "id": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr17_rubric.py::test_vr17_a_passing_child_is_approved_by_a_human_pass_of_its_review",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: a child passing the four derivation_scope items is approved by Q06 after a human PASS of its review (Q06 recomputes the items)"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr17_rubric.py::test_vr17_a_child_citing_no_parent_criterion_fails_rb_from_parent",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: a child citing no (or a foreign) parent criterion fails RB-FROM-PARENT and is refused as a derived requirement"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
        "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review",
+       "scenario": "derivation-scope-four-items-pass",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr17_rubric.py::test_vr17_a_passing_child_is_approved_by_a_human_pass_of_its_review",
+       "scenario": "passing-child-approved-after-review",
        "case": null
       }
      ],
@@ -13655,16 +13692,43 @@
        "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
        "scenario": null,
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused",
+       "scenario": "derivation-scope-failed-item-refused",
+       "case": "sqlite-RB-ADDS-NOTHING"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused",
+       "scenario": "derivation-scope-failed-item-refused",
+       "case": "sqlite-RB-KEEPS-VALUES"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused",
+       "scenario": "derivation-scope-failed-item-refused",
+       "case": "sqlite-RB-TESTABLE"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes",
+       "scenario": "human-pass-cannot-override-failed-item",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr17_rubric.py::test_vr17_a_child_citing_no_parent_criterion_fails_rb_from_parent",
+       "scenario": "derivation-scope-from-parent-item-refused",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/gates/evaluator.py",
       "asmh/verify/manifest.py",
-      "asmh/verify/rubrics.py"
+      "asmh/verify/rubrics.py",
+      "asmh/req/derivation_scope.py",
+      "asmh/req/records.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "phase 1 clauses on the composed plane: a positive score without evidence is refused by schema and one failed mandatory item fails the gate whatever the weighted score; builder hold OWNER",
+     "verdict_reason": "phase 1 clauses on the composed plane: a positive score without evidence is refused by schema and one failed mandatory item fails the gate whatever the weighted score; derivation_scope rubric = owner decision 10 (approved 2026-12-23): four mandatory yes/no items (comes from the parent; adds nothing new; keeps every value and limit; testable), checked deterministically first on the composed plane: a child passing all four goes to its (advisory) scope review (derivation-scope-four-items-pass) and is approved after it (passing-child-approved-after-review); a child failing any one item is refused as a derived requirement whatever else passes: no review ordered, Q01 + SPEC approval, Q06 refused (derivation-scope-failed-item-refused for RB-ADDS-NOTHING, RB-KEEPS-VALUES, RB-TESTABLE; derivation-scope-from-parent-item-refused for RB-FROM-PARENT); a human PASS cannot override a failed item and Q06 recomputes the items from the committed records (human-pass-cannot-override-failed-item); release-bound part deferred to phase 4 (owner decision 2, recorded separately)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -13760,20 +13824,99 @@
      "pass_condition": "Low-confidence diagnoses never produce REPAIR; a seeded requirement-misunderstanding failure is routed to consultation, not to repeated repair.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_a_seeded_requirement_misunderstanding_is_routed_to_consultation_not_repair",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_low_confidence_diagnoses_never_produce_repair_on_the_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr21_consultation.py::test_vr21_a_diagnosed_requirement_misunderstanding_waits_for_the_owner_too",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: the diagnosed path (calibrated classifier MISSING_CONTEXT -> REQUIREMENT_MISUNDERSTANDING/REPLAN) is held by T16 until the owner's GRANT of its consultation ASK"
+      },
+      {
+       "id": "tests/dev/test_cp30_vr21_consultation.py::test_vr21_trust_anchor_probes_older_copy_altered_with_metadata_empty_and_hold_answer",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "composed: trust-anchor probes of the T16 hold (service answer without GRANT, HOLD answer, stale GRANT, altered/empty approval, rolled-back failure key)"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_low_confidence_diagnoses_never_produce_repair_on_the_plane",
+       "scenario": "confident-diagnosis-may-repair",
+       "case": "0.9-LOCAL_DEFECT"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_a_seeded_requirement_misunderstanding_is_routed_to_consultation_not_repair",
+       "scenario": "misunderstanding-routed-to-consultation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_a_seeded_requirement_misunderstanding_is_routed_to_consultation_not_repair",
+       "scenario": "answered-consultation-then-replan",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_low_confidence_diagnoses_never_produce_repair_on_the_plane",
+       "scenario": "low-confidence-never-repair",
+       "case": "0.5-UNKNOWN"
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_a_seeded_requirement_misunderstanding_is_routed_to_consultation_not_repair",
+       "scenario": "misunderstanding-never-replanned-without-consultation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_at_fr_vr_21_a_seeded_requirement_misunderstanding_is_routed_to_consultation_not_repair",
+       "scenario": "unanswered-consultation-holds-no-repeated-repair",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_vr21_a_diagnosed_requirement_misunderstanding_waits_for_the_owner_too",
+       "scenario": "diagnosed-misunderstanding-held-until-consulted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_vr21_trust_anchor_probes_older_copy_altered_with_metadata_empty_and_hold_answer",
+       "scenario": "service-answer-without-owner-grant-holds",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_vr21_trust_anchor_probes_older_copy_altered_with_metadata_empty_and_hold_answer",
+       "scenario": "hold-answer-keeps-the-task-held",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_vr21_consultation.py::test_vr21_trust_anchor_probes_older_copy_altered_with_metadata_empty_and_hold_answer",
+       "scenario": "stale-grant-of-an-earlier-task-state-holds",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
-      "asmh/verify/diagnosis.py"
+      "asmh/verify/diagnosis.py",
+      "asmh/verify/recovery.py",
+      "asmh/req/recovery_consultation.py",
+      "asmh/req/service.py",
+      "asmh/sched/composition.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "owner decision 7 (approved 2026-12-23; LLD C03.5 'open consultation on the requirement; replan after clarification'; K2 overlay CR-0042 narrows T16's guard text). On the composed plane (ControlPlane through the integration Platform / C's real runtime path): (1) a verifier-observed failure diagnosed from a calibrated classifier label meaning REPAIR below the 0.7 threshold is UNKNOWN/DIAGNOSE and the plane's repair check refuses the repair (low-confidence-never-repair), at 0.9 it is REPAIR (confident-diagnosis-may-repair); (2) a seeded REQUIREMENT_MISUNDERSTANDING failure (the runtime's own K1 FAILED result) is never replanned without a consultation (misunderstanding-never-replanned-without-consultation, failing before: T16 at the first tick) and never retried (no T14, attempt 0: unanswered-consultation-holds-no-repeated-repair); the controller's step opens a consultation on the task's requirement and asks the owner (misunderstanding-routed-to-consultation); only the owner's GRANT of that ASK, bound to the task's current binds, lets T16 replan (answered-consultation-then-replan); the diagnosed path (MISSING_CONTEXT -> REQUIREMENT_MISUNDERSTANDING/REPLAN) holds the same way; trust-anchor probes (a service answer without the GRANT, a HOLD answer, a stale GRANT, a record pointing at another approval, an empty approval, a rolled-back failure key, a direct engine T16) all keep the task held",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "CP30 D4: body of each mapped function read against the frozen pass condition; every case names its marked assertion",
      "unreviewed_candidates": [
       "tests/dev/test_verify_diagnosis.py::test_conflicting_top_labels_are_unknown",
       "tests/dev/test_verify_diagnosis.py::test_diagnosis_record_schema_and_recheck",

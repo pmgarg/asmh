@@ -1,0 +1,13 @@
+{
+  "cr": "CR-0042",
+  "applies_to": "state-machines.yaml 1.0.0-draft.3",
+  "note": "Owner decision 7 (approved 2026-12-23, 'Approve all ten'; FR-VR-21, AT-FR-VR-21; LLD C03.5 row REQUIREMENT_MISUNDERSTANDING: 'Open consultation on the requirement | FAILED_RETRYABLE -> INVALIDATED; replan after clarification'). Runtime copy of the overlay the integration owner places at governance/change-requests/CR-0042.k2-t16-consultation-before-replan.json (byte-identical). Additive to design/baseline/05-contracts/state-machines.yaml (which stays verbatim): K2 T16's guard text gains one narrowing clause. No state, trigger, pre, effect or coupling changes; T16 keeps pre [replan_class], whose composed predicate (asmh.sched.composition ControlPlane._recovery_consultation_unanswered over asmh.req.recovery_consultation) refuses a requirement misunderstanding until the owner's GRANT of the task's recovery consultation ASK, bound to the task's current binds, answers it. Applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py: each narrow_guard entry appends `append` to the guard text of one transition only when the current text equals `from` exactly (fail closed).",
+  "narrow_guard": [
+    {
+      "machine": "task",
+      "id": "T16",
+      "from": "recovery class REQUIREMENT_MISUNDERSTANDING, INCOMPATIBLE_DEPENDENCY or ARCHITECTURAL_LIMIT, or the current diagnosis recovery action is REPLAN, RESEARCH or REDESIGN (round 4)",
+      "append": "; a REQUIREMENT_MISUNDERSTANDING failure (its diagnosis, or undiagnosed its failure class) only after the owner answered the consultation the verification controller opened on it: the consultation's ASK approval of the task GRANTED by an authorised human, bound to the task's current binds and unexpired, and its answer not the hold option (LLD C03.5, CR-0042)"
+    }
+  ]
+}

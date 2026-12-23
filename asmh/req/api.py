@@ -57,3 +57,14 @@ __all__ = ["DECISION_ACK_RECORD", "DecisionAlreadyApplied", "MAP_PACKET_FORMAT",
            "unvalidated_assumptions", "CHARACTERISTICS_29148", "STAKEHOLDER_CLASSES", "apply_quality_review",
            "check_set", "quality_items", "review_rounds", "stakeholder_map_digest", "stakeholder_map_problems",
            "ApprovalPort", "JobPort", "RequirementsService", "is_brownfield", "proposal_committers"]
+
+# Owner decision 7 (FR-VR-21, LLD C03.5): the consultation a requirement misunderstanding needs before T16 replans
+from asmh.req import recovery_consultation  # noqa: E402
+from asmh.req.service import stable_consultation_id  # noqa: E402
+
+__all__ += ["recovery_consultation", "stable_consultation_id"]
+
+# Owner decision 10 (FR-VR-17): the derivation_scope rubric's four mandatory items, checked deterministically first
+from asmh.req import derivation_scope  # noqa: E402
+
+__all__ += ["derivation_scope"]

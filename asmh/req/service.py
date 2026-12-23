@@ -54,6 +54,14 @@ class DecisionAlreadyApplied(PolicyDenied):
     of it is a duplicate and is never applied again (nothing is recorded)."""
 
 
+def stable_consultation_id(task_id: str, key: str) -> str:
+    """Owner decision 7: the id of the recovery consultation of one failure (same task and failure key, same id), so a
+    crash between the record and its ASK never opens a second consultation."""
+    import hashlib
+    h = hashlib.sha256(f"recovery-consultation\x00{task_id}\x00{key}".encode()).digest()
+    return new_id("evd", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
 def decision_ack_id(digest: str) -> str:
     """The acknowledgement's deterministic entity id, derived from the signed digest (``sha256:<hex>``): every process
     and restart finds the same one, and a second acknowledgement of the same digest is the same entity (create-only
@@ -182,8 +190,13 @@ class RequirementsService:
         p = self.get("requirement", req_id)
         if p.state != "DRAFT":
             raise ValidationError(f"{req_id} is {p.state}")
+        ref = (thaw(p.data).get("derived_from") or {}).get("parent") or {}
+        try:
+            parent = thaw(self.get("requirement", ref["id"]).data) if ref.get("id") else None
+        except NotFound:
+            parent = None                     # unknown parent: the derivation_scope items fail (closed)
         data = records.record_scope_review(p.data, verdict=verdict, review_ref=review_ref, calibrated=calibrated,
-                                           decided_by=decided_by)
+                                           decided_by=decided_by, parent=parent)
         p = self._put("requirement", req_id, data, "scope review recorded")
         if not data["scope_review"]["within_scope"]:
             return p.state
@@ -1229,6 +1242,48 @@ class RequirementsService:
                     self._request_ask(p.entity_id, cid)
                     done.append(cid)
         return done
+
+    def open_recovery_consultation(self, task_id: str, recovery: Mapping[str, Any], *,
+                                   ask: Callable[[], str], ask_state: Callable[[str], str]) -> dict[str, Any]:
+        """Owner decision 7 (FR-VR-21, LLD C03.5): open the consultation on the requirement a failed task misunderstood
+        (asmh.req.recovery_consultation), once per failure (`recovery["key"]`), and see that its ASK is asked.
+        `ask()` requests the owner's ASK of the task bound to the task's current binds and returns its id;
+        `ask_state(id)` is LIVE (REQUESTED or GRANTED at the current binds), ENDED (DENIED: the owner's no; never
+        asked again) or STALE (anything else, an expired ask included: asked again). Idempotent."""
+        from asmh.req import recovery_consultation as RC
+        t = self.get("task", task_id)
+        found = RC.consultation_for(t.data, recovery["key"])
+        action = "KEPT"
+        if found is None:
+            d = thaw(t.data)
+            ref = next((r for r in d.get("requirement_refs") or () if isinstance(r, Mapping)
+                        and isinstance(r.get("id"), str)), None)
+            req = None
+            if ref is not None:
+                try:
+                    req = self.get("requirement", ref["id"])
+                except NotFound:
+                    req = None
+            cid = stable_consultation_id(task_id, recovery["key"])
+            rec = RC.consultation_record(consultation_id=cid, task_id=task_id, task=d, recovery=recovery,
+                                         requirement=thaw(req.data) if req is not None else None,
+                                         requirement_state=req.state if req is not None else None)
+            self._put("task", task_id, {"consultations": {**(d.get("consultations") or {}), cid: rec}}, RC.NOTE)
+            action = "OPENED"
+        else:
+            cid, rec = found
+        aid = rec.get("approval")
+        state = ask_state(aid) if isinstance(aid, str) and aid else "STALE"
+        if state == "STALE" and not (rec.get("status") == "ANSWERED" and rec.get("answer") == RC.HOLD_OPTION):
+            aid = ask()
+            t = self.get("task", task_id)
+            cons = thaw(t.data).get("consultations") or {}
+            prior = [a for a in [*(cons[cid].get("asks") or []), cons[cid].get("approval")] if a and a != aid]
+            cons[cid] = {**cons[cid], "approval": aid, "asks": prior}
+            self._put("task", task_id, {"consultations": cons}, "recovery consultation ASK recorded")
+            action = "ASKED" if action == "KEPT" else action
+            state = "LIVE"
+        return {"task": task_id, "consultation": cid, "approval": aid, "action": action, "ask": state}
 
     def answer(self, task_id: str, consultation_id: str, *, choice: str, principal: Mapping[str, str],
                changes_scope: bool = False) -> dict[str, Any]:
