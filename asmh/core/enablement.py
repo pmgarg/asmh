@@ -33,9 +33,11 @@ DISABLED = {                       # capability -> (phase that enables it, what 
 
 
 def refusal(entity_type: str, state: str, data: Mapping[str, Any], previous_state: str | None,
-            enabled_phase: int = RUNTIME_PHASE, previous: Mapping[str, Any] | None = None) -> str | None:
+            enabled_phase: int = RUNTIME_PHASE, previous: Mapping[str, Any] | None = None,
+            entity_id: str | None = None) -> str | None:
     """The reason this write is refused at `enabled_phase`, or None. `previous`: the entity's data as committed before
-    this write (None: a new entity, or unknown: the data rule then treats every class it names as admitted now)."""
+    this write (None: a new entity, or unknown: the data rule then treats every class it names as admitted now).
+    `entity_id`: the entity written (the data rule's K2 transition scope admits exactly its own entity)."""
     def off(cap: str) -> str | None:
         phase, what = DISABLED[cap]
         return None if enabled_phase >= phase else f"{what} is disabled until phase {phase} (R31; runtime phase " \
@@ -56,7 +58,7 @@ def refusal(entity_type: str, state: str, data: Mapping[str, Any], previous_stat
     # checkpoint 27 CP26-02 (CR-0025): the phase's data-admission profile, on every write (no task records a refused
     # class; a project's data admission is written once, with an admitted provenance)
     from asmh.core.data_admission import data_refusal
-    return data_refusal(entity_type, data, previous_state, enabled_phase, previous=previous)
+    return data_refusal(entity_type, data, previous_state, enabled_phase, previous=previous, entity_id=entity_id)
 
 
 def subject_refusal(entity_type: str | None, entity: Any, enabled_phase: int = RUNTIME_PHASE) -> str | None:

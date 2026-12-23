@@ -832,6 +832,11 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
+    # checkpoint 30 (CP26-02): a run's proposals are admitted only under its project's current data admission (the
+    # synthetic fixture, admitted by its owner, as test_integration_flow.to_requirements does)
+    from tests.dev.k5_fixtures import admit_synthetic
+    from tests.dev.test_integration_flow import OWNER
+    admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     assert p.listing("requirement") == []                                  # no requirement at all
     bare = new_id("tsk")                                                   # an IMPLEMENTATION task without refs

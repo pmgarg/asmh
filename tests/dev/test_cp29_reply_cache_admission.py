@@ -455,9 +455,15 @@ def test_r1_write_rule_refuses_product_rewrites_and_keeps_stop_cleanup(tmp_path,
                                previous={"data_class": "SPEC"}) is None
     assert DA.data_refusal("record:note", {"data_class": "SPEC"}, "RECORDED", 1, previous={"data_class": "SPEC"})
     t = w.p.proj("task", w.impl)
-    eng.record_data("task", w.impl, {"note_rewrite": True}, expected_version=t.version, project_id=w.p.prj,
-                    actor=svc, note="lifecycle bookkeeping without a new class")
-    assert w.p.proj("task", w.impl).data["note_rewrite"] is True  # AT-NFR-PR-06: POSITIVE profile-problem-lifecycle-rewrite-commits
+    # checkpoint 30 (CP26-02, re-review "K2 rewrite scope judgment"): only the stop / lifecycle bookkeeping FIELDS of a
+    # task commit; an arbitrary same-class field (pre-fix: committed as "bookkeeping") is refused
+    with pytest.raises(PolicyDenied, match="phase profile"):
+        eng.record_data("task", w.impl, {"note_rewrite": True}, expected_version=t.version, project_id=w.p.prj,
+                        actor=svc, note="not bookkeeping: an arbitrary field")
+    eng.record_data("task", w.impl, {"last_failure": {"source": "bookkeeping", "run_id": w.run}},
+                    expected_version=t.version, project_id=w.p.prj, actor=svc,
+                    note="lifecycle bookkeeping without a new class")
+    assert w.p.proj("task", w.impl).data["last_failure"]["run_id"] == w.run  # AT-NFR-PR-06: POSITIVE profile-problem-lifecycle-rewrite-commits
     w.deny(3)
     settle(w.p)
     assert w.p.state("task", w.impl) == "SUSPENDED"  # AT-NFR-PR-06: POSITIVE profile-problem-stop-still-commits

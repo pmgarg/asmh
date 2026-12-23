@@ -257,9 +257,14 @@ def test_d1_positive_pinned_profile_and_rewrites_without_a_new_class(tmp_path, b
     assert w.p.proj("task", w.impl).data["data_classes"] == ("SOURCE_CODE",)  # AT-NFR-PR-06: POSITIVE pinned-profile-admits-class
     _use_profile("altered-with-metadata", tmp_path, monkeypatch)
     t = w.p.proj("task", w.impl)
-    w.p.cp.engine.record_data("task", w.impl, {"note_rewrite": True}, expected_version=t.version, project_id=w.p.prj,
-                              actor=SVC, note="a rewrite with the record's own classes")
-    assert w.p.proj("task", w.impl).data["note_rewrite"] is True  # AT-NFR-PR-06: POSITIVE profile-problem-rewrite-without-new-class-commits
+    # checkpoint 30 (CP26-02): a rewrite with the record's own classes commits when it changes only stop / lifecycle
+    # bookkeeping fields; an arbitrary field (pre-fix: committed) is refused
+    with pytest.raises(PolicyDenied, match="phase profile"):
+        w.p.cp.engine.record_data("task", w.impl, {"note_rewrite": True}, expected_version=t.version,
+                                  project_id=w.p.prj, actor=SVC, note="not bookkeeping: an arbitrary field")
+    w.p.cp.engine.record_data("task", w.impl, {"last_failure": {"source": "bookkeeping"}}, expected_version=t.version,
+                              project_id=w.p.prj, actor=SVC, note="a rewrite with the record's own classes")
+    assert w.p.proj("task", w.impl).data["last_failure"] == {"source": "bookkeeping"}  # AT-NFR-PR-06: POSITIVE profile-problem-rewrite-without-new-class-commits
     assert DA.data_refusal("task", {"data_classes": ["SOURCE_CODE"], "data_class": "SPEC"}, "RUNNING", 1,
                            previous={"data_classes": ["SOURCE_CODE"], "data_class": "SPEC"}) is None
     assert DA.data_refusal("task", {"data_classes": ["SOURCE_CODE", "SPEC"], "data_class": "SPEC"}, "RUNNING", 1,

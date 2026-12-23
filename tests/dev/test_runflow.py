@@ -146,9 +146,12 @@ class RunPlatform(Platform):
         self.launcher = RunLauncher(self.eng, self.catalogue, routed=model_port)
         self.tokens: dict[str, str] = {}
         self.trajectory = TrajectoryRecorder(self.eng)
+        # checkpoint 30: a sink with a pipeline needs a data-admission port (none: every proposal is refused); this
+        # runflow harness composes no owner-signed admission, so its port admits its synthetic fixture project (the
+        # composed root, ControlPlane.run_endpoints, passes ControlPlane._run_admission_problem)
         self.sink = EngineRunSink(self.eng, pipeline=pipeline(self) if pipeline is not None else BuilderDeliverableOnly(),
                                   monitor=self.cp.monitor, trajectory=self.trajectory, telemetry=telemetry,
-                                  renew=self.cp.leases.renew)
+                                  renew=self.cp.leases.renew, admission=lambda run_id: None)
         self.monitor = RunLoopMonitor(self.eng, checkpoint=lambda run: self.cp.checkpoints.write(
             run_id=run, context_bundle_digest=BUNDLE_DIGEST))
         self.b2 = RunEndpoints(store=store, sink=self.sink, policy=LoopCheckedDecider(policy(self) if policy is not None else AllowAll(),

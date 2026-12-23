@@ -3917,8 +3917,10 @@ class ControlPlane:
         engine composed, a run at its rejection limit (`rejection_limit`, default: the decider's own, else 3) is
         suspended by K2 T07 and refused (FR-POL-08, CP25-04; SerializedRunEndpoints._once)."""
         trajectory = TrajectoryRecorder(self.engine)
+        # checkpoint 30 (CP26-02): a run's proposals are admitted only under its CURRENT data admission (the same
+        # run_data_admission as its permission requests, runtime start and model calls)
         sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
-                             trajectory=trajectory, renew=self.leases.renew)
+                             trajectory=trajectory, renew=self.leases.renew, admission=self._run_admission_problem)
         # cold review 4 N4-05: the permission decision stays lock-free (K1 250 ms); its state changes (trajectory record,
         # loop warning, loop suspension with its checkpoint) go to the plane's serialized path (PlaneLock.defer)
         decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory,
