@@ -8,7 +8,7 @@ from asmh.core.api import (Command, Conflict, InMemoryStateStore, OutboxDispatch
                            SqliteStateStore, TransitionEngine, new_id)
 from asmh.core.statemachines import k2
 from asmh.sched.leases import LeaseManager, lease_of
-from tests.dev.k5_fixtures import k5_entity, k5_task
+from tests.dev.k5_fixtures import K5_RUN_STARTED, k5_entity, k5_task
 
 K2 = k2()
 PRJ = new_id("prj")
@@ -70,7 +70,16 @@ def leased_task(env):
     return t, task.data["current_run_id"], lease_of(task.data).token
 
 
+def start_facts(env, r):
+    """Owner decision 4 (CR-0039): what the runtime path records of a run's start before R04 (this engine composes
+    neither the runtime path nor the plane's R04 recorder), recorded on the run with fixture values."""
+    p = proj(env, "execution_run", r)
+    env["eng"].record_data("execution_run", r, {k: v for k, v in K5_RUN_STARTED.items() if k not in p.data},
+                           expected_version=p.version, project_id=PRJ, actor=SVC, note="runtime path stand-in")
+
+
 def to_running(env, t, r, token):
+    start_facts(env, r)
     fire(env, "execution_run", r, "R01")
     fire(env, "execution_run", r, "R03")
     fire(env, "task", t, "T04", token)                      # couples R04: run STARTING -> RUNNING
@@ -85,6 +94,7 @@ def test_grant_increments_the_token_and_sets_expiry(env):
 
 def test_stale_or_non_integer_tokens_are_rejected_by_the_transition(env):
     t, r, tok = leased_task(env)
+    start_facts(env, r)
     fire(env, "execution_run", r, "R01")
     fire(env, "execution_run", r, "R03")
     for bad in (tok + 1, tok - 1, True, "1", None):

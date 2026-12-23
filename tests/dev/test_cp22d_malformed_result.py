@@ -100,8 +100,14 @@ def _nothing_of_the_output_committed(pl, run_id):
     with pl.store.read() as u:
         run = u.projections.get("execution_run", run_id)
         assert u.projections.get("record:run_result", run_id) is None          # no result record (D's jobs read it)
+        # owner decision 4: the run's start record (record:run_context, written when its start request was built,
+        # before any result) names the run too; it holds only the start's facts and is never rewritten by a result
+        start = u.projections.get("record:run_context", run_id)
+        assert start is None or (start.version == 1 and set(thaw(start.data)) <= {
+            "run_id", "task_id", "mode", "context_bundle", "model", "policy_bundle", "project_id"})
         assert not [p for p in u.projections.list() if run_id in json.dumps(thaw(p.data))
-                    and (p.entity_type, p.entity_id) not in (("execution_run", run_id), ("task", pl.task))]
+                    and (p.entity_type, p.entity_id) not in (("execution_run", run_id), ("task", pl.task),
+                                                             ("record:run_context", run_id))]
     data = thaw(run.data)
     assert data.get("result_ref") is None and "b" * 40 not in json.dumps(data)   # no commit, artifact or evidence
 

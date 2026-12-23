@@ -20,7 +20,7 @@ from asmh.adapters.wiring import EngineRuns, register_runtime_effects
 from asmh.core.api import Command, InMemoryStateStore, OutboxDispatcher, TransitionEngine
 from asmh.core.interfaces import new_id
 from tests.dev.k1_support import BUNDLE, Clock, ProcessAdapter, declaration, start_request
-from tests.dev.k5_fixtures import k5_entity, k5_run, k5_task
+from tests.dev.k5_fixtures import K5_RUN_STARTED, k5_entity, k5_run, k5_task
 
 IMAGE = os.environ.get("ASMH_EVAL_RUNNER_IMAGE", "asmh-eval-runner:dev")
 PROFILE = "art_01JF0000000000000000000000"
@@ -249,8 +249,9 @@ def test_second_adapter_runs_through_the_unchanged_control_plane(docker_ready, t
     t, r = new_id("tsk"), new_id("run")
     eng.create("task", t, project_id=prj, actor=actor, idempotency_key="c", data=k5_task(**{"current_run_id": r, "lease_token": 1}))
     eng.create("execution_run", r, project_id=prj, actor=actor, idempotency_key="c",
-               data=k5_run(t, **{"task_id": t, "fencing_token": 1, "runtime": {"name": "docker", "version": "x",
-                                                                   "adapter_digest": a.digest}}))
+               data=k5_run(t, **{**K5_RUN_STARTED,       # owner decision 4: the start facts a plane's R04 records
+                                 "task_id": t, "fencing_token": 1, "runtime": {"name": "docker", "version": "x",
+                                                                               "adapter_digest": a.digest}}))
     with store.transaction() as u:
         cur = u.projections.get("task", t)
         eng._write_entity(u, Command("task", t, "", 0, actor, "fx", prj), "task", t, "LEASED", k5_entity("task", cur.data, "LEASED"),

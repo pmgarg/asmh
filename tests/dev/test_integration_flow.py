@@ -631,10 +631,40 @@ def to_implementation(p, budget=BUDGET, admit=True):
     return rid, impl
 
 
+# owner decision 4 (CR-0039): what the runtime path records before a run starts, as this flow's stand-in records it
+STANDIN_RUNTIME = {"name": "standin-runtime", "version": "1", "adapter_digest": "sha256:" + "5a" * 32}
+STANDIN_MODEL = {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version": "2026-10-01"}
+STANDIN_BUNDLE = {"ref": "bundle/standin", "digest": "sha256:" + "5b" * 32}
+
+
+def standin_start(p, run):
+    """The runtime path's records of a run's start, written by the production writers with stand-in values (this
+    flow composes no adapter manager): the negotiated runtime and the routed model (RunLauncher.launch writes them
+    on the run before R01), and the K1 start request's facts (the request builder's `started` port,
+    runflow.record_run_context: context bundle, model, policy bundle; left as it is when the test's own request
+    builder already recorded it). The plane's R04 recorder takes a started run's model and settings from these (owner
+    decision 4); without them R04 is refused."""
+    from asmh.adapters.api import record_run_context
+    from tests.dev.k1_support import POLICY_BUNDLE
+    r = p.proj("execution_run", run)
+    patch = {k: v for k, v in (("runtime", STANDIN_RUNTIME), ("model", STANDIN_MODEL)) if not r.data.get(k)}
+    if patch:
+        p.eng.record_data("execution_run", run, patch, expected_version=r.version, project_id=p.prj,
+                          actor=RUNTIME, note="runtime path stand-in: negotiated runtime and routed model")
+    r = p.proj("execution_run", run)
+    if p.proj("record:run_context", run) is not None:
+        return                                    # the test built the run's start request itself (its own builder)
+    record_run_context(p.eng)(run, {"task_id": r.data.get("task_id"), "mode": r.data.get("mode"),
+                                    "context_bundle": dict(STANDIN_BUNDLE), "model": thaw(r.data["model"]),
+                                    "policy_bundle": thaw(r.data.get("policy_bundle") or POLICY_BUNDLE)})
+
+
 def run_task(p, tid):
-    """LEASED -> RUNNING: the runtime transitions R01/R03 are stand-ins (adapter manager not composed yet)."""
+    """LEASED -> RUNNING: the runtime transitions R01/R03 are stand-ins (adapter manager not composed yet); so is
+    what the runtime path records of the start (standin_start)."""
     t = p.proj("task", tid)
     run, tok = t.data["current_run_id"], lease_of(t.data).token
+    standin_start(p, run)
     p.fire("execution_run", run, "R01", RUNTIME)
     p.fire("execution_run", run, "R03", RUNTIME)
     p.fire("task", tid, "T04", RUNTIME, token=tok)
@@ -710,6 +740,7 @@ def test_lease_fencing_refuses_the_old_holder_after_expiry_and_release(store):
     t = p.proj("task", impl)
     new_tok, run = lease_of(t.data).token, t.data["current_run_id"]
     assert new_tok == tok + 1 and t.state == "LEASED"
+    standin_start(p, run)                         # owner decision 4: what the runtime path records of the start
     p.fire("execution_run", run, "R01", RUNTIME)
     p.fire("execution_run", run, "R03", RUNTIME)
     with pytest.raises(PreconditionFailed, match="T04"):

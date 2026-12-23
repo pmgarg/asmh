@@ -15,7 +15,7 @@ from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import (Command, TransitionEngine, pair_consistent, rebuild, recover)
 from asmh.core.frozen import thaw
-from tests.dev.k5_fixtures import k5_approval, k5_decided, k5_requirement, k5_run, k5_task
+from tests.dev.k5_fixtures import K5_RUN_STARTED, k5_approval, k5_decided, k5_requirement, k5_run, k5_task
 
 K2 = k2()
 ACTOR = {"id": "scheduler", "kind": "service"}
@@ -69,7 +69,9 @@ def task_with_run(eng, task_state, run_state):
     """Create a task and its current run directly in the given states (fixture: creation events only)."""
     t, r = new_id("tsk"), new_id("run")
     eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task(**{"current_run_id": r}))
-    eng.create("execution_run", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_run(t, **{"task_id": t}))
+    # owner decision 4 (CR-0039): the run carries its start facts, as a run placed in a started state must
+    eng.create("execution_run", r, project_id=PRJ, actor=ACTOR, idempotency_key="c",
+               data=k5_run(t, **{"task_id": t, **K5_RUN_STARTED}))
     with eng.store.transaction() as u:
         for machine, eid, st_ in (("task", t, task_state), ("execution_run", r, run_state)):
             cur = u.projections.get(machine, eid)

@@ -9449,6 +9449,11 @@
        "id": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_mr_01_a_started_run_carries_provider_model_and_version_and_a_partial_model_is_refused",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_dt01_required_when.py::test_a_run_with_no_recorded_start_is_refused_running_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -9463,26 +9468,33 @@
        "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_mr_01_a_started_run_carries_provider_model_and_version_and_a_partial_model_is_refused",
        "scenario": "run-record-without-provider-model-or-version-refused",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_run_with_no_recorded_start_is_refused_running_on_the_composed_plane",
+       "scenario": "started-run-without-a-model-refused",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/runflow.py",
       "asmh/adapters/trial.py",
+      "asmh/core/entities.py",
+      "asmh/core/overlays/CR-0039.k5-required-when.json",
       "asmh/router/profiles.py",
       "asmh/router/routing.py",
+      "asmh/sched/composition.py",
       "asmh/security/gateway.py",
       "asmh/security/model_routes.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "a run started on the composed plane through the routing table (R01 negotiation, routing gate, start) carries provider, model id and version on its ExecutionRun record, and a run record whose model lacks any of the three is refused by the K5 core-entity check; NOT every ExecutionRun record: a run in REQUESTED (created by T04 before negotiation routes it) carries no model, which K5 requires in every state but the plane leaves unenforced pending CR-DRAFT-DT-01 (asmh/core/entities.py PENDING_CR_REQUIRED), and the K5 common model definition accepts an empty provider string",
+     "verdict_reason": "owner decision 4 (2026-12-23; CR-0039 overlay) makes a run's model required once it starts, not in REQUESTED: a run started on the composed plane through the routing table carries provider, model id and version, a run record whose model lacks any of the three is refused by the K5 core-entity check, and a run with no recorded model is refused RUNNING on the composed ControlPlane (nothing committed); NOT proven: the K5 common model definition (frozen) accepts an empty provider/model id/version string, and the drafted fix approved by decision 4 does not cover it (needs its own CR); production writers take the model from the validated routing table (empty pins refused there) or the start request",
      "independent_verdict": null,
      "limitations": [
-      "REQUESTED runs carry no model until R01 (frozen K2 creates the run before routing; owner decision CR-DRAFT-DT-01 pending)",
-      "an empty-string provider/model id passes the frozen K5 model definition (no minLength); not refused by the plane"
+      "an empty-string provider/model id/version passes the frozen K5 model definition (no minLength) and the CR-0039 overlay; not refused by the plane's K5 check (needs a CR)"
      ],
      "blocked_on": "CR",
-     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
+     "review": "checkpoint 30 D2: REQUESTED limitation closed by owner decision 4; empty-string pins remain",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
@@ -15907,6 +15919,36 @@
        "id": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_trust_anchor_probes",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_dt01_required_when.py::test_the_composed_plane_records_model_and_settings_when_the_run_starts",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_dt01_required_when.py::test_a_run_with_no_recorded_start_is_refused_running_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_dt01_required_when.py::test_a_requested_run_without_model_or_settings_is_accepted",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_dt01_required_when.py::test_a_started_run_without_model_or_any_setting_is_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_dt01_required_when.py::test_a_waiver_refused_by_rule_records_the_rule_not_a_person",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_dt01_required_when.py::test_a_waiver_refused_by_a_human_records_the_human",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
      "positive": [
@@ -15924,6 +15966,26 @@
        "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_returns_every_prior_version_from_the_durable_store",
        "scenario": null,
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_the_composed_plane_records_model_and_settings_when_the_run_starts",
+       "scenario": "started-run-records-model-and-settings-on-the-composed-plane",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_requested_run_without_model_or_settings_is_accepted",
+       "scenario": "requested-run-without-model-accepted",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_waiver_refused_by_rule_records_the_rule_not_a_person",
+       "scenario": "rule-refused-waiver-records-the-rule",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_waiver_refused_by_a_human_records_the_human",
+       "scenario": "human-refused-waiver-records-the-human",
+       "case": "sqlite"
       }
      ],
      "negative": [
@@ -15941,10 +16003,30 @@
        "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_trust_anchor_probes",
        "scenario": null,
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_run_with_no_recorded_start_is_refused_running_on_the_composed_plane",
+       "scenario": "composed-run-without-start-facts-not-running",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_started_run_without_model_or_any_setting_is_refused",
+       "scenario": "started-run-without-model-or-setting-refused",
+       "case": "RUNNING"
+      },
+      {
+       "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_waiver_refused_by_rule_records_the_rule_not_a_person",
+       "scenario": "denied-waiver-without-approver-or-rule-refused",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/core/entities.py",
+      "asmh/core/overlays/CR-0039.k5-required-when.json",
+      "asmh/policy/approvals.py",
+      "asmh/sched/composition.py",
+      "asmh/schemas/overlays.py",
       "asmh/thread/contracts/trace-edge-rules.yaml",
       "asmh/thread/invalidation.py",
       "asmh/thread/proposals.py",
@@ -15953,11 +16035,14 @@
       "asmh/thread/trace_report.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "non-conforming writes refused on every path, every version the composed flow commits conforms to K5, history returns every prior version from the durable store with trust-anchor probes; builder hold CR",
+     "verdict_reason": "schema validation on write: non-conforming writes refused on every path and every version the composed flow commits conforms to K5; owner decision 4 (2026-12-23, the drafted fix CR-DRAFT-DT-01 item 1 option A plus item 2, overlay asmh/core/overlays/CR-0039.k5-required-when.json) is enforced with no pending exemption: on the composed ControlPlane a started run records runtime, model, policy bundle, config digest and context bundle digest at R04 and a run with no recorded start is refused RUNNING (nothing committed), a REQUESTED run without them is accepted, each of the five missing in RUNNING/SUSPENDED/RESUMING/COMPLETED is refused; a rule-denied waiver records denial_rule instead of a person, a human-denied one the human, and a DENIED waiver with neither is refused; history returns every prior version from the durable store with trust-anchor probes",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the overlay's governance copy (CR-0039 record) is written by the governance branch; until merged it is owner-APPROVED direction (decision 4)",
+      "a run stored RUNNING before this change without the five cannot be written again until it ends FAILED/EXPIRED/CANCELLED (no migration)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 D2: marked assertions of tests/dev/test_cp30_dt01_required_when.py read against the pass condition and owner decision 4",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_p10_trace_report_reads_node_versions_from_the_composed_plane",
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",

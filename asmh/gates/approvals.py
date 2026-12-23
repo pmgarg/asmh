@@ -23,6 +23,9 @@ from asmh.gates.applicability import NOT_APPLICABLE
 from asmh.gates.catalogue import GateCatalogue
 from asmh.gates.evaluator import GateEvaluation, ItemEvidence
 from asmh.schemas import k5
+from asmh.schemas.overlays import k5_with_overlays
+
+APPROVAL_SCHEMA = "entities/approval.cr-0039.schema.json"
 
 # One canonical binds form for every component (workstream B owns it, asmh.policy.api; checkpoint 3 wiring): the
 # digest an approval stores and the digest the gates recompute are computed by the same function.
@@ -119,7 +122,9 @@ def approval_current(record: Mapping | None, kind: str, release_id: str, current
     """Problems that stop `record` from being a GRANTED, current `kind` approval for `release_id` (empty = current)."""
     if record is None:
         return [f"no {kind} approval"]
-    k5().validate("entities/approval.schema.json", dict(record))
+    # owner decision 4 (CR-0039 item 2): the K5 approval schema with the overlay applied (a rule-denied waiver records
+    # its denial_rule instead of an approver); every other record validates exactly as against the frozen schema
+    k5_with_overlays().validate(APPROVAL_SCHEMA, dict(record))
     p = []
     if record["record_type"] != "APPROVAL" or record["kind"] != kind:
         p.append(f"record {record['id']} is not a {kind} approval")

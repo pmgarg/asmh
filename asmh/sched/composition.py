@@ -185,6 +185,14 @@ POLICY_NODE_ID = "policy_bundle"     # a project's POLICY dependency node (FR-SM
 _APPROVAL_LIVE = (("approval", ("GRANTED", "REQUESTED")), ("waiver", ("REQUESTED", "ACTIVE")))
 
 
+def _project_config_digest(data: Mapping[str, Any]) -> str:
+    """Digest of a project's configuration (risk class, budget, owner, evaluation metadata; the state machine's
+    bookkeeping excluded): ControlPlane.config_digest, and the config_digest a run records when it starts (R04)."""
+    d = thaw(data)
+    return record_digest({k: d.get(k) for k in ("project_id", "owner", "risk_class", "budget", "evaluation",
+                                                   "request_accepted")})
+
+
 def _policy_dependents(view: Any, digest: str) -> set[str]:
     """Projects where something depends on a policy bundle other than `digest`: a live approval or waiver binding
     another bundle digest, or a live task whose POLICY dependency_ref names another version (cp22 Fpolicy-02)."""
@@ -925,7 +933,10 @@ class ControlPlane:
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects,
                                        entity_overlays={"approval": approval_operator_overlay,
                                                         "waiver": approval_operator_overlay})
-        self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, **REQUIREMENT_RECORDERS})
+        # owner decision 4 (CR-0039 item 1): a started run's model and settings are recorded by R04 (the runtime's start
+        # acknowledgement) in the run's after-state, from its start facts (_run_start_fields)
+        self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, "R04": self._run_start_fields,
+                                            **REQUIREMENT_RECORDERS})
         # checkpoint 24 (FR-GT-05, S1.11.3): a record versioned in place (a design compilation, research plan, ADR,
         # interface contract, ...) re-offers A04 / W05 to the live approvals and waivers whose subject it is, IN THE
         # SAME TRANSACTION as the new version (B's dependency_new_version guard decides: binds digest changed)
@@ -2753,9 +2764,35 @@ class ControlPlane:
             p = u.projections.get("project", project_id)
         if p is None:
             raise NotFound(f"project {project_id}")
-        d = thaw(p.data)
-        return record_digest({k: d.get(k) for k in ("project_id", "owner", "risk_class", "budget", "evaluation",
-                                                       "request_accepted")})
+        return _project_config_digest(p.data)
+
+    @staticmethod
+    def _run_start_fields(view: ReadView, cmd: Command, cur: Any, data: Mapping[str, Any]) -> dict[str, Any]:
+        """FR-DT-01, owner decision 4 (CR-0039 item 1): the engine's state recorder of R04 (STARTING -> RUNNING, the
+        runtime's start acknowledgement). A started run records its model and settings in the R04 after-state, each
+        from the run's own start facts, never from the caller:
+        * context_bundle_digest: the bundle of the K1 start request the run was started on (record:run_context,
+          written by the request builder's `started` port when the start request is built, before the start);
+        * model and policy_bundle: the run's own (routed at launch, FR-MR-01; in force at creation, FR-POL-04), else
+          the start request's (record:run_context); runtime: the run's own (negotiated, R01);
+        * config_digest: the plane's configuration digest of the run's project at the start (config_digest).
+        A fact with no source is left out, so the K5 check (CR-0039 overlay: the five are required once RUNNING)
+        refuses R04 and nothing commits: a run never becomes RUNNING without its model and settings."""
+        rid = cur.entity_id
+        rc = view.projection("record:run_context", rid)
+        start = thaw(rc.data) if rc is not None and rc.data.get("run_id") == rid else {}
+        out: dict[str, Any] = {}
+        bundle = (start.get("context_bundle") or {}).get("digest")
+        if isinstance(bundle, str) and bundle.startswith("sha256:"):
+            out["context_bundle_digest"] = bundle
+        for k in ("model", "policy_bundle"):
+            if data.get(k) is None and isinstance(start.get(k), Mapping):
+                out[k] = dict(start[k])
+        pid = data.get("project_id")
+        project = view.projection("project", pid) if isinstance(pid, str) else None
+        if project is not None:
+            out["config_digest"] = _project_config_digest(project.data)
+        return out
 
     def configuration_baseline(self, project_id: str, commit: str, binding: Mapping[str, Any]) -> dict[str, Any]:
         """Checkpoint 24 round 4 (S1.17.5, FR-POL-13 "baseline code, requirements, dependencies, policies, environments

@@ -95,9 +95,9 @@ def test_at_fr_mr_01_a_started_run_carries_provider_model_and_version_and_a_part
     the real runtime path (R01 negotiation, routing gate, start) carries provider, model id and version on its
     ExecutionRun record, the routed table's entry; a run record whose model lacks any of the three is refused by the
     K5 core-entity check (nothing committed).
-    Not proven (row stays PARTIAL): a run in REQUESTED (created by T04 before negotiation routes it) carries no
-    model, which K5 requires in every state; the plane leaves `model` unenforced there pending CR-DRAFT-DT-01
-    (asmh/core/entities.py PENDING_CR_REQUIRED)."""
+    A run in REQUESTED (created by T04 before negotiation routes it) carries no model: owner decision 4 (CR-0039
+    overlay) requires the model once the run has started, not before (tests/dev/test_cp30_dt01_required_when.py).
+    Not proven (row stays PARTIAL): an empty-string provider/model id/version passes the frozen K5 model definition."""
     p, s, _ = composed(tmp_path, kind, accepted=table())
     try:
         impl, run, _ = started(p)

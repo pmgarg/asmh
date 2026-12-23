@@ -895,11 +895,16 @@ class RequestBuilder:
 
 def record_run_context(engine: TransitionEngine) -> Callable[[str, Mapping[str, Any]], Any]:
     """RequestBuilder `started` port: record:run_context <run id> = the context bundle {ref, digest} the run's start
-    request names. A redelivered start with the same bundle writes nothing; a rebuilt one adds a version."""
+    request names, with the start request's model and policy bundle (owner decision 4, CR-0039 item 1: the run's R04
+    recorder takes a started run's context_bundle_digest, and its model and policy bundle when the run has none, from
+    this record). A redelivered start with the same request writes nothing; a rebuilt one adds a version."""
     def started(run_id: str, start: Mapping[str, Any]) -> Any:
         bundle = start.get("context_bundle") or {}
         data = {"run_id": run_id, "task_id": start.get("task_id"), "mode": start.get("mode"),
                 "context_bundle": {"ref": bundle.get("ref"), "digest": bundle.get("digest")}}
+        for k in ("model", "policy_bundle"):
+            if isinstance(start.get(k), Mapping):
+                data[k] = thaw(start[k])
         with engine.store.read() as u:
             run = u.projections.get("execution_run", run_id)
             p = u.projections.get(f"record:{CONTEXT_RECORD}", run_id)
