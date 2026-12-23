@@ -94,7 +94,7 @@ def test_unchanged_versions_mark_nothing_and_binding_problems_explain():
 # ------------------------------------------------------------------------------------------------ FR-GT-06 staging
 def test_staging_ready_only_with_gates_scope_and_authorisation():
     e = evals()
-    assert staging_readiness(CAT, REL, e, required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,
+    assert staging_readiness(CAT, REL, e, required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,  # AT-FR-GT-06: POSITIVE complete-pre-staging-combination-ready-for-staging
                              staging_approval=approval()).ready
     assert e["OPERATIONS"].state == "NOT_APPLICABLE"            # PRODUCTION gates never block staging
 
@@ -111,7 +111,7 @@ def test_staging_refused_when_any_pre_staging_gate_is_not_passing(gate, state):
     assert e[gate].state == state
     r = staging_readiness(CAT, REL, e, required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,
                           staging_approval=approval())
-    assert not r.ready and any(gate in x for x in r.reasons)
+    assert not r.ready and any(gate in x for x in r.reasons)  # AT-FR-GT-06: NEGATIVE staging-refused-non-passing-pre-staging-gate
 
 
 AUTH_CASES = {
@@ -136,7 +136,7 @@ def test_staging_refused_without_current_authorisation(case):
     """Proves AT-FR-GT-06: staging is refused without a current authorisation (no, stale, requested, revoked, wrong-kind, other-release or moved approval; policy DENY or ALLOW for other params)."""
     r = staging_readiness(CAT, REL, evals(), required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,
                           **AUTH_CASES[case])
-    assert not r.ready and any("staging authorisation" in x for x in r.reasons)
+    assert not r.ready and any("staging authorisation" in x for x in r.reasons)  # AT-FR-GT-06: NEGATIVE staging-refused-without-current-authorisation
 
 
 def test_staging_allowed_by_policy_allow_for_this_release():
@@ -153,7 +153,7 @@ def test_staging_refused_without_current_scope_evidence(scope_ev):
     """Proves AT-FR-GT-06: staging is refused without current, passing, signed scope evidence."""
     r = staging_readiness(CAT, REL, evals(), required_scope=SCOPE, scope_evidence=scope_ev, current=CUR,
                           staging_approval=approval())
-    assert not r.ready
+    assert not r.ready  # AT-FR-GT-06: NEGATIVE staging-refused-without-scope-evidence
 
 
 # ------------------------------------------------------------------------------------------------ FR-GT-06 production
@@ -167,15 +167,15 @@ def test_production_ready_only_with_all_gates_l5_evidence_and_current_release_ap
     e = evals("STAGING_VERIFIED", CTX_PROD)
     assert e["OPERATIONS"].state == "PASS"
     rel = approval(kind="RELEASE")
-    assert production_readiness(CAT, REL, e, current=CUR, release_approval=rel, staging_level5_evidence=L5).ready
+    assert production_readiness(CAT, REL, e, current=CUR, release_approval=rel, staging_level5_evidence=L5).ready  # AT-FR-GT-06: POSITIVE complete-combination-ready-for-production
     for bad in (dict(release_approval=None), dict(release_approval=approval(kind="RELEASE", state="STALE")),
                 dict(release_approval=approval(kind="STAGING_DEPLOY")),
                 dict(release_approval=rel, staging_level5_evidence=[]),
                 dict(release_approval=rel, staging_level5_evidence=[replace(L5[0], status="STALE")])):
         kw = {"staging_level5_evidence": L5, **bad}
-        assert not production_readiness(CAT, REL, e, current=CUR, **kw).ready, bad
+        assert not production_readiness(CAT, REL, e, current=CUR, **kw).ready, bad  # AT-FR-GT-06: NEGATIVE production-refused-without-current-release-approval-or-l5
     stale_cur = CurrentVersions({REQ: 3}, {ART}, {EVD}, POL)          # a bound requirement moved after approval
-    assert not production_readiness(CAT, REL, e, current=stale_cur, release_approval=rel,
+    assert not production_readiness(CAT, REL, e, current=stale_cur, release_approval=rel,  # AT-FR-GT-06: NEGATIVE production-refused-after-bound-version-moved
                                      staging_level5_evidence=L5).ready
 
 
@@ -185,14 +185,14 @@ def test_production_refused_when_a_production_gate_is_pending_or_failing():
         e = evals("STAGING_VERIFIED", CTX_PROD, override={"OPERATIONS": kw})
         r = production_readiness(CAT, REL, e, current=CUR, release_approval=approval(kind="RELEASE"),
                                  staging_level5_evidence=L5)
-        assert not r.ready and any("OPERATIONS" in x for x in r.reasons)
+        assert not r.ready and any("OPERATIONS" in x for x in r.reasons)  # AT-FR-GT-06: NEGATIVE production-refused-pending-or-failing-gate
 
 
 def test_missing_gate_evaluation_is_not_ready():
     """Proves AT-FR-GT-06: a release with a gate never evaluated is refused."""
     e = dict(evals())
     del e["SECURITY"]
-    assert not staging_readiness(CAT, REL, e, required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,
+    assert not staging_readiness(CAT, REL, e, required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,  # AT-FR-GT-06: NEGATIVE staging-refused-unevaluated-gate
                                  staging_approval=approval()).ready
 
 

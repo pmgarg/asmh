@@ -266,7 +266,7 @@ def test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification(t
         raw.executescript(f"DROP TRIGGER events_no_update; UPDATE events SET {column[0]}={column[1]} WHERE seq={seq};")
         raw.close()
         s = SqliteStateStore(copy)
-        assert not s.verify_chain().ok and s.read_only, seq  # AT-FR-CP-02: NEGATIVE tampered-event-breaks-chain-verification
+        assert not s.verify_chain().ok and s.read_only, seq  # AT-FR-CP-02: NEGATIVE tampered-event-breaks-chain-verification  # AT-NFR-AU-01: NEGATIVE tampered-audit-event-breaks-chain-verification
         q = Platform(s, clock)
         q.prj = prj
         with pytest.raises(Unavailable):  # AT-FR-CP-02: NEGATIVE tampered-store-plane-refuses-to-start
@@ -1090,7 +1090,7 @@ def test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_
     assert LeaseManager(None).ttl == 300.0
     assert inspect.signature(Conductor).parameters["poll_s"].default == 5.0
     p = Platform(InMemoryStateStore(), Clock())
-    assert p.cp.lease_ttl == 300.0
+    assert p.cp.lease_ttl == 300.0  # AT-NFR-RE-02: POSITIVE plane-default-lease-ttl-five-minutes
     _, impl = to_implementation(p)
     jobs = p.cp.maintenance(p.prj)
     t0 = p.clock.ts()
@@ -1107,16 +1107,16 @@ def test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_
         p.clock.at = p.clock.at.fromtimestamp(t0 + now, tz=p.clock.at.tzinfo)
         if now in beats or (now % 30 == 0 and now < last_beat_s):
             expires = p.leases.renew(impl, tok).expires                   # the heartbeat
-            assert expires == t0 + now + 300.0
+            assert expires == t0 + now + 300.0  # AT-NFR-RE-02: POSITIVE heartbeat-renews-lease-to-now-plus-ttl
         if expires is not None and t0 + now >= expires:
-            with pytest.raises(Conflict):
+            with pytest.raises(Conflict):  # AT-NFR-RE-02: NEGATIVE worker-authority-refused-at-ttl
                 p.leases.lease_live(impl, tok)                            # authority ends at the TTL
         jobs.run_due()                                                    # the conductor's round
         if p.state("task", impl) == "READY":
             break
     assert p.state("execution_run", run) == "EXPIRED" and p.state("task", impl) == "READY"
     late = (t0 + now) - expires
-    assert 0 <= late <= 10.0, f"lease expired {late} s after its TTL"
+    assert 0 <= late <= 10.0, f"lease expired {late} s after its TTL"  # AT-NFR-RE-02: NEGATIVE missed-heartbeats-expire-lease-within-10-s
 
     q = Platform(InMemoryStateStore(), Clock(), lease_ttl=120.0)          # configurable
     _, impl2 = to_implementation(q)
@@ -1747,7 +1747,7 @@ def test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_i
     assert {"approval.decided", "project.transitioned", "task.transitioned", "run.transitioned",
             "request.rejected"} <= types, types                          # approvals, decisions, refusals logged
     out = p.cp.recovery().start()
-    assert out.chain_ok and not out.read_only
+    assert out.chain_ok and not out.read_only  # AT-NFR-AU-01: POSITIVE recovery-verifies-whole-chain
     with s.read() as u:
         live = u.projections.digest()
     assert rebuild(s) == live
@@ -1769,14 +1769,14 @@ def test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_i
     a = store.write(prj, "EVIDENCE_AUDIT", content)
     b = store.write(org, "EVIDENCE_AUDIT", content)
     now["t"] += 2554 * day
-    assert store.retention_job(signer=signer) == []
-    assert store.read(prj, a) == content and store.read(org, b) == content        # retained for the audit period
+    assert store.retention_job(signer=signer) == []  # AT-NFR-AU-01: NEGATIVE audit-record-not-shredded-before-period
+    assert store.read(prj, a) == content and store.read(org, b) == content        # retained for the audit period  # AT-NFR-AU-01: POSITIVE audit-record-readable-through-the-default-period
     now["t"] += 2 * day
     outs = store.retention_job(signer=signer)
     assert len(outs) == 1
     rec = store.get(a)
     assert rec.status == "SHREDDED" and rec.content_digest == "sha256:" + hashlib.sha256(content).hexdigest()
-    assert store.read(org, b) == content                                          # the configured 10 years
+    assert store.read(org, b) == content                                          # the configured 10 years  # AT-NFR-AU-01: POSITIVE configured-organisation-period-replaces-default
     now["t"] += (3650 - 2556 + 1) * day
     store.retention_job(signer=signer)
     assert store.get(b).status == "SHREDDED"

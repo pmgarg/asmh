@@ -271,7 +271,7 @@ def test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_comp
         p.cp.dispatcher.drain()
         assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \
             _debug(p, agent, run, impl)
-        assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
+        assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)  # AT-FR-MR-04: POSITIVE needs-met-routed-run-negotiated-and-completes
         r = thaw(p.proj("execution_run", run).data)          # AT-FR-MR-01: on the ExecutionRun, before start
         assert r["model"] == MODEL and r["model_profile"]["artifact_id"] == PROFILE
         with p.store.read() as u:
@@ -297,8 +297,8 @@ def test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotia
         run = p.proj("task", impl).data["current_run_id"]
         t.launcher.launch(run)
         p.cp.dispatcher.drain()
-        assert p.state("execution_run", run) == "REJECTED" and not t.live()     # K1 negotiation.fail
-        assert not agent.requests                             # no model call was made
+        assert p.state("execution_run", run) == "REJECTED" and not t.live()     # K1 negotiation.fail  # AT-FR-MR-04: NEGATIVE images-task-on-text-profile-refused-at-negotiation
+        assert not agent.requests                             # no model call was made  # AT-FR-MR-04: NEGATIVE refused-negotiation-makes-no-model-call
     finally:
         next(gen, None)
 
@@ -362,7 +362,7 @@ def test_a_run_whose_tools_the_registry_does_not_admit_never_starts(tmp_path, pi
         run = p.proj("task", impl).data["current_run_id"]
         t.launcher.launch(run)
         p.cp.dispatcher.drain()
-        assert p.state("execution_run", run) != "RUNNING" and not t.live() and not agent.requests
+        assert p.state("execution_run", run) != "RUNNING" and not t.live() and not agent.requests  # AT-NFR-SE-04: NEGATIVE digest-mismatched-tool-run-never-starts
         assert run not in t.adapter.tool_admissions
     finally:
         next(gen, None)

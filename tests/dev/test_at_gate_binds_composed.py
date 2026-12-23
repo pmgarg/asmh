@@ -56,21 +56,21 @@ def test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_
     assert p.state("approval", apr) == "GRANTED"
     cur = p.proj("record:design_compilation", rid)
     same = _put(p, rid, thaw(cur.data)["content"], cur.version)         # ALTERNATE PATH: same content, new version
-    assert p.state("approval", apr) == "GRANTED"
+    assert p.state("approval", apr) == "GRANTED"  # AT-FR-GT-05: POSITIVE unchanged-content-new-version-stays-granted
     manual_design(p, review=False)                                      # another record of the project
     assert p.state("approval", apr) == "GRANTED"
     old_content = thaw(same.data)["content"]
     changed = compilation(p, ("IF-APPROVE", "IF-AUDIT"))
     assert changed != old_content
     rec = _put(p, rid, changed, same.version)
-    assert p.state("approval", apr) == "STALE"
+    assert p.state("approval", apr) == "STALE"  # AT-FR-GT-05: NEGATIVE changed-artifact-version-marks-approval-stale
     with p.store.read() as u:
         evs = list(u.events.since(0))
     (version_ev,) = [e for e in evs if e.envelope["subject"]["id"] == rid
                      and (e.payload.get("projection") or {}).get("version") == rec.version]
     (stale_ev,) = [e for e in evs if e.envelope["subject"]["id"] == apr and e.envelope.get("transition_id") == "A04"]
-    assert stale_ev.envelope.get("causation_id") == version_ev.id                   # caused by the new version ...
-    assert [e.seq for e in evs].index(stale_ev.seq) == [e.seq for e in evs].index(version_ev.seq) + 1   # ... with it
+    assert stale_ev.envelope.get("causation_id") == version_ev.id                   # caused by the new version ...  # AT-FR-GT-05: NEGATIVE stale-caused-by-the-artifact-version-event
+    assert [e.seq for e in evs].index(stale_ev.seq) == [e.seq for e in evs].index(version_ev.seq) + 1   # ... with it  # AT-FR-GT-05: NEGATIVE stale-committed-with-the-artifact-version
     _put(p, rid, old_content, rec.version)                              # OLDER COPY put back
     assert p.state("approval", apr) == "STALE"
 

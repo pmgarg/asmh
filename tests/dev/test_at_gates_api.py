@@ -390,7 +390,7 @@ def test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests(tmp_p
                        capture_output=True, text=True, timeout=900)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
     res = json.loads(out.read_text())
-    assert {c["id"]: c["status"] for c in res["checks"]} == {c: "PASS" for c in AT_CHECKS}  # AT-FR-RT-16: POSITIVE design-checks-pass
+    assert {c["id"]: c["status"] for c in res["checks"]} == {c: "PASS" for c in AT_CHECKS}  # AT-FR-RT-16: POSITIVE design-checks-pass  # AT-FR-GT-06: POSITIVE chk11-release-machine-reachable-non-circular
     # AT-FR-VR-22 "ISO-5 in CHK-12 passes": the frozen validator's CHK-12 result on the baseline, by itself
     assert [c["status"] for c in res["checks"] if c["id"] == "CHK-12"] == ["PASS"]  # AT-FR-VR-22: POSITIVE iso5-chk12-validator-passes
     assert {n["id"]: n["detected"] for n in res["negative_tests"]} == {n: True for n in AT_NEGATIVES}  # AT-FR-RT-16: NEGATIVE nt-g09b-and-nt-g09c-detected
@@ -422,15 +422,15 @@ def test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_it
         sel = {}
         for gate in ("ARCHITECTURE", "COMPLIANCE"):
             a, b = svc.evaluate(rel, gate), svc.evaluate(rel, gate)
-            assert (a.applicability, a.inputs_digest, a.state) == (b.applicability, b.inputs_digest, b.state)
+            assert (a.applicability, a.inputs_digest, a.state) == (b.applicability, b.inputs_digest, b.state)  # AT-FR-AD-02: POSITIVE same-inputs-same-evaluation
             svc.record(rel, gate)
             entry = svc.status(rel)["gates"][gate]
-            assert entry["applicability"] == {"applies": a.applicability.applies, "rule_id": a.applicability.rule_id,
+            assert entry["applicability"] == {"applies": a.applicability.applies, "rule_id": a.applicability.rule_id,  # AT-FR-AD-02: POSITIVE selection-record-carries-rule-version
                                               "rules_version": RULES_VERSION}, entry
             sel[gate] = (entry["applicability"], entry["state"])
         assert sel["ARCHITECTURE"][0]["applies"] is True and sel["COMPLIANCE"][0]["applies"] is False
         seen.append(sel)
-    assert seen[0] == seen[1]
+    assert seen[0] == seen[1]  # AT-FR-AD-02: POSITIVE independent-planes-select-identically
 
 
 # ============================================================================================ AT-FR-RQ-11 (S1.16.9)

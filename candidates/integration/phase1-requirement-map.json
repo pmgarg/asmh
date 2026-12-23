@@ -6862,9 +6862,21 @@
      "provided_level": "COMPOSED",
      "nodes": [
       {
+       "id": "tests/dev/test_router.py::test_mismatched_feature_routing_is_refused_at_negotiation",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "K1 negotiate (the function the composed path calls) refuses IMAGES and LONG_CONTEXT (min_context_tokens over the profile window) for a TEXT/200k profile and accepts a profile that has both"
+      },
+      {
        "id": "tests/dev/test_router.py::test_no_control_plane_module_branches_on_a_provider_name",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "positive control of the composed MR-04 negative: the same routed trial (pinned TEXT profile) with no unmet model feature is negotiated, started and COMPLETED"
       },
       {
        "id": "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation",
@@ -6872,16 +6884,32 @@
        "level": "COMPOSED"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+       "scenario": "needs-met-routed-run-negotiated-and-completes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_router.py::test_mismatched_feature_routing_is_refused_at_negotiation",
+       "scenario": "capable-profile-accepted-at-negotiation",
+       "case": null
+      }
+     ],
      "negative": [
       {
-       "node": "tests/dev/test_router.py::test_no_control_plane_module_branches_on_a_provider_name",
-       "scenario": null,
+       "node": "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation",
+       "scenario": "images-task-on-text-profile-refused-at-negotiation",
        "case": null
       },
       {
        "node": "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation",
-       "scenario": null,
+       "scenario": "refused-negotiation-makes-no-model-call",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_router.py::test_mismatched_feature_routing_is_refused_at_negotiation",
+       "scenario": "images-and-long-context-refused-by-text-profile",
        "case": null
       }
      ],
@@ -6893,20 +6921,21 @@
       "asmh/sched/composition.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a task needing IMAGES routed to a TEXT-only pinned profile is refused at K1 negotiation on the composed path; the import/grep check finds no provider-name branching outside adapters and the gateway",
+     "verdict_reason": "composed (routed trial over ControlPlane): a task needing IMAGES on the pinned TEXT-only profile is REJECTED at K1 negotiation, no runtime process, no model call (negative); the same trial without the unmet need is negotiated and COMPLETED (positive). Component: negotiate refuses IMAGES and LONG_CONTEXT for a TEXT/200k profile and accepts a capable one. The import/grep clause is test_no_control_plane_module_branches_on_a_provider_name (a source scan: no provider-name comparison outside asmh/adapters and asmh/security; not a marked case because it reads source, not production behaviour)",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the long-context refusal is asserted at COMPONENT level on negotiate (the same function the composed path calls); the composed negative uses IMAGES",
+      "the grep clause is a static source scan (the map admits no marker on it: it calls nothing in asmh/)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_router.py::test_cost_estimate_uses_profile_pricing",
       "tests/dev/test_router.py::test_example_profile_validates_and_pins_by_digest",
-      "tests/dev/test_router.py::test_mismatched_feature_routing_is_refused_at_negotiation",
       "tests/dev/test_router.py::test_profile_change_is_a_model_change",
       "tests/dev/test_router.py::test_profile_gaps",
       "tests/dev/test_runflow.py::test_selection_excludes_rejected_runtimes_and_unserved_profiles",
-      "tests/dev/test_runtime_path_profiles.py::test_runtime_path_hands_the_profile_store_to_the_adapter_manager",
-      "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path"
+      "tests/dev/test_runtime_path_profiles.py::test_runtime_path_hands_the_profile_store_to_the_adapter_manager"
      ]
     }
    ],
@@ -6937,11 +6966,27 @@
      "positive": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testable",
-       "scenario": null,
-       "case": null
+       "scenario": "eval-request-criteria-classified-testable",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testable",
+       "scenario": "composed-draft-criteria-get-stable-ids",
+       "case": "sqlite"
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testable",
+       "scenario": "untestable-criterion-draft-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testable",
+       "scenario": "refused-draft-records-nothing",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/req/linter.py",
@@ -6950,11 +6995,11 @@
       "asmh/req/service.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "for the eval requests every generated criterion has an ID and is classified testable by the linter, on the composed plane; no negative case (an untestable criterion classified) mapped",
+     "verdict_reason": "every criterion the real-model ELICITATION runs generated for the eval request (recorded in evals/source-reviews) passes lint_criterion with no finding (positive); on the composed plane requirement.draft gives each criterion a stable <req>.AC<n> ID (positive) and a draft with a vague or unobservable criterion is refused with the linter finding and nothing is recorded (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_req_proposals.py::test_committers_refuse_a_task_outside_their_proposer_pairs",
       "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
@@ -6993,12 +7038,33 @@
        "level": "COMPOSED"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted",
+       "scenario": "complete-requirement-submitted-for-approval",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted",
+       "scenario": "approved-record-carries-its-approver",
+       "case": "sqlite"
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted",
-       "scenario": null,
-       "case": null
+       "scenario": "schema-refuses-draft-without-priority-or-criteria",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted",
+       "scenario": "submit-without-priority-or-criteria-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted",
+       "scenario": "no-spec-approval-requested-for-incomplete-requirement",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
@@ -7009,11 +7075,11 @@
       "asmh/req/service.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "schema validation of requirements; requirements without priority or criteria cannot be submitted for approval on the composed plane; no positive control mapped",
+     "verdict_reason": "composed plane: a draft without a priority, with a non-enum priority or with no criteria is refused by schema; a DRAFT that lost its priority or criteria is refused at spec submit and at a direct Q01, stays DRAFT and requests no SPEC approval (negative); a complete requirement is PROPOSED and, granted, APPROVED with its approver on the record (positive)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_req_proposals.py::test_committers_refuse_a_task_outside_their_proposer_pairs",
       "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
@@ -7189,11 +7255,27 @@
      "positive": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with_the_three_criteria",
-       "scenario": null,
-       "case": null
+       "scenario": "submitted-spec-carries-three-criteria-review",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with_the_three_criteria",
+       "scenario": "review-binds-the-submitted-content",
+       "case": "sqlite"
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with_the_three_criteria",
+       "scenario": "fabricated-review-submission-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with_the_three_criteria",
+       "scenario": "no-spec-approval-without-review",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/req/linter.py",
@@ -7202,11 +7284,11 @@
       "asmh/req/service.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "Inspection, asserted: every requirement submitted for approval carries the automated review report with the three criteria; no negative case mapped",
+     "verdict_reason": "Inspection, asserted on the composed plane: every PROPOSED requirement carries the automated review of its exact submitted content with unambiguity, completeness and consistency each PASS/FAIL and rounds <= 3 (positive); a fabricated review is refused and a requirement whose review was removed is refused at a direct Q01, stays DRAFT, no SPEC approval (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_req_proposals.py::test_committers_refuse_a_task_outside_their_proposer_pairs",
       "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
@@ -7242,7 +7324,7 @@
       {
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_spec_submit",
        "basis": "REFERENCES_AT",
-       "level": "COMPONENT"
+       "level": "COMPOSED"
       },
       {
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
@@ -7250,17 +7332,53 @@
        "level": "COMPOSED"
       }
      ],
-     "positive": [],
-     "negative": [
+     "positive": [
       {
-       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_spec_submit",
-       "scenario": null,
-       "case": null
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
+       "scenario": "number-backed-by-assumption-record-accepted",
+       "case": "sqlite"
       },
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
-       "scenario": null,
-       "case": null
+       "scenario": "resolved-ambiguity-spec-submitted",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
+       "scenario": "acknowledged-assumption-grant-approves",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_spec_submit",
+       "scenario": "later-resolution-lets-submit-through",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
+       "scenario": "unsourced-number-draft-rejected",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
+       "scenario": "blocking-ambiguity-spec-submit-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
+       "scenario": "blocking-ambiguity-direct-q01-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
+       "scenario": "unacknowledged-assumption-grant-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_spec_submit",
+       "scenario": "later-blocking-ambiguity-refuses-earlier-draft-submit",
+       "case": "sqlite"
       }
      ],
      "artefacts": [],
@@ -7268,11 +7386,11 @@
       "asmh/req/records.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "unsourced number without an assumption record rejected, BLOCKING ambiguity refuses SPEC submit (in any order), approval without acknowledging assumptions refused, on the composed plane",
+     "verdict_reason": "composed plane: a draft with an unsourced number and no assumption record is rejected, and accepted once ASM-7 is recorded; spec submit with an open BLOCKING ambiguity is refused (service and direct Q01, in either order of draft and report) and goes through once resolved; a grant of the MANDATORY requirement's SPEC approval that does not acknowledge its UNVALIDATED assumption is refused, the acknowledged grant approves it",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_requirements.py::test_blocking_ambiguity_blocks_submit",
       "tests/dev/test_requirements.py::test_grant_must_acknowledge_unvalidated_assumptions_on_mandatory_requirements"
@@ -7928,13 +8046,39 @@
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has_no_excerpt_field",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_03_observations_that_carry_protected_content_are_sanitized_to_reports_that_leak_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has_no_excerpt_field",
+       "scenario": "sanitized-report-is-valid-k5-defect-report",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has_no_excerpt_field",
-       "scenario": null,
+       "scenario": "adversarial-observation-report-leaks-nothing",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has_no_excerpt_field",
+       "scenario": "schema-refuses-test-excerpt-fields",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has_no_excerpt_field",
+       "scenario": "schema-refuses-long-free-form-observation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_03_observations_that_carry_protected_content_are_sanitized_to_reports_that_leak_nothing",
+       "scenario": "leaky-observation-sanitized-to-clean-report",
        "case": null
       }
      ],
@@ -7947,11 +8091,11 @@
       "asmh/verify/sanitizer.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "leakage test over every protected test file of the evaluation corpus with adversarial observations: no DefectReport field matches; the schema has no excerpt field; no positive control mapped",
+     "verdict_reason": "leakage test over every protected test file of the eval corpus: adversarial observations that demonstrably carry protected content (the sanitizer's literal/8-gram/test-name oracle finds it in the raw observation) are sanitized to DefectReports in which no field matches (negative), each a valid K5 defect report (positive); the K5 schema refuses test_excerpt/test_code/expected_output/fixture/inputs fields and an observed_behaviour over 600 characters (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "['tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification', 'tests/dev/test_integration_flow.py::test_retry_waits_for_the_backoff_then_the_scheduler_retries_and_leases']",
       "tests/dev/test_verification_failure_route.py::test_a_failing_candidate_goes_failed_retryable_with_one_defect_report_and_is_retried",
@@ -7990,25 +8134,70 @@
       {
        "id": "tests/dev/test_at_req_verify.py::test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart",
        "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_04_the_composed_planes_tier_2_audit_lists_every_access_with_principal_and_time_after_a_restart",
+       "basis": "REFERENCES_AT",
        "level": "COMPOSED"
       },
       {
        "id": "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
        "basis": "REFERENCES_AT",
-       "level": "COMPONENT"
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_04_the_composed_planes_tier_2_audit_lists_every_access_with_principal_and_time_after_a_restart",
+       "scenario": "composed-tier2-audit-lists-accesses-after-restart",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_04_the_composed_planes_tier_2_audit_lists_every_access_with_principal_and_time_after_a_restart",
+       "scenario": "composed-tier2-entries-carry-time-and-chain-verifies",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
+       "scenario": "report-under-cap-delivered",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
+       "scenario": "every-report-has-its-audit-record",
+       "case": null
+      },
+      {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart",
-       "scenario": null,
+       "scenario": "tier3-access-log-lists-every-attempt",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart",
+       "scenario": "tier3-entries-carry-time-and-chain-verifies",
        "case": null
       }
      ],
      "negative": [
       {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_04_the_composed_planes_tier_2_audit_lists_every_access_with_principal_and_time_after_a_restart",
+       "scenario": "builder-tier2-read-refused",
+       "case": null
+      },
+      {
        "node": "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
-       "scenario": null,
+       "scenario": "report-beyond-cap-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
+       "scenario": "cap-moves-task-to-failed-terminal",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
+       "scenario": "cap-raises-one-escalation",
        "case": null
       }
      ],
@@ -8023,12 +8212,14 @@
       "asmh/verify/protected_store.py",
       "asmh/verify/sanitizer.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "audit query of the durable tier 2 store lists every access with principal and time after a restart (composed); the defect-report cap moves the task to FAILED_TERMINAL with one escalation",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "composed: the ControlPlane's persistent tier-2 store logs the controller read and the refused builder read, and after a restart of the plane the audit query lists admit/read/refusal with principal, purpose and time, chained (positive + negative); the defect-report cap on the composed durable plane refuses report 3, moves the task to FAILED_TERMINAL (T10) with one escalation, every report audited. NOT proven at COMPOSED: tier 3 - the Z6 SealedStore access log lists every attempt with identity and time only on the component (asmh.evals.sealed has no production caller: neither ControlPlane nor QualifiedTrialRunner composes it), so the tier 3 half of the audit clause is COMPONENT only",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "tier 3 (Z6 sealed store, asmh.evals.sealed.SealedStore/AccessLog) is composed by no production composition root in phase 1; its access-log clause is proven at COMPONENT only (test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart). Needs the sealed store composed into the evaluation production path (QualifiedTrialRunner) or a CR on the required level of the tier 3 clause"
+     ],
+     "blocked_on": "CODE",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "['tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation']",
       "['tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification', 'tests/dev/test_integration_flow.py::test_retry_waits_for_the_backoff_then_the_scheduler_retries_and_leases']",
@@ -8204,11 +8395,22 @@
        "level": "COMPONENT"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_06_a_critical_test_without_a_test_review_cannot_produce_pass_evidence",
+       "scenario": "reviewed-critical-test-produces-pass",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_06_a_critical_test_without_a_test_review_cannot_produce_pass_evidence",
-       "scenario": null,
+       "scenario": "unreviewed-critical-obligation-gets-no-pass",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_06_a_critical_test_without_a_test_review_cannot_produce_pass_evidence",
+       "scenario": "unreviewed-critical-test-run-not-pass",
        "case": null
       }
      ],
@@ -8219,11 +8421,11 @@
       "asmh/verify/protected_store.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a critical requirement's acceptance test without a GRANTED TEST_REVIEW cannot produce PASS evidence; no positive control mapped",
+     "verdict_reason": "on the real verifier (isolated Docker executor) a correct candidate gets no PASS for the critical obligation without a GRANTED TEST_REVIEW and the run is not PASS, while the non-critical obligation passes (negative); with the human reviewer's TEST_REVIEW bound to the test body and requirement version the same candidate passes both (positive)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "['tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation']",
       "['tests/dev/test_production_runner.py::test_the_runner_cannot_be_composed_without_the_deployments_protected_root_inventory']",
@@ -11073,20 +11275,55 @@
       {
        "id": "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_35_on_the_composed_plane_runtime_evidence_with_screenshots_is_bound_and_nothing_else_is_current",
        "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "basis": "REFERENCES_AT",
        "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_35_on_the_composed_plane_runtime_evidence_with_screenshots_is_bound_and_nothing_else_is_current",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "binding-fields-present",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "controller-bundle-is-what-the-session-binds",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "runtime-evidence-collected-by-the-controller",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "bound-session-counts",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_35_runtime_evidence_is_bound_and_anything_else_is_not_current",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "other-artifact-does-not-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "changed-environment-is-not-current",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "requirement-change-makes-manifest-stale",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_vr_35_a_session_on_a_plane_composed_for_this_test_is_bound_and_nothing_else_is_current",
+       "scenario": "session-not-current-after-requirement-change",
        "case": null
       }
      ],
@@ -11098,11 +11335,11 @@
       "asmh/verify/product_validation.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "controller-collected runtime evidence (screenshots, traces) is bound with its fields on the composed verification plane; other artifacts, a changed environment and a requirement change make it not current",
+     "verdict_reason": "on a verification plane composed in the test over the production ControlPlane (durable SQLite, real sample product in the Docker sandbox, default Chromium browser adapter): the PASS session binds artifact, environment, configuration, manifest id/digest/version, requirements digest and session, and the controller bundle it binds holds build/install/start/api/page/click/db/restart observations, a screenshot digest for every rendered page and the trajectory (APV-14, positive); a session of another artifact does not count (APV-12), a changed environment is UNVERIFIABLE (APV-13), a requirement change makes the manifest stale and the session no longer counts (APV-24) (negative). The module-scoped composed test and test_at_audit_product are the same clauses on a shared/unpositioned composition (COMPONENT for the level rule)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass",
       "tests/dev/test_product_browser.py::test_an_unhardened_or_bridged_browser_adapter_breaks_separation",
@@ -11775,35 +12012,60 @@
      ],
      "positive": [
       {
-       "node": "tests/dev/test_cp22_full_policy.py::test_bundle_activation_on_the_plane_marks_bound_approvals_stale",
-       "scenario": null,
+       "node": "tests/dev/test_at_gate_binds_composed.py::test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_in_the_same_transaction",
+       "scenario": "unchanged-content-new-version-stays-granted",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gt05_qualification_evidence_stale.py::test_at_fr_gt_05_new_packet_evidence_marks_the_bound_qualification_review_stale_in_the_same_transaction",
+       "scenario": "unchanged-evidence-approval-stays-granted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_spec_approval_stale_composed.py::test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_transaction",
+       "scenario": "approvals-not-binding-the-requirement-stay-granted",
+       "case": "sqlite"
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_gate_binds_composed.py::test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_in_the_same_transaction",
-       "scenario": null,
+       "scenario": "changed-artifact-version-marks-approval-stale",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gate_binds_composed.py::test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_in_the_same_transaction",
+       "scenario": "stale-caused-by-the-artifact-version-event",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gate_binds_composed.py::test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_in_the_same_transaction",
+       "scenario": "stale-committed-with-the-artifact-version",
        "case": null
       },
       {
        "node": "tests/dev/test_at_gt05_qualification_evidence_stale.py::test_at_fr_gt_05_new_packet_evidence_marks_the_bound_qualification_review_stale_in_the_same_transaction",
-       "scenario": null,
+       "scenario": "changed-evidence-marks-review-stale",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp22_full_policy.py::test_bundle_activation_on_the_plane_marks_bound_approvals_stale",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_gate_readiness.py::test_changing_any_bound_version_marks_approvals_and_waivers_stale",
-       "scenario": null,
+       "node": "tests/dev/test_at_gt05_qualification_evidence_stale.py::test_at_fr_gt_05_new_packet_evidence_marks_the_bound_qualification_review_stale_in_the_same_transaction",
+       "scenario": "stale-caused-by-the-evidence-change",
        "case": null
       },
       {
        "node": "tests/dev/test_spec_approval_stale_composed.py::test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_transaction",
-       "scenario": null,
+       "scenario": "superseded-requirement-marks-spec-approval-stale",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_spec_approval_stale_composed.py::test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_transaction",
+       "scenario": "stale-in-the-q04-transaction",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp22_full_policy.py::test_bundle_activation_on_the_plane_marks_bound_approvals_stale",
+       "scenario": "new-policy-bundle-marks-bound-approvals-stale",
        "case": null
       }
      ],
@@ -11812,11 +12074,11 @@
       "asmh/gates/approvals.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a new version of a bound artifact, evidence, requirement or policy marks the bound approvals STALE in the same transaction on the composed plane (durable SQLite); no positive control (an unrelated version leaves it current) mapped outside the bundle test",
+     "verdict_reason": "composed plane, durable SQLite: a new version of the bound artifact (design compilation), of the bound evidence (qualification packet) and of the bound requirement (Q04 supersession) each marks the approval STALE, the A04 event caused by the version event and committed right after it in the same transaction; a new bundle version marks policy-bound approvals STALE (negative); an unchanged-content new version, approvals of another test and approvals not binding the superseded version stay GRANTED (positive)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "['tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job']",
       "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
@@ -11871,6 +12133,12 @@
        "level": "COMPONENT"
       },
       {
+       "id": "tests/dev/test_gate_readiness.py::test_staging_ready_only_with_gates_scope_and_authorisation",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "positive control of the GT-06 refusals: the complete PRE_STAGING combination (every applicable gate PASS, current scope evidence, current staging authorisation) is ready for staging"
+      },
+      {
        "id": "tests/dev/test_gate_readiness.py::test_staging_refused_when_any_pre_staging_gate_is_not_passing",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
@@ -11888,40 +12156,60 @@
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-       "scenario": null,
+       "node": "tests/dev/test_gate_readiness.py::test_staging_ready_only_with_gates_scope_and_authorisation",
+       "scenario": "complete-pre-staging-combination-ready-for-staging",
        "case": null
       },
       {
        "node": "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
-       "scenario": null,
+       "scenario": "complete-combination-ready-for-production",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
+       "scenario": "chk11-release-machine-reachable-non-circular",
        "case": null
       }
      ],
      "negative": [
       {
+       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_when_any_pre_staging_gate_is_not_passing",
+       "scenario": "staging-refused-non-passing-pre-staging-gate",
+       "case": "SECURITY-FAIL"
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_when_any_pre_staging_gate_is_not_passing",
+       "scenario": "staging-refused-non-passing-pre-staging-gate",
+       "case": "REQUIREMENTS-STALE"
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
+       "scenario": "staging-refused-without-current-authorisation",
+       "case": "no approval"
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_scope_evidence",
+       "scenario": "staging-refused-without-scope-evidence",
+       "case": "scope_ev0"
+      },
+      {
        "node": "tests/dev/test_gate_readiness.py::test_missing_gate_evaluation_is_not_ready",
-       "scenario": null,
+       "scenario": "staging-refused-unevaluated-gate",
        "case": null
       },
       {
        "node": "tests/dev/test_gate_readiness.py::test_production_refused_when_a_production_gate_is_pending_or_failing",
-       "scenario": null,
+       "scenario": "production-refused-pending-or-failing-gate",
        "case": null
       },
       {
-       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_when_any_pre_staging_gate_is_not_passing",
-       "scenario": null,
+       "node": "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
+       "scenario": "production-refused-without-current-release-approval-or-l5",
        "case": null
       },
       {
-       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_scope_evidence",
-       "scenario": null,
+       "node": "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
+       "scenario": "production-refused-after-bound-version-moved",
        "case": null
       }
      ],
@@ -11930,15 +12218,14 @@
       "asmh/gates/approvals.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "release readiness refuses every other combination (missing/STALE approvals, evidence, pending or failing gates) and allows only the complete one; CHK-11 in the design checks",
+     "verdict_reason": "release readiness (C14) refuses staging when any applicable PRE_STAGING gate is PENDING/FAIL/BLOCKED/STALE or never evaluated, without current scope evidence or without a current staging authorisation, and refuses production when a PRODUCTION gate is pending or failing, the RELEASE approval is missing/STALE/wrong-kind, level 5 evidence is missing or STALE, or a bound version moved (negative); only the complete combination is ready (positive); the frozen validator's CHK-11 (release machine reachability and non-circularity) passes (positive)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "['tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job']",
       "tests/dev/test_gate_readiness.py::test_changing_any_bound_version_marks_approvals_and_waivers_stale",
-      "tests/dev/test_gate_readiness.py::test_staging_ready_only_with_gates_scope_and_authorisation",
       "tests/dev/test_gate_service.py::test_a_signed_evidence_revocation_turns_the_gate_stale_and_is_logged",
       "tests/dev/test_gate_service.py::test_gate_use_needs_the_required_artifacts",
       "tests/dev/test_gate_service.py::test_one_evaluation_reads_inputs_and_evidence_once",
@@ -12449,16 +12736,32 @@
        "id": "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1b.py::test_at_fr_in_03_every_human_k4_operation_is_reached_from_the_cli_and_an_unknown_command_reaches_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
       }
      ],
      "positive": [
       {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_in_03_every_human_k4_operation_is_reached_from_the_cli_and_an_unknown_command_reaches_nothing",
+       "scenario": "every-human-k4-operation-reached-from-the-cli",
+       "case": null
+      },
+      {
        "node": "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation",
-       "scenario": null,
+       "scenario": "every-human-k4-operation-has-a-cli-command",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_in_03_every_human_k4_operation_is_reached_from_the_cli_and_an_unknown_command_reaches_nothing",
+       "scenario": "command-naming-no-k4-operation-reaches-nothing",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/api/cli.py",
@@ -12467,11 +12770,11 @@
       "asmh/api/server.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "Demonstration as a test: every human-facing K4 operation has a CLI command and every command an operation; no negative case mapped",
+     "verdict_reason": "Demonstration as a test: every asmh CLI command run through main(argv) against the K4 API over real HTTP arrives at a K4 operation (the server's own operation match), and the set reached is exactly the 34 human-facing K4 operations, none of the run-token ones (positive); the command table equals the human operation set (positive); a command naming no K4 operation exits 2 and no request reaches the server (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_api_cli.py::test_approval_grant_and_deny_through_the_cli_with_binds_digest",
       "tests/dev/test_api_cli.py::test_authentication_authorization_and_body_checks",
@@ -12566,16 +12869,52 @@
        "id": "tests/dev/test_at_gates_api.py::test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_its_rule_version",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_l1b.py::test_at_fr_ad_02_selection_follows_the_declared_inputs_by_one_versioned_rule_and_an_unknown_input_is_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_at_gates_api.py::test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_its_rule_version",
-       "scenario": null,
+       "scenario": "same-inputs-same-evaluation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_its_rule_version",
+       "scenario": "selection-record-carries-rule-version",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_its_rule_version",
+       "scenario": "independent-planes-select-identically",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_ad_02_selection_follows_the_declared_inputs_by_one_versioned_rule_and_an_unknown_input_is_refused",
+       "scenario": "declared-input-changes-selection-by-the-same-rule",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_ad_02_selection_follows_the_declared_inputs_by_one_versioned_rule_and_an_unknown_input_is_refused",
+       "scenario": "recorded-selection-names-rule-and-version",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_ad_02_selection_follows_the_declared_inputs_by_one_versioned_rule_and_an_unknown_input_is_refused",
+       "scenario": "unknown-input-refused-not-guessed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l1b.py::test_at_fr_ad_02_selection_follows_the_declared_inputs_by_one_versioned_rule_and_an_unknown_input_is_refused",
+       "scenario": "refused-input-records-no-selection",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/gates/applicability.py",
@@ -12583,11 +12922,11 @@
       "tools/check_gate_state_writers.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "the recorded gate selection is deterministic for the same inputs and carries its rule version on the composed plane; no negative case mapped",
+     "verdict_reason": "composed plane (ControlPlane gate service): the same inputs give the same applicability, inputs digest and state on two evaluations and on two independent planes, and the recorded selection carries rule id and RULES_VERSION (positive); the selection follows only the declared inputs (a declared compliance regime selects COMPLIANCE by the same rule; the first inputs give the first selection again) (positive); an input the rule table does not know is refused at evaluation and record, never guessed, and no selection is recorded (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_gate_evaluator.py::test_applicability_table",
       "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic",
@@ -13115,29 +13454,49 @@
      "positive": [
       {
        "node": "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_the_packaged_registry_admits_exactly_the_offered_definitions_at_load",
-       "scenario": null,
+       "scenario": "registered-definitions-admitted-at-load",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_the_packaged_registry_admits_exactly_the_offered_definitions_at_load",
+       "scenario": "admitted-run-starts",
        "case": null
       },
       {
        "node": "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision",
-       "scenario": null,
+       "scenario": "registered-tool-call-allowed",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_a_run_offered_an_unadmitted_tool_never_starts",
-       "scenario": null,
-       "case": null
+       "scenario": "unadmitted-tool-run-never-starts",
+       "case": "absent"
       },
       {
-       "node": "tests/dev/test_identity_tools.py::test_at_nfr_se_04_unregistered_or_changed_tools_denied",
-       "scenario": null,
+       "node": "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_a_run_offered_an_unadmitted_tool_never_starts",
+       "scenario": "unadmitted-tool-run-never-starts",
+       "case": "older_copy"
+      },
+      {
+       "node": "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_a_run_offered_an_unadmitted_tool_never_starts",
+       "scenario": "unadmitted-tool-run-never-starts",
+       "case": "altered_definition"
+      },
+      {
+       "node": "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision",
+       "scenario": "unregistered-tool-call-denied",
        "case": null
       },
       {
        "node": "tests/dev/test_scripted_agent.py::test_a_run_whose_tools_the_registry_does_not_admit_never_starts",
-       "scenario": null,
+       "scenario": "digest-mismatched-tool-run-never-starts",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_identity_tools.py::test_at_nfr_se_04_unregistered_or_changed_tools_denied",
+       "scenario": "digest-mismatched-tool-refused-at-admission",
        "case": null
       }
      ],
@@ -13149,11 +13508,11 @@
       "tools/gen_tool_registry.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "unregistered and digest-mismatched tools denied at admission and on the composed runtime path (the run never starts), every decision logged; the packaged registry admits exactly the offered definitions (positive)",
+     "verdict_reason": "composed: the plane DENIES a run's calls to tools the registry does not list and ALLOWS a registered one, each decision logged with the run id; a run offered a tool the registry does not list (absent, empty), pins to another definition (older copy), has revoked, or whose loaded definition was altered under an unchanged pin never starts, no container, no model call (negative); with the packaged registry the run starts and each offered tool's registered digest was admitted before the start (positive); component: digest-mismatched, unregistered, wrong-kind and revoked tools refused at admission",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_identity_tools.py::test_mcp_entry_must_pin_its_tool_list",
       "tests/dev/test_identity_tools.py::test_packaged_registry_matches_its_generator_and_the_policy_bundle",
@@ -15584,21 +15943,42 @@
      "positive": [
       {
        "node": "tests/dev/test_at_core.py::test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl",
-       "scenario": null,
-       "case": null
+       "scenario": "plane-default-lease-ttl-five-minutes",
+       "case": "65"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl",
+       "scenario": "heartbeat-renews-lease-to-now-plus-ttl",
+       "case": "65"
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl",
+       "scenario": "worker-authority-refused-at-ttl",
+       "case": "89"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl",
+       "scenario": "missed-heartbeats-expire-lease-within-10-s",
+       "case": "65"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl",
+       "scenario": "missed-heartbeats-expire-lease-within-10-s",
+       "case": "89"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/leases.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "lease defaults, heartbeats and expiry within 10 s of TTL with the plane's reaper job; no negative case mapped",
+     "verdict_reason": "composed plane with its lease reaper job driven every 5 s of plane time: the plane's lease TTL is 300 s and each 30 s heartbeat renews the lease to now + TTL (positive); once heartbeats stop, lease_live refuses the worker at the TTL and the run is EXPIRED / task READY within 10 s of the TTL wherever the last beat fell (65, 80, 89 s) (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_leases.py::test_reaper_expires_the_run_returns_the_task_and_revokes_credentials",
@@ -16332,6 +16712,12 @@
      "provided_level": "COMPOSED",
      "nodes": [
       {
+       "id": "tests/dev/test_at_core.py::test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "tamper-evidence of the audit trail: on the composed plane's durable store every single stored event (approvals, policy decisions, transitions) edited past the no-update trigger breaks chain verification and opens the store read-only"
+      },
+      {
        "id": "tests/dev/test_at_core.py::test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
@@ -16340,22 +16726,43 @@
      "positive": [
       {
        "node": "tests/dev/test_at_core.py::test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured",
-       "scenario": null,
+       "scenario": "recovery-verifies-whole-chain",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured",
+       "scenario": "audit-record-readable-through-the-default-period",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured",
+       "scenario": "configured-organisation-period-replaces-default",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification",
+       "scenario": "tampered-audit-event-breaks-chain-verification",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured",
+       "scenario": "audit-record-not-shredded-before-period",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/eventlog.py",
       "asmh/core/store.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "chain verification passes on the composed plane's durable store after a restart and the audit retention policy is configured; no negative case mapped here (tamper is FR-CP-02)",
+     "verdict_reason": "composed plane, durable store: after a real flow (approvals, policy decisions, leases, runs) recovery verifies the whole hash chain (positive) and editing any single stored event breaks chain verification and opens the store read-only (negative, tamper-evident); the EVIDENCE_AUDIT class keeps a record readable for the default 2555 days and the retention job refuses to shred it before the period ends (negative), an organisation's configured 10 years replaces the default (positive)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_event_log_integrity.py::test_end_to_end_rewrite_and_truncation_are_caught_only_by_signed_checkpoints",
       "tests/dev/test_event_log_integrity.py::test_every_single_edit_breaks_the_chain",
@@ -16450,6 +16857,18 @@
      "provided_level": "COMPONENT",
      "nodes": [
       {
+       "id": "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "negative of the conformance suite: an adapter that declares egress control it does not enforce fails its probe and is rejected at negotiation"
+      },
+      {
+       "id": "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "the second (container) runtime adapter passes every conformance probe it declares (real probes, Docker) and is accepted at negotiation"
+      },
+      {
        "id": "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
@@ -16457,12 +16876,33 @@
      ],
      "positive": [
       {
+       "node": "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
+       "scenario": "second-adapter-passes-the-conformance-suite",
+       "case": null
+      },
+      {
        "node": "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane",
-       "scenario": null,
+       "scenario": "second-adapter-started-by-the-unchanged-manager-and-engine",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane",
+       "scenario": "second-adapter-cancelled-through-the-unchanged-manager",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
+       "scenario": "false-declaration-fails-its-conformance-probe",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
+       "scenario": "non-conforming-adapter-refused-at-negotiation",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/container/adapter.py",
@@ -16470,18 +16910,17 @@
       "asmh/adapters/container/sandbox.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "Demonstration as a test: the container adapter passes conformance and is negotiated, started and cancelled through the unchanged control plane; no negative case mapped",
+     "verdict_reason": "Demonstration as a test: the second (container) runtime adapter passes every conformance probe it declares and is accepted (positive), and is negotiated, started (RUNNING) and cancelled by the same AdapterManager, OutboxDispatcher and TransitionEngine as any adapter, with no adapter-specific control-plane code (positive); an adapter whose declaration fails its probe (bridge network claiming egress control) fails conformance and is refused at negotiation (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L1b: each marked assertion read against the frozen pass condition; markers added on the asserting statements, cases named for parametrised nodes",
      "unreviewed_candidates": [
       "tests/dev/test_container_sandbox.py::test_a_planner_plan_mounts_the_workspace_read_only",
       "tests/dev/test_container_sandbox.py::test_any_difference_from_the_plan_refuses_the_start",
       "tests/dev/test_container_sandbox.py::test_builder_plan_matches_the_container_mounts",
       "tests/dev/test_container_sandbox.py::test_profiles_the_container_cannot_mount_or_enforce_are_refused",
       "tests/dev/test_container_sandbox.py::test_start_before_the_plan_is_retried_not_refused",
-      "tests/dev/test_k1_conformance.py::test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted",
       "tests/dev/test_k1_conformance.py::test_process_adapter_claiming_sandbox_controls_fails_their_probes",
       "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
      ]
