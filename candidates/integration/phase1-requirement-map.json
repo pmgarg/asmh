@@ -7327,49 +7327,84 @@
        "id": "tests/dev/test_risk_supplier_baseline.py::test_sr25_mandatory_feasibility_filters_before_weighted_scoring",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_an_unaccepted_high_residual_risk_fails_the_composed_security_gate",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_acceptance_by_the_risk_owner_passes_the_gate",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_acceptance_by_anyone_but_the_owner_fails_the_gate",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_a_stale_acceptance_after_the_risk_changed_fails_the_gate",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_acceptance_by_the_risk_owner_passes_the_gate",
+       "scenario": "owner-accepted-high-residual-risk-passes-the-gate",
        "case": null
       },
       {
        "node": "tests/dev/test_risk_supplier_baseline.py::test_sr25_mandatory_feasibility_filters_before_weighted_scoring",
-       "scenario": null,
+       "scenario": "sr25-only-the-feasible-alternative-is-ranked-and-selected",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_an_unaccepted_high_residual_risk_fails_the_composed_security_gate",
+       "scenario": "unaccepted-high-residual-risk-fails-the-composed-gate",
        "case": null
       },
       {
-       "node": "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_acceptance_by_anyone_but_the_owner_fails_the_gate",
+       "scenario": "acceptance-by-someone-else-fails-the-gate",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_pol13_risk_gate.py::test_cp30_pol13_a_stale_acceptance_after_the_risk_changed_fails_the_gate",
+       "scenario": "stale-acceptance-after-risk-change-fails-the-gate",
        "case": null
       },
       {
        "node": "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_unqualified_supplier_is_refused",
-       "scenario": null,
+       "scenario": "unqualified-supplier-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_risk_supplier_baseline.py::test_sr25_mandatory_feasibility_filters_before_weighted_scoring",
+       "scenario": "sr25-infeasible-alternatives-ineligible-whatever-their-score",
        "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/core/overlays/CR-0041.gate-high-residual-risk.json",
+      "asmh/gates/catalogue.py",
+      "asmh/gates/evaluator.py",
+      "asmh/gates/service.py",
       "asmh/policy/risk.py",
+      "asmh/sched/composition.py",
       "asmh/security/admission.py",
       "asmh/security/ai_governance.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "the HIGH residual risk register item and the unqualified supplier refusal are tested; the gate item needs the owner's CR (builder hold CR)",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "owner decision 6 (2026-12-23, approved direction; CR text pending the governance PR) gave the register's check its gate item (CR-0041 gate-item overlay: SECURITY SEC-RSK-1, mandatory, non-waivable, decided by risk_register.high_residual_accepted): on the production ControlPlane's gate service with every frozen SECURITY item backed by signed PASS evidence, an unaccepted HIGH residual risk FAILS the gate, so does an acceptance naming someone other than the owner and an acceptance made stale by a later change (negatives), and the owner's acceptance passes it (positive); an unqualified supplier is refused (negative); the SR-25 semantic test ranks only the alternative whose mandatory feasibility constraints PASS with evidence and leaves the cheaper infeasible ones ineligible (positive/negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (D3, owner decision 6): polarity lists name marked assertions only; cases without one were taken out (the nodes stay mapped)",
      "unreviewed_candidates": [
       "tests/dev/test_risk_supplier_baseline.py::test_acceptance_is_human_and_by_the_owner_only",
       "tests/dev/test_risk_supplier_baseline.py::test_any_item_change_creates_a_new_baseline_and_stales_bound_evidence",
@@ -14046,32 +14081,62 @@
        "id": "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_threat_model_ops.py::test_cp30_vr28_a_human_submits_and_another_reviews_a_threat_model_through_k4_then_spec_binds_it",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_threat_model_ops.py::test_cp30_vr28_the_author_cannot_review_their_own_threat_model",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_threat_model_ops.py::test_cp30_vr28_a_human_submits_and_another_reviews_a_threat_model_through_k4_then_spec_binds_it",
+       "scenario": "k4-reviewed-threat-model-is-bound-by-the-spec-approval",
        "case": null
       },
       {
-       "node": "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_threat_model_ops.py::test_cp30_vr28_a_human_submits_and_another_reviews_a_threat_model_through_k4_then_spec_binds_it",
+       "scenario": "derived-obligations-of-the-k4-reviewed-model-appear-in-the-gate",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_threat_model_ops.py::test_cp30_vr28_a_human_submits_and_another_reviews_a_threat_model_through_k4_then_spec_binds_it",
+       "scenario": "web-saas-spec-refused-without-a-k4-reviewed-threat-model",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_threat_model_ops.py::test_cp30_vr28_a_human_submits_and_another_reviews_a_threat_model_through_k4_then_spec_binds_it",
+       "scenario": "submitted-but-unreviewed-model-still-refuses-spec",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_threat_model_ops.py::test_cp30_vr28_the_author_cannot_review_their_own_threat_model",
+       "scenario": "a-self-reviewed-model-never-becomes-current",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
+      "asmh/api/server.py",
+      "asmh/core/overlays/CR-0040.k4-threat-model-operations.json",
+      "asmh/policy/authz.py",
+      "asmh/sched/composition.py",
       "asmh/verify/contracts/threat-model.cr-0008.schema.json",
       "asmh/verify/threat_model.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "both clauses are tested on the composed plane; the builder hold (CR) on the threat-model scope keeps the row open",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "owner decision 5 (2026-12-23, approved direction; CR text pending the governance PR) gave the threat model its two K4 operations (CR-0040 overlay: threat-models submit and {id}:review): on the production ControlPlane (Platform -> ControlPlane.api) a Web/SaaS SPEC approval request is refused with no threat model and again while the K4-submitted model is unreviewed (negative), a model a contributor submits and a security approver reviews through K4 is then bound by the SPEC approval (positive, clause 1), and the SECURITY gate ControlPlane.gates builds carries every obligation derived from that model and no fail-closed placeholder (positive, clause 2); a model its own author reviews never becomes current (negative)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP30 (D3, owner decision 5): polarity lists name the marked assertions of the K4-composed tests; the earlier nodes stay mapped (their functions carry no marked assertion)",
      "unreviewed_candidates": [
       "['tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane', 'tests/dev/test_threat_model_composed.py::test_a_project_without_the_profile_adds_no_threat_model_binding']",
       "tests/dev/test_threat_model.py::test_a_newer_unreviewed_model_replaces_the_reviewed_one",

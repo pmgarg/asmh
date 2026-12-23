@@ -52,10 +52,10 @@ from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, Side
                            evaluation_of, k2, new_id, record_digest, thaw,
                            AHEAD_OF_LOG, projection_divergence)
 
-from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
+from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
-from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
+from asmh.policy.api import HIGH_RESIDUAL_CHECK, EngineBundleHighWater, PolicyBundleRegistry, high_residual_check
 from asmh.policy.api import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, REQUEST_REFUSED, approval_operator_overlay,
                              policy_scope_binds)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
@@ -3161,7 +3161,9 @@ class ControlPlane:
         parked and alerted: never dropped)."""
         if project_id in self._gates:
             raise ValidationError(f"project {project_id} already has its gate service")
-        base = catalogue or core_catalogue()
+        # checkpoint 30 (owner decision 6, FR-POL-13; CR-0041 gate-item overlay): whatever catalogue the project's gate
+        # service is given carries the approved overlay items (SEC-RSK-1, decided by the risk register's check)
+        base = with_gate_item_overlays(catalogue or core_catalogue())
         # checkpoint 24 (FR-VR-28, S1.17.4 open integration item): the SECURITY gate of a project whose active profile
         # needs a threat model carries the obligations derived from its current reviewed model, read per evaluation
         catalogue_of = None if catalogue is not None else (
@@ -3169,7 +3171,8 @@ class ControlPlane:
         svc = GateService(self.engine, base, project_id, inputs=inputs,
                           evidence=StoreEvidence(evidence_store, evidence_status),
                           current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt,
-                          catalogue_of=catalogue_of)
+                          catalogue_of=catalogue_of,
+                          checks={HIGH_RESIDUAL_CHECK: high_residual_check})
         svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
         self._gates[project_id] = svc
         return svc
@@ -3978,9 +3981,18 @@ class ControlPlane:
                 raise ValidationError("the API needs verify_token or run_identity (fail closed)")
             verify_token = api_token_verifier(run_identity, human_tokens)
         # checkpoint 24 round 3 (FR-VR-17): verification-jobs/{id}:human-decision -> verification_decision
+        # checkpoint 30 (owner decision 5, FR-VR-28; CR-0040 K4 overlay): threat-models submit / {id}:review -> D's
+        # ThreatModelDesk over this plane's engine and trusted directory, serialized by the plane's mutation lock
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
-                         extra={"verification": self.verification_decision, **dict(extra or {})})
+                         extra={"verification": self.verification_decision,
+                                "threat_models": self.threat_model_desk(), **dict(extra or {})})
+
+    def threat_model_desk(self):
+        """D's K4 threat-model component (asmh.verify threat_model.ThreatModelDesk) on this plane: records through the
+        engine as the verification controller, roles from the plane's directory, under the plane's mutation lock."""
+        return threat_model.ThreatModelDesk(self.engine, clock=self.clock.iso, human_roles=self.directory.human_roles,
+                                            serial=self.mutations)
 
 
 __all__ = ["ADAPTER_EFFECTS", "ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "LOCK_ORDER", "LOCK_ORDER_ENV",

@@ -80,6 +80,21 @@ class ItemEvidence:
 
 
 @dataclass(frozen=True)
+class CheckResult:
+    """The result of a controller check that decides a gate item carrying `check` (gate-item overlays, owner decision
+    6): computed by the composition root from committed records (e.g. the risk register), never from a requester."""
+    item: str
+    result: str                  # PASS | FAIL
+    detail: str
+
+    def __post_init__(self):
+        if self.result not in ("PASS", "FAIL"):
+            raise ValidationError(f"check result for {self.item}: unknown result {self.result!r}")
+        if not isinstance(self.detail, str):
+            raise ValidationError(f"check result for {self.item}: detail must be a string")
+
+
+@dataclass(frozen=True)
 class WaiverView:
     """A waiver record (K5 approval record_type WAIVER) as the gate sees it."""
     waiver_id: str
@@ -104,9 +119,10 @@ class GateRecords:
     stale_bindings: tuple[str, ...] = ()        # bound requirement, code, policy, suite or environment changed (G07)
     waivers: tuple[WaiverView, ...] = ()
     trusted_verifiers: frozenset[str] = DEFAULT_TRUSTED_VERIFIERS
+    checks: tuple[CheckResult, ...] = ()        # results of the controller checks of the gate's check items
 
     def __post_init__(self):
-        for name in ("evidence", "blocked_inputs", "stale_bindings", "waivers"):
+        for name in ("evidence", "blocked_inputs", "stale_bindings", "waivers", "checks"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "trusted_verifiers", frozenset(self.trusted_verifiers))
         if self.release_state not in RELEASE_ORDER + RELEASE_OFF_PATH:
@@ -222,6 +238,12 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
     stray = sorted({e.item for e in records.evidence if e.gate != records.gate or e.item not in by_id})
     if stray:
         raise ValidationError(f"{records.gate}: evidence for items outside the gate: {stray}")
+    checks: dict[str, CheckResult] = {}
+    for c in records.checks:
+        if not isinstance(c, CheckResult) or c.item not in by_id or by_id[c.item].check is None or c.item in checks:
+            raise ValidationError(f"{records.gate}: check result for {getattr(c, 'item', c)!r} names no check item "
+                                  "of the gate (or repeats one)")
+        checks[c.item] = c
 
     digest = record_digest({
         "catalogue": catalogue.digest, "gate": records.gate, "release_state": records.release_state,
@@ -230,7 +252,8 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
         "blocked_inputs": sorted(records.blocked_inputs), "stale_bindings": sorted(records.stale_bindings),
         "waivers": sorted([dict(w.__dict__, items=list(w.items)) for w in records.waivers],
                           key=lambda d: d["waiver_id"]),
-        "trusted_verifiers": sorted(records.trusted_verifiers), "now": _iso(now_dt)})
+        "trusted_verifiers": sorted(records.trusted_verifiers), "now": _iso(now_dt),
+        **({"checks": sorted([c.__dict__ for c in records.checks], key=lambda d: d["item"])} if records.checks else {})})
 
     app = applies(records.gate, spec, records.context)
 
@@ -249,6 +272,15 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
 
     outcomes, stale = [], False
     for it in items:
+        if it.check is not None:
+            # decided by its controller check alone: evidence naming it is not read, no result is PENDING (fail closed)
+            c = checks.get(it.id)
+            ignored = [f"{e.evidence_id}: evidence never decides the controller-check item {it.id}, ignored"
+                       for e in records.evidence if e.item == it.id]
+            notes = ([f"check {it.check}: {c.detail}"] if c is not None else [f"check {it.check}: no result"]) + ignored
+            outcomes.append(ItemOutcome(it.id, it.mandatory, it.waivable, it.weight, None if c is None else c.result,
+                                        (), tuple(notes)))
+            continue
         o, s = _item_outcome(it, [e for e in records.evidence if e.item == it.id], records.trusted_verifiers)
         outcomes.append(o)
         stale = stale or s

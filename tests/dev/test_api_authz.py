@@ -42,7 +42,11 @@ def test_packaged_openapi_is_the_frozen_k4_contract():
     packaged = (ROOT / "asmh/policy/contracts/openapi.yaml").read_bytes()
     frozen = (ROOT / "design/baseline/05-contracts/openapi.yaml").read_bytes()
     assert hashlib.sha256(packaged).hexdigest() == hashlib.sha256(frozen).hexdigest()
-    assert len(OPS) == 39 and len(RUN_OPS) == 5          # K4: 38 paths, 39 operations
+    assert len(operations(openapi())) == 39 and len(RUN_OPS) == 5     # frozen K4: 38 paths, 39 operations
+    # checkpoint 30 (owner decision 5): the enforced table is the frozen one plus exactly the two CR-0040 overlay operations
+    assert len(OPS) == 41 and {(o.method, o.path) for o in OPS} - {(o.method, o.path) for o in operations(openapi())} \
+        == {("POST", "/v1/projects/{projectId}/threat-models"),
+            ("POST", "/v1/projects/{projectId}/threat-models/{id}:review")}
 
 
 def test_chk03_green_on_the_packaged_document_and_live():
@@ -51,6 +55,11 @@ def test_chk03_green_on_the_packaged_document_and_live():
     M = V.load_model(str(ROOT / "design/baseline"))
     M["openapi"] = copy.deepcopy(openapi())
     assert V.chk03(M) == []
+    # checkpoint 30 (owner decision 5): the document the authorizer ENFORCES (frozen + CR-0040 overlay) passes it too
+    from asmh.policy.authz import api_request_schema_files, enforced_openapi
+    E = {**M, "openapi": copy.deepcopy(enforced_openapi()),
+         "schemas": {**M["schemas"], **copy.deepcopy(api_request_schema_files())}}
+    assert V.chk03(E) == []
     M["openapi"]["paths"]["/v1/projects/{projectId}/approvals/{id}:grant"]["post"]["x-asmh-permission"].pop(
         "separation_of_duties")
     assert V.chk03(M)                                                  # the check is live, not vacuous
