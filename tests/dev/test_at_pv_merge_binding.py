@@ -70,12 +70,12 @@ def test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or
         for mr in merged:
             tree, ref = mr.binding["tree"], mr.binding["product_validation"]
             s = pv.current_merge_session(p.prj, tree)
-            assert s is not None and s.verdict == "PASS" and s.record["stage"] == "MERGE_CANDIDATE"
+            assert s is not None and s.verdict == "PASS" and s.record["stage"] == "MERGE_CANDIDATE"  # AT-FR-VR-37: POSITIVE merged-tree-has-a-pass-merge-candidate-session
             assert s.record["binding"]["artifact"] == tree
             assert ref == {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
             assert intents[mr.intent]["kind"] == "MERGE"
             assert thaw(intents[mr.intent]["params"])["product_validation"] == ref       # the MERGE carries it
-            assert check(mr.task, tree) == (True, "", ref)
+            assert check(mr.task, tree) == (True, "", ref)  # AT-FR-VR-37: POSITIVE merge-check-accepts-the-exact-validated-tree
         mr = merged[-1]
         tree = mr.binding["tree"]
         # ABSENT: a tree no session validated
@@ -83,21 +83,21 @@ def test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or
         before = ctl.host.tree_of(ctl.host.parents_of(main)[0])       # the target before the merge: never validated
         assert before not in {m.binding["tree"] for m in merged}
         ok, why, ref = check(mr.task, before)
-        assert not ok and ref is None and why.code in ("PV_NO_SESSION",), why
+        assert not ok and ref is None and why.code in ("PV_NO_SESSION",), why  # AT-FR-VR-37: NEGATIVE apv09n-merge-tree-without-validation-refused
         # FAIL: the merge tree of a candidate whose product cannot start, validated by the composed plane
         bad = _broken_commit(ctl.host, main)
         bad_tree = ctl.host.tree_of(bad)
         s = pv.validate_merge_tree(p.prj, ctl.host, tree=bad_tree, target_revision=main, candidate=bad)
         assert s.verdict == "FAIL", s.record.get("verdict_reasons") or s.record
         ok, why, ref = check(mr.task, bad_tree)
-        assert not ok and ref is None and why.code == "PV_SESSION_FAILED" and refusal_kind(why) == PLAN, why
+        assert not ok and ref is None and why.code == "PV_SESSION_FAILED" and refusal_kind(why) == PLAN, why  # AT-FR-VR-37: NEGATIVE apv01-product-that-cannot-start-refuses-the-merge
         # stale: the product-validation environment changes (a rebuilt image under the same tag)
         pv._image_ids.clear()
         real = pv.image_id_of
         pv.image_id_of = lambda tag: "sha256:" + "f" * 64
         try:
             ok, why, ref = check(mr.task, tree)
-            assert not ok and ref is None and why.code == "PV_NO_SESSION", why
+            assert not ok and ref is None and why.code == "PV_NO_SESSION", why  # AT-FR-VR-37: NEGATIVE stale-validation-environment-refuses-the-merge
         finally:
             pv.image_id_of = real
             pv._image_ids.clear()

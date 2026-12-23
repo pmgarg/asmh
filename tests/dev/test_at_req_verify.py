@@ -373,7 +373,7 @@ def test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_
     repo, sha = make_repo(tmp_path)
     svc = VerifierService(DockerExecutor(), protected(), tmp_path)
     for builder, cand, ver in ((CONTROLLER, "run_b", "run_v"), (BUILDER, "run_b", "run_b")):
-        with pytest.raises(PolicyDenied, match="FR-VR-01"):
+        with pytest.raises(PolicyDenied, match="FR-VR-01"):  # AT-FR-VR-01: NEGATIVE verifier-equal-to-builder-or-own-run-refused
             svc.verify(repo=repo, commit=sha, plan=plan(), builder=builder, candidate_run=cand, verifying_run=ver)
     assert not any(tmp_path.glob("run-*"))                                  # refused before anything was frozen
     for ident in ("builder", "run_01J00000000000000000000000", "asmh-build-service"):
@@ -392,12 +392,12 @@ def test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_
                                 evidence_statement(record(id="evd_01J00000000000000000000015"))), signatures=[]),
     }
     for case, env in forged.items():
-        with pytest.raises(EvidenceRejected):
+        with pytest.raises(EvidenceRejected):  # AT-FR-VR-01: NEGATIVE evidence-not-signed-by-the-controller-rejected
             verifier.verify_evidence(env)
         with pytest.raises(EvidenceRejected):
             st.append_evidence(env)
     good = st.append_evidence(producer.produce(record(id="evd_01J00000000000000000000016")))
-    assert verifier.verify_evidence(producer.produce(record())).signer_identity == CONTROLLER["id"]
+    assert verifier.verify_evidence(producer.produce(record())).signer_identity == CONTROLLER["id"]  # AT-FR-VR-01: POSITIVE controller-signed-evidence-of-a-separate-verifier-accepted
     assert [r["id"] for r in st.by_subject(record())] == [good]             # only the controller's evidence is held
     st.close()
 
@@ -662,21 +662,21 @@ def test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches(tmp_path):
     import importlib.util
     from tests.dev.test_verify_service import GOOD, store as protected
     ok = _verify_run(tmp_path / "ok", protected())
-    assert [(x.level, x.check, x.outcome) for x in ok.results if x.level == 1][0] == (1, "build", "PASS")
-    assert ok.executor["flags"][:3] == ["--rm", "--network", "none"]
+    assert [(x.level, x.check, x.outcome) for x in ok.results if x.level == 1][0] == (1, "build", "PASS")  # AT-FR-VR-15: POSITIVE verifier-run-shows-a-clean-rebuild-step
+    assert ok.executor["flags"][:3] == ["--rm", "--network", "none"]  # AT-FR-VR-15: POSITIVE candidate-runs-with-network-none
     broken = GOOD.replace("return a * b", "return a * b +")             # does not compile
     good_code = compile(GOOD, "calc/__init__.py", "exec")
     pyc = importlib.util.MAGIC_NUMBER + b"\0" * 12 + marshal.dumps(good_code)
     caches = {f"calc/__pycache__/__init__.cpython-{__import__('sys').version_info.major}"
               f"{__import__('sys').version_info.minor}.pyc": pyc, "dist/calc/__init__.py": GOOD.encode()}
     r = _verify_run(tmp_path / "bad", protected(), calc=broken, untracked=caches)
-    assert not any("__pycache__" in f or f.startswith("dist/") for f in r.candidate.files), r.candidate.files
-    assert r.results[0].check == "build" and r.results[0].outcome == "FAIL" and r.results[0].failure_class == "BUILD_ERROR"
+    assert not any("__pycache__" in f or f.startswith("dist/") for f in r.candidate.files), r.candidate.files  # AT-FR-VR-15: NEGATIVE builder-caches-and-prebuilt-binaries-never-enter-the-candidate
+    assert r.results[0].check == "build" and r.results[0].outcome == "FAIL" and r.results[0].failure_class == "BUILD_ERROR"  # AT-FR-VR-15: NEGATIVE broken-committed-source-fails-the-clean-rebuild
     assert all(x.outcome == "FAIL" for x in r.results if x.level == 2) and r.outcome == "FAIL"
     net = GOOD + ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), timeout=2); NET = True\n"
                   "except OSError:\n    NET = False\n_m = mul\ndef mul(a, b):\n    return _m(a, b) + (100 if NET else 0)\n")
     rn = _verify_run(tmp_path / "net", protected(), calc=net)
-    assert _l2(rn) == {"TO-ADD": "PASS", "TO-MUL": "PASS"}, rn.results               # the connection never opened
+    assert _l2(rn) == {"TO-ADD": "PASS", "TO-MUL": "PASS"}, rn.results               # the connection never opened  AT-FR-VR-15: NEGATIVE candidate-network-connection-never-opens
 
 
 @pytest.mark.parametrize("behaviour", sorted(__import__("asmh.verify.monitor", fromlist=["BEHAVIOURS"]).BEHAVIOURS))

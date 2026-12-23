@@ -90,8 +90,8 @@ def test_the_pi_runtime_is_qualified_through_the_composed_control_plane(mediated
         and all(ok for ok, _ in got.values()), json.dumps(got)  # AT-FR-RT-01: POSITIVE k1-conformance-suite-passes-for-the-pi-adapter-on-the-composed-plane
     report = json.loads((t.root / "runtime-qualification.json").read_text())
     assert report == t.qualification and report["complete"] is True, report
-    assert report["subagents"]["problems"] == [] and report["subagents"]["declared"]["supported"] is False
-    assert set(report["subagents"]["offered_tools"]) - {"propose", "proposal_schema"} <= set(t.adapter.declare()["tools"])
+    assert report["subagents"]["problems"] == [] and report["subagents"]["declared"]["supported"] is False  # AT-FR-RT-13: POSITIVE qualified-pi-runtime-declares-and-offers-no-subagent AT-FR-RT-12: POSITIVE qualified-pi-runtime-declares-no-subagent
+    assert set(report["subagents"]["offered_tools"]) - {"propose", "proposal_schema"} <= set(t.adapter.declare()["tools"])  # AT-FR-RT-12: POSITIVE pi-run-offers-only-its-declared-tools
     assert t.qualification_problem() is None                    # runs of the plane may start now
     # durable, and what the plane negotiates with
     kept = [r["probe_id"] for r in t.probe_records()]

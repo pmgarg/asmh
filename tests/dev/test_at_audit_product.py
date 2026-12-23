@@ -424,11 +424,11 @@ def test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_
     mr = w.request(t, ca, "a")
     w.facts.ok(t, ca)
     (a,) = wk.work(TPL.TIC.PRJ)
-    assert a["action"] == "WAITING", a                                  # K-04: no manifest, no merge
-    with pytest.raises(PolicyDenied):
+    assert a["action"] == "WAITING", a                                  # K-04: no manifest, no merge  AT-FR-VR-37: NEGATIVE k04-runnable-increment-without-manifest-waits
+    with pytest.raises(PolicyDenied):  # AT-FR-VR-37: NEGATIVE k04-authorise-refused-without-manifest
         w.ctl.authorise(mr)
     TPL.register(pv)
-    with pytest.raises(PolicyDenied) as e:                                # APV-09n: manifest exists, merge tree not validated
+    with pytest.raises(PolicyDenied) as e:                                # APV-09n: manifest exists, merge tree not validated  AT-FR-VR-37: NEGATIVE apv09n-authorise-refused-without-merge-tree-validation
         w.ctl.authorise(mr)
     assert any("K04" in x or "product validation" in x.lower() for x in e.value.extensions["issues"]), e.value.extensions
     assert w.repo.host.head("main") == w.repo.main
@@ -439,7 +439,7 @@ def test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_
     mr2 = w2.request(t2, c2, "a")
     w2.facts.ok(t2, c2)
     (a2,) = wk2.work(TPL.TIC.PRJ)
-    assert a2["action"] == "REFUSED" and w2.repo.host.head("main") == w2.repo.main
+    assert a2["action"] == "REFUSED" and w2.repo.host.head("main") == w2.repo.main  # AT-FR-VR-37: NEGATIVE apv09-regressing-merge-tree-refused
     tree = w2.ctl.requests[mr2].integration.record["tree"]
     s = pv2.current_merge_session(TPL.TIC.PRJ, tree)
     assert "REGRESSION_AFTER_INTEGRATION" in {pv2.service(TPL.TIC.PRJ).tickets[x].record["class"]

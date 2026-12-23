@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.interfaces import ValidationError
-from asmh.adapters.conformance import ProbeLedger, negotiate
+from asmh.adapters.conformance import ProbeLedger, negotiate, subagents_off_problem
 from asmh.adapters.sdk import (OPS, AdapterBase, CancelDeadlineMissed, message_issues, resume_idempotency_key,
                                same_token, start_idempotency_key)
 
@@ -95,7 +95,10 @@ class AdapterManager:
         return trigger
 
     def _unqualified(self, adapter: AdapterBase, run_id: str, token: int) -> bool:
-        why = self.qualification_of(adapter) if self.qualification_of is not None else None
+        # owner decision 3: a runtime that declares it can start a subagent never runs anything in phase 1, whoever
+        # fired R01 or R07 and whatever qualification_of says
+        why = subagents_off_problem(adapter.declare()) or (
+            self.qualification_of(adapter) if self.qualification_of is not None else None)
         if not why:
             return False
         self._runs.record(run_id, "runtime.error", {"failure": {"class": "POLICY",
