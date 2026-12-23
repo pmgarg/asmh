@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.core.data_admission import (STOP_TRANSITIONS, data_refusal, start_refusal, stop_scope,
+from asmh.core.data_admission import (STOP_TRANSITIONS, changed_fields, data_refusal, start_refusal, stop_scope,
                                       transition_scope)
 from asmh.core.enablement import RUNTIME_PHASE, refusal
 from asmh.core.entities import DEFAULT_DATA_CLASS, EntitySchemaViolation, Overlay, check_write, is_core_entity
@@ -479,9 +479,10 @@ class TransitionEngine:
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
         before = cur.data if cur is not None else None      # cold review D1: what the write adds is what is checked
-        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase, previous=before) or \
+        why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase, previous=before,
+                      entity_id=entity_id) or \
             data_refusal(entity_type, data, cur.state if cur else None, self.enabled_phase, actor=cmd.actor,
-                         previous=before) or \
+                         previous=before, entity_id=entity_id) or \
             evaluation_refusal(entity_type, None if cur is None else cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)
@@ -683,6 +684,7 @@ class TransitionEngine:
     def _apply(self, u, cmd: Command, machine: str, cur: Projection, tr: Transition, causation: str | None
                ) -> tuple[Projection, str]:
         data = thaw(cur.data)
+        written: set[str] = set()       # checkpoint 30: the fields THIS transition's machinery writes (data rule scope)
         if cmd.data_patch and machine == cmd.machine and cur.entity_id == cmd.subject_id \
                 and tr.id == cmd.transition_id:
             # CP21-01: the primary transition's controller-owned data (a decision's attribution) is part of THIS
@@ -692,6 +694,8 @@ class TransitionEngine:
                 raise ValidationError(f"{tr.id}: the transition's data patch would rewrite recorded {clash}",
                                       transition_id=tr.id)
             data.update(thaw(cmd.data_patch))
+            written |= set(thaw(cmd.data_patch))
+        step = dict(data) if machine == "task" and tr.id == "T07" else None
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
             # the suspension's reason (K5 suspension_reason, required of a SUSPENDED task) is named by the primary
@@ -714,6 +718,8 @@ class TransitionEngine:
                                               transition_id=tr.id)
                     cons[con["id"]] = thaw(con)
                     data["consultations"] = cons
+        if step is not None:
+            written |= changed_fields(step, data) or set()     # the suspension fields T07 wrote or cleared
         if any(_split(call)[0] == "escalation.create" for call in tr.effects):
             # Mid-phase review A03: every escalation of an entity gets its own generation, stamped BEFORE the
             # escalation.create effect runs, so the approval it creates binds to this escalation and to no earlier
@@ -721,16 +727,21 @@ class TransitionEngine:
             prev = data.get("escalation") if isinstance(data.get("escalation"), Mapping) else {}
             data["escalation"] = {"generation": int(prev.get("generation", 0)) + 1, "transition": tr.id,
                                   "from": cur.state}
+            written.add("escalation")
         recorder = self.state_recorders.get(tr.id)
         if recorder is not None:
             # what the recorder answers is the fact of THIS transition (e.g. the approver of this approval of the
             # current version): it replaces what an earlier transition recorded (a re-approval after a change)
-            data.update(thaw(recorder(ReadView(u), cmd, cur, data) or {}))
+            recorded = thaw(recorder(ReadView(u), cmd, cur, data) or {})
+            data.update(recorded)
+            written |= set(recorded)
         # checkpoint 29 cold review P2-2: this K2 transition's own write of its entity (the data rule's transition
         # scope: a K2 lifecycle record is rewritten by its machine's transition while the phase profile is unusable,
-        # adding no class; the engine's check and the store's own check of the appended event)
-        with transition_scope(machine):
-            why = refusal(machine, tr.to, data, cur.state, self.enabled_phase, previous=cur.data) or \
+        # adding no class; the engine's check and the store's own check of the appended event). Checkpoint 30
+        # (CP26-02): the scope names exactly this entity and the fields written above, nothing else
+        with transition_scope(machine, cur.entity_id, written):
+            why = refusal(machine, tr.to, data, cur.state, self.enabled_phase, previous=cur.data,
+                          entity_id=cur.entity_id) or \
                 evaluation_refusal(machine, cur.data, data, cmd.actor)
             if why:
                 raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
@@ -762,9 +773,11 @@ class TransitionEngine:
                 fn(ctx)
                 if ctx._patch:
                     now = u.projections.get(machine, cur.entity_id)
-                    p = self._write_entity(u, cmd, machine, cur.entity_id, now.state,
-                                           {**thaw(now.data), **thaw(ctx._patch)}, now.version, causation_id=ev.id,
-                                           note=f"effect {name}")[0]
+                    # checkpoint 30: the K2 effect's own patch of the transitioned entity (exactly its fields)
+                    with transition_scope(machine, cur.entity_id, set(ctx._patch)):
+                        p = self._write_entity(u, cmd, machine, cur.entity_id, now.state,
+                                               {**thaw(now.data), **thaw(ctx._patch)}, now.version,
+                                               causation_id=ev.id, note=f"effect {name}")[0]
             else:
                 u.outbox.add(ev.id, call, {"machine": machine, "entity_id": cur.entity_id, "transition_id": tr.id,
                                            "arg": arg})

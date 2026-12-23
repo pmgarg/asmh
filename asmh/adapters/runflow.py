@@ -420,15 +420,24 @@ class EngineRunSink:
     TTL) a heartbeat renews the task's lease in prepare(), and the heartbeat-ack carries the RENEWED expiry. A
     refusal answers 409 with reason LEASE_EXPIRED or STALE_FENCING_TOKEN like the other endpoints. A replayed
     heartbeat (same idempotency key) gets the stored reply from the endpoint and is never renewed twice. Without the
-    port a heartbeat renews nothing."""
+    port a heartbeat renews nothing.
+
+    Proposals (checkpoint 30, CP26-02 / CR-0029): every NEW proposal is first checked against the run's CURRENT data
+    admission (`admission(run_id) -> why refused or None`; the composition passes ControlPlane._run_admission_problem,
+    i.e. run_data_admission: the governance phase profile, the project's owner-signed admission, the run's committed
+    classes; the same check as the permission route, a runtime start and every model call). Refused (or the port
+    failing), the proposal is REJECTED before any committer runs and the refusal is its recorded ack. A sink given a
+    pipeline but no admission port rejects every proposal (fail closed). A retried proposal whose ack was recorded
+    gets that ack (the receipt of what was decided then) and commits nothing."""
 
     def __init__(self, engine: TransitionEngine, *, pipeline: ProposalPipeline | None = None,
                  telemetry: Any = None, log: Callable[[dict[str, Any]], None] | None = None,
                  monitor: Any = None, trajectory: TrajectoryRecorder | None = None,
                  task_context: Callable[[Mapping[str, Any]], Any] | None = None,
-                 renew: Callable[[str, Any], Any] | None = None):
+                 renew: Callable[[str, Any], Any] | None = None,
+                 admission: Callable[[str], str | None] | None = None):
         self.engine, self.pipeline, self._telemetry = engine, pipeline or RejectAllProposals(), telemetry
-        self._renew = renew
+        self._renew, self._admission = renew, admission
         self._log = log or (lambda rec: None)
         self._monitor, self._trajectory, self._task_context = monitor, trajectory, task_context
         if (monitor is None) != (trajectory is None):
@@ -463,6 +472,8 @@ class EngineRunSink:
             return {"proposal_id": pid, "status": "DUPLICATE"}
         if prior is not None:
             ack = thaw(prior.data["ack"])
+        elif (refused := self._admission_refusal(run)) is not None:
+            ack = {"proposal_id": pid, "status": "REJECTED", "errors": [{"message": refused[:2000]}]}
         else:
             findings = self._submission_findings(run, p)
             ack = ({"proposal_id": pid, "status": "REJECTED", "errors": [{"message": f} for f in findings[:20]]}
@@ -476,6 +487,21 @@ class EngineRunSink:
                                                  "ack": ack},
                                project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
         return ack
+
+    def _admission_refusal(self, run: RunView) -> str | None:
+        """Why the run may not commit a proposal NOW (its current data admission), or None. No pipeline composed: None
+        (RejectAllProposals refuses every proposal itself)."""
+        if isinstance(self.pipeline, RejectAllProposals):
+            return None
+        if self._admission is None:
+            return ("proposal refused: no data admission port is composed for the run's proposals (CR-0029, fail "
+                    "closed)")
+        try:
+            why = self._admission(run.run_id)
+        except Exception as e:                                     # noqa: BLE001 - an unreadable admission refuses
+            why = f"the run's data admission could not be checked ({type(e).__name__})"
+        return None if why is None else (f"proposal refused: the run's current data admission does not hold "
+                                         f"(CR-0029, fail closed): {why}")
 
     def _submission_findings(self, run: RunView, p: Mapping[str, Any]) -> list[str]:
         """CR-0016 revision 2 item 2: the deterministic checks the next step applies, from the stage-obligation table,

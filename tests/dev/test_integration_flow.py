@@ -1587,6 +1587,9 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
+    # checkpoint 30 (CP26-02): a run's proposals are admitted only under its project's current data admission (the
+    # synthetic expense-approval fixture, admitted by its owner, as to_requirements does)
+    admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     ids = p.cp.run_identity(RUN_KEYS, "k1")
