@@ -28,11 +28,38 @@ the run restarts from its checkpoint instead of resuming without a token).
 """
 from __future__ import annotations
 
+from collections import namedtuple
 from typing import Callable, Mapping
 
 from asmh.core.api import Conflict, EffectContext, GuardContext, new_id, record_digest, thaw
 
 VERIFICATION_CONTROLLER = "asmh-verification-controller"   # D's CONTROLLER identity (asmh.verify.jobs)
+VERIFICATION_CONTROLLER_ACTOR = {"id": VERIFICATION_CONTROLLER, "kind": "service"}
+_StopContext = namedtuple("_StopContext", "view entity")      # what run_cancelled reads of a GuardContext
+
+
+def verification_stop_problem(view, task) -> str | None:
+    """Why a VERIFYING task's ``verification_stop`` is NOT the verification controller's own record of the stop of the
+    task's CURRENT run (None: it is), exactly as K2 T19's guard `TaskRunEffects.run_cancelled` decides it (the
+    cancellation controller asks before it relies on a stop already being there)."""
+    if task is None or task.state != "VERIFYING":
+        return f"task is {None if task is None else task.state}, not VERIFYING"
+    ok, why = TaskRunEffects.run_cancelled(_StopContext(view, task))
+    return None if ok else why
+
+
+def verification_closed(data: Mapping) -> str | None:
+    """Why no verification result may move a VERIFYING task on any more (checkpoint 30, E04: a completed or late
+    job never advances the task after the owner's cancel), or None: a cancel of the task was requested (the
+    cancellation job stops the job and T19 cancels the task), or a stop of the current run's verification job is on the
+    task, whoever wrote it (refusing more is fail closed; only T19 needs the stop to be the controller's own)."""
+    if data.get("cancel_requested"):
+        return "a cancel of the task was requested: no verification result advances it (T19 decides)"
+    stop = data.get("verification_stop")
+    if isinstance(stop, Mapping) and stop.get("run_id") == data.get("current_run_id"):
+        return "the verification job of this run was stopped: a late result never counts (A02)"
+    return None
+
 
 # Failure classes of the trigger facts (K2 guard-predicates.yaml TRIGGER_FACT). Two vocabularies reach these guards:
 # the reference kernel's trigger facts (asmh_ref.predicates; D's verification failure names on T13), and the K5
@@ -365,6 +392,8 @@ class TaskRunEffects:
         * VERIFYING: the COMPLETED run stays (INV-01..06), and the verification controller must have recorded that
           it stopped the verification job of THIS run (`verification_stop` {by, run_id, stopped_at}); the
           composition's obligation guards then refuse any later result for that run (no late T12/T13).
+          Checkpoint 30: the field alone is no proof (trust anchor below: the committed event that last changed the
+          field is the controller's own, for the current run).
         """
         d = ctx.entity.data
         run_id = d.get("current_run_id")
@@ -373,9 +402,28 @@ class TaskRunEffects:
             stop = d.get("verification_stop")
             if not isinstance(stop, Mapping) or stop.get("by") != VERIFICATION_CONTROLLER:
                 return False, "verification job not stopped by the verification controller"
-            if stop.get("run_id") != run_id:
+            if not isinstance(run_id, str) or stop.get("run_id") != run_id:
                 return False, f"verification stop is for run {stop.get('run_id')}, not the current run {run_id}"
-            return True, "verification job stopped"
+            # checkpoint 30 (E02/E04): the field alone is no proof. Trust anchor: the committed events of the task,
+            # read through the guard's view (ReadView.field_writer over record_provenance: own hash, payload digest
+            # and the next event's link); the event that last CHANGED the field must be the controller's identity
+            # (only VerificationController.stop writes it, once it observed the job end) and the projection must hold
+            # exactly what that event recorded. Another writer's insertion, alteration or byte-for-byte restore, a
+            # value an unrelated controller write merely carried forward, the controller's stop of another run, a
+            # rewritten event and a projection written around the engine are refused; so is a view that cannot show
+            # the provenance (fail closed).
+            writer = getattr(ctx.view, "field_writer", None)
+            if writer is None:
+                return False, "the guard's view shows no provenance of the verification stop (fail closed)"
+            try:
+                _, actor = writer("task", ctx.entity.entity_id, "verification_stop")
+            except Exception as e:  # noqa: BLE001 - a stop whose events cannot be trusted is no stop (fail closed)
+                return False, (f"verification stop of run {run_id} refused: the task's events are not trusted "
+                               f"({type(e).__name__}: {getattr(e, 'detail', e)}) (fail closed)")
+            if actor != {"id": VERIFICATION_CONTROLLER, "kind": "service"}:
+                return False, (f"verification stop of run {run_id} was written by {actor}, not by the verification "
+                               "controller (fail closed)")
+            return True, "verification job stopped (the verification controller's own record of the current run)"
         if run is None:
             return True, "no run was issued"
         if run.state in ("CANCELLED", "REQUESTED", "NEGOTIATING"):
@@ -384,14 +432,20 @@ class TaskRunEffects:
 
     @staticmethod
     def _class_in(kind: str, classes: frozenset):
-        """TRIGGER_FACT guards: the failure class the trigger reported (command guard inputs)."""
+        """TRIGGER_FACT guards: the failure class the trigger reported (command guard inputs). T13 (repairable, the
+        only transition from VERIFYING among them that a verification result fires) is also refused once the task's
+        verification is closed (checkpoint 30: `verification_closed`, no late T13 after a stop or the owner's cancel)."""
         def guard(ctx: GuardContext):
+            if kind == "repairable" and ctx.entity.state == "VERIFYING":
+                why = verification_closed(thaw(ctx.entity.data))
+                if why:
+                    return False, why
             fc = (ctx.command.guard_inputs or {}).get("failure_class")
             return fc in classes, f"failure class {fc!r} is not {kind}"
         return guard
 
 
-__all__ = ["BLOCKABLE", "K5_REPAIRABLE", "K5_RETRYABLE", "K5_TERMINAL", "MAX_ATTEMPTS", "NOT_ON_R13", "REPAIRABLE", "RETRYABLE", "RUN_TERMINAL", "TERMINAL", "TaskRunEffects", "resumable"]
+__all__ = ["VERIFICATION_CONTROLLER_ACTOR", "verification_closed", "verification_stop_problem", "BLOCKABLE", "K5_REPAIRABLE", "K5_RETRYABLE", "K5_TERMINAL", "MAX_ATTEMPTS", "NOT_ON_R13", "REPAIRABLE", "RETRYABLE", "RUN_TERMINAL", "TERMINAL", "TaskRunEffects", "resumable"]
 
 
 # --------------------------------------------------------------------------------------------- approval binds (A03)
