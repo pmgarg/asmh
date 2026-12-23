@@ -549,8 +549,9 @@ class PiTrial:
 
     def verified_starts(self, project_id: str) -> bool:
         """Whether a build task of the project starts in its own checkout of the verified baseline: always in an
-        evaluation trial, else when the plane composes the project's integration controller (its merges, and so its
-        verified baselines, go through it). Composition only, never task or agent data."""
+        evaluation trial, else when the project's merges go through an integration controller (ControlPlane.integrates:
+        the plane composes it, or the event log already holds the project's merge requests or verified baselines,
+        checkpoint 30). Composition and committed records, never task or agent data."""
         if self.evaluation:
             return True
         integrates = getattr(self.cp, "integrates", None)
@@ -590,7 +591,10 @@ class PiTrial:
             return self._project_workspace(task)
         pid, tid = task["project_id"], task.get("id")
         if not self.verified_starts(pid) and self._increment_record(tid) is None:
-            return self._project_workspace(task)      # a development plane without merges: no verified baseline
+            # a development project that never integrated (no controller composed and none of its merge requests or
+            # verified baselines in the log: ControlPlane.integrates): no verified baseline exists. Checkpoint 30: an
+            # integrated project never comes here, also on a plane started again before its controller is composed
+            return self._project_workspace(task)
         with self._checkout_lock:
             inc = self._increments(pid)
             if self._increment_record(tid) is None:
