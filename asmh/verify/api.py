@@ -114,8 +114,9 @@ __all__ += ["QUALIFICATION_SUBJECT", "ProtectedTestJobs", "protected_test_binds"
 __all__ += ["EVAL_OPERATOR"]
 # build_job port of VerificationController.work (batch 27)
 from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E402
+from asmh.verify.build_jobs import SUITE_ID as PROTECTED_SUITE_ID  # noqa: E402  (cp30 D7: the protected suite's id)
 
-__all__ += ["build_jobs", "verification_versions"]
+__all__ += ["build_jobs", "verification_versions", "PROTECTED_SUITE_ID"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
 from asmh.verify.system import (SystemVerification, request_system_rerun, system_evidence, system_failed,  # noqa: E402
                                 system_failure, system_jobs, system_limitation, system_scope)

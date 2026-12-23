@@ -141,7 +141,7 @@ def _one(snapshot, manifest, services, packaged, image, judge):
         problems = sandbox_isolated(sep, sb.session)
         v = runtime_verdict({"phases": phases, "checks": checks}, manifest)
         if problems:
-            v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
+            v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
                  "reasons": v["reasons"] + [f"product sandbox separation NOT_RUN: {p}" for p in problems]}
         return sb.session, sb.artifact, phases, checks, v, sep, list(sb.log)
 
