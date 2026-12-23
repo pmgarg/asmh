@@ -54,7 +54,7 @@ from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, record_d
 from asmh.core.claims import CLAIM_CONTROLS, CONTROL_KINDS, GRANTED_USES, agent_claim_fields
 from asmh.core.transitions import rebuild
 from asmh.policy.api import HumanToken
-from asmh.policy.authz import openapi, operations
+from asmh.policy.authz import enforced_openapi, openapi, operations
 from asmh.sched.leases import lease_of
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import Platform, run_task, to_implementation
@@ -223,7 +223,8 @@ def classify(doc) -> dict[str, str]:
 
 
 def test_str01_every_operation_is_classified_and_the_runtime_class_is_exactly_b2():
-    cls = classify(openapi())
+    cls = classify(enforced_openapi())          # checkpoint 30: the frozen K4 document plus the approved overlays
+    assert set(classify(openapi())) <= set(cls)
     runtime = sorted(k for k, v in cls.items() if v == "RUNTIME")
     assert runtime == sorted(f"POST /v1/runs/{{runId}}/{e}" for e in RUN_ENDPOINTS)  # AT-FR-SM-15: POSITIVE str01-runtime-class-is-exactly-the-b2-endpoints
     assert len(cls) == len(operations())                    # the authorizer reads the same classification

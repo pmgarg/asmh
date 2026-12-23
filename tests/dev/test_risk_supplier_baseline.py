@@ -123,7 +123,7 @@ def qrec(identity):
 def test_at_fr_pol_13_unqualified_supplier_is_refused(engine):
     """Proves AT-FR-POL-13: an unqualified supplier is refused."""
     s = SupplierRegister(engine, project_id=PRJ)
-    with pytest.raises(PolicyDenied, match="not qualified"):
+    with pytest.raises(PolicyDenied, match="not qualified"):  # AT-FR-POL-13: NEGATIVE unqualified-supplier-refused
         s.require("MODEL", "api.anthropic.com")
     s.qualify(kind="MODEL", identity="api.anthropic.com", record=qrec("api.anthropic.com"), actor=OWNER, at=AT)
     s.require("MODEL", "api.anthropic.com")
@@ -237,8 +237,8 @@ def test_sr25_mandatory_feasibility_filters_before_weighted_scoring():
                                            {"constraint_id": "NICE", "mandatory": False, "verdict": "FAIL"}])
     sat = {"embedded": 1.0, "serverless": 1.0, "claimed": 1.0, "postgres": 1.0}
     r = select_architecture({"alternatives": [cheap, unknown, claimed, plain]}, sat)
-    assert r["selected"] == "postgres" and r["eligible"] == ["postgres"]
-    assert set(r["ineligible"]) == {"embedded", "serverless", "claimed"}
+    assert r["selected"] == "postgres" and r["eligible"] == ["postgres"]  # AT-FR-POL-13: POSITIVE sr25-only-the-feasible-alternative-is-ranked-and-selected
+    assert set(r["ineligible"]) == {"embedded", "serverless", "claimed"}  # AT-FR-POL-13: NEGATIVE sr25-infeasible-alternatives-ineligible-whatever-their-score
     assert "without evidence" in r["ineligible"]["claimed"][0]
 
 

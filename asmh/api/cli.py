@@ -6,7 +6,8 @@
 The CLI is a client of the HTTP API only (no direct store access), so it has exactly the caller's permissions.
 URL and token default to ASMH_URL and ASMH_TOKEN. Mutating commands send an Idempotency-Key (a fresh one unless
 given, so a retried command can reuse it). Exit status: 0 for 2xx, 1 for a problem response, 2 for usage errors.
-The command table is checked against the frozen OpenAPI by the tests: no human operation without a command.
+The command table is checked against the enforced OpenAPI (frozen K4 + approved overlays) by the tests: no human
+operation without a command.
 """
 from __future__ import annotations
 
@@ -43,6 +44,9 @@ COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
     ("approvals", "deny"): ("POST", "/v1/projects/{projectId}/approvals/{id}:deny"),
     ("verification", "decide"): ("POST", "/v1/projects/{projectId}/verification-jobs/{id}:human-decision"),
     ("intents", "resolve"): ("POST", "/v1/projects/{projectId}/intents/{id}:resolve"),
+    # checkpoint 30 (owner decision 5, FR-VR-28): the CR-0040 K4 overlay operations
+    ("threat-models", "submit"): ("POST", "/v1/projects/{projectId}/threat-models"),
+    ("threat-models", "review"): ("POST", "/v1/projects/{projectId}/threat-models/{id}:review"),
     ("waivers", "create"): ("POST", "/v1/projects/{projectId}/waivers"),
     ("waivers", "grant"): ("POST", "/v1/projects/{projectId}/waivers/{id}:grant"),
     ("waivers", "deny"): ("POST", "/v1/projects/{projectId}/waivers/{id}:deny"),

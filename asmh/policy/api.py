@@ -21,7 +21,7 @@ from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalG
                                    escalation_in_transaction, k5_view, make_effects, non_waivable,
                                    operator_overlay as approval_operator_overlay)
 from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation,  # noqa: F401
-                               RunToken, openapi, operations)
+                               K4_OVERLAYS, RunToken, api_request_schema_files, enforced_openapi, openapi, operations)
 from asmh.policy.autonomy import (AutonomyMatrix, MatrixRefused, check_rows, compile_into,  # noqa: F401
                                   load_matrix)
 from pathlib import Path as _Path
@@ -36,12 +36,14 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "Loade
            "ASK_SUBJECT", "DEFAULT_REJECTION_LIMIT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
            "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
-           "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "AutonomyMatrix",
+           "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
+           "enforced_openapi", "AutonomyMatrix",
            "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]
-from asmh.policy.risk import (ConfigurationBaselines, RiskRegister, SupplierRegister,  # noqa: F401,E402
-                              select_architecture)
+from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402
+                              SupplierRegister, high_residual_check, select_architecture)
 
-__all__ += ["ConfigurationBaselines", "RiskRegister", "SupplierRegister", "select_architecture"]
+__all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RiskRegister", "SupplierRegister", "high_residual_check",
+            "select_architecture"]
 from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
 
 __all__ += ["compose_binds", "merge_binds", "escalation_in_transaction"]

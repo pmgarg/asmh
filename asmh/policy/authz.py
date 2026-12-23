@@ -19,9 +19,21 @@ it), so every operation is authorised by what the contract declares, never by ha
 
 Tokens are the verified claims of the identity provider (OIDC for humans; the run-scoped JWT for runs; issuing and
 verifying them is S1.5.2): this module decides what a verified identity may call.
+
+Approved K4 overlays (checkpoint 30, owner decision 5 of 2026-12-23: threat-model submit and review; CR-0040 once the
+governance PR merges). The frozen openapi.yaml is never edited and `openapi()` stays exactly it. An overlay's runtime copy
+(asmh/core/overlays/<name>, byte-identical to its governance copy) names the frozen document by sha256 and version and
+ADDS human-principal operations on new paths, each with its x-asmh-permission and its own request schema.
+`enforced_openapi()` (frozen + overlays) is the operation table the authorizer, the API routes and the CLI coverage use,
+and the document CHK-03 is run on (with `api_request_schema_files()`). Anything else (another base, an existing or a
+run path, a missing permission, an unknown role, a :review/:grant without separation of duties, a request schema that
+is not the overlay's own or that clashes with a K5 schema) is refused: ValidationError, fail closed.
 """
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -92,8 +104,118 @@ def _pattern(path: str) -> re.Pattern[str]:
     return re.compile("^" + out + re.escape(path[pos:]) + "$")
 
 
+# ------------------------------------------------------------------ approved K4 overlays (owner decision 5)
+K4_OVERLAYS = ("CR-0040.k4-threat-model-operations.json",)
+# the approved bytes of each runtime copy: an overlay file edited without this pin (and its review) is refused
+K4_OVERLAY_SHA256 = {"CR-0040.k4-threat-model-operations.json":
+                     "95fba7215d226df3754acddbd7b61ef34b0efb15f3014d48084e084a19803480"}
+_K4_OVERLAY_FIELDS = {"cr", "status", "decision", "contract", "base", "base_version", "base_sha256", "add_paths",
+                      "add_request_schemas"}
+
+
+def read_k4_overlay(name: str) -> dict:
+    """An approved K4 overlay's runtime copy (asmh/core/overlays/<name>), only with its pinned bytes; absent ->
+    FileNotFoundError, other bytes -> ValidationError."""
+    raw = resources.files("asmh.core").joinpath("overlays", name).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != K4_OVERLAY_SHA256.get(name):
+        raise ValidationError(f"K4 overlay {name}: not the approved bytes (pinned sha256 differs)")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _frozen_openapi_sha256() -> str:
+    return hashlib.sha256(resources.files("asmh.policy").joinpath("contracts", "openapi.yaml").read_bytes()).hexdigest()
+
+
+def apply_k4_overlay(base: Mapping[str, Any], ov: Any) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """(document, request schemas): the frozen K4 document `base` (never changed) plus the overlay's operations, and
+    the overlay's own request schemas keyed as K5 paths. Refused (ValidationError) unless every rule above holds."""
+    from asmh.schemas import load_k5_files
+    if not isinstance(ov, dict) or set(ov) != _K4_OVERLAY_FIELDS or not isinstance(ov.get("add_paths"), dict) \
+            or not ov["add_paths"] or not isinstance(ov.get("add_request_schemas"), dict):
+        raise ValidationError(f"K4 overlay {ov.get('cr') if isinstance(ov, dict) else ov!r}: not a K4 overlay "
+                              "(exact fields, at least one path)")
+    cr = ov["cr"]
+    if ov["base"] != "asmh/policy/contracts/openapi.yaml" or ov["base_version"] != base.get("info", {}).get("version") \
+            or ov["base_sha256"] != _frozen_openapi_sha256():
+        raise ValidationError(f"K4 overlay {cr}: names another K4 document than the frozen one (stale overlay)")
+    k5_files = load_k5_files()
+    schemas = {}
+    for key, sch in ov["add_request_schemas"].items():
+        if not (isinstance(key, str) and key.startswith("api/") and key.endswith(f".{cr.lower()}.schema.json")) \
+                or key in k5_files or not isinstance(sch, dict) \
+                or sch.get("$id") != f"https://schemas.asmh.local/v1/{key}":
+            raise ValidationError(f"K4 overlay {cr}: request schema {key!r} is not its own new api/ schema")
+        schemas[key] = copy.deepcopy(sch)
+    roles = set(base.get("x-asmh-roles") or ())
+    doc = copy.deepcopy(dict(base))
+    used = set()
+    for path, items in ov["add_paths"].items():
+        if not isinstance(path, str) or not path.startswith("/v1/projects/{projectId}/") or path in doc["paths"]:
+            raise ValidationError(f"K4 overlay {cr}: {path!r} is not a new project path")
+        if not isinstance(items, dict) or not items or set(items) - set(HTTP):
+            raise ValidationError(f"K4 overlay {cr}: {path} declares no operation")
+        for method, o in items.items():
+            perm = o.get("x-asmh-permission") if isinstance(o, dict) else None
+            if not isinstance(perm, dict) or perm.get("principal") != "human" or perm.get("scope") != "project" \
+                    or o.get("security") != [{"humanAuth": []}] or not perm.get("roles") \
+                    or set(perm["roles"]) - roles or perm.get("role_from_record") or perm.get("fencing") \
+                    or "runtime" in (o.get("tags") or ()):
+                raise ValidationError(f"K4 overlay {cr}: {method.upper()} {path} is not a human project operation "
+                                      "with known roles")
+            if re.search(r":(review|grant|deploy)$", path) and not perm.get("separation_of_duties"):
+                raise ValidationError(f"K4 overlay {cr}: decision endpoint {path} without separation_of_duties")
+            if perm.get("mutating"):
+                ref = (o.get("requestBody") or {}).get("content", {}).get("application/json", {}).get(
+                    "schema", {}).get("$ref", "")
+                if not ref.startswith("schemas/") or ref.replace("schemas/", "", 1) not in schemas:
+                    raise ValidationError(f"K4 overlay {cr}: {method.upper()} {path} must use its own request schema")
+                used.add(ref.replace("schemas/", "", 1))
+        doc["paths"][path] = copy.deepcopy(items)
+    if used != set(schemas):
+        raise ValidationError(f"K4 overlay {cr}: request schemas without an operation {sorted(set(schemas) - used)}")
+    doc["x-asmh-overlays"] = [*doc.get("x-asmh-overlays", []), cr]
+    return doc, schemas
+
+
+@lru_cache(maxsize=1)
+def _enforced() -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    doc, schemas = openapi(), {}
+    for name in K4_OVERLAYS:
+        doc, more = apply_k4_overlay(doc, read_k4_overlay(name))
+        schemas.update(more)
+    return doc, schemas
+
+
+def enforced_openapi() -> dict[str, Any]:
+    """The K4 document the authorizer enforces: the frozen openapi.yaml plus the approved overlays."""
+    return _enforced()[0]
+
+
+def api_request_schema_files() -> dict[str, dict[str, Any]]:
+    """The approved overlays' request schemas, keyed like K5 files (api/<name>.<cr>.schema.json)."""
+    return _enforced()[1]
+
+
+def enforced_cache_clear() -> None:
+    """Drop the cached overlay application (tests that swap the overlay list)."""
+    for f in (_enforced, _request_schemas):
+        f.cache_clear()
+
+
+@lru_cache(maxsize=1)
+def _request_schemas():
+    """The K5 schema set the authorizer validates request bodies against: K5 plus the overlays' request schemas."""
+    from asmh.schemas import SchemaSet, load_k5_files
+    files = load_k5_files()
+    extra = api_request_schema_files()
+    clash = set(files) & set(extra)
+    if clash:
+        raise ValidationError(f"K4 overlay request schemas collide with K5 schemas: {sorted(clash)}")
+    return SchemaSet({**files, **extra})
+
+
 def operations(doc: Mapping[str, Any] | None = None) -> list[Operation]:
-    doc = doc or openapi()
+    doc = doc or enforced_openapi()
     ops = []
     for path, items in doc["paths"].items():
         for method, o in items.items():
@@ -113,10 +235,9 @@ class ApiAuthorizer:
                  record_role: Callable[[str, str, str], str | None], ops: list[Operation] | None = None):
         """`current_fencing(run_id)`: the run's current fencing token (None for an unknown or ended run).
         `record_role(project_id, record_id, field)`: the role named by the record an operation decides."""
-        from asmh.schemas import k5
         self.ops = ops if ops is not None else operations()
         self.current_fencing, self.record_role = current_fencing, record_role
-        self._k5 = k5()
+        self._k5 = _request_schemas()           # K5 + the approved K4 overlays' own request schemas
 
     def match(self, method: str, path: str) -> tuple[Operation, dict[str, str]]:
         for op in self.ops:

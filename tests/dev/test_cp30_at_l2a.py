@@ -197,11 +197,13 @@ def _validator():
 @pytest.fixture(scope="module")
 def chk03_model():
     """The frozen baseline validator (design/baseline/tools/validate_contracts.py, unmodified; its load_model only
-    reads) with the K4 OpenAPI document replaced by the one the production authorizer loads and enforces."""
-    from asmh.policy.authz import openapi
+    reads) with the K4 OpenAPI document replaced by the one the production authorizer loads and enforces (checkpoint
+    30, owner decision 5: the frozen document plus the approved CR-0040 overlay operations, with their request schemas)."""
+    from asmh.policy.authz import api_request_schema_files, enforced_openapi
     v = _validator()
     m = v.load_model(str(ROOT / "design/baseline"))
-    m["openapi"] = copy.deepcopy(openapi())
+    m["openapi"] = copy.deepcopy(enforced_openapi())
+    m["schemas"] = {**m["schemas"], **copy.deepcopy(api_request_schema_files())}
     return v, m
 
 
@@ -210,9 +212,9 @@ def test_at_fr_pol_10_chk03_passes_on_the_enforced_k4_document_and_detects_a_hum
     match, run endpoints run_self with fencing, Idempotency-Key, request bodies, roles, SoD, B2/K1/OpenAPI parity)
     reports no error on the document asmh.policy.authz enforces. The same check on that document with one run endpoint
     re-declared for a human principal, or one human operation without its x-asmh-permission, reports exactly it."""
-    from asmh.policy.authz import openapi
+    from asmh.policy.authz import enforced_openapi
     v, m = chk03_model
-    assert openapi()["paths"] == m["openapi"]["paths"]                 # the model holds the enforced document
+    assert enforced_openapi()["paths"] == m["openapi"]["paths"]        # the model holds the enforced document
     errors = v.chk03(m)
     assert errors == [], errors  # AT-FR-POL-10: POSITIVE chk03-passes-on-the-enforced-k4-document
     bad = copy.deepcopy(m)

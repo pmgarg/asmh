@@ -165,19 +165,53 @@ class RiskRegister(_Records):
                          f"risk:{risk_key}:accept:{e['acceptance']['assessed_digest']}")
 
     def acceptance_current(self, entry: Mapping[str, Any]) -> bool:
-        a = entry.get("acceptance")
-        return bool(a) and a["assessed_digest"] == _assessed(entry) and _ts(self.now()) < _ts(entry["review_date"]) \
-            and a["by"].get("id") == entry["owner"]["id"]
+        return acceptance_current(entry, self.now())
 
     def entries(self) -> list[dict[str, Any]]:
         return sorted(self._all(), key=lambda e: e["risk_key"])
 
     def gate_item(self) -> dict[str, Any]:
         """Release gate item: FAIL while a HIGH residual risk has no current acceptance."""
-        unaccepted = [e["risk_key"] for e in self.entries()
-                      if e["residual"] == "HIGH" and not self.acceptance_current(e)]
-        return {"item": "risk_register.high_residual_accepted", "status": "FAIL" if unaccepted else "PASS",
-                "unaccepted": unaccepted}
+        return high_residual_gate_item(self.entries(), self.now())
+
+
+def acceptance_current(entry: Mapping[str, Any], now: str | datetime) -> bool:
+    """The entry's acceptance is current: given by the risk's CURRENT human owner, bound to exactly the assessed content
+    (any change to treatment, controls, residual, owner or review date makes the digest differ) and before the review
+    date. Anything malformed (EMPTY acceptance, missing fields) is not current (fail closed)."""
+    try:
+        a = entry.get("acceptance")
+        if not isinstance(a, Mapping) or not a:
+            return False
+        by, owner = a.get("by"), entry.get("owner")
+        at = now if isinstance(now, datetime) else _ts(now)
+        return (isinstance(by, Mapping) and isinstance(owner, Mapping) and by.get("kind") == "human"
+                and owner.get("kind") == "human" and bool(owner.get("id")) and by.get("id") == owner["id"]
+                and a.get("assessed_digest") == _assessed(entry) and at < _ts(entry["review_date"]))
+    except (KeyError, TypeError, ValidationError):
+        return False
+
+
+HIGH_RESIDUAL_CHECK = "risk_register.high_residual_accepted"
+
+
+def high_residual_gate_item(entries: Iterable[Mapping[str, Any]], now: str | datetime) -> dict[str, Any]:
+    """FAIL while any HIGH residual risk of the entries has no current acceptance by its owner (FR-POL-13). An entry
+    whose residual is unreadable counts as HIGH (fail closed)."""
+    unaccepted = sorted(str(e.get("risk_key")) for e in entries
+                        if e.get("residual") not in ("LOW", "MEDIUM") and not acceptance_current(e, now))
+    return {"item": HIGH_RESIDUAL_CHECK, "status": "FAIL" if unaccepted else "PASS", "unaccepted": unaccepted}
+
+
+def high_residual_check(view: Any, project_id: str, now: str | datetime) -> tuple[str, str]:
+    """The gate check `risk_register.high_residual_accepted` (owner decision 6, 2026-12-23; gate item SEC-RSK-1 of the
+    CR-0041 gate-item overlay) over the committed risk records of the project in one ReadView: (PASS|FAIL, detail).
+    Trusts only `record:risk` projections of this project (written through the transition engine)."""
+    rows = [thaw(p.data) for p in view.projections("record:risk")]
+    g = high_residual_gate_item([r for r in rows if r.get("project_id") == project_id], now)
+    detail = ("no HIGH residual risk without a current acceptance by its owner" if g["status"] == "PASS"
+              else f"HIGH residual risks without a current acceptance by their owner: {g['unaccepted']}")
+    return g["status"], detail
 
 
 # ------------------------------------------------------------------------------------------- supplier qualification

@@ -44,7 +44,7 @@ from asmh.core.api import Command, Conflict, ReadView, ValidationError, record_d
 from asmh.gates.applicability import ApplicabilityContext
 from asmh.gates.catalogue import GateCatalogue
 from asmh.thread.api import gate_use_problems
-from asmh.gates.evaluator import (DEFAULT_TRUSTED_VERIFIERS, GateEvaluation, GateRecords, ItemEvidence, WaiverView,
+from asmh.gates.evaluator import (DEFAULT_TRUSTED_VERIFIERS, CheckResult, GateEvaluation, GateRecords, ItemEvidence, WaiverView,
                                   evaluate_gate, parse_time, transition_for)
 
 RECORD = "gate_status"
@@ -120,6 +120,9 @@ class GateService:
     # checkpoint 24 (FR-VR-28, S1.17.4): the catalogue in force for one evaluation, read from committed state (e.g. the
     # SECURITY items derived from the project's current reviewed threat model); None: the fixed ``catalogue``
     catalogue_of: Callable[[ReadView], GateCatalogue] | None = None
+    # gate-item overlays (owner decision 6): controller check name -> fn(ReadView, project id, now) -> (PASS|FAIL,
+    # detail), computed from committed records. A check item whose check is not composed here has no result (PENDING).
+    checks: Mapping[str, Callable[[ReadView, str, datetime], "tuple[str, str]"]] = field(default_factory=dict)
 
     def _catalogue(self) -> GateCatalogue:
         if self.catalogue_of is None:
@@ -154,16 +157,26 @@ class GateService:
         inp = self.inputs(subject_id)
         if not isinstance(inp, GateInputs):
             raise ValidationError("the gate inputs provider must return GateInputs (fail closed)")
-        items = [i.id for i in cat.items_of(gate)]
+        items = [i.id for i in cat.items_of(gate) if i.check is None]      # check items are never evidence-decided
         evidence, nodes = self.evidence.snapshot(gate, items, inp, self.project_id)
+        now = self.clock()
+        checks = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            for it in cat.items_of(gate):
+                fn = self.checks.get(it.check) if it.check is not None else None
+                if fn is not None:
+                    result, detail = fn(view, self.project_id, now)
+                    checks.append(CheckResult(it.id, result, detail))
         # AT-FR-SM-12 / RX3-09 (K2 G07 effect, NT-G06h): a gate made STALE by a new version of something it binds never
         # re-PASSes on the evidence it rested on then; only evidence recorded after the staleness can decide it again
         spent = set(self._recorded(subject_id).get(gate, {}).get("spent_evidence") or ())
         evidence = [e for e in evidence if e.evidence_id not in spent]
         recs = GateRecords(gate, inp.release_state, inp.context, evidence=evidence,
                            blocked_inputs=inp.blocked_inputs, stale_bindings=inp.stale_bindings,
-                           waivers=self.waivers(subject_id, gate), trusted_verifiers=self.trusted_verifiers)
-        ev = evaluate_gate(cat, recs, self.clock())
+                           waivers=self.waivers(subject_id, gate), trusted_verifiers=self.trusted_verifiers,
+                           checks=checks)
+        ev = evaluate_gate(cat, recs, now)
         binds = sorted({(str(n["type"]), str(n["id"])) for n in [*map(dict, inp.binds), *nodes]})
         return ev, binds
 
