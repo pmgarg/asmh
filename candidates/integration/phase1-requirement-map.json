@@ -9158,20 +9158,43 @@
      "pass_condition": "validate_contracts CHK-01 and CHK-03 pass; a message missing any of the four fields is rejected by its schema.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_rt_14_contracts_check_and_every_shim_message_missing_a_header_field_is_rejected_by_the_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_rt_14_contracts_check_and_every_shim_message_missing_a_header_field_is_rejected_by_the_plane",
+       "scenario": "chk-01-and-chk-03-pass",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_rt_14_contracts_check_and_every_shim_message_missing_a_header_field_is_rejected_by_the_plane",
+       "scenario": "complete-header-message-accepted",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_rt_14_contracts_check_and_every_shim_message_missing_a_header_field_is_rejected_by_the_plane",
+       "scenario": "message-missing-a-header-field-rejected",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/shim.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "the frozen baseline validator (tools/run_contract_validator.py, release manifest checked) passes CHK-01 and CHK-03; on the composed plane with a RUNNING build run started through the real runtime path, a complete heartbeat is accepted and each of the 20 messages missing one of run_id, lease_id, fencing_token, idempotency_key on the five B2 run endpoints is rejected 400 validation: the non-result ones leave the run RUNNING on its lease, a result one is never recorded as the run's result. The CHK-01/03 clause is a static contract check by nature (run inside the composed node)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_k1_shim.py::test_absolute_timeout_kills_a_chatty_command",
       "tests/dev/test_k1_shim.py::test_empty_output_gets_an_explicit_message",
@@ -9420,10 +9443,28 @@
      "pass_condition": "Every ExecutionRun record carries provider, model ID and version.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_mr_01_a_started_run_carries_provider_model_and_version_and_a_partial_model_is_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_mr_01_a_started_run_carries_provider_model_and_version_and_a_partial_model_is_refused",
+       "scenario": "started-run-records-provider-model-and-version",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_mr_01_a_started_run_carries_provider_model_and_version_and_a_partial_model_is_refused",
+       "scenario": "run-record-without-provider-model-or-version-refused",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/runflow.py",
@@ -9433,12 +9474,15 @@
       "asmh/security/gateway.py",
       "asmh/security/model_routes.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "a run started on the composed plane through the routing table (R01 negotiation, routing gate, start) carries provider, model id and version on its ExecutionRun record, and a run record whose model lacks any of the three is refused by the K5 core-entity check; NOT every ExecutionRun record: a run in REQUESTED (created by T04 before negotiation routes it) carries no model, which K5 requires in every state but the plane leaves unenforced pending CR-DRAFT-DT-01 (asmh/core/entities.py PENDING_CR_REQUIRED), and the K5 common model definition accepts an empty provider string",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "REQUESTED runs carry no model until R01 (frozen K2 creates the run before routing; owner decision CR-DRAFT-DT-01 pending)",
+      "an empty-string provider/model id passes the frozen K5 model definition (no minLength); not refused by the plane"
+     ],
+     "blocked_on": "CR",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
@@ -9490,10 +9534,46 @@
      "pass_condition": "Changing the routing table without an eval report reference is rejected.",
      "evidence_kind": "INSPECTION",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_model_routing.py::test_an_unreported_routing_change_refuses_the_start_and_calls_no_model",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "on the composed RunPlatform whose model port is the routing table, a table that changes every pinned version with no eval_report_ref (deployed accepted table differs) refuses the start before any runtime process (no model call possible) and records no route or table change; marked NEGATIVE"
+      },
+      {
+       "id": "tests/dev/test_model_routing.py::test_without_an_accepted_table_the_first_table_itself_needs_a_report",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "without an accepted table, the first table itself without an eval report refuses the start; marked NEGATIVE"
+      },
+      {
+       "id": "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "a routing change with a covering, digest-verified evaluation report starts and is recorded with its previous table and report ref; marked POSITIVE"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
+       "scenario": "routing-change-with-covering-report-recorded",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_model_routing.py::test_an_unreported_routing_change_refuses_the_start_and_calls_no_model",
+       "scenario": "unreported-routing-change-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_model_routing.py::test_without_an_accepted_table_the_first_table_itself_needs_a_report",
+       "scenario": "first-table-without-report-refused",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/runflow.py",
@@ -9501,12 +9581,12 @@
       "asmh/router/profiles.py",
       "asmh/router/routing.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed run path (RequestBuilder model port = RoutedModels, start through routing_gate), changing the routing table without an eval report reference is rejected: the start is refused before any runtime process and nothing is recorded, also for the first table when none is accepted; the same change with a covering, digest-verified report is accepted and recorded with its previous table",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition (Inspection AT: the marked assertions are the rejection the inspection names)",
      "unreviewed_candidates": [
       "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
       "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
@@ -10336,20 +10416,58 @@
      "pass_condition": "Bundles for builder runs never contain tier 2 or tier 3 test material, secrets or data classes disallowed for the routed model.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "builder-bundle-carries-its-permitted-inputs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "builder-bundle-free-of-tier-2-3-material",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "tier-2-3-material-refuses-the-builder-bundle",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "secret-material-excluded-from-builder-bundle",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "class-not-permitted-for-routed-model-excluded",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "class-refused-by-gateway-excluded",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/context/bundle.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (durable store, B's proposal pipeline, D's ProtectedTestStore) the context port composed as PiTrial.bind composes it seals an IMPLEMENTATION/builder bundle that carries its objective, approved requirement and permitted project memory and none of the protected test body, QA reference criterion or hidden grader material; each of those three planted in a consumed record refuses the bundle (PolicyDenied); a request carrying credential material is excluded with SECRET_MATERIAL; PROJECT_MEMORY is excluded when the routed model's profile does not permit it (DATA_CLASS_NOT_PERMITTED_FOR_MODEL) and when the gateway refuses it",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition; the bundle port is the one PiTrial.bind composes (TaskContext + context_model_port + plane_protected_of), not a test double",
      "unreviewed_candidates": [
       "tests/dev/test_context_manager.py::test_builder_role_bundles_never_carry_tier2_3_secrets_or_disallowed_classes",
       "tests/dev/test_context_manager.py::test_bundle_is_ordered_digest_addressed_and_schema_valid",
@@ -10379,10 +10497,44 @@
      "pass_condition": "Strategy switch and offloading verified in tests; strategy recorded on the run.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b_pi.py::test_at_fr_cx_02_the_configured_strategy_is_applied_and_recorded_and_large_tool_output_is_offloaded",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_context_strategy_runs.py::test_a_strategy_the_runtime_cannot_apply_refuses_the_start",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "a real Pi trial on the composed plane configured with a strategy Pi cannot apply (reset) never reaches RUNNING and makes no model call, and records no strategy; marked NEGATIVE"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b_pi.py::test_at_fr_cx_02_the_configured_strategy_is_applied_and_recorded_and_large_tool_output_is_offloaded",
+       "scenario": "configured-strategy-applied-and-recorded-on-the-run",
+       "case": "continue-continue-False"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b_pi.py::test_at_fr_cx_02_the_configured_strategy_is_applied_and_recorded_and_large_tool_output_is_offloaded",
+       "scenario": "large-output-offloaded-to-a-file-by-path",
+       "case": "continue-continue-False"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_context_strategy_runs.py::test_a_strategy_the_runtime_cannot_apply_refuses_the_start",
+       "scenario": "strategy-the-runtime-cannot-apply-refuses-the-start",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b_pi.py::test_at_fr_cx_02_the_configured_strategy_is_applied_and_recorded_and_large_tool_output_is_offloaded",
+       "scenario": "small-output-is-not-offloaded",
+       "case": "continue-continue-False"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/pi/adapter.py",
@@ -10391,12 +10543,14 @@
       "asmh/adapters/trial.py",
       "asmh/context/strategy.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "real Pi runs on the composed plane (PiTrial bound to ControlPlane, scripted local model server): with no configuration the run starts on the default compact strategy and with context.strategy continue on continue; each run records its strategy (record:run_context_strategy) and Pi inside the sandbox was configured with exactly those settings; a 4000-line tool output reaches the model as a capped preview naming its .asmh/outputs file while a small output is returned whole; a strategy Pi cannot apply refuses the start with no model call",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the Draft.6 amendments (provider-reported prompt-token pressure, full-compaction archive, reactive overflow compaction, nested repository context files) are proven only at component level (tests/dev/test_context_manager.py); Pi applies its own compaction"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_context_manager.py::test_full_compaction_archives_history_and_records_touched_artifacts",
       "tests/dev/test_context_manager.py::test_guard_uses_provider_counts_first_and_fires_staged_and_reactive_compaction",
@@ -10427,21 +10581,56 @@
      "pass_condition": "Seeded loop is detected at the third repeat and the run is SUSPENDED on the fourth.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the plane's own loop monitor on the composed B2 permission path: three identical calls leave a durable record:loop_warning with count 3 while the task stays RUNNING; the fourth is denied LOOP_DETECTED and the task and run are SUSPENDED by one persisted T07 (marked POSITIVE/NEGATIVE)"
+      },
+      {
+       "id": "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "six varied calls on the same path leave no warning and the task RUNNING (marked NEGATIVE)"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
+       "scenario": "seeded-loop-warned-at-the-third-repeat",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
+       "scenario": "run-suspended-on-the-fourth-repeat",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_runflow.py::test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_on_the_fourth",
+       "scenario": "fourth-repeat-denied-as-loop",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_runflow.py::test_loop_monitor_ignores_varied_calls",
+       "scenario": "varied-calls-never-detected-as-a-loop",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/runflow.py",
       "asmh/context/loop.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (RunPlatform, real runtime process, durable and memory stores) a seeded loop of identical shell calls is detected at the third repeat (durable loop_warning, count 3, run still RUNNING) and the fourth is denied LOOP_DETECTED with task and run SUSPENDED by one persisted T07 of the loop monitor; varied calls never trigger it",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_context_manager.py::test_argument_order_does_not_hide_a_loop",
       "tests/dev/test_context_manager.py::test_malformed_response_and_wall_clock_caps",
@@ -10469,22 +10658,53 @@
      "pass_condition": "Phase 1: a new increment starts from the baseline with an empty conversation.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "ControlPlane.start_increment checks the verified baseline's commit out fresh and starts with an empty conversation from this project's signed current evidence; another project's, stale or revoked evidence is refused (marked POSITIVE/NEGATIVE)"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+       "scenario": "increment-starts-from-the-baseline-with-an-empty-conversation",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+       "scenario": "baseline-with-another-projects-evidence-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+       "scenario": "stale-baseline-evidence-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_new_increment_starts_from_the_project_verified_baseline_through_the_composed_plane",
+       "scenario": "revoked-baseline-evidence-refused",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/runflow.py",
       "asmh/adapters/workspaces.py",
       "asmh/context/warmstart.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane ControlPlane.start_increment starts a new increment from the verified baseline (workspace at the baseline commit, its files checked out) with an empty conversation, warm-starting only from this project's signed current evidence: a baseline offered with another project's evidence, with evidence made stale by a requirement version change, or with revoked evidence is refused and no workspace is created",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the real build-run path's warm start (IncrementWorkspaces / PiTrial task checkout) is covered by tests/dev/test_increment_workspace.py and tests/dev/test_cp29_trial_task_checkout.py, not mapped here"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_checks_evidence_on_the_candidate_and_checks_out_the_verified_tree",
       "tests/dev/test_context_manager.py::test_a_merge_commit_baseline_without_its_verified_tree_or_with_another_tree_is_refused",
@@ -12507,22 +12727,55 @@
      "pass_condition": "Evidence records validate against the schema and their signatures verify against the verifier's trust policy.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "emitted-evidence-validates-against-k3-schema",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "emitted-evidence-signature-verifies-under-trust-policy",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "edited-evidence-signature-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "signer-outside-trust-policy-rejected-by-the-plane-store",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "schema-invalid-evidence-never-signed",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/security/signer.py",
       "asmh/thread/evidence.py",
       "asmh/thread/signed_path.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "a verification run through ControlPlane.verification() (real VerifierService, isolated Docker executor, B's signing service and the project's evidence store) emits evidence for every observed obligation; each stored record validates against the frozen K3 VerificationEvidence schema and its DSSE envelope verifies, under an independent verifier built from the trust policy v3 and the signing service's key register, as signed by the verification controller; the same envelope edited after signing fails verification, a statement signed with the build service's key (not a trust-policy evidence signer) is rejected by the plane's store, and a schema-invalid record is never produced",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition; needs Docker and the runner image (needs_grader; required in CI)",
      "unreviewed_candidates": [
       "tests/dev/test_evidence.py::test_cross_implementation_canonicalisation",
       "tests/dev/test_evidence.py::test_evidence_payload_is_canonical_and_round_trips",
@@ -14859,20 +15112,53 @@
      "pass_condition": "Waiver attempts on each non-waivable item are rejected.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "waivable-item-request-reaches-a-human",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "each-non-waivable-item-waiver-denied",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "denied-by-rule-not-by-a-human",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "denied-waiver-cannot-be-granted",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "mixed-request-with-non-waivable-item-denied",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/gates/waivers.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (B's ApprovalService on A's TransitionEngine, memory and durable SQLite stores) a waiver request for every item the packaged K3 catalogue marks non-waivable (covering all five K3 section 6 classes: SEC-1/2, SUP-1/2, FUN-1, REQ-1, CMP-1, and REQ-2, ARC-2, FUN-2, APV-1/2/3, OPS-1) is DENIED by the control plane's W02 rule branch (rule non_waivable, service actor), a mixed request with a waivable item is denied whole, and a grant of the denied waiver is refused (Conflict); a waivable item's request stays REQUESTED for a human",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "['tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job']",
       "tests/dev/test_gate_service.py::test_each_gate_state_change_is_logged_with_gate_state_changed_semantics",
@@ -15327,10 +15613,69 @@
      "pass_condition": "Hallucinated, typosquatted, unapproved-licence, vulnerable, unpinned or install-script dependencies are denied in tests; a new legitimate package under the age threshold produces ASK, not DENY; transitive additions are checked.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the builder run's dependency.add proposals through ControlPlane.proposal_pipeline and the project's ControlPlane.dependency_controller admit the clean closure (direct asmhdemo, transitive asmhdep), every member decided; marked POSITIVE on the admission's artifact set"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "young-legitimate-package-is-ask-not-deny",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+       "scenario": "clean-closure-admitted-with-its-transitive-member",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "hallucinated-or-typosquatted-name-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "unapproved-licence-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "vulnerable-version-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "unpinned-version-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "install-script-dependency-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "unlocked-transitive-member-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "vulnerable-transitive-member-denied",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/security/admission.py",
@@ -15343,12 +15688,15 @@
       "tools/agent_vm_exercise.py",
       "tools/dep_registry_probe.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "a builder run's dependency.add proposals on the composed plane (B2 endpoint with its run token, ControlPlane.proposal_pipeline with B's real PolicyEngine, the project's ControlPlane.dependency_controller over facts it fetched from the approved test proxy): hallucinated and typosquatted (one edit from a popular name, unpublished) names are DENY NONEXISTENT; AGPL under the COMMERCIAL_SAAS profile is DENY LICENCE_NOT_PERMITTED; a HIGH advisory is DENY VULNERABLE; '2.*' is refused as not one exact version; an sdist-only release (install-time code) is refused; nothing is admitted; a 3-day-old legitimate package opens one security_approver ASK review and is not DENY; a closure member missing from the run's lock is refused and a locked vulnerable transitive member denies the closure; the clean closure with its transitive member is admitted",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "install scripts are refused on this path because the controller installs wheels only (an sdist-only release is never installed); the scoped install-script approval path (OrgContext.script_approvals) is exercised only at component level (tests/dev/test_dependency_admission.py::test_scoped_script_approval_and_profiles)",
+      "HALLUCINATED_PACKAGE events are computed by admit() but this path does not persist them to the organisation's known-hallucination list (clause text of A-P17-1, not part of the AT pass condition)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer",
       "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer (kvm-dep-mediation run 50086037471 on 3fa0e5a6, an ancestor of cp43 with the same scenario and dependency code: KVM_DEP_MEDIATION_OK, all agent runs and verification MICROVM; registry is a local approved test registry behind the guarded fetcher, not pypi.org)",
@@ -15756,10 +16104,48 @@
      "pass_condition": "Overwriting an artifact or evidence record is refused.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "artifact-content-addressed-write-once",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "evidence-record-unchanged-after-overwrite-attempts",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "artifact-overwrite-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "artifact-overwritten-on-disk-never-served",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "evidence-record-overwrite-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "evidence-row-update-or-delete-refused",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/thread/guards.py",
@@ -15767,12 +16153,12 @@
       "asmh/thread/signed_path.py",
       "asmh/thread/stores.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the stores ControlPlane.compose_data_protection hands out (project-encrypted artifact and evidence stores of a durable plane): an artifact is stored under the sha256 of its content and a repeat is the same object; the overwrite API is refused (Conflict) and a file edited on disk is never served (digest/seal check); a different evidence record under an existing id is refused (Conflict), UPDATE and DELETE of the evidence rows are refused by the database triggers, and the stored record is unchanged",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_evidence.py::test_artifact_store_write_once",
       "tests/dev/test_evidence.py::test_evidence_store_append_only",
@@ -16119,10 +16505,40 @@
      "pass_condition": "Usage records reconcile with the budget ledger within 1%; phase exit reports include the per-component breakdown and frontier.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_usage_runs.py::test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_with_the_ledger",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "a real Pi run on the composed plane: one K5 usage record per answered model call (component, role, run, model) priced from the pinned profile; the run's records reconcile with the ledger's settled model spend (within 1%) and the per-component cost report reads them (marked POSITIVE)"
+      },
+      {
+       "id": "tests/dev/test_usage_runs.py::test_calls_that_cannot_be_priced_are_never_recorded_at_zero",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "calls whose model has no profile are never recorded at zero: no record, the reconciliation reports the difference (marked NEGATIVE)"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_usage_runs.py::test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_with_the_ledger",
+       "scenario": "usage-records-reconcile-with-the-ledger-within-1-percent",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_usage_runs.py::test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_with_the_ledger",
+       "scenario": "per-component-cost-breakdown-from-the-records",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_usage_runs.py::test_calls_that_cannot_be_priced_are_never_recorded_at_zero",
+       "scenario": "unpriced-calls-never-reconcile-at-zero",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/pi/adapter.py",
@@ -16130,12 +16546,14 @@
       "asmh/api/usage.py",
       "asmh/router/profiles.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "first clause proven on the composed plane with a real Pi run: every answered model call yields a usage record that reconciles with the budget ledger's settled spend within 1%, the per-component breakdown is computed from them, and unpriced calls are never recorded at zero (the reconciliation fails); second clause not provable by the builder: the phase exit reports with the per-component breakdown and cost-success frontier are produced only at phase exit (E07/E08, owner-authorised qualified runs)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "limitations": [
+      "phase exit report content (per-component breakdown and Pareto frontier) is an E07/E08 exit artefact, not yet produced"
+     ],
+     "blocked_on": "OWNER",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_router.py::test_cost_report_per_component_and_position",
       "tests/dev/test_router.py::test_invalid_usage_is_refused",
@@ -19083,10 +19501,33 @@
      "pass_condition": "Crash drill measurements.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b_runs.py::test_at_nfr_re_01_kill_9_crash_drill_measures_rpo_0_and_rto_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_nfr_re_01_kill_9_crash_drill_measures_rpo_0_and_rto_on_the_composed_plane",
+       "scenario": "recovery-within-rto-on-a-verified-chain",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_nfr_re_01_kill_9_crash_drill_measures_rpo_0_and_rto_on_the_composed_plane",
+       "scenario": "rpo-0-every-committed-event-survives",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_nfr_re_01_kill_9_crash_drill_measures_rpo_0_and_rto_on_the_composed_plane",
+       "scenario": "altered-history-stops-recovery-read-only",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/core/budget.py",
@@ -19097,12 +19538,15 @@
       "tests/dev/test_composed_crash_drill.py",
       "tests/dev/test_crash_recovery.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "kill -9 crash drill on the composed plane (child process: intake to a build task in VERIFYING through the runtime path, outbox, a real runtime process and the B2 result endpoint on a SQLite WAL store), killed with a transaction open and just after a commit; a fresh process composes the plane on the same files and ControlPlane.recovery measures the recovery time within the 5-minute RTO on a verified chain (not read-only), and every event the killed process had committed is present with the same seq and hash (RPO 0); an edited committed event stops recovery read-only",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "two seeded kill points in the mapped node; the 20-point drill of tests/dev/test_composed_crash_drill.py runs the same recovery but the map's level rule does not see its composition (the plane is composed in a module helper the checker does not resolve)",
+      "RTO is TBC in the frozen SRS (5 minutes); measured on the CI/dev host, not the NFR-PF-01 reference host"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence",
       "tests/dev/test_crash_recovery.py::test_a_broken_chain_stops_recovery_read_only",

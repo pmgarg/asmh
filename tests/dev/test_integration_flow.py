@@ -2084,21 +2084,21 @@ def test_new_increment_starts_from_the_project_verified_baseline_through_the_com
                             build_artifacts={f"candidate:{commit}": ART}, evidence=(eid,),
                             capability_register_digest="sha256:" + "4" * 64)
     s = p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws1")
-    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
+    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)  # AT-FR-CX-05: POSITIVE increment-starts-from-the-baseline-with-an-empty-conversation
     assert (tmp_path / "ws1" / "app.py").read_text().endswith("return 200\n")
     other = "prj_01J00000000000000000000009"
-    with pytest.raises(PreconditionFailed):                                      # another project's evidence
+    with pytest.raises(PreconditionFailed):                                      # another project's evidence; AT-FR-CX-05: NEGATIVE baseline-with-another-projects-evidence-refused
         p.cp.start_increment(other, dataclasses.replace(base, project_id=other), repo=tmp_path / "repo",
                              workspace=tmp_path / "ws2")
     with pytest.raises(PreconditionFailed):                                      # baseline offered for another
         p.cp.start_increment(other, base, repo=tmp_path / "repo", workspace=tmp_path / "ws3")
     evidence.current[p.prj] = {"requirements": {rid: 2}, "commit": commit}       # requirement moved on: STALE
-    with pytest.raises(PreconditionFailed):
+    with pytest.raises(PreconditionFailed):  # AT-FR-CX-05: NEGATIVE stale-baseline-evidence-refused
         p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws4")
     evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
     evidence.store(p.prj).append_revocation(sign_revocation(evidence.producer.signer, VERIFIER["id"], eid,
                                                             "SUITE_DEFECT", dict(VERIFIER)))
-    with pytest.raises(PreconditionFailed, match="does not verify"):           # revoked after the fact
+    with pytest.raises(PreconditionFailed, match="does not verify"):           # revoked after the fact; AT-FR-CX-05: NEGATIVE revoked-baseline-evidence-refused
         p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws5")
     with pytest.raises(PreconditionFailed, match="no evidence store"):
         Platform(InMemoryStateStore()).cp.start_increment(p.prj, base, repo=tmp_path / "repo",

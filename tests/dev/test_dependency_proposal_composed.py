@@ -83,7 +83,7 @@ def test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_p
     committed = r.body["committed"]
     assert committed["entity"] == f"record:{ADMISSION_RECORD}"
     (adm,) = admissions(p)
-    assert {a["name"] for a in adm["artifacts"]} == {"asmhdemo", "asmhdep"} and adm["scope"] == "product", adm
+    assert {a["name"] for a in adm["artifacts"]} == {"asmhdemo", "asmhdep"} and adm["scope"] == "product", adm  # AT-FR-RL-01: POSITIVE clean-closure-admitted-with-its-transitive-member
     assert adm["requester"]["run_id"] == run
     # the K6 decisions were B's engine's, for this run's builder subject and this project
     commits = decided(p, "proposal.commit")

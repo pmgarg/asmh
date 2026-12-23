@@ -102,6 +102,6 @@ def test_a_strategy_the_runtime_cannot_apply_refuses_the_start(tmp_path, pi_imag
         run = p.proj("task", impl).data["current_run_id"]
         t.launcher.launch(run)
         p.cp.dispatcher.drain()
-        assert p.state("execution_run", run) != "RUNNING" and agent.requests == []
+        assert p.state("execution_run", run) != "RUNNING" and agent.requests == []  # AT-FR-CX-02: NEGATIVE strategy-the-runtime-cannot-apply-refuses-the-start
         with p.store.read() as u:
             assert context_strategy_of(ReadView(u), run) is None              # nothing recorded for a refused start

@@ -368,12 +368,12 @@ def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_
     decisions = [permission(plat, run, "shell", {"cmd": "pytest -q"}).body["decision"] for _ in range(3)]
     assert decisions == ["ALLOW", "ALLOW", "ALLOW"]
     (warn,) = plat.listing("record:loop_warning")
-    assert warn.data["run_id"] == run and warn.data["count"] == 3 and warn.data["task_id"] == impl
+    assert warn.data["run_id"] == run and warn.data["count"] == 3 and warn.data["task_id"] == impl  # AT-FR-CX-03: POSITIVE seeded-loop-warned-at-the-third-repeat
     assert plat.state("task", impl) == "RUNNING"
     fourth = permission(plat, run, "shell", {"cmd": "pytest -q"})
-    assert fourth.status == 200 and fourth.body["decision"] == "DENY" and fourth.body["reasons"] == ["LOOP_DETECTED"]
+    assert fourth.status == 200 and fourth.body["decision"] == "DENY" and fourth.body["reasons"] == ["LOOP_DETECTED"]  # AT-FR-CX-03: NEGATIVE fourth-repeat-denied-as-loop
     t = plat.proj("task", impl)
-    assert t.state == "SUSPENDED" and plat.state("execution_run", run) == "SUSPENDED"
+    assert t.state == "SUSPENDED" and plat.state("execution_run", run) == "SUSPENDED"  # AT-FR-CX-03: POSITIVE run-suspended-on-the-fourth-repeat
     assert lease_of(t.data).lease_id is None                                   # authority released (lease.release)
     with plat.store.read() as u:
         ev = [thaw(e.envelope) for e in u.events.since(0, project_id=plat.prj) if e.subject_id == impl
@@ -388,7 +388,7 @@ def test_loop_monitor_ignores_varied_calls(plat):
     impl, run, tok = started(plat)
     for n in range(6):
         assert permission(plat, run, "read_file", {"path": f"f{n}.py"}).body["decision"] == "ALLOW"
-    assert plat.listing("record:loop_warning") == [] and plat.state("task", impl) == "RUNNING"
+    assert plat.listing("record:loop_warning") == [] and plat.state("task", impl) == "RUNNING"  # AT-FR-CX-03: NEGATIVE varied-calls-never-detected-as-a-loop
 
 
 # ------------------------------------------------------------------------------- S1.9.4 audit, S1.3.2 recovery

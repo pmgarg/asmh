@@ -104,10 +104,10 @@ def test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_wit
         assert [r["call_id"] for r in recs] == [f"{run}/{i}" for i in range(1, len(recs) + 1)]
         assert all(r["component"] == "C11" and r["role"] == "builder" and r["run_id"] == run and r["task_id"] == impl
                    and r["model"]["model_id"] == MODEL["model_id"] for r in recs)
-        assert spent > 0 and rc.ok, (rc.problems, spent)                      # within 1% of the settled spend
+        assert spent > 0 and rc.ok, (rc.problems, spent)                      # within 1% of the settled spend; AT-FR-EV-11: POSITIVE usage-records-reconcile-with-the-ledger-within-1-percent
         assert abs(rc.by_account["PROJECT"]["usage_usd"] - spent) <= 1e-9
         rep = cost_report(recs, profiles=box["r"].profiles)
-        assert rep["calls"] == len(recs) and rep["component"]["C11"]["calls"] == len(recs)
+        assert rep["calls"] == len(recs) and rep["component"]["C11"]["calls"] == len(recs)  # AT-FR-EV-11: POSITIVE per-component-cost-breakdown-from-the-records
         assert box["r"].gaps == {} and t.adapter.usage_errors == {}
 
 
@@ -122,7 +122,7 @@ def test_calls_that_cannot_be_priced_are_never_recorded_at_zero(tmp_path, pi_ima
         with p.store.read() as u:
             view = ReadView(u)
             recs, rc = usage_records_of(view, run), reconcile_run(view, run)
-        assert recs == [] and not rc.ok and "differs" in rc.problems[0], rc.problems
+        assert recs == [] and not rc.ok and "differs" in rc.problems[0], rc.problems  # AT-FR-EV-11: NEGATIVE unpriced-calls-never-reconcile-at-zero
         assert len(box["r"].gaps[run]) == len(agent.requests) and "no model profile" in box["r"].gaps[run][0]
 
 
