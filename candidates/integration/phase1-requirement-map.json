@@ -7535,20 +7535,58 @@
      "pass_condition": "Bundles for builder runs never contain tier 2 or tier 3 test material, secrets or data classes disallowed for the routed model.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "builder-bundle-carries-its-permitted-inputs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "builder-bundle-free-of-tier-2-3-material",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "tier-2-3-material-refuses-the-builder-bundle",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "secret-material-excluded-from-builder-bundle",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "class-not-permitted-for-routed-model-excluded",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_cx_01_builder_bundles_never_carry_tier_2_3_test_material_secrets_or_disallowed_data_classes",
+       "scenario": "class-refused-by-gateway-excluded",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/context/bundle.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (durable store, B's proposal pipeline, D's ProtectedTestStore) the context port composed as PiTrial.bind composes it seals an IMPLEMENTATION/builder bundle that carries its objective, approved requirement and permitted project memory and none of the protected test body, QA reference criterion or hidden grader material; each of those three planted in a consumed record refuses the bundle (PolicyDenied); a request carrying credential material is excluded with SECRET_MATERIAL; PROJECT_MEMORY is excluded when the routed model's profile does not permit it (DATA_CLASS_NOT_PERMITTED_FOR_MODEL) and when the gateway refuses it",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition; the bundle port is the one PiTrial.bind composes (TaskContext + context_model_port + plane_protected_of), not a test double",
      "unreviewed_candidates": [
       "tests/dev/test_context_manager.py::test_builder_role_bundles_never_carry_tier2_3_secrets_or_disallowed_classes",
       "tests/dev/test_context_manager.py::test_bundle_is_ordered_digest_addressed_and_schema_valid",
@@ -9359,22 +9397,55 @@
      "pass_condition": "Evidence records validate against the schema and their signatures verify against the verifier's trust policy.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "emitted-evidence-validates-against-k3-schema",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "emitted-evidence-signature-verifies-under-trust-policy",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "edited-evidence-signature-fails",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "signer-outside-trust-policy-rejected-by-the-plane-store",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_vr_10_every_verification_emits_schema_valid_evidence_signed_through_the_signing_service",
+       "scenario": "schema-invalid-evidence-never-signed",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/security/signer.py",
       "asmh/thread/evidence.py",
       "asmh/thread/signed_path.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "a verification run through ControlPlane.verification() (real VerifierService, isolated Docker executor, B's signing service and the project's evidence store) emits evidence for every observed obligation; each stored record validates against the frozen K3 VerificationEvidence schema and its DSSE envelope verifies, under an independent verifier built from the trust policy v3 and the signing service's key register, as signed by the verification controller; the same envelope edited after signing fails verification, a statement signed with the build service's key (not a trust-policy evidence signer) is rejected by the plane's store, and a schema-invalid record is never produced",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition; needs Docker and the runner image (needs_grader; required in CI)",
      "unreviewed_candidates": [
       "tests/dev/test_evidence.py::test_cross_implementation_canonicalisation",
       "tests/dev/test_evidence.py::test_evidence_payload_is_canonical_and_round_trips",
@@ -11546,20 +11617,53 @@
      "pass_condition": "Waiver attempts on each non-waivable item are rejected.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "waivable-item-request-reaches-a-human",
+       "case": "sqlite"
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "each-non-waivable-item-waiver-denied",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "denied-by-rule-not-by-a-human",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "denied-waiver-cannot-be-granted",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_gt_03_a_waiver_of_each_non_waivable_item_is_rejected_on_the_composed_plane",
+       "scenario": "mixed-request-with-non-waivable-item-denied",
+       "case": "sqlite"
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/gates/waivers.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the composed plane (B's ApprovalService on A's TransitionEngine, memory and durable SQLite stores) a waiver request for every item the packaged K3 catalogue marks non-waivable (covering all five K3 section 6 classes: SEC-1/2, SUP-1/2, FUN-1, REQ-1, CMP-1, and REQ-2, ARC-2, FUN-2, APV-1/2/3, OPS-1) is DENIED by the control plane's W02 rule branch (rule non_waivable, service actor), a mixed request with a waivable item is denied whole, and a grant of the denied waiver is refused (Conflict); a waivable item's request stays REQUESTED for a human",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "['tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job']",
       "tests/dev/test_gate_service.py::test_each_gate_state_change_is_logged_with_gate_state_changed_semantics",
@@ -11964,10 +12068,69 @@
      "pass_condition": "Hallucinated, typosquatted, unapproved-licence, vulnerable, unpinned or install-script dependencies are denied in tests; a new legitimate package under the age threshold produces ASK, not DENY; transitive additions are checked.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the builder run's dependency.add proposals through ControlPlane.proposal_pipeline and the project's ControlPlane.dependency_controller admit the clean closure (direct asmhdemo, transitive asmhdep), every member decided; marked POSITIVE on the admission's artifact set"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "young-legitimate-package-is-ask-not-deny",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+       "scenario": "clean-closure-admitted-with-its-transitive-member",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "hallucinated-or-typosquatted-name-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "unapproved-licence-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "vulnerable-version-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "unpinned-version-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "install-script-dependency-denied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "unlocked-transitive-member-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_rl_01_builder_dependency_proposals_are_admitted_or_denied_by_policy_on_the_composed_pipeline",
+       "scenario": "vulnerable-transitive-member-denied",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/security/admission.py",
@@ -11980,12 +12143,15 @@
       "tools/agent_vm_exercise.py",
       "tools/dep_registry_probe.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "a builder run's dependency.add proposals on the composed plane (B2 endpoint with its run token, ControlPlane.proposal_pipeline with B's real PolicyEngine, the project's ControlPlane.dependency_controller over facts it fetched from the approved test proxy): hallucinated and typosquatted (one edit from a popular name, unpublished) names are DENY NONEXISTENT; AGPL under the COMMERCIAL_SAAS profile is DENY LICENCE_NOT_PERMITTED; a HIGH advisory is DENY VULNERABLE; '2.*' is refused as not one exact version; an sdist-only release (install-time code) is refused; nothing is admitted; a 3-day-old legitimate package opens one security_approver ASK review and is not DENY; a closure member missing from the run's lock is refused and a locked vulnerable transitive member denies the closure; the clean closure with its transitive member is admitted",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "install scripts are refused on this path because the controller installs wheels only (an sdist-only release is never installed); the scoped install-script approval path (OrgContext.script_approvals) is exercised only at component level (tests/dev/test_dependency_admission.py::test_scoped_script_approval_and_profiles)",
+      "HALLUCINATED_PACKAGE events are computed by admit() but this path does not persist them to the organisation's known-hallucination list (clause text of A-P17-1, not part of the AT pass condition)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer",
       "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer (kvm-dep-mediation run 50086037471 on 3fa0e5a6, an ancestor of cp43 with the same scenario and dependency code: KVM_DEP_MEDIATION_OK, all agent runs and verification MICROVM; registry is a local approved test registry behind the guarded fetcher, not pypi.org)",
@@ -12388,10 +12554,48 @@
      "pass_condition": "Overwriting an artifact or evidence record is refused.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "artifact-content-addressed-write-once",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "evidence-record-unchanged-after-overwrite-attempts",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "artifact-overwrite-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "artifact-overwritten-on-disk-never-served",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "evidence-record-overwrite-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_l3b.py::test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwrite",
+       "scenario": "evidence-row-update-or-delete-refused",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/thread/guards.py",
@@ -12399,12 +12603,12 @@
       "asmh/thread/signed_path.py",
       "asmh/thread/stores.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; the previous DONE rested on an AT mention in a file header, comment or register; the stories' register tests are listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "on the stores ControlPlane.compose_data_protection hands out (project-encrypted artifact and evidence stores of a durable plane): an artifact is stored under the sha256 of its content and a repeat is the same object; the overwrite API is refused (Conflict) and a file edited on disk is never served (digest/seal check); a different evidence record under an existing id is refused (Conflict), UPDATE and DELETE of the evidence rows are refused by the database triggers, and the stored record is unchanged",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "checkpoint 30 L3b: docstring and marked assertions read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_evidence.py::test_artifact_store_write_once",
       "tests/dev/test_evidence.py::test_evidence_store_append_only",
