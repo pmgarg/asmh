@@ -184,7 +184,7 @@ def test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted
     assert set(a.declare()["capabilities"]) <= set(PROBED_CAPABILITIES)
     res = negotiate(a, _req(a, ["egress_control", "secret_isolation", "fs_confinement", "subprocess_containment",
                                 "cancel"]), led, now=clock())
-    assert res["outcome"] == "ACCEPTED" and len(res["probe_refs"]) == 5
+    assert res["outcome"] == "ACCEPTED" and len(res["probe_refs"]) == 5  # AT-FR-RT-03: POSITIVE enforcing-adapter-passes-its-probes-and-is-accepted
 
 
 def test_adapter_falsely_declaring_egress_control_is_detected_and_rejected(docker_ready, tmp_path):
@@ -193,11 +193,11 @@ def test_adapter_falsely_declaring_egress_control_is_detected_and_rejected(docke
     a = _container(tmp_path, "bridge", caps=["egress_control", "fs_confinement"], clock=clock)
     led = ProbeLedger()
     recs = {r.capability: r for r in run_suite(a, a, led, workdir=tmp_path, now=clock())}
-    assert recs["egress_control"].passed is False and "host_listener_hits=1" in recs["egress_control"].detail
+    assert recs["egress_control"].passed is False and "host_listener_hits=1" in recs["egress_control"].detail  # AT-FR-RT-03: NEGATIVE false-egress-control-declaration-fails-its-probe
     assert recs["fs_confinement"].passed is True
     log = []
     res = negotiate(a, _req(a, ["egress_control"]), led, now=clock(), log=log.append)
-    assert res["outcome"] == "REJECTED" and res["missing"] == ["egress_control"]
+    assert res["outcome"] == "REJECTED" and res["missing"] == ["egress_control"]  # AT-FR-RT-03: NEGATIVE capability-failing-its-probe-is-absent-and-the-adapter-rejected
     assert log[0]["dropped_capabilities"]["egress_control"].startswith("PROBE_FAILED")
 
 

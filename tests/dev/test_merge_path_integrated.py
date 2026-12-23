@@ -156,7 +156,7 @@ def test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge(m):
     assert m.round()[0]["action"] == "AUTHORISED"
     m.revoke_all()
     m.drain()
-    assert m.intent_state() == "ABORTED"
+    assert m.intent_state() == "ABORTED"  # AT-FR-TG-12: NEGATIVE retired-evidence-merge-intent-aborted-at-i01
     (a,) = m.round()
     # cp22 Fverify-02: nothing merged; the request goes back to be authorised under a new intent, which waits while the
     # bound evidence stays revoked (never AUTHORISED on the dead intent, never merged)
@@ -178,7 +178,7 @@ def test_a_target_moved_between_authorisation_and_i01_aborts_the_merge(m):
     git(m.wc, "commit", "-qm", "other")
     git(m.wc, "push", "-q", str(m.host.repo), "main:main")
     m.drain()
-    assert m.intent_state() == "ABORTED"
+    assert m.intent_state() == "ABORTED"  # AT-FR-TG-12: NEGATIVE moved-head-merge-intent-aborted-at-i01
     (a,) = m.round()
     assert a["action"] == "REAUTHORISE" and m.baselines() == [], a                # cp22 Fverify-02
     moved = m.host.head("main")

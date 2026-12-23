@@ -209,7 +209,7 @@ def test_at_fr_pol_06_self_approval_refused_for_every_kind(w, kind):
                    required_role=sorted(set(DIRECTORY.principals[ap]["roles"]) & APPROVER_ROLES[kind])[0])
     with guard_fails("separation_of_duties"):
         w.svc.grant(rid, H(ap), w.svc.record(rid)["binds_digest"])
-    assert w.svc.record(rid)["state"] == "REQUESTED"
+    assert w.svc.record(rid)["state"] == "REQUESTED"  # AT-FR-POL-06: NEGATIVE self-approval-leaves-the-request-ungranted
 
 
 @pytest.mark.parametrize("kind", OPEN_KINDS)
@@ -228,7 +228,7 @@ def test_at_fr_pol_06_author_approval_refused_for_every_kind(w, kind):
 def test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind(w, kind, who):
     w.binds["task"]["tsk_z"] = {}
     rid, _ = w.ask(kind, subject=("task", "tsk_z"), requested_by=SVC)
-    with pytest.raises(PreconditionFailed):
+    with pytest.raises(PreconditionFailed):  # AT-FR-POL-06: NEGATIVE agent-or-service-approval-refused
         w.svc.grant(rid, who, w.svc.record(rid)["binds_digest"])
     assert w.svc.record(rid)["state"] == "REQUESTED"
 

@@ -92,7 +92,7 @@ def test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gat
     assert gw.inventory.suppliers.engine is p.cp.engine and gw.inventory.suppliers.project_id == p.prj
 
     # (1) uninventoried: refused, nothing forwarded
-    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):
+    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):  # AT-FR-POL-12: NEGATIVE uninventoried-model-refused-before-the-provider
         _call(gw)
     inv = p.cp.model_inventory(p.prj)                                 # the plane's own records
     inv.inventory(provider=PROVIDER, model_id=MODEL, limitations=["no images in phase 1"], risk_classes=["LOW"],
@@ -108,20 +108,20 @@ def test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gat
     assert forwarded == []
     inv.qualify(provider=PROVIDER, model_id=MODEL, model_version="2026-10-01", evidence=["probe-1"], actor=OWNER,
                 at=AT)
-    assert _call(gw) == 200 and len(forwarded) == 1
+    assert _call(gw) == 200 and len(forwarded) == 1  # AT-FR-POL-12: POSITIVE inventoried-qualified-model-forwarded
     with pytest.raises(PolicyDenied, match="not in the AI model inventory"):
         _call(gw, "claude-opus-5-5")                                  # another, uninventoried model
 
     # (2) model change -> requalification before use
     served["version"] = "2026-12-01"
-    with pytest.raises(PolicyDenied, match="requalification"):
+    with pytest.raises(PolicyDenied, match="requalification"):  # AT-FR-POL-12: NEGATIVE model-change-refused-until-requalified
         _call(gw)
     p.store.close()
     reopened = SqliteStateStore(tmp_path / "state.db")               # the durable record, not the gateway's memory
     try:
         with reopened.read() as u:
             rec = [x.data for x in u.projections.list("record:ai_model")]
-        assert [r["qualification"]["status"] for r in rec] == ["REQUALIFICATION_REQUIRED"]
+        assert [r["qualification"]["status"] for r in rec] == ["REQUALIFICATION_REQUIRED"]  # AT-FR-POL-12: NEGATIVE model-change-durably-requires-requalification
         assert rec[0]["qualification"]["observed_version"] == "2026-12-01"
     finally:
         reopened.close()
@@ -133,7 +133,7 @@ def test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gat
     p2.cp.model_inventory(p.prj).qualify(provider=PROVIDER, model_id=MODEL, model_version="2026-12-01",
                                          evidence=["probe-2"], actor=OWNER, at=AT)
     served2["version"] = "2026-12-01"
-    assert _call(gw2) == 200 and len(forwarded2) == 1 and len(forwarded) == 1
+    assert _call(gw2) == 200 and len(forwarded2) == 1 and len(forwarded) == 1  # AT-FR-POL-12: POSITIVE requalified-model-forwarded-again
 
 
 def test_the_inventory_gate_trusts_only_the_planes_own_records(tmp_path):

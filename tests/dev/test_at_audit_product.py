@@ -544,11 +544,11 @@ def test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_
     assert forwarded == []
     inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-10-01",
                 evidence=["conformance-probe:sha256:" + "a" * 64], actor=owner, at=at)
-    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 1
-    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):
+    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 1  # AT-FR-POL-12: POSITIVE qualified-model-forwarded
+    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):  # AT-FR-POL-12: NEGATIVE uninventoried-model-refused
         call("claude-opus-5-5")                                  # uninventoried
     served["version"] = "2026-12-01"                             # the provider changed the model behind the name
-    with pytest.raises(PolicyDenied, match="requalification"):
+    with pytest.raises(PolicyDenied, match="requalification"):  # AT-FR-POL-12: NEGATIVE model-change-refused-until-requalified
         call("claude-haiku-5-5")
     assert inv.entry(PROVIDER, "claude-haiku-5-5")["qualification"]["status"] == "REQUALIFICATION_REQUIRED"
     with pytest.raises(PolicyDenied):
@@ -556,7 +556,7 @@ def test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_
                     evidence=["probe-2"], actor={"id": "asmh-router", "kind": "service"}, at=at)
     inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-12-01",
                 evidence=["probe-2"], actor=owner, at=at)
-    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 2
+    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 2  # AT-FR-POL-12: POSITIVE requalified-model-forwarded
 
 
 # ================================================================== AT-FR-VR-28 (S1.17.4) on the composed plane

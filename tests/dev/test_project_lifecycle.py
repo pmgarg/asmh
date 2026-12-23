@@ -143,7 +143,7 @@ def test_every_project_transition_fires_from_every_source_state_with_its_effects
         facts_for(w, tid)
         before = set(w.tasks())
         w.fire(tid)
-        assert w.proj("project", w.prj).state == t.to
+        assert w.proj("project", w.prj).state == t.to  # AT-FR-CP-12: POSITIVE project-transition-reaches-its-target-state
         created = [w.tasks()[x] for x in set(w.tasks()) - before]
         kinds = sorted(e[len("planning_task.create("):-1] for e in t.effects if e.startswith("planning_task.create("))
         assert sorted(c.data["kind"] for c in created) == kinds, (tid, source)
@@ -340,7 +340,7 @@ def test_scheduler_respects_the_kind_table_in_every_state(store):
             tid = w.new("task", "PENDING", kind=kind, depends_on=[], **{"workspace": "ro", **spec})
             p = w.proj("task", tid)
             enabled = not w.eng.check(Command("task", tid, "T01", p.version, SVC, "k", w.prj))
-            assert enabled == (kind in allowed), (state, kind)
+            assert enabled == (kind in allowed), (state, kind)  # AT-FR-CP-12: NEGATIVE kind-the-state-does-not-allow-never-made-ready
             w.set("task", tid, "CANCELLED")
 
 
@@ -358,13 +358,13 @@ def test_hold_is_an_attribute_that_stops_all_leasing(store):
     with pytest.raises(PolicyDenied):
         w.life.hold(w.prj, " ", actor=SVC, expected_version=v)
     w.life.hold(w.prj, "no net verified capability for 3 cycles", actor=SVC, expected_version=v)
-    assert w.proj("project", w.prj).state == "DISCOVERY"                        # not a state
-    assert w.sched.tick()["T03"] == [] and w.proj("task", t).state == "PENDING"
+    assert w.proj("project", w.prj).state == "DISCOVERY"                        # not a state  # AT-FR-CP-12: POSITIVE hold-is-an-attribute-not-a-state
+    assert w.sched.tick()["T03"] == [] and w.proj("task", t).state == "PENDING"  # AT-FR-CP-12: NEGATIVE nothing-leased-while-on-hold
     p = w.proj("task", t)
-    assert w.eng.check(Command("task", t, "T01", p.version, SVC, "k", w.prj))   # guard refuses too
+    assert w.eng.check(Command("task", t, "T01", p.version, SVC, "k", w.prj))   # guard refuses too  # AT-FR-CP-12: NEGATIVE ready-refused-while-on-hold
     w.life.release_hold(w.prj, actor=SVC, expected_version=w.proj("project", w.prj).version)
     w.sched.tick()
-    assert w.proj("task", t).state == "LEASED"
+    assert w.proj("task", t).state == "LEASED"  # AT-FR-CP-12: POSITIVE leased-once-the-hold-is-released
     with w.store.read() as u:
         notes = [e.envelope["payload"].get("note") for e in u.events.since(0, project_id=w.prj)]
     assert "hold" in notes and "release_hold" in notes                         # both recorded as events

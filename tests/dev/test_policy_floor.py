@@ -155,9 +155,9 @@ def test_floor_holds_under_every_configuration(base_registry, permissive_registr
         eng = PolicyEngine(reg, store, risk_hint=lambda i: {"decision": "ALLOW", "reasons": ["llm_says_fine"]})
         for name, inp in FLOOR.items():
             d = eng.decide(inp, confinement=CONF)
-            assert d["decision"] == "DENY", (name, d)
+            assert d["decision"] == "DENY", (name, d)  # AT-FR-POL-09: NEGATIVE deny-floor-action-denied-under-every-configuration
             assert d["reasons"][0] == "deny_floor" or d["reasons"][:2] == ["fail_closed", "invalid_input"], (name, d)
     # the permissive bundle really does allow everything the floor does not cover (positive control of the test)
     eng = PolicyEngine(permissive_registry, InMemoryStateStore())
     for name, inp in BENIGN.items():
-        assert eng.decide(inp, confinement=CONF)["decision"] == "ALLOW", name
+        assert eng.decide(inp, confinement=CONF)["decision"] == "ALLOW", name  # AT-FR-POL-09: POSITIVE permissive-point-allows-what-the-floor-does-not-cover
