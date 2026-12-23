@@ -37,7 +37,7 @@ from typing import Any
 import pytest
 
 from asmh.adapters.api import Shim, ShimConfig
-from asmh.core.api import Unavailable, record_digest, thaw
+from asmh.core.api import Conflict, Unavailable, record_digest, thaw
 from asmh.policy.api import PolicyEngine, settled_decision_id
 from tests.dev.test_cp26_pol08_suspension import ALLOWED, settle
 from tests.dev.test_cp27_run_admission import Run, _endpoints, _plane
@@ -241,7 +241,14 @@ def test_control_a_timely_allow_is_answered_and_replays_identically_after_every_
     time.sleep(0.3)                                     # past the request's answer window (cold review P1-1)
     for x in (send(w, "k-timely"), send(w, "k-timely", p=q, b2=b2)):
         assert x.status == 409 and "decision" not in x.body and x.body["reason"] == "REQUEST_REFUSED", x
-    assert probe(base_registry, q.store, w, "k-timely") == r.body and len(records(q.store, w, "k-timely")) == 1
+    # checkpoint 30 (CP27-03 R2a): past its bound the request's decision is history, not executable authority: the
+    # engine's replay answers no decision (was: ALLOW); the log keeps the one timely ALLOW as the run's decision
+    with pytest.raises(Conflict) as e:
+        probe(base_registry, q.store, w, "k-timely")
+    assert e.value.extensions.get("reason") == "REQUEST_REFUSED", e.value
+    assert len(records(q.store, w, "k-timely")) == 1
+    assert (r.body["decision_id"], "ALLOW") in [(d.decision_id, d.decision)
+                                                for d in PolicyEngine(base_registry, q.store).run_decisions(w.run)]
 
 
 def test_control_a_late_evaluation_is_one_platform_deny_before_and_after_restart(tmp_path, base_registry):

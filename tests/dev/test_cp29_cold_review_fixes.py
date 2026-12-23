@@ -187,8 +187,14 @@ def test_p1_1_server_replays_no_authorization_past_the_answer_window(tmp_path, b
     q, b2 = restarted(w, base_registry)
     assert refused(send(w, "k-late-reply", p=q, b2=b2))
     (rec,) = records(q.store, w, "k-late-reply")                     # one settlement, nothing added by the refusals
-    assert rec["decision"] == "ALLOW" and probe(base_registry, q.store, w, "k-late-reply")["decision_id"] == \
-        rec["decision_id"]
+    assert rec["decision"] == "ALLOW"
+    # checkpoint 30 (CP27-03 R2a): the timely, released decision is the run's history (its stored reply cites it), but
+    # past its bound the engine's replay is no authority either (was: the replay answered the ALLOW)
+    with pytest.raises(Conflict) as e:
+        probe(base_registry, q.store, w, "k-late-reply")
+    assert e.value.extensions.get("reason") == "REQUEST_REFUSED", e.value
+    assert (rec["decision_id"], "ALLOW") in [(d.decision_id, d.decision)
+                                             for d in PolicyEngine(base_registry, q.store).run_decisions(w.run)]
 
 
 def test_p1_1_engine_replay_route_past_the_window_hands_out_nothing(tmp_path, base_registry):
@@ -200,10 +206,25 @@ def test_p1_1_engine_replay_route_past_the_window_hands_out_nothing(tmp_path, ba
     assert send(w, "k-lost").status == 503
     time.sleep(WINDOW_PAST_S)
     r = send(w, "k-lost")
-    assert refused(r), r  # AT-NFR-PF-01: NEGATIVE engine-replay-past-window-no-allow
+    assert unauthorized_past_bound(w, "k-lost", r), r  # AT-NFR-PF-01: NEGATIVE engine-replay-past-window-no-allow
     q, b2 = restarted(w, base_registry)
-    assert refused(send(w, "k-lost", p=q, b2=b2))
-    assert len(records(q.store, w, "k-lost")) == 1
+    assert unauthorized_past_bound(w, "k-lost", send(w, "k-lost", p=q, b2=b2), q.store)
+    recs = records(q.store, w, "k-lost")
+    assert recs[0]["decision"] == "ALLOW" and len(recs) <= 2, recs
+
+
+def unauthorized_past_bound(w, key, reply, store=None) -> bool:
+    """Checkpoint 30 (CP27-03 R2a): what a re-send past the request's bound may get for a released ALLOW that nobody was
+    answered (its reply lost, so no stored reply cites it): no decision (409 REQUEST_REFUSED) while a delivery could
+    still be committing, then the request's ONE superseding platform DENY (cause unconfirmed_release), never the ALLOW.
+    Was: always 409 and the ALLOW left the run's decision for ever."""
+    if refused(reply):
+        return True
+    recs = records(store or w.p.store, w, key)
+    deny = [x for x in recs if x["decision"] == "DENY"]
+    return (reply.status == 200 and executed(reply) == 0 and len(deny) == 1 and len(recs) == 2
+            and reply.body["decision_id"] == deny[0]["decision_id"]
+            and deny[0]["supersedes"]["cause"] == "unconfirmed_release")
 
 
 def test_p1_1_positive_lost_reply_resend_inside_the_window_is_exactly_once(tmp_path, base_registry):
