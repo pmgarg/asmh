@@ -229,7 +229,6 @@ def _operator_validator():
 
 
 def _check_k5(rec: Mapping[str, Any]) -> None:
-    from asmh.schemas import k5
     ap = rec.get("approver")
     if isinstance(ap, Mapping) and ap.get("id") == EVAL_OPERATOR_ID:
         validator = _operator_validator()
