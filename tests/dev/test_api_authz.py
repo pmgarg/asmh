@@ -59,14 +59,14 @@ def test_chk03_green_on_the_packaged_document_and_live():
 @pytest.mark.parametrize("op", HUMAN_OPS, ids=lambda o: f"{o.method} {o.path}")
 def test_at_fr_pol_10_run_token_refused_on_every_human_endpoint(op):
     """Proves AT-FR-SM-03: an adapter (run) credential is refused on every K4 endpoint that is not run-scoped."""
-    with pytest.raises(Forbidden, match="run token"):  # AT-FR-SM-03: NEGATIVE run-token-refused-on-human-endpoint
+    with pytest.raises(Forbidden, match="run token"):  # AT-FR-SM-03: NEGATIVE run-token-refused-on-human-endpoint | AT-FR-POL-10: NEGATIVE run-token-refused-on-every-human-endpoint
         authorizer().authorize(op.method, concrete(op), RunToken(RUN_A, "prj_01J00000000000000000000000", 7),
                                headers=KEY, body={})
 
 
 @pytest.mark.parametrize("op", RUN_OPS, ids=lambda o: f"{o.method} {o.path}")
 def test_at_fr_pol_10_human_token_refused_on_run_endpoints(op):
-    with pytest.raises(Forbidden, match="human tokens are refused"):
+    with pytest.raises(Forbidden, match="human tokens are refused"):  # AT-FR-POL-10: NEGATIVE human-token-refused-on-run-endpoint
         authorizer().authorize(op.method, concrete(op), owner_everywhere(), headers=KEY, body={})
 
 
@@ -155,9 +155,9 @@ def test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409(store):
     assert ok.operation.separation_of_duties
     with pytest.raises(Conflict) as e:
         w.svc.grant(rid, H(ok.principal["id"]), stale["expected_binds_digest"])
-    assert e.value.status == 409
+    assert e.value.status == 409  # AT-FR-POL-10: NEGATIVE grant-with-stale-binds-digest-refused-409
     w.svc.grant(rid, H(ok.principal["id"]), rec["binds_digest"])
-    assert w.svc.record(rid)["state"] == "GRANTED"
+    assert w.svc.record(rid)["state"] == "GRANTED"  # AT-FR-POL-10: POSITIVE grant-with-current-binds-digest-commits
 
 
 def test_project_list_is_open_to_any_project_role_but_not_to_nobody():

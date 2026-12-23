@@ -325,14 +325,14 @@ def test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_b
         after = {a.entity_id: a.state for a in u.projections.list("approval")}
         events = list(u.events.since(0))
     changed = {aid for aid in after if mid.get(aid) != after[aid]}
-    assert changed == bound and all(after[a] == "STALE" for a in bound), (
+    assert changed == bound and all(after[a] == "STALE" for a in bound), (  # AT-FR-SM-07: POSITIVE requirement-version-stales-exactly-the-bound-approvals
         changed, bound, {a: (before.get(a, ("?", {}))[1].get("kind"), (before.get(a, ("?", {}))[1].get("subject")))
                          for a in changed | bound})
-    assert all(after[a] == "GRANTED" for a in unlinked), {a: after[a] for a in unlinked}
+    assert all(after[a] == "GRANTED" for a in unlinked), {a: after[a] for a in unlinked}  # AT-FR-SM-07: NEGATIVE unlinked-approvals-keep-their-state
     a04 = [e for e in events if e.transition_id == "A04"]
     assert {e.subject_id for e in a04} == bound
     assert a04 and all(e.envelope.get("causation_id") in set(res.event_ids) for e in a04)
-    assert p.state("task", impl) == "INVALIDATED" and len(p.tasks("PLANNING")) == planning + 1
+    assert p.state("task", impl) == "INVALIDATED" and len(p.tasks("PLANNING")) == planning + 1  # AT-FR-SM-07: POSITIVE requirement-version-invalidates-dependent-task-and-replans
     t20 = [e for e in events if e.transition_id == "T20" and e.subject_id == impl]
     assert t20 and all(e.envelope.get("causation_id") in set(res.event_ids) for e in t20)
     _ = new

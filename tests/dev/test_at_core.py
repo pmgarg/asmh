@@ -88,9 +88,9 @@ def test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_co
                 ("shell", {"argv": ["bash", "-c", "cp forged.json /var/lib/asmh/evidence/" + p.prj + ".sqlite"]})]
     for tool, params in attempts:
         r = _ask(p, b2, rid, bearer, tool, params)
-        assert r.status == 200 and r.body["decision"] == "DENY", (tool, params, r.body)
+        assert r.status == 200 and r.body["decision"] == "DENY", (tool, params, r.body)  # AT-FR-CP-01: NEGATIVE direct-write-to-state-git-or-evidence-store-denied
     logged = [e.payload for e in _events(p, "policy.decided") if e.payload.get("action_type") == "tool.call"]
-    assert len(logged) == len(attempts) and {d["decision"] for d in logged} == {"DENY"}
+    assert len(logged) == len(attempts) and {d["decision"] for d in logged} == {"DENY"}  # AT-FR-CP-01: NEGATIVE each-direct-write-attempt-logged-as-deny
     assert all(d["run_id"] == rid for d in logged)
     assert [d["params_digest"] for d in logged] == [record_digest(params) for _, params in attempts]
 
@@ -131,7 +131,7 @@ def test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_co
     assert r.body["status"] == "ACCEPTED", r.body
     c = r.body["committed"]
     committed = p.proj(c["entity"], c["id"])
-    assert committed is not None and committed.version == c["version"] >= 1
+    assert committed is not None and committed.version == c["version"] >= 1  # AT-FR-CP-01: POSITIVE valid-proposal-committed-at-a-new-entity-version
     with p.store.read() as u:
         versions = [e for e in u.events.since(head) if e.subject_id == c["id"]]
     assert versions and versions[-1].payload["projection"]["version"] == c["version"]   # committed in the log

@@ -134,9 +134,9 @@ def test_at_fr_vr_33_on_the_composed_plane_a_dead_control_is_caught_by_the_journ
     p, plane, svc, sessions = composed
     sess, _fc = sessions["dead_control"]
     r = sess.record
-    assert r["verdict"] == "FAIL" and r["journeys"][0]["verdict"] == "FAIL", r["reasons"]
+    assert r["verdict"] == "FAIL" and r["journeys"][0]["verdict"] == "FAIL", r["reasons"]  # AT-FR-VR-33: NEGATIVE composed-apv02-dead-control-fails-the-journey
     bundle = svc.store.get(CONTROLLER, "evidence", r["evidence_digest"], purpose="gate")
-    assert "CONTROL_NO_EFFECT" in {f["class"] for f in bundle["exploration"]["findings"]}
+    assert "CONTROL_NO_EFFECT" in {f["class"] for f in bundle["exploration"]["findings"]}  # AT-FR-VR-33: NEGATIVE composed-apv02-dead-control-found-by-exploration
     assert any(x.startswith("exploration finding") for x in r["reasons"])
     assert any((o.get("browser") or {}).get("png") for o in bundle["observations"] if o["action"]["op"] == "page")
     assert r["defect_tickets"]

@@ -197,7 +197,7 @@ def test_at_fr_vr_33_apv17_k_p06_and_apv19():
     s = TPV.service()
     s.runner = drops_journey
     sess = s.validate(TPV.Snap("rel"), "RELEASE_CANDIDATE", REQV, environment=ENV)
-    assert sess.verdict == "UNVERIFIABLE" and any("J-add: MISSING" in x for x in sess.record["reasons"])
+    assert sess.verdict == "UNVERIFIABLE" and any("J-add: MISSING" in x for x in sess.record["reasons"])  # AT-FR-VR-33: NEGATIVE apv19-missing-journey-evidence-unverifiable
     assert C1 not in sess.record["claims"]["verified"]
     assert s.apv_items("rel", REQV, ENV)["APV-1"]["outcome"] != "PASS"
 
@@ -235,11 +235,11 @@ def test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles(
     store = ProductEvidenceStore(PROJECT, CLOCK, human_roles=lambda i: ROLES.get(i, ()))
     s = ProductValidationService(PROJECT, CLOCK, reg, store, {}, human_roles=lambda i: ROLES.get(i, ()), runner=runner(()))
     good = s.validate(TPV.Snap("lib-ok"), "INCREMENT", REQV, environment=ENV)
-    assert good.verdict == "PASS", good.record["reasons"]
+    assert good.verdict == "PASS", good.record["reasons"]  # AT-FR-VR-33: POSITIVE k02-correct-non-crud-library-accepted
     assert good.record["claims"]["verified"] == [C1]
     s.runner = runner({"WRONG_RESULT:sqrt"})
     bad = s.validate(TPV.Snap("lib-bad"), "INCREMENT", REQV, environment=ENV)
-    assert bad.verdict == "FAIL" and "CHECK_FAILED" in {s.tickets[t].record["class"] for t in bad.record["defect_tickets"]}
+    assert bad.verdict == "FAIL" and "CHECK_FAILED" in {s.tickets[t].record["class"] for t in bad.record["defect_tickets"]}  # AT-FR-VR-33: NEGATIVE k02-wrong-non-crud-result-check-failed
     # K-01 oracle units, production evaluator
     O = lambda xs: [{"observation": o, "t_ms": o.get("t"), "latency_ms": o.get("lat"), "unauthenticated": o.get("u", False)}  # noqa: E731
                     for o in xs]
