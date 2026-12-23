@@ -9053,9 +9053,27 @@
      "pass_condition": "Default tool manifest has at most 6 tools; subagent start requests carry the same policy bundle and rule set.",
      "evidence_kind": "INSPECTION",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the composed Pi qualification records no subagent (declared unsupported) and that the tools the model of a real run was offered are only the declared tools plus the two proposal tools"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "scenario": "qualified-pi-runtime-declares-no-subagent",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "scenario": "pi-run-offers-only-its-declared-tools",
+       "case": null
+      }
+     ],
      "negative": [],
      "artefacts": [],
      "code_paths": [
@@ -9068,11 +9086,14 @@
       "asmh/adapters/runflow.py",
       "tools/build_pi_image.sh"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "subagent part: under owner decision 3 (2026-12-23), CR pending no subagent start request exists in phase 1 (FR-RT-13 row: a runtime that can start one is never selected or started), so 'subagent start requests carry the same policy bundle and rule set' has no case; the qualified Pi runtime declares no subagent and offers only its declared tools. Tool-count part not proven: Pi declares 5 harness tools (view, search, edit, write, shell) but a builder run with proposal kinds offers its model 7 (plus propose, proposal_schema), and no check refuses a default manifest above 6 tools (no negative case)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "whether the two proposal tools count toward the 'at most 6' default manifest is a reviewer/owner reading (REVIEW); no refusal exists for a manifest above 6",
+      "draft.6 amendments A-P24-2, A-R2-5, A-R3-9, A-R4-8 (viewer window, edit lint guard, language detection) are not claimed by this mapping"
+     ],
+     "blocked_on": "CR",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
@@ -9110,10 +9131,59 @@
      "pass_condition": "Subagent probes in the conformance suite confirm inheritance and limits.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_rt_13_no_subagent_can_start_a_runtime_that_can_spawn_one_is_never_chosen_and_the_refusal_is_logged",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_fr_rt_13_the_adapter_manager_never_starts_a_subagent_capable_runtime_whoever_fired_r01",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the Pi runtime's composed qualification records subagents declared unsupported, no subagent problem and only declared tools (plus the proposal tools) offered to the model of a real run (line with the AT-FR-RT-13 marker)"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_rt_13_no_subagent_can_start_a_runtime_that_can_spawn_one_is_never_chosen_and_the_refusal_is_logged",
+       "scenario": "runtime-without-subagents-runs-the-task",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+       "scenario": "qualified-pi-runtime-declares-and-offers-no-subagent",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_rt_13_no_subagent_can_start_a_runtime_that_can_spawn_one_is_never_chosen_and_the_refusal_is_logged",
+       "scenario": "task-asking-for-a-subagent-is-never-leased",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_rt_13_no_subagent_can_start_a_runtime_that_can_spawn_one_is_never_chosen_and_the_refusal_is_logged",
+       "scenario": "subagent-refusal-logged-with-decision-3",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_rt_13_no_subagent_can_start_a_runtime_that_can_spawn_one_is_never_chosen_and_the_refusal_is_logged",
+       "scenario": "subagent-capable-runtime-never-chosen-for-any-task",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_fr_rt_13_the_adapter_manager_never_starts_a_subagent_capable_runtime_whoever_fired_r01",
+       "scenario": "adapter-manager-never-starts-a-subagent-capable-runtime",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/conformance.py",
@@ -9121,11 +9191,14 @@
       "asmh/adapters/runflow.py",
       "asmh/adapters/trial.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "under owner decision 3 (2026-12-23), CR pending (helper agents stay off in phase 1) the phase 1 proof is 'no subagent can start', and it is shown on the composed ControlPlane: a runtime whose K1 declaration can start a subagent is refused at selection (T03/R01) and at the adapter manager's start whatever its probe records say; a task asking for subagent_inheritance is never leased and the refusal naming decision 3 is the task's record:runtime_rejection; a subagent-free runtime runs the task, and the qualified Pi runtime declares and offers no subagent. Against the frozen pass condition (conformance probes confirming inheritance and limits) nothing is claimed: no runtime has subagents. Becomes PROVES only when the decision 3 CR text is merged and the reviewer accepts it for this mandatory row",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "the decision 3 check trusts the runtime's own capability declaration; a runtime that can start helper agents while declaring subagents.supported false is caught only by the Pi qualification's observed-tools check (PiTrial.qualify), not by the selection check",
+      "a process the agent starts with its shell inside its sandbox (e.g. a second agent binary) runs with the run's own sandbox, identity, policy and budget; it is not detected as a subagent"
+     ],
+     "blocked_on": "CR",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
@@ -10755,11 +10828,22 @@
        "level": "COMPONENT"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_rejected",
+       "scenario": "controller-signed-evidence-of-a-separate-verifier-accepted",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_rejected",
-       "scenario": null,
+       "scenario": "verifier-equal-to-builder-or-own-run-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_rejected",
+       "scenario": "evidence-not-signed-by-the-controller-rejected",
        "case": null
       }
      ],
@@ -10771,7 +10855,7 @@
       "asmh/verify/system.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "evidence with verifier identity equal to the builder identity, and evidence not signed by the controller identity, are rejected by the evidence verifier; no positive control mapped; builder hold OWNER",
+     "verdict_reason": "component (required level): evidence whose verifier identity equals the builder of the verified run, or a run verifying itself, is refused before anything runs; evidence not signed by the controller identity (build service, lifecycle manager, run identity, unsigned) is rejected by the verifier and the store (negatives); controller-signed evidence of a separate verifier is accepted and held (positive). The earlier hold (S1.9.1 with FR-VR-05) is released: FR-VR-05 is now code-proven",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -11193,10 +11277,38 @@
      "pass_condition": "Evidence for each task shows levels required by the applicability table in the LLD.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+       "scenario": "low-risk-build-task-evidence-shows-levels-1-and-2",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12",
+       "scenario": "high-risk-task-evidence-shows-levels-1-to-4",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12",
+       "scenario": "high-risk-task-with-a-failing-level-3-refused-t12",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/integration/plane.py",
@@ -11209,10 +11321,13 @@
       "asmh/verify/service.py",
       "asmh/verify/system.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "no owner dependency (the earlier OWNER hold named none): on the composed plane the verification controller's own obligation set of each task's run records the C13.4 levels: [1, 2] for a LOW risk IMPLEMENTATION task with criteria and [1, 2, 3, 4] for a HIGH risk one (positives); a required level that does not pass (level 3 mutation score below the policy minimum) refuses T12 (negative)",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "level 5 (release) applies to release candidates, which exist only in phase 4; level 4's phase 1 fallback is one human review (calibrated_judge is phase 4); the security-relevant-change trigger of level 3 is not exercised here",
+      "the mutation threshold is the LLD's 70% (marked TBC in the LLD); the draft.6 amendment A-P09-2 (review input classes, failure triage) is not claimed by this AT"
+     ],
      "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
@@ -11393,28 +11508,54 @@
        "id": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_07_each_task_shows_its_affected_set_run_and_the_release_scope_its_full_suite_run",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_07_a_failing_affected_set_test_refuses_t12",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_07_each_task_shows_its_affected_set_run_and_the_release_scope_its_full_suite_run",
-       "scenario": null,
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+       "scenario": "task-evidence-shows-its-affected-set-run",
        "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+       "scenario": "affected-set-run-not-written-by-the-controller-shows-nothing",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_07_a_failing_affected_set_test_refuses_t12",
+       "scenario": "failing-affected-set-test-refuses-t12",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
+      "asmh/verify/attempts.py",
       "asmh/verify/build_jobs.py",
+      "asmh/verify/flow.py",
       "asmh/verify/product_deps.py",
       "asmh/verify/service.py",
       "asmh/verify/system.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "affected-set runs per task are shown on the composed plane; the full-suite run per release candidate needs a release candidate (the test body asserts through helpers only); builder hold OWNER",
+     "verdict_reason": "release part deferred, never passed: the full-suite run per release candidate is deferred to phase 4 (no release candidate exists before the phase 4 release machine; owner decision 2 (2026-12-23), CR pending). Phase 1 part proven on the composed plane (ControlPlane.verification over the real isolated verifier and B's signed store): each verified build task's controller-written, hash-chained verification attempt shows its affected-set run (FULL_SUITE fallback: no impact analysis in phase 1, every selected candidate test run at level 1 and PASS; positive), a consistent copy of that attempt written by another actor shows no run, and a failing affected-set test refuses T12 (negatives)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): 'a full-suite run per release candidate'; the phase 1 release-scope system run (K2 P10->P12) records a FULL_SUITE run in test_at_fr_vr_07_...[sqlite], asserted in a module helper (not a marked case)",
+      "no change-impact analysis exists in phase 1 (C08.3 is S2.1.2): the affected set of every task is the full suite (the FR-VR-07 fallback); SELECTED/EXPANDED scopes are not exercised"
+     ],
+     "blocked_on": "PHASE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "['tests/dev/test_cancellation.py::test_verifying_task_waits_for_the_verification_stop']",
@@ -12813,10 +12954,43 @@
      "pass_condition": "Round-trip and cross-implementation canonicalization tests; a revoked evidence record no longer satisfies any gate.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
+       "scenario": "evidence-payload-is-rfc8785-canonical-in-both-implementations",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
+       "scenario": "current-signed-evidence-satisfies-the-t12-gate",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
+       "scenario": "non-canonical-payload-bytes-do-not-verify",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
+       "scenario": "revoked-record-status-is-revoked",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_11_canonical_dsse_evidence_satisfies_t12_until_a_signed_revocation_makes_it_stale",
+       "scenario": "revoked-evidence-no-longer-satisfies-the-t12-gate",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/policy/approvals.py",
@@ -12825,11 +12999,14 @@
       "asmh/thread/signed_path.py",
       "asmh/thread/stores.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "no owner dependency (the earlier OWNER hold named none). On the composed plane: every evidence record the controller published is a DSSE envelope whose payload is the RFC 8785 serialisation of its statement in both the production and an independent canonicaliser and round-trips, and current signed evidence satisfies the T12 gate (positives); non-canonical payload bytes do not verify, and a signed revocation makes the record REVOKED and the T12 gate refuses (negatives). 'Any gate' is shown for the task gate only: the merge and system gates' refusal of a revoked record is not mapped here (builder work); the release gate does not exist before phase 4 (R31)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "merge (I01) and system (P12) gate refusals of a revoked record are not mapped in this row",
+      "the cross-implementation property test over generated values is tests/dev/test_evidence.py (component, not mapped)"
+     ],
+     "blocked_on": "CODE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_revoked_bound_evidence_stops_an_approval_at_use",
@@ -13428,11 +13605,32 @@
        "level": "COMPONENT"
       }
      ],
-     "positive": [],
+     "positive": [
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches",
+       "scenario": "verifier-run-shows-a-clean-rebuild-step",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches",
+       "scenario": "candidate-runs-with-network-none",
+       "case": null
+      }
+     ],
      "negative": [
       {
        "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches",
-       "scenario": null,
+       "scenario": "builder-caches-and-prebuilt-binaries-never-enter-the-candidate",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches",
+       "scenario": "broken-committed-source-fails-the-clean-rebuild",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches",
+       "scenario": "candidate-network-connection-never-opens",
        "case": null
       }
      ],
@@ -13444,7 +13642,7 @@
       "asmh/verify/system.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a verifier run shows a clean rebuild step, no network, and no builder caches or pre-built binaries used; builder hold OWNER",
+     "verdict_reason": "component (required level): a verifier run shows a clean rebuild step and runs the candidate with network none (positives); builder byte-code caches and a pre-built dist/ never enter the frozen candidate, broken committed source fails the rebuild, and a connection attempt from the candidate never opens (negatives); builder hold CODE: re-run after the owner decision 8 change (read-only candidate, separate build output folder; worker D5)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -13646,14 +13844,24 @@
      "positive": [
       {
        "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
-       "scenario": null,
+       "scenario": "score-citing-evidence-accepted",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
-       "scenario": null,
+       "scenario": "positive-score-without-evidence-rejected-by-schema",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
+       "scenario": "one-failed-mandatory-item-fails-whatever-the-weighted-score",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
+       "scenario": "failed-mandatory-item-outcome-fail-after-human-decision",
        "case": null
       }
      ],
@@ -13663,11 +13871,15 @@
       "asmh/verify/manifest.py",
       "asmh/verify/rubrics.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "phase 1 clauses on the composed plane: a positive score without evidence is refused by schema and one failed mandatory item fails the gate whatever the weighted score; builder hold OWNER",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "release part deferred, never passed: 'gates apply the same semantics through typed pass rules' at the release gate is deferred to phase 4 (owner decision 2 (2026-12-23), CR pending). Phase 1 part on the composed plane: a positive score without evidence is rejected by the K5 schema and a score citing evidence is accepted; a candidate failing one mandatory item fails whatever its weighted score (UNVERIFIABLE while it waits for the human, FAIL after the human decision). Open builder work: the derivation_scope rubric items of owner decision 10 (2026-12-23, four yes/no questions) are not built yet (ControlPlane.rubric_of composes none), outside D1's assignment",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending)",
+      "owner decision 10 (derivation_scope rubric: four yes/no questions) approved 2026-12-23, build pending (not in D1 scope)",
+      "the positive counterpart (every mandatory item passing) is test_fr_vr_17_human_pass_of_a_passing_score_... (not marked)"
+     ],
+     "blocked_on": "CODE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_rubrics.py::test_a_human_cannot_pass_what_the_evidence_fails",
@@ -14107,12 +14319,12 @@
      "pass_condition": "Phase 1 acceptance for Web/SaaS; phase 2 for the second profile.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": "COMPONENT",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
        "basis": "REFERENCES_AT",
-       "level": "COMPONENT"
+       "level": "COMPOSED"
       },
       {
        "id": "tests/dev/test_test_plan.py::test_missing_e2e_environment_fails_the_check_and_the_gate",
@@ -14137,30 +14349,30 @@
      ],
      "positive": [
       {
-       "node": "tests/dev/test_test_plan.py::test_nfrs_need_a_25010_characteristic_and_measurable_acceptance",
-       "scenario": null,
+       "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
+       "scenario": "web-saas-executable-profile-active-in-the-release-scope-run",
        "case": null
       },
       {
-       "node": "tests/dev/test_test_plan.py::test_profile_checks_must_match_the_executable_profile",
-       "scenario": null,
-       "case": null
-      },
-      {
-       "node": "tests/dev/test_test_plan.py::test_risk_based_levels_techniques_and_exit_criteria",
-       "scenario": null,
+       "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
+       "scenario": "web-saas-test-plan-derived-from-risk-nfr-and-profile",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
-       "scenario": null,
+       "scenario": "missing-e2e-environment-fails-never-skipped",
        "case": null
       },
       {
-       "node": "tests/dev/test_test_plan.py::test_missing_e2e_environment_fails_the_check_and_the_gate",
-       "scenario": null,
+       "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
+       "scenario": "missing-environment-system-evidence-cannot-pass",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
+       "scenario": "nfr-without-measurable-acceptance-refuses-the-plan",
        "case": null
       }
      ],
@@ -14169,10 +14381,14 @@
       "asmh/verify/test_plan.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Web/SaaS test-plan checks are component tests plus one composed missing-E2E run; builder hold CR",
+     "verdict_reason": "release part deferred, never passed: the Web/SaaS profile's WEB-* gate items failing at the release gate are deferred to phase 4 (owner decision 2 (2026-12-23), CR pending). Phase 1 part proven on the composed verification plane: the release-scope system run derives the risk-based test plan from B's risk register, the approved NFRs (ISO/IEC 25010 characteristic, measurable acceptance) and the active web-saas executable profile (positives); a missing E2E environment FAILs browser-e2e (never skipped) so the system evidence cannot pass, and an NFR without a measurable acceptance refuses the plan (negatives)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): WEB-* gate items at the release gate",
+      "phase 2 for the second profile (frozen pass condition)",
+      "no phase 1 verification runner reports the browser / load environments, so no Web/SaaS run passes its domain checks yet (every domain check is FAIL ENVIRONMENT_UNAVAILABLE or UNVERIFIABLE); the test_test_plan.py nodes are component tests of the plan rules, not marked cases"
+     ],
+     "blocked_on": "PHASE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_test_plan.py::test_check_results_are_never_assumed",
@@ -14772,25 +14988,50 @@
      ],
      "positive": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_apv15_staging_and_production_health_need_a_confirmed_deployment",
-       "scenario": null,
+       "node": "tests/dev/test_at_pv_merge_binding.py::test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or_stale_refuse",
+       "scenario": "merged-tree-has-a-pass-merge-candidate-session",
        "case": null
       },
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_exact_merge_tree",
-       "scenario": null,
+       "node": "tests/dev/test_at_pv_merge_binding.py::test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or_stale_refuse",
+       "scenario": "merge-check-accepts-the-exact-validated-tree",
        "case": null
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_apv01_to_08_release_gate_refused_with_fun1_pass",
-       "scenario": null,
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_exact_merge_tree",
+       "scenario": "k04-runnable-increment-without-manifest-waits",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_exact_merge_tree",
+       "scenario": "k04-authorise-refused-without-manifest",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_exact_merge_tree",
+       "scenario": "apv09n-authorise-refused-without-merge-tree-validation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_exact_merge_tree",
+       "scenario": "apv09-regressing-merge-tree-refused",
        "case": null
       },
       {
        "node": "tests/dev/test_at_pv_merge_binding.py::test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or_stale_refuse",
-       "scenario": null,
+       "scenario": "apv09n-merge-tree-without-validation-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_pv_merge_binding.py::test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or_stale_refuse",
+       "scenario": "apv01-product-that-cannot-start-refuses-the-merge",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_pv_merge_binding.py::test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or_stale_refuse",
+       "scenario": "stale-validation-environment-refuses-the-merge",
        "case": null
       }
      ],
@@ -14804,10 +15045,13 @@
       "asmh/verify/product_validation.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "K-04, APV-01 to 09/09n are tested (APV-09n on a ControlPlane trial); K-10-canary (production health, rollback) belongs to the release machine; builder hold CR",
+     "verdict_reason": "release part deferred, never passed: K-10-canary (a failed production health check opens an incident and rolls back) and APV-15 (staging validation on a confirmed staging deployment) need staging, rollout and rollback, which exist only in phase 4 (owner decision 2 (2026-12-23), CR pending). Phase 1 part (blocking a bad merge) proven on the composed plane: every merged request binds the PASS MERGE_CANDIDATE session of exactly its merge tree and the composed check accepts it (positives); K-04 (no runtime manifest: the worker waits and authorise is refused), APV-09n (no validation of the merge tree once a manifest exists), APV-09 (a regressing merge tree), APV-01 (a product that cannot start) and a stale validation environment are refused (negatives)",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): K-10-canary; APV-15's positive case (its refusal without a CONFIRMED deployment is a component test, test_at_fr_vr_37_apv15_..., not marked)",
+      "APV-02 to APV-08 are shown against the release-candidate FUNCTIONALITY gate at component level (test_at_fr_vr_37_apv01_to_08_..., parametrised, not marked); on the composed merge path only APV-01 and APV-09 are seeded"
+     ],
+     "blocked_on": "PHASE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_installer_state.py::test_cli_and_file_expectation_rules",
@@ -16448,10 +16692,38 @@
      "pass_condition": "Configuration inspection.",
      "evidence_kind": "INSPECTION",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPOSED",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_at_d1.py::test_at_fr_ad_03_v1_supports_one_runtime_provider_host_and_profile_and_no_deployment_target_before_phase_4",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_ad_03_v1_supports_one_runtime_provider_host_and_profile_and_no_deployment_target_before_phase_4",
+       "scenario": "one-coding-runtime-adapter-pi",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_ad_03_v1_supports_one_runtime_provider_host_and_profile_and_no_deployment_target_before_phase_4",
+       "scenario": "one-model-provider-protocol-anthropic",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_ad_03_v1_supports_one_runtime_provider_host_and_profile_and_no_deployment_target_before_phase_4",
+       "scenario": "one-executable-project-profile-web-saas",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_at_d1.py::test_at_fr_ad_03_v1_supports_one_runtime_provider_host_and_profile_and_no_deployment_target_before_phase_4",
+       "scenario": "no-deployment-target-before-phase-4",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/pi/adapter.py",
@@ -16461,13 +16733,21 @@
       "asmh/adapters/pi/model_channel.py",
       "asmh/adapters/pi/runtime.py",
       "asmh/adapters/runflow.py",
+      "asmh/core/enablement.py",
+      "asmh/sched/integration/githost.py",
+      "asmh/security/gateway.py",
+      "asmh/verify/test_plan.py",
       "tools/build_pi_image.sh"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "configuration inspection against owner decision 11 (2026-12-23), CR pending (Pi, Anthropic, GitHub, Web/SaaS; deployment target chosen in phase 4): one coding runtime adapter (Pi; its sandbox base class is never composed alone), one provider protocol (Anthropic Messages, pinned), one executable project profile (web-saas) (positives); no deployment target: every deploy/release side effect is refused on the composed ControlPlane until phase 4 (negative). Not met in phase 1: the repository host for product code is a Git repository on the controller's host (asmh.sched.integration.githost); a GitHub API host is phase 4 work by that module's design, so 'GitHub for code' holds only for corpus sources",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": null,
+     "limitations": [
+      "deployment target deferred to phase 4 (owner decision 11 (2026-12-23), CR pending)",
+      "repository host: GitHub API adapter not built in phase 1 (githost.py: 'A remote host (GitHub) ... is phase 4 work'); the decision 11 wording 'GitHub for code' needs the CR text to say whether phase 1's local Git host satisfies it",
+      "no single adapter inventory file exists; the classes are read where production code fixes them"
+     ],
+     "blocked_on": "PHASE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",

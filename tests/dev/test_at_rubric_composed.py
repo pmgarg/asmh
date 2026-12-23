@@ -143,7 +143,7 @@ def test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandato
     # (1) EMPTY: positive score, no evidence -> K5 schema
     ack = _propose(pipeline, run, _score(p, child, rub, [("RB-SCOPE", 8, "PASS", []), ("RB-WORDING", 8, "PASS", [inp]),
                                                           ("RB-TRACE", 8, "PASS", [inp])]))
-    assert ack["status"] == "REJECTED" and all(e["message"].startswith("schema: body/score/items/0") and "evidence" in e["message"]
+    assert ack["status"] == "REJECTED" and all(e["message"].startswith("schema: body/score/items/0") and "evidence" in e["message"]  # AT-FR-VR-17: NEGATIVE positive-score-without-evidence-rejected-by-schema
                                            for e in ack["errors"]), ack
     assert p.cp.rubric_scorer(p.prj).scores_of(job) == []
 
@@ -153,7 +153,7 @@ def test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandato
     ack = _propose(pipeline, run, _score(p, child, rub, [("RB-SCOPE", 2, "FAIL", [inp]),
                                                           ("RB-WORDING", 9, "PASS", [inp]),
                                                           ("RB-TRACE", 9, "PASS", [inp])]))
-    assert ack["status"] == "ACCEPTED" and ack["committed"]["entity"] == "record:rubric_score", ack
+    assert ack["status"] == "ACCEPTED" and ack["committed"]["entity"] == "record:rubric_score", ack  # AT-FR-VR-17: POSITIVE score-citing-evidence-accepted
     probes = _propose(pipeline, run, _score(p, child, rub, [("RB-SCOPE", 8, "PASS", [absent]),
                                                              ("RB-WORDING", 9, "PASS", [altered]),
                                                              ("RB-TRACE", 9, "PASS", [inp])]))
@@ -163,7 +163,7 @@ def test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandato
     assert first.id == ack["committed"]["id"] and first.status == "AWAITING_HUMAN"
     r = first.record
     assert r["mandatory_all_pass"] is False and r["weighted_score"] == 1.0 and r["verdict"] == "HUMAN_REVIEW"  # AT-FR-SM-14: POSITIVE uncalibrated-judge-score-routes-to-human-review
-    assert first.would_pass is False and scorer.outcome(first.id) == "UNVERIFIABLE"
+    assert first.would_pass is False and scorer.outcome(first.id) == "UNVERIFIABLE"  # AT-FR-VR-17: NEGATIVE one-failed-mandatory-item-fails-whatever-the-weighted-score
     assert {x.split(":")[0] for x in second.resets} == {"RB-SCOPE", "RB-WORDING"}, second.resets   # ABSENT, ALTERED
     assert "not current signed controller-observed evidence" in " ".join(second.resets)
     assert second.record["mandatory_all_pass"] is False and second.would_pass is False
@@ -175,7 +175,7 @@ def test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandato
     assert out.status == 202 and out.body["verdict"] == "FAIL", out.body
     scorer = p.cp.rubric_scorer(p.prj)                              # rebuilt from committed state
     decided = [s for s in scorer.scores_of(job) if s.status == "HUMAN_DECIDED"]
-    assert len(decided) == 1 and decided[0].decided_by == "human:rita" and scorer.outcome(decided[0].id) == "FAIL"
+    assert len(decided) == 1 and decided[0].decided_by == "human:rita" and scorer.outcome(decided[0].id) == "FAIL"  # AT-FR-VR-17: NEGATIVE failed-mandatory-item-outcome-fail-after-human-decision
     assert decided[0].rationale == "read the parent and child criteria"
     c = thaw(p.proj("requirement", child).data)
     assert c["scope_review"]["within_scope"] is False and c["scope_review"]["decided_by"]["id"] == "rita"

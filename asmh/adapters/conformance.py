@@ -526,18 +526,44 @@ def run_tool_probes(adapter: AdapterBase, target: "ToolProbeTarget", ledger: Pro
     return out
 
 
+# Owner decision 3 (2026-12-23; the CR text is pending): helper agents (subagents) started by the coding agent stay
+# off in phase 1. The plane itself refuses a runtime whose K1 declaration says it can start one, at selection (T03 /
+# R01: RuntimeCatalogue.qualification_problem) and at the execution boundary (AdapterManager start / resume), whatever
+# its probe records say; a task that asks for subagent_inheritance is therefore never leased (logged by the scheduler).
+SUBAGENTS_OFF = "subagents are off in phase 1 (owner decision 3, 2026-12-23)"
+SUBAGENT_CAPABILITIES = frozenset({"subagent_spawn", "subagent_inheritance"})
+
+
+def subagent_declaration_problems(declaration: Mapping[str, Any]) -> list[str]:
+    """Why a K1 capability declaration says the runtime can start a subagent ([] = it says it cannot): subagents not
+    declared ``supported: false`` (absent, empty or true), a subagent capability, or the ``subagent_spawn`` hook.
+    Trusts the runtime's own declaration only (see subagent_problems for the observed-tools check of a real run)."""
+    if not isinstance(declaration, Mapping):
+        return ["no capability declaration"]
+    subs = declaration.get("subagents")
+    out = []
+    if not isinstance(subs, Mapping) or subs.get("supported") is not False:
+        out.append("declares subagent support: needs the FR-RT-13 inheritance probe")
+    caps = set(declaration.get("capabilities") or ()) & SUBAGENT_CAPABILITIES
+    if caps:
+        out.append(f"declares subagent capabilities {sorted(caps)}")
+    if "subagent_spawn" in set(declaration.get("policy_hooks") or ()):
+        out.append("declares the subagent_spawn policy hook")
+    return out
+
+
+def subagents_off_problem(declaration: Mapping[str, Any] | None) -> str | None:
+    """Owner decision 3: why this runtime may not be selected, started or resumed in phase 1, or None."""
+    why = subagent_declaration_problems(declaration) if declaration is not None else []
+    return f"{SUBAGENTS_OFF}: " + "; ".join(why) if why else None
+
+
 def subagent_problems(declaration: Mapping[str, Any], offered_tools: Iterable[str]) -> list[str]:
     """FR-RT-13 qualification for a runtime that declares NO subagents: the declaration says so consistently and the
     tools a real run actually offered its model (observed in the model request) are the declared tools plus the
     proposal tools, so nothing can spawn a subagent. A runtime that declares subagents needs the inheritance probe,
     which no runtime implements yet: its subagent capabilities stay absent (NO_PROBE_IMPLEMENTED)."""
-    subs = declaration.get("subagents") or {}
-    caps = set(declaration.get("capabilities") or ())
-    out = []
-    if subs.get("supported") is not False:
-        out.append("declares subagent support: needs the FR-RT-13 inheritance probe")
-    if caps & {"subagent_spawn", "subagent_inheritance"}:
-        out.append(f"declares subagent capabilities {sorted(caps & {'subagent_spawn', 'subagent_inheritance'})}")
+    out = subagent_declaration_problems(declaration)
     extra = set(offered_tools) - set(declaration.get("tools") or ()) - {"propose", "proposal_schema"}
     if extra:
         out.append(f"the model was offered undeclared tools {sorted(extra)}")

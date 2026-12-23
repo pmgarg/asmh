@@ -39,7 +39,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from asmh.core.api import (Command, Conflict, EventDraft, NotFound, PreconditionFailed, ReadView, StateStore,
                            TransitionEngine, thaw)
 from asmh.core.interfaces import PolicyDenied, ValidationError, new_id
-from asmh.adapters.conformance import ProbeLedger, effective_capabilities
+from asmh.adapters.conformance import ProbeLedger, effective_capabilities, subagents_off_problem
 from asmh.adapters.endpoints import RunView
 from asmh.adapters.middleware import sr22_problems
 from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339, same_token
@@ -174,6 +174,9 @@ class RuntimeCatalogue:
     def qualification_problem(self, decl: Mapping[str, Any] | None) -> str | None:
         if decl is None:
             return "runtime not registered in this catalogue"
+        off = subagents_off_problem(decl)            # owner decision 3: no runtime that can start a subagent
+        if off:
+            return off
         return self.qualification_of(decl) if self.qualification_of is not None else None
 
     def served_policies(self) -> dict[str, list[str]]:

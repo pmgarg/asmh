@@ -27,39 +27,31 @@
     },
     "FR-RT-12": {
       "blocked_on": "CR",
-      "reason": "subagent support needs an owner CR"
+      "reason": "owner decision 3 (2026-12-23), CR pending: no subagent start request exists in phase 1; tool count: a builder run offers 7 tools (5 harness + 2 proposal tools), reviewer reading needed"
     },
     "FR-RT-13": {
       "blocked_on": "CR",
-      "reason": "subagent support needs an owner CR"
+      "reason": "owner decision 3 (2026-12-23), CR pending: 'no subagent can start' proven on the composed plane (test_cp30_at_d1.py); the CR text replacing the inheritance/limit probes for phase 1 must be merged and accepted by the reviewer (mandatory row)"
     },
     "FR-AD-03": {
-      "blocked_on": "OWNER",
-      "reason": "scope of the clause needs an owner decision"
+      "blocked_on": "PHASE",
+      "reason": "owner decision 11 (2026-12-23), CR pending: deployment target chosen in phase 4; GitHub API repository host is phase 4 work (phase 1 uses a Git repository on the controller's host)"
     },
     "FR-VR-14": {
       "blocked_on": "OWNER",
       "reason": "writable candidate mounts need an owner decision"
     },
     "FR-VR-17": {
-      "blocked_on": "OWNER",
-      "reason": "composed (cp24 round 3, tests/dev/test_at_rubric_composed.py): per-project RubricScorer over StoreHeldEvidence (B's signed store), rubric_score.submit routed through ControlPlane.proposal_pipeline (scorer_of/judge_job_of), K4 verification-jobs/{id}:human-decision -> human_decide -> record_scope_review; the evidence-less score is refused by schema and a failed mandatory item fails the score and the derived child on the composed plane. Left: OWNER decides the derivation_scope rubric items (ControlPlane.rubric_of hook; none composed = every score refused); CR: 'fails the gate' of a release is release-bound (cp23-CR-DRAFT-D-release-bound-gate-items)"
+      "blocked_on": "CODE",
+      "reason": "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending); derivation_scope rubric items of owner decision 10 (2026-12-23) not built yet"
     },
     "FR-VR-21": {
       "blocked_on": "CR",
       "reason": "K2 T16 change request (known item K2)"
     },
-    "FR-VR-05": {
-      "blocked_on": "OWNER",
-      "reason": "owner-held clause (human/owner input)"
-    },
     "FR-VR-08": {
       "blocked_on": "OWNER",
       "reason": "owner threshold not set"
-    },
-    "FR-VR-11": {
-      "blocked_on": "OWNER",
-      "reason": "owner-held clause (human/owner input)"
     },
     "FR-VR-19": {
       "blocked_on": "OWNER",
@@ -86,12 +78,12 @@
       "reason": "independent human REQUIREMENT_REVIEW and stakeholder map need the owner key (owner decision 2026-12-18 item 2)"
     },
     "FR-VR-29": {
-      "blocked_on": "CR",
-      "reason": "phase 1 part composed and proven (test plan from risks, NFRs, active profile, reported environments in the release-scope system verification); the WEB-* gate-item clause is release-bound and waits on cp23-CR-DRAFT-D-release-bound-gate-items"
+      "blocked_on": "PHASE",
+      "reason": "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): the WEB-* gate items at the release gate; phase 1 part proven (test_at_verify_compose.py FR-VR-29, marked)"
     },
     "FR-VR-37": {
-      "blocked_on": "CR",
-      "reason": "K-10 canary moves by the phase 1 scope CR (draft)"
+      "blocked_on": "PHASE",
+      "reason": "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): K-10-canary and APV-15 positive; phase 1 merge-blocking part proven (marked K-04, APV-01, APV-09, APV-09n)"
     },
     "FR-SM-04": {
       "blocked_on": "OWNER",
@@ -101,17 +93,13 @@
       "blocked_on": "REVIEW",
       "reason": "S1.17.14: the AT is a static check of the code registers (proven by tests); composed evidence cannot exist, so whether component evidence suffices is the independent reviewer's decision"
     },
-    "FR-VR-01": {
-      "blocked_on": "OWNER",
-      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests"
-    },
     "FR-VR-07": {
-      "blocked_on": "OWNER",
-      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; the AT is proven by test_at_verify_compose.py::test_at_fr_vr_07_*"
+      "blocked_on": "PHASE",
+      "reason": "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): full-suite run per release candidate; affected-set run per task proven (test_cp30_at_d1.py)"
     },
     "FR-VR-15": {
-      "blocked_on": "OWNER",
-      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests"
+      "blocked_on": "CODE",
+      "reason": "AT proven (marked); re-run after the owner decision 8 change to the candidate mounts and build output folder (FR-VR-14, worker D5)"
     },
     "FR-VR-28": {
       "blocked_on": "CR",
