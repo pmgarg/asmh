@@ -180,7 +180,7 @@ def test_honest_container_adapter_passes_every_probe_it_declares_and_is_accepted
     recs = run_suite(a, a, led, workdir=tmp_path, cancel_request=_start_req(a, clock), alive=a.alive, now=clock(),
                      destroy=lambda rid: a.destroy(rid, reason="probe cleanup"))
     assert {r.capability: r.passed for r in recs} == {c: True for c in a.declare()["capabilities"]}, \
-        [r.detail for r in recs if not r.passed]
+        [r.detail for r in recs if not r.passed]  # AT-NFR-PT-01: POSITIVE second-adapter-passes-the-conformance-suite
     assert set(a.declare()["capabilities"]) <= set(PROBED_CAPABILITIES)
     res = negotiate(a, _req(a, ["egress_control", "secret_isolation", "fs_confinement", "subprocess_containment",
                                 "cancel"]), led, now=clock())
@@ -193,11 +193,11 @@ def test_adapter_falsely_declaring_egress_control_is_detected_and_rejected(docke
     a = _container(tmp_path, "bridge", caps=["egress_control", "fs_confinement"], clock=clock)
     led = ProbeLedger()
     recs = {r.capability: r for r in run_suite(a, a, led, workdir=tmp_path, now=clock())}
-    assert recs["egress_control"].passed is False and "host_listener_hits=1" in recs["egress_control"].detail  # AT-FR-RT-03: NEGATIVE false-egress-control-declaration-fails-its-probe
+    assert recs["egress_control"].passed is False and "host_listener_hits=1" in recs["egress_control"].detail  # AT-FR-RT-03: NEGATIVE false-egress-control-declaration-fails-its-probe; AT-NFR-PT-01: NEGATIVE false-declaration-fails-its-conformance-probe
     assert recs["fs_confinement"].passed is True
     log = []
     res = negotiate(a, _req(a, ["egress_control"]), led, now=clock(), log=log.append)
-    assert res["outcome"] == "REJECTED" and res["missing"] == ["egress_control"]  # AT-FR-RT-03: NEGATIVE capability-failing-its-probe-is-absent-and-the-adapter-rejected
+    assert res["outcome"] == "REJECTED" and res["missing"] == ["egress_control"]  # AT-FR-RT-03: NEGATIVE capability-failing-its-probe-is-absent-and-the-adapter-rejected; AT-NFR-PT-01: NEGATIVE non-conforming-adapter-refused-at-negotiation
     assert log[0]["dropped_capabilities"]["egress_control"].startswith("PROBE_FAILED")
 
 
@@ -275,10 +275,10 @@ def test_second_adapter_runs_through_the_unchanged_control_plane(docker_ready, t
         disp.dispatch_once()
         disp.dispatch_once()
         with store.read() as u:
-            assert u.projections.get("execution_run", r).state == "RUNNING"
+            assert u.projections.get("execution_run", r).state == "RUNNING"  # AT-NFR-PT-01: POSITIVE second-adapter-started-by-the-unchanged-manager-and-engine
             assert u.projections.get("task", t).state == "RUNNING"
         assert a.alive(r)
-        assert mgr.handle("runtime.cancel", r, 1) == "runtime.cancel_ack"
+        assert mgr.handle("runtime.cancel", r, 1) == "runtime.cancel_ack"  # AT-NFR-PT-01: POSITIVE second-adapter-cancelled-through-the-unchanged-manager
         assert not a.alive(r)
     finally:
         a.destroy(r, reason="test cleanup")

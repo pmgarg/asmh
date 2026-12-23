@@ -175,7 +175,7 @@ def test_at_nfr_se_04_unregistered_or_changed_tools_denied():
     reg = ToolRegistry.packaged()
     e = reg.entries["read_file"]
     assert reg.admit("read_file", e.digest) is e
-    with pytest.raises(PolicyDenied, match="pinned digest"):
+    with pytest.raises(PolicyDenied, match="pinned digest"):  # AT-NFR-SE-04: NEGATIVE digest-mismatched-tool-refused-at-admission
         reg.admit("read_file", "sha256:" + "0" * 64)
     with pytest.raises(PolicyDenied, match="not registered"):
         reg.admit("launch_rocket", e.digest)

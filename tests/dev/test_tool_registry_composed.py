@@ -53,10 +53,10 @@ def test_the_plane_allows_only_registered_tools_and_logs_every_decision(run):
     registered = ToolRegistry.packaged().policy_tool_names()
     assert {"read_file", "write_file", "shell"} <= set(registered)
     r = ask(p, b2, rid, bearer, "read_file", {"path": "src/app.py"})
-    assert r.status == 200 and r.body["decision"] == "ALLOW", r.body
+    assert r.status == 200 and r.body["decision"] == "ALLOW", r.body  # AT-NFR-SE-04: POSITIVE registered-tool-call-allowed
     for tool in ("launch_rocket", "mcp__filesystem__write", "Read"):     # not in the registry (or not by that name)
         r = ask(p, b2, rid, bearer, tool, {"path": "src/app.py"})
-        assert r.body["decision"] == "DENY", (tool, r.body)
+        assert r.body["decision"] == "DENY", (tool, r.body)  # AT-NFR-SE-04: NEGATIVE unregistered-tool-call-denied
     logged = decisions(p)
     assert len(logged) == 4 and {d["decision"] for d in logged} == {"ALLOW", "DENY"}
     assert all(d["input_redacted"]["subject"]["run_id"] == rid for d in logged)

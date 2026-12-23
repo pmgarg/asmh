@@ -25,7 +25,7 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
     assert p.proj("approval", old.entity_id).state == "GRANTED"         # v2 approved: v1 not superseded yet
     res = p.fire("requirement", rid, "Q04", OWNER)
     assert p.state("requirement", rid) == "SUPERSEDED"
-    assert p.proj("approval", old.entity_id).state == "STALE"
+    assert p.proj("approval", old.entity_id).state == "STALE"  # AT-FR-GT-05: NEGATIVE superseded-requirement-marks-spec-approval-stale
     # approvals whose binding still holds stay GRANTED (the discovery approval, the design reviews)
     # checkpoint 23 B2 (C06.7): the human REQUIREMENT_REVIEW approvals bind a requirement SET; every set reviewed here
     # holds the superseded version, so their binding no longer holds and B marks them STALE in the same transaction
@@ -33,7 +33,7 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
     def set_review(a):
         return thaw(a.data).get("subject", {}).get("type") == "requirement_review"
     others = [a for a in p.listing("approval") if a.data.get("kind") != "SPEC" and not set_review(a)]
-    assert others and all(a.state == "GRANTED" for a in others), [(a.data.get("kind"), a.state) for a in others]
+    assert others and all(a.state == "GRANTED" for a in others), [(a.data.get("kind"), a.state) for a in others]  # AT-FR-GT-05: POSITIVE approvals-not-binding-the-requirement-stay-granted
     reviews = [a for a in p.listing("approval") if set_review(a)]
     assert reviews, "the SPEC approvals were granted without a requirement review"
     for a in reviews:
@@ -46,7 +46,7 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
     with store.read() as u:
         stale = [e for e in u.events.since(0) if e.envelope["subject"]["id"] == old.entity_id
                  and e.envelope.get("transition_id") == "A04"]
-    assert len(stale) == 1 and stale[0].envelope.get("causation_id") in set(res.event_ids)
+    assert len(stale) == 1 and stale[0].envelope.get("causation_id") in set(res.event_ids)  # AT-FR-GT-05: NEGATIVE stale-in-the-q04-transaction
     with store.read() as u:
         review_stale = [e for e in u.events.since(0) if e.envelope.get("transition_id") == "A04"
                         and e.envelope["subject"]["id"] in {a.entity_id for a in reviews}]

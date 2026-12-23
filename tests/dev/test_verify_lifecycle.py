@@ -68,7 +68,7 @@ def test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation(tmp
     desk = DefectReportDesk(p.eng, p.clock.iso, cap=2)
     for attempt in (1, 2):
         rep = desk.deliver(impl, observation(p, impl), MAT)
-        assert rep["report_no"] == attempt and leaks(rep, MAT) == []           # the sanitizer's own leak check
+        assert rep["report_no"] == attempt and leaks(rep, MAT) == []           # the sanitizer's own leak check  # AT-FR-VR-04: POSITIVE report-under-cap-delivered
         assert "expected-secret" not in rep["observed_behaviour"]
         assert defect_cap_not_reached(SimpleNamespace(entity=p.proj("task", impl)))[0]     # T13 guard, persisted data
         fail_and_retry(p, impl, attempt)
@@ -77,14 +77,14 @@ def test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation(tmp
     p2.prj = p.prj
     desk2 = DefectReportDesk(p2.eng, p2.clock.iso, cap=2)
     assert desk2.count(impl) == 2
-    with pytest.raises(CapReached):
+    with pytest.raises(CapReached):  # AT-FR-VR-04: NEGATIVE report-beyond-cap-refused
         desk2.deliver(impl, observation(p2, impl), MAT)
     t = p2.proj("task", impl)
     d = thaw(t.data["defect_reports"])
-    assert t.state == "FAILED_TERMINAL" and d["count"] == 2 and d["refused"]["report_no"] == 3 and d["cap_reached_at"]
-    assert [r["report_no"] for r in d["reports"]] == [1, 2] and all(r["audit"]["event"] == "defect_report.sanitized"
+    assert t.state == "FAILED_TERMINAL" and d["count"] == 2 and d["refused"]["report_no"] == 3 and d["cap_reached_at"]  # AT-FR-VR-04: NEGATIVE cap-moves-task-to-failed-terminal
+    assert [r["report_no"] for r in d["reports"]] == [1, 2] and all(r["audit"]["event"] == "defect_report.sanitized"  # AT-FR-VR-04: POSITIVE every-report-has-its-audit-record
                                                                      for r in d["reports"])
-    assert len(escalations(p2)) == 1                                       # T10's escalation.create (B)
+    assert len(escalations(p2)) == 1                                       # T10's escalation.create (B)  # AT-FR-VR-04: NEGATIVE cap-raises-one-escalation
     assert not defect_cap_not_reached(SimpleNamespace(entity=t))[0]
     with p2.store.read() as u:                                             # audit: every write by the controller
         evs = [e for e in u.events.since(0) if e.subject_id == impl and "defect" in str(e.envelope["payload"].get("note"))]
