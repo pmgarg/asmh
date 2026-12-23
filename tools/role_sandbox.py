@@ -551,7 +551,11 @@ def _probe_run_endpoints(engine, issuer: WorkloadIdentityIssuer):
     clock = lambda: datetime.datetime.now(datetime.timezone.utc)  # noqa: E731
     bundle = {"version": "role-sandbox-probe", "digest": "sha256:" + "0" * 64}
     runs = EngineRunDirectory(engine.store, authenticate=authenticate, policy_bundle=lambda r: bundle, clock=clock)
-    sink = EngineRunSink(engine, renew=LeaseManager(engine).renew)
+    # checkpoint 30 (CP26-02): a sink renews a lease only under the run's current data admission (no port: nothing is
+    # renewed). The probe plane composes no owner-signed admission and its runs move no data (PLANNING stand-ins that
+    # never run): its run_api cells test identity and lease, so its port admits its own synthetic probe runs (the
+    # composed root, ControlPlane.run_endpoints, passes ControlPlane._run_admission_problem)
+    sink = EngineRunSink(engine, renew=LeaseManager(engine).renew, admission=lambda run_id: None)
     return RunEndpoints(store=engine.store, runs=runs, sink=sink, policy=_NoPolicyBundle(), clock=clock)
 
 

@@ -76,11 +76,21 @@ def _cite(d: Mapping[str, Any], decided: Callable[[Mapping[str, Any]], None],
 
 
 class PolicyEnforcementPoint:
+    """Checkpoint 30 (CP26-02 / CR-0029, the R1a equivalent-defect audit): with `admission(input) -> why refused or
+    None` (the control plane's CURRENT data admission of the effect's project and requesting run; the composition
+    passes it for the dependency controller), `admitted_effect` asks it as the last step before the effect, inside the
+    run's admission linearization point: an admission revoked after the decision (while the caller bound a closure,
+    fetched or re-checked authority) refuses the effect (PolicyDenied); a port that fails refuses. Pre-fix only the
+    run's stop barrier was re-checked at effect time. Without a port the PEP behaves as before (the run permission
+    decider's PEP decides only; its B2 route has its own final authorization check)."""
+
     def __init__(self, engine: PolicyEngine, *, approvals: Any = None,
-                 rejection_limit: int = DEFAULT_REJECTION_LIMIT):
+                 rejection_limit: int = DEFAULT_REJECTION_LIMIT,
+                 admission: Callable[[Mapping[str, Any]], str | None] | None = None):
         if rejection_limit < 1:
             raise ValueError("rejection_limit must be at least 1")
         self.engine, self.approvals, self.rejection_limit = engine, approvals, rejection_limit
+        self.admission = admission
 
     def enforce(self, inp: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T], *,
                 decided: Callable[[Mapping[str, Any]], None] | None = None) -> T:
@@ -123,6 +133,7 @@ class PolicyEnforcementPoint:
         gate = getattr(self.engine, "admit_effect", None)
         if not isinstance(run_id, str) or not run_id or not callable(gate):
             self._admit(inp, d)
+            self._data_admitted(inp, d)
             return effect()
         why = gate(run_id, limit=self.rejection_limit)
         if why is not None:
@@ -130,9 +141,23 @@ class PolicyEnforcementPoint:
                                         **({"decision": dict(d)} if d is not None else {}), run_id=run_id,
                                         suspend_run=True, reason=why)
         try:
+            self._data_admitted(inp, d)             # checkpoint 30: the last step before the effect, in flight
             return effect()
         finally:
             self.engine.settle_effect(run_id)
+
+    def _data_admitted(self, inp: Mapping[str, Any], d: Mapping[str, Any] | None) -> None:
+        """Checkpoint 30 (CP26-02 / CR-0029): the composed data-admission port's answer NOW, or nothing without a
+        port. Refused (or the port failing): PolicyDenied, the effect never runs."""
+        if self.admission is None:
+            return
+        try:
+            why = self.admission(inp)
+        except Exception as e:                      # noqa: BLE001 - an admission that cannot be read refuses
+            why = f"the data admission could not be checked ({type(e).__name__})"
+        if why is not None:
+            raise PolicyDenied(f"the effect is refused: the current data admission does not hold (CR-0029, fail "
+                               f"closed): {why}", **({"decision": dict(d)} if d is not None else {}))
 
     def _admit(self, inp: Mapping[str, Any], d: Mapping[str, Any] | None) -> None:
         """Checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier for the input's run, checked before the action

@@ -62,6 +62,7 @@ def completion_gate_problem(view: Any, task: Any, run_id: str) -> str | None:
 
 
 ACK_RECORD = "proposal_ack"
+DATA_ADMISSION_REFUSED = "DATA_ADMISSION_REFUSED"   # request.rejected reason: the run's current data admission
 RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
 MODEL_RECORD = "run_model"                 # C6: what answered the run's model calls (record id = run id)
 CONTEXT_RECORD = "run_context"             # batch 22: the context bundle a run was started on (record id = run id)
@@ -428,7 +429,21 @@ class EngineRunSink:
     classes; the same check as the permission route, a runtime start and every model call). Refused (or the port
     failing), the proposal is REJECTED before any committer runs and the refusal is its recorded ack. A sink given a
     pipeline but no admission port rejects every proposal (fail closed). A retried proposal whose ack was recorded
-    gets that ack (the receipt of what was decided then) and commits nothing."""
+    gets that ack (the receipt of what was decided then) and commits nothing.
+
+    Results and heartbeats (checkpoint 30, the R1a equivalent-defect audit, CP26-02 / CR-0029): the same CURRENT
+    admission is asked before a result is recorded and before a lease is renewed. Pre-fix both committed whatever the
+    admission said (an owner key revoked, the admission record altered, the profile unusable: the run's COMPLETED
+    result was ACCEPTED, R12 and T06 committed; its heartbeat renewed the lease). Now, refused (or the port failing,
+    or no port composed: fail closed):
+    * a COMPLETED or FAILED result commits nothing of the run's (no record:run_result, no R12) and the run fails
+      closed: K2 R13 with failure class POLICY (coupled T10: the task FAILED_TERMINAL, the owner's escalation, the
+      lease revoked; stop transitions, so they commit while the profile is unusable). The ack is REJECTED naming the
+      data admission. A CANCELLED result still belongs to the cancel path (R09/R11), as before;
+    * a heartbeat renews nothing and is answered REVOKED (K1 s5: the shim stops the runtime; the lease ends at its
+      expiry, the reaper's R14); the refusal is logged (request.rejected, reason DATA_ADMISSION_REFUSED).
+    A replayed result or heartbeat gets its stored reply from the endpoint (the receipt of what was decided then) and
+    commits nothing new."""
 
     def __init__(self, engine: TransitionEngine, *, pipeline: ProposalPipeline | None = None,
                  telemetry: Any = None, log: Callable[[dict[str, Any]], None] | None = None,
@@ -449,11 +464,22 @@ class EngineRunSink:
             return self._proposal(run, body)
         if endpoint == "result":
             return self._result(run, body)
-        if endpoint == "heartbeat" and self._renew is not None:
+        if endpoint == "heartbeat" and (self._renew is not None or self._admission is not None):
             return self._heartbeat(run, body)
         return None
 
     def _heartbeat(self, run: RunView, body: Mapping[str, Any]) -> dict[str, Any]:
+        refused = self._current_admission_refusal(run, "heartbeat")
+        if refused is not None:
+            # checkpoint 30 (CP26-02): no renewal for a run whose data admission does not hold now; REVOKED stops the
+            # runtime (K1 s5), the lease is not extended and ends at its expiry
+            with self.engine.store.transaction() as uow:
+                self._rejected(uow, run, "heartbeat", {"status": 200, "reason": DATA_ADMISSION_REFUSED,
+                                                       "detail": refused[:2000]})
+            self._log({"run_id": run.run_id, "endpoint": "heartbeat", "refused": refused})
+            return {"status": "REVOKED", "reason": DATA_ADMISSION_REFUSED}
+        if self._renew is None:
+            return None                     # no renewal port: the heartbeat renews nothing (the endpoint's own ack)
         try:
             lease = self._renew(run.task_id, body["fencing_token"])
         except Conflict as e:
@@ -488,6 +514,19 @@ class EngineRunSink:
                                project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
         return ack
 
+    def _current_admission_refusal(self, run: RunView, what: str) -> str | None:
+        """Why the run may not commit a result or renew its lease NOW (its current data admission), or None. No port
+        composed, or a port that fails: refused (fail closed)."""
+        if self._admission is None:
+            return (f"{what} refused: no data admission port is composed for the run's results and heartbeats "
+                    f"(CR-0029, fail closed)")
+        try:
+            why = self._admission(run.run_id)
+        except Exception as e:                                     # noqa: BLE001 - an unreadable admission refuses
+            why = f"the run's data admission could not be checked ({type(e).__name__})"
+        return None if why is None else (f"{what} refused: the run's current data admission does not hold "
+                                         f"(CR-0029, fail closed): {why}")
+
     def _admission_refusal(self, run: RunView) -> str | None:
         """Why the run may not commit a proposal NOW (its current data admission), or None. No pipeline composed: None
         (RejectAllProposals refuses every proposal itself)."""
@@ -520,6 +559,9 @@ class EngineRunSink:
         status = r["status"]
         if status == "CANCELLED":
             return {"run_id": run.run_id, "status": "ACCEPTED"}     # the cancel path (R09/R11) owns this run's end
+        refused = self._current_admission_refusal(run, "result")
+        if refused is not None:
+            return self._fail_not_admitted(run, r, refused)
         tid = "R12" if status == "COMPLETED" else "R13"
         ref = self._record_result(run, r, tid)
         with self.engine.store.read() as u:
@@ -541,6 +583,31 @@ class EngineRunSink:
         self._mark_result(run, r, ref, "ACCEPTED", tid, [])
         self._audit(run)
         return {"run_id": run.run_id, "status": "ACCEPTED"}
+
+    def _fail_not_admitted(self, run: RunView, r: Mapping[str, Any], refused: str) -> dict[str, Any]:
+        """Checkpoint 30 (CP26-02 / CR-0029): the result of a run whose data admission does not hold now. Nothing the
+        run reported is stored (no record:run_result, no result_ref, no R12); the run fails closed by K2 R13 with
+        failure class POLICY (its coupled T10 ends the task FAILED_TERMINAL with the owner's escalation and revokes
+        the lease), keyed by the request's idempotency key; the event names the refusal, not the result. A run no
+        longer in an R13 source state, or an R13 the engine refuses, is left where it is (logged by the engine); the
+        result is REJECTED either way."""
+        errors = [refused[:2000]]
+        with self.engine.store.read() as u:
+            cur = u.projections.get("execution_run", run.run_id)
+        if cur is not None and cur.state in RESULT_FROM["R13"]:
+            failure = {"class": "POLICY", "detail": f"data not admitted: {refused}"[:1000]}
+            try:
+                self.engine.transition(Command("execution_run", run.run_id, "R13", cur.version, SINK_ACTOR,
+                                               r["idempotency_key"], run.project_id,
+                                               guard_inputs={"failure_class": "POLICY"},
+                                               payload={"trigger": "runtime.result", "status": "FAILED",
+                                                        "reported_status": r.get("status"), "failure": failure},
+                                               fencing_token=r["fencing_token"]))
+            except (PreconditionFailed, Conflict) as e:
+                failed = [f"{f}" for f in (e.extensions.get("failed") or ())]
+                errors += [str(e), *failed]
+        self._log({"run_id": run.run_id, "transition": "R13", "refused": refused})
+        return {"run_id": run.run_id, "status": "REJECTED", "errors": errors}
 
     def _record_result(self, run: RunView, r: Mapping[str, Any], tid: str) -> str | None:
         """Durable K1 result (S1.6.1; D's build jobs read it): `record:run_result` <run id> holds the result AS

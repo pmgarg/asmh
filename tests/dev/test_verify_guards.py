@@ -22,6 +22,10 @@ class _View:
         with self.engine.store.read() as u:
             return list(ReadView(u).record_provenance(kind, entity_id))
 
+    def field_writer(self, kind, entity_id, key):       # checkpoint 30: the provenance of the obligation set (T12)
+        with self.engine.store.read() as u:
+            return ReadView(u).field_writer(kind, entity_id, key)
+
 
 def _ctx(c, state=None, **data):
     from types import SimpleNamespace
