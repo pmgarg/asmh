@@ -625,14 +625,14 @@
       },
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "scripted-suite-ledger-reconciles-within-one-percent",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "altered-usage-record-fails-suite-reconciliation",
        "case": null
       },
       {
@@ -653,7 +653,7 @@
       "asmh/sched/project.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement; the per-run reconciliation within 1% is also shown on composed runs Checkpoint 27 cold review 2: the suite audit's ledger section reconciles every run (a gap-only run fails it) and every usage-record reader checks CR-0028 rule 2 against the plane's model-profile store (fail closed).",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-ledger-reconciles-within-one-percent, negative altered-usage-record-fails-suite-reconciliation); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement; the per-run reconciliation within 1% is also shown on composed runs Checkpoint 27 cold review 2: the suite audit's ledger section reconciles every run (a gap-only run fails it) and every usage-record reader checks CR-0028 rule 2 against the plane's model-profile store (fail closed).",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -1790,6 +1790,18 @@
        "id": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_sixteen_of_twenty_correct_passes",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "component evidence of the S1.9.5 builder hold only (owner decision 9 accuracy acceptance tooling), not of the routing or attempt-limit clause; no positive/negative case is taken from it"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_nineteen_labelled_failures_are_blocked_even_when_all_agree",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "component evidence of the S1.9.5 builder hold only (owner decision 9 accuracy acceptance tooling), not of the routing or attempt-limit clause; no positive/negative case is taken from it"
       }
      ],
      "positive": [
@@ -1826,10 +1838,10 @@
       "asmh/verify/run_failures.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "each run-reported and verifier-observed failure class is routed per the LLD recovery table and the attempt limit is enforced on the composed plane; the builder hold (S1.9.5 classifier threshold) keeps the row open",
+     "verdict_reason": "each run-reported and verifier-observed failure class is routed per the LLD recovery table and the attempt limit is enforced on the composed plane; the builder hold (S1.9.5) keeps the row open: needs >= 20 real failures labelled blind by the owner (decision 9); the decision 9 accuracy tooling is mapped as component evidence (tests/dev/test_cp30_classifier_accuracy.py)",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
+     "blocked_on": "OWNER",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']",
@@ -8693,14 +8705,14 @@
      "positive": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "scripted-suite-every-run-has-a-complete-trace",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "run-with-spans-dropped-has-incomplete-trace",
        "case": null
       }
      ],
@@ -8717,7 +8729,7 @@
       "asmh/api/telemetry.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the mapped test asserts a full trace for every run of the $0 scripted suite (one project, composed plane, real Pi runtime, scripted model) with probes; the AT asks it of every run in the phase 1 eval suite (registered corpus, real models), and FR-RT-09's span coverage of tool calls, policy decisions, cost and errors is checked only as far as the audit's required attributes go. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-every-run-has-a-complete-trace, negative run-with-spans-dropped-has-incomplete-trace); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). the mapped test asserts a full trace for every run of the $0 scripted suite (one project, composed plane, real Pi runtime, scripted model) with probes; the AT asks it of every run in the phase 1 eval suite (registered corpus, real models), and FR-RT-09's span coverage of tool calls, policy decisions, cost and errors is checked only as far as the audit's required attributes go. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -11481,22 +11493,98 @@
      "pass_condition": "Classifier accuracy on a labelled failure set reaches the threshold set in phase 0 (TBC); a diagnosis record is present on every failed evidence record; low confidence yields UNKNOWN.",
      "evidence_kind": "TEST",
      "required_level": "COMPOSED",
-     "provided_level": null,
-     "nodes": [],
-     "positive": [],
-     "negative": [],
+     "provided_level": "COMPONENT",
+     "nodes": [
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_sixteen_of_twenty_correct_passes",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "owner decision 9 accuracy acceptance tooling (tools/classifier_accuracy.py, synthetic archives and synthetic owner key): 16 of 20 owner labels agree with the sealed system answers: PASS (decision 9 boundary 80%)"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_fifteen_of_twenty_correct_fails",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "owner decision 9 accuracy acceptance tooling (tools/classifier_accuracy.py, synthetic archives and synthetic owner key): 15 of 20: FAIL"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_nineteen_labelled_failures_are_blocked_even_when_all_agree",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "owner decision 9 accuracy acceptance tooling (tools/classifier_accuracy.py, synthetic archives and synthetic owner key): 19 labelled (all agreeing) and 25 exported/19 labelled: BLOCKED (n < 20); an empty label set is never signed"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_labels_altered_after_signing_are_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "owner decision 9 accuracy acceptance tooling (tools/classifier_accuracy.py, synthetic archives and synthetic owner key): a label changed after the owner signed: signature invalid, refused; a non-OWNER_APPROVER key refused at signing and import; a register without the key verifies nothing"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_system_answers_changed_after_export_are_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "owner decision 9 accuracy acceptance tooling (tools/classifier_accuracy.py, synthetic archives and synthetic owner key): sealed answers changed after export do not open the commitment the owner signed; recomputing the commitment into the packet breaks the signed packet digest; edited thresholds and labels of an older export refused"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_the_packet_leaks_no_classification",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "owner decision 9 accuracy acceptance tooling (tools/classifier_accuracy.py, synthetic archives and synthetic owner key): the blind packet carries failure evidence and references only: no recorded class, action, submitted label, confidence, failure key or salt; ids F01.. shuffled"
+      },
+      {
+       "id": "tests/dev/test_cp30_classifier_accuracy.py::test_only_committed_sealed_archives_count_and_a_hidden_failure_refuses_the_export",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "owner decision 9 accuracy acceptance tooling (tools/classifier_accuracy.py, synthetic archives and synthetic owner key): only archives the runner inventory committed and sealed count; a removed or altered committed archive refuses the export"
+      }
+     ],
+     "positive": [
+      {
+       "node": "tests/dev/test_cp30_classifier_accuracy.py::test_sixteen_of_twenty_correct_passes",
+       "scenario": "sixteen-of-twenty-owner-labels-pass-decision-9",
+       "case": null
+      }
+     ],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_classifier_accuracy.py::test_fifteen_of_twenty_correct_fails",
+       "scenario": "fifteen-of-twenty-fails-decision-9",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_classifier_accuracy.py::test_nineteen_labelled_failures_are_blocked_even_when_all_agree",
+       "scenario": "nineteen-labelled-failures-blocked",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_classifier_accuracy.py::test_labels_altered_after_signing_are_refused",
+       "scenario": "labels-altered-after-signing-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_classifier_accuracy.py::test_system_answers_changed_after_export_are_refused",
+       "scenario": "system-answers-changed-after-export-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_classifier_accuracy.py::test_the_packet_leaks_no_classification",
+       "scenario": "packet-leaks-no-system-classification",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
       "asmh/verify/recovery.py",
       "asmh/verify/recovery_qualification.py",
-      "asmh/verify/run_failures.py"
+      "asmh/verify/run_failures.py",
+      "tools/classifier_accuracy.py"
      ],
-     "builder_verdict": "DOES_NOT_PROVE",
-     "verdict_reason": "no test function names this AT or is hand-mapped to it; register tests listed as unreviewed candidates",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "needs >= 20 real failures labelled blind by the owner (decision 9). Owner decision 9 (approved 2026-12-23) fixes the threshold the AT left TBC before any result: >= 80% correct on >= 20 REAL failures labelled blind by the owner. The acceptance tooling is mapped as COMPONENT evidence only (synthetic archives and labels): 16/20 PASS, 15/20 FAIL, 19 labelled BLOCKED, labels altered after the owner's OWNER_APPROVER signature refused, system answers changed after export refused (salted commitment signed with the labels), the blind packet carries no classification. The measurement itself does not exist yet: the repository holds no archived run (run archives are runner-private), so 0 real recorded failures are countable here. The AT's other clauses (a diagnosis record on every failed evidence record; low confidence yields UNKNOWN) are not mapped in this row.",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "blocked_on": "OWNER",
+     "review": "body of each mapped function read against decision 9 and the pass condition",
      "unreviewed_candidates": [
       "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']",
       "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed",
@@ -16024,7 +16112,7 @@
      "positive": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "scripted-suite-backward-query-reaches-approved-requirements",
        "case": null
       },
       {
@@ -16036,7 +16124,7 @@
      "negative": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "revoked-spec-approval-breaks-backward-query",
        "case": null
       }
      ],
@@ -16050,7 +16138,7 @@
       "asmh/thread/trace_report.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "backward query from a digest reaches the approved requirement (component) and the scripted suite audit checks every delivered digest; the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-backward-query-reaches-approved-requirements, negative revoked-spec-approval-breaks-backward-query); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). backward query from a digest reaches the approved requirement (component) and the scripted suite audit checks every delivered digest; the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -20298,14 +20386,14 @@
      "positive": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "scripted-suite-control-plane-share-under-ten-percent",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "no-spans-control-plane-share-not-measurable",
        "case": null
       }
      ],
@@ -20316,7 +20404,7 @@
       "asmh/api/telemetry.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Analysis AT (trace analysis). The mapped test computes the control-plane share of run wall time on the $0 scripted suite (composed, real Pi runtime, scripted model) and asserts < 10%; that is a check of the analysis code on one scripted project, not a measured analysis of the phase 1 eval suite, and no measured-data artefact exists",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-control-plane-share-under-ten-percent, negative no-spans-control-plane-share-not-measurable); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). Analysis AT (trace analysis). The mapped test computes the control-plane share of run wall time on the $0 scripted suite (composed, real Pi runtime, scripted model) and asserts < 10%; that is a check of the analysis code on one scripted project, not a measured analysis of the phase 1 eval suite, and no measured-data artefact exists",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -20443,14 +20531,14 @@
      "positive": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "scripted-suite-trace-completeness-holds",
        "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-       "scenario": null,
+       "scenario": "dropped-run-spans-fail-trace-completeness",
        "case": null
       }
      ],
@@ -20461,7 +20549,7 @@
       "asmh/api/telemetry.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "trace check on the scripted suite only. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-trace-completeness-holds, negative dropped-run-spans-fail-trace-completeness); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). trace check on the scripted suite only. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",

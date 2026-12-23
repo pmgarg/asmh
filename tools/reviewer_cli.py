@@ -168,6 +168,14 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         checked before anything is recorded; the ledger journal (RECORDED -> PUBLISHED -> CONSUMED) makes a failed or
         killed import resumable: rerun the same command with the same DECISION.json (CP24-03)
 
+  reviewer_cli.py classifier-labels --packet PACKET.json --labels LABELS.json --credential-file PATH --out FILE
+        Owner decision 9 (2026-12-23; FR-VR-08, FR-SM-04): OWNER_APPROVER only, ON THE OWNER'S OWN MACHINE. The
+        failure-classifier acceptance: PACKET.json is the BLIND packet tools/classifier_accuracy.py export wrote on the
+        runner (failure evidence only, never the system's answer); LABELS.json is your {case_id: recovery class},
+        written from the packet alone. Shows the packet digest, the answers commitment, the thresholds and the label
+        counts, asks for the confirmation phrase and writes the signed asmh-classifier-owner-labels/1 record
+        (tools/classifier_accuracy.py import / compute verify it against the reviewer register)
+
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key). Since
 checkpoint 24 (CP23-05) the owner's OWNER_APPROVER key is used only on the owner's own machine: never export it on a
 runner or the builder machine; the runner side of every owner decision is export-request / import-decision.
@@ -560,6 +568,27 @@ def replay_invalidation(cred, report: dict, *, run: str, handle: str, reason: st
         raise ValidationError(str(e)) from None
 
 
+def _classifier_accuracy():
+    """tools/classifier_accuracy.py (beside this file), however this CLI was imported."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("classifier_accuracy", Path(__file__).resolve().with_name(
+        "classifier_accuracy.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def classifier_labels(cred, packet: dict, labels: dict, *, confirm) -> dict:
+    """Owner decision 9: the owner's signed blind labels of the failure-classifier acceptance packet (OWNER_APPROVER
+    only; the body binds the packet digest, the answers commitment, the thresholds and every label)."""
+    CA = _classifier_accuracy()
+    if cred.role != OWNER_APPROVER:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {OWNER_APPROVER}: the classifier labels are the "
+                           "owner's")
+    body = CA.labels_body(packet, labels, identity=cred.identity, key_id=cred.key_id, labelled_at=_now())
+    return _owner_sign(cred, CA.LABELS_FORMAT, body, CA.labels_summary(body), CA.labels_phrase(body), confirm)
+
+
 def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
     """CP22-04: the owner's signed authorization of one archive-authority operation (first bootstrap, adoption,
     baseline, archive or key retirement, root migration) exactly as the runner's dry run printed its REQUEST
@@ -766,6 +795,10 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--statement", required=True)
     p.add_argument("--packet")
     p.add_argument("--register", default=str(ROOT / "governance/reviewers/register.json"))
+    p = sub.add_parser("classifier-labels")
+    p.add_argument("--credential-file")
+    for a in ("--packet", "--labels", "--out"):
+        p.add_argument(a, required=True)
     p = sub.add_parser("import-decision")
     for a in ("--request", "--decision", "--runner", "--register", "--ledger", "--out"):
         p.add_argument(a, required=True)
@@ -995,6 +1028,11 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out, rec)
             _write_new(args.report_out, report)
             print(f"signed qualification evidence ({rec['body']['result']}) written to {args.out}")
+        elif args.cmd == "classifier-labels":
+            rec = classifier_labels(load_credential(_cred_path(args)), _read_json(args.packet),
+                                    _read_json(args.labels), confirm=confirm)
+            _write_new(args.out, rec)
+            print(f"signed classifier labels ({len(rec['body']['labels'])}) written to {args.out}")
         elif args.cmd == "revoke":
             path = Path(args.register)
             new = ReviewerRegister.load(path).revoke(args.key_id, args.reason)

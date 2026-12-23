@@ -62,15 +62,15 @@ def test_at_eval_suite_clauses_hold_on_the_scripted_suite(evidence, base_registr
     led = a["ledger"]
     assert led["ok"], led["problems"]
     assert all(r["calls"] > 0 and r["ok"] for r in led["runs"].values()), led["runs"]
-    assert led["ledger_usd"] > 0 and led["relative_diff"] <= 0.01, led
+    assert led["ledger_usd"] > 0 and led["relative_diff"] <= 0.01, led  # AT-FR-CP-07: POSITIVE scripted-suite-ledger-reconciles-within-one-percent
     # AT-FR-RT-09 / AT-NFR-OB-01
-    assert a["trace"]["ok"], a["trace"]["problems"]
+    assert a["trace"]["ok"], a["trace"]["problems"]  # AT-FR-RT-09: POSITIVE scripted-suite-every-run-has-a-complete-trace  # AT-NFR-OB-01: POSITIVE scripted-suite-trace-completeness-holds
     # AT-NFR-PF-02
-    assert a["overhead"]["ok"] and a["overhead"]["ratio"] < 0.10, {k: v for k, v in a["overhead"].items() if k != "runs"}
+    assert a["overhead"]["ok"] and a["overhead"]["ratio"] < 0.10, {k: v for k, v in a["overhead"].items() if k != "runs"}  # AT-NFR-PF-02: POSITIVE scripted-suite-control-plane-share-under-ten-percent
     # AT-FR-DT-02
     th = a["thread"]
     assert th["ok"], th["problems"]
-    assert th["delivered"] and all(th["reached"][c] for c in th["delivered"]), th
+    assert th["delivered"] and all(th["reached"][c] for c in th["delivered"]), th  # AT-FR-DT-02: POSITIVE scripted-suite-backward-query-reaches-approved-requirements
     assert th["mandatory"], "the trial's spec has MANDATORY requirements"
     s = suite_audit([a])
     assert s["ok"] and s["projects"] == 1 and s["runs"] == len(started), s["problems"]
@@ -79,11 +79,11 @@ def test_at_eval_suite_clauses_hold_on_the_scripted_suite(evidence, base_registr
     # ---- probes (trust anchors) --------------------------------------------------------------------------------
     # ABSENT: no spans at all -> every run's trace is missing, overhead cannot be computed
     none = project_audit(p.cp, p.prj, spans=[])
-    assert not none["trace"]["ok"] and not none["overhead"]["ok"] and none["ledger"]["ok"]
+    assert not none["trace"]["ok"] and not none["overhead"]["ok"] and none["ledger"]["ok"]  # AT-NFR-PF-02: NEGATIVE no-spans-control-plane-share-not-measurable
     # EMPTY: one run's spans dropped -> that run's trace is incomplete
     one = sorted(a["ledger"]["runs"])[0]
     dropped = project_audit(p.cp, p.prj, spans=[x for x in spans if x.attributes.get("asmh.run_id") != one])
-    assert any(one in q for q in dropped["trace"]["problems"]), dropped["trace"]["problems"]
+    assert any(one in q for q in dropped["trace"]["problems"]), dropped["trace"]["problems"]  # AT-FR-RT-09: NEGATIVE run-with-spans-dropped-has-incomplete-trace  # AT-NFR-OB-01: NEGATIVE dropped-run-spans-fail-trace-completeness
     # ALTERNATE PATH: another run's spans re-sent claiming the dropped run's identity are re-stamped by the collector
     # with the identity of the run they were authenticated for, so they never complete the dropped run's trace
     from asmh.api.api import Collector
@@ -110,7 +110,7 @@ def test_at_eval_suite_clauses_hold_on_the_scripted_suite(evidence, base_registr
                      actor={"id": "asmh-model-gateway", "kind": "service"}, idempotency_key="probe-altered",
                      expected_version=victim.version)
     altered = project_audit(p.cp, p.prj, spans=spans)
-    assert not altered["ledger"]["ok"] and any(victim.data["run_id"] in q for q in altered["ledger"]["problems"])
+    assert not altered["ledger"]["ok"] and any(victim.data["run_id"] in q for q in altered["ledger"]["problems"])  # AT-FR-CP-07: NEGATIVE altered-usage-record-fails-suite-reconciliation
     assert not suite_audit([altered])["ok"]
     # OLDER COPY: the validated approves link names the SPEC approval at the version it had when GRANTED; once the
     # owner revokes it (A05: a new version of the approval record) that older copy approves nothing, and the backward
@@ -121,6 +121,6 @@ def test_at_eval_suite_clauses_hold_on_the_scripted_suite(evidence, base_registr
     assert spec, "the trial's requirements were approved by SPEC grants"
     p.approvals.revoke(spec[0].entity_id, F.OWNER)
     stale = project_audit(p.cp, p.prj, spans=spans)
-    assert not stale["thread"]["ok"], stale["thread"]
+    assert not stale["thread"]["ok"], stale["thread"]  # AT-FR-DT-02: NEGATIVE revoked-spec-approval-breaks-backward-query
     # and an empty suite proves nothing
     assert not suite_audit([])["ok"]
