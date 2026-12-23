@@ -13,7 +13,12 @@ engine's whole-evaluation deadline (X07), its rejection-limit count and the run 
 this path; losing one delivery of the first request (the old count-based stall's weakness) still passes.
 
 The production behaviour is pinned, not changed: a decision slower than 250 ms is DENY PDP_TIMEOUT and a re-send of
-the same idempotency key replays that DENY, never the late decision."""
+the same idempotency key replays that DENY, never the late decision.
+
+Checkpoint 29 (cold review P1-1, K1 s2 "permission: 250 ms, fail closed"): the shim's 250 ms are the permission
+OPERATION's, from its first send (no longer 3 x 250 ms, one per delivery). The scenarios are unchanged; only how this
+file picks the request to slow (by arrival at the endpoint) and the delivery to lose (the first one: the only kind the
+shim still re-sends) follow it."""
 from __future__ import annotations
 
 import threading
@@ -27,28 +32,38 @@ from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 from tests.dev.test_pi_greenfield import REQUEST, feed, gp, stall_first_permission  # noqa: F401 (fixture)
 
 
-def _slow_retry_decision(monkeypatch, delay_s: float = 0.3) -> list:
-    """The first retry's (second request's) decision takes `delay_s`, longer than the plane's 250 ms window."""
+def _slow_retry_decision(monkeypatch, seen: dict, delay_s: float = 0.3):
+    """The first retry's (second request's) decision takes `delay_s`, longer than the plane's 250 ms window. The
+    requests are told apart by the order in which they ARRIVE at the endpoint (`seen`, from stall_first_permission).
+    Checkpoint 29 (cold review P1-1): was the order in which the decider saw them, which is the arrival order only
+    while the shim re-sent the stalled first request for 3 x 250 ms; with the 250 ms belonging to the permission
+    operation the model's retry reaches the decider BEFORE the stalled first request does, so that order slowed the
+    first request instead of the retry. Returns a function giving the requests' keys in arrival order."""
     from asmh.adapters import runflow as RF
-    orig, keys, lock = RF.LoopCheckedDecider.decide, [], threading.Lock()
+    orig = RF.LoopCheckedDecider.decide
 
-    def decide(self, run, request):
-        with lock:
-            if request["idempotency_key"] not in keys:
-                keys.append(request["idempotency_key"])
-            slow = len(keys) == 2 and request["idempotency_key"] == keys[1]
-        if slow:
+    def arrived() -> list:
+        keys: list = []
+        for k, _ in list(seen["arrivals"]):
+            if k not in keys:
+                keys.append(k)
+        return keys
+
+    def decide(self, run, request, **kw):
+        keys = arrived()
+        if len(keys) > 1 and request["idempotency_key"] == keys[1]:
             time.sleep(delay_s)
-        return orig(self, run, request)
+        return orig(self, run, request, **kw)
     monkeypatch.setattr(RF.LoopCheckedDecider, "decide", decide)
-    return keys
+    return arrived
 
 
 def test_a_retry_decided_after_the_plane_window_is_refused_pdp_timeout_and_retried_again(gp, monkeypatch):
     seen = stall_first_permission(monkeypatch)
-    keys = _slow_retry_decision(monkeypatch)
+    arrived = _slow_retry_decision(monkeypatch, seen)
     rep = G.flow(gp, REQUEST, before=feed, timeout=240, stages=G.STAGES[:3])
     assert "stopped" not in rep, rep
+    keys = arrived()
     retries = gp.model.retries
     assert len(retries) == 2, retries
     assert "NO_DECISION_FAIL_CLOSED" in retries[0]                    # the shim's window passed (K1 s2)
@@ -61,21 +76,29 @@ def test_a_retry_decided_after_the_plane_window_is_refused_pdp_timeout_and_retri
 
 
 def test_the_stall_follows_the_first_request_even_when_one_of_its_deliveries_is_lost(gp, monkeypatch):
-    """A delivery of the first request that never reaches the endpoint must not move the stall onto the retry."""
+    """A delivery of the first request that never reaches the endpoint must not move the stall onto the retry.
+    Checkpoint 29 (cold review P1-1, K1 s2 "permission: 250 ms, fail closed"): the shim re-sends a request only after
+    a delivery that failed at once and only inside the operation's 250 ms, never after a delivery that timed out, so
+    the delivery lost here is the first request's FIRST one (the shim sees a 500 at once and re-sends the same key;
+    that re-send is stalled). Was: its second delivery, which the shim sent after the first had timed out."""
     from asmh.adapters import endpoints as E
     seen = stall_first_permission(monkeypatch)
-    inner, lost = E.RunEndpoints._handle, []
+    inner, lost, first, lock = E.RunEndpoints._handle, [], [], threading.Lock()
 
-    def lose_second_delivery(self, endpoint, run_id, token, idem, body):
-        if endpoint == "permission" and idem == seen["first"] and not lost and \
-                sum(1 for k, _ in seen["arrivals"] if k == idem) == 1:
-            lost.append(idem)
-            raise ConnectionResetError("delivery lost before the endpoint")    # the shim sees a 500 and re-sends
+    def lose_first_delivery(self, endpoint, run_id, token, idem, body):
+        if endpoint == "permission":
+            with lock:
+                lose = not first
+                if lose:
+                    first.append(idem)
+            if lose:
+                lost.append(idem)
+                raise ConnectionResetError("delivery lost before the endpoint")    # the shim sees a 500 and re-sends
         return inner(self, endpoint, run_id, token, idem, body)
-    monkeypatch.setattr(E.RunEndpoints, "_handle", lose_second_delivery)
+    monkeypatch.setattr(E.RunEndpoints, "_handle", lose_first_delivery)
     rep = G.flow(gp, REQUEST, before=feed, timeout=240, stages=G.STAGES[:3])
     assert "stopped" not in rep, rep
-    assert lost
+    assert lost and lost == [seen["first"]], (lost, seen)          # lost: a delivery of the request that is stalled
     assert gp.model.retries and "NO_DECISION_FAIL_CLOSED" in gp.model.retries[0]
     assert [k for k, stalled in seen["arrivals"] if stalled] and \
         all(k == seen["first"] for k, stalled in seen["arrivals"] if stalled), seen["arrivals"]

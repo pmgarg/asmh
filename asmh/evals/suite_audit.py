@@ -101,6 +101,11 @@ def overhead_section(spans: list, runs: Iterable[str]) -> dict[str, Any]:
             "problems": problems}
 
 
+def _increment(d: Any) -> bool:
+    """Not baseline 0 (CR-0010: the owner-accepted intake record, sequence exactly 0)."""
+    return not (type(d.get("sequence")) is int and d.get("sequence") == 0)
+
+
 def thread_section(view: Any, project_id: str, graph: Any) -> dict[str, Any]:
     from asmh.thread.api import Node
     problems: list[str] = []
@@ -110,7 +115,11 @@ def thread_section(view: Any, project_id: str, graph: Any) -> dict[str, Any]:
         if d.get("project_id") == project_id and r.state == "APPROVED" and not d.get("stale"):
             approved[r.entity_id] = d
     want = {Node("REQUIREMENT", rid, str(d.get("version", 1))) for rid, d in approved.items()}
+    # a delivered commit is a verified INCREMENT, not baseline 0: the owner-accepted intake commit the
+    # first increment starts from (CR-0010), never a delivery (checkpoint 29: trials now record it before their first
+    # build)
     commits = sorted({c for b in view.projections("record:verified_baseline") if b.data.get("project_id") == project_id
+                      and _increment(b.data)
                       for c in (b.data.get("commit"), b.data.get("verified_commit")) if isinstance(c, str)})
     reached: dict[str, list[str]] = {}
     if not commits:

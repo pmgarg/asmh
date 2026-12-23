@@ -10,8 +10,8 @@ Implementation status is tracked per story in governance/implementation-ledger.j
 from asmh.policy.bundle import (REQUIRED_PACKAGES, BundleRefused, EngineBundleHighWater, LoadedBundle, PolicyBundleRegistry,  # noqa: F401
                                 PolicyTrust, SignerEntry, author_sign, bundle_digest, check_bundle_signature,
                                 read_bundle_files, review_sign, sign_bundle, signed_statement)
-from asmh.policy.engine import (PLATFORM_DENIAL_LIMIT, PolicyEngine, platform_cause, redact,  # noqa: F401
-                                settled_decision_id, worst_of)
+from asmh.policy.engine import (PLATFORM_DENIAL_LIMIT, RELEASE_SCOPE, PolicyEngine, platform_cause,  # noqa: F401
+                                redact, release_fact, settled_decision_id, superseding_decision_id, worst_of)
 from asmh.policy.floor import Confinement, deny_floor  # noqa: F401
 from asmh.policy.pdp import OpaServer, PdpError  # noqa: F401
 from asmh.policy.pep import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, ApprovalRequired, Deferred,  # noqa: F401
@@ -55,7 +55,8 @@ from asmh.policy.run_permissions import (DATA_ADMISSION_REFUSED, RunPermissionDe
 from asmh.policy.engine import REQUEST_REFUSED  # noqa: F401,E402
 
 __all__ += ["DATA_ADMISSION_REFUSED", "REQUEST_REFUSED", "RunPermissionDecider", "permission_input",
-            "run_permission_decider", "settled_decision_id"]
+            "run_permission_decider", "settled_decision_id", "RELEASE_SCOPE", "release_fact",
+            "superseding_decision_id"]
 from asmh.policy.approvals import (OWNER_RESOLUTION_KIND, OWNER_RESOLUTION_ROLE,  # noqa: F401,E402
                                    OWNER_RESOLUTION_SUBJECTS)
 

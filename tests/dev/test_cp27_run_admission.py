@@ -37,6 +37,7 @@ import pytest
 
 from asmh.core.api import (Conflict, PolicyDenied, SqliteStateStore, ValidationError, new_id, record_digest, thaw)
 from asmh.core.eventlog import event_hash
+from asmh.policy.api import PLATFORM_DENIAL_LIMIT, platform_cause
 from tests.dev.k1_support import BUNDLE_DIGEST, POLICY_BUNDLE
 from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, WORK, ask, backup, denials, settle,
                                                   suspensions)
@@ -430,17 +431,31 @@ def test_cp27_concurrency_at_the_threshold_admits_nothing_after_the_stop(tmp_pat
     settle(w.p)
     with w.p.store.read() as u:
         evs = u.events.since(0)
-    run_denies = [e.seq for e in evs if e.type == "policy.decided" and e.payload.get("run_id") == w.run
-                  and e.payload["decision"] == "DENY"]
-    threshold = run_denies[2]
+    # checkpoint 29 (CI run 51174878613 shard 12): the threshold is the DENY whose transaction wrote the run's stop record
+    # (the stop names it), and it must be a DENY that reaches a limit: the run's third COUNTED DENY, or (CR-0033) its
+    # PLATFORM_DENIAL_LIMIT-th consecutive platform fail-closed DENY. A decision that misses its deadline in this race
+    # is such a platform DENY (fail_closed decision_deadline): logged, not counted. Was: the third DENY of any kind,
+    # which put the "threshold" before the real stop whenever a platform DENY came first, so an ALLOW admitted before
+    # the stop looked late (and a stop by consecutive platform DENYs looked misplaced)
+    run_log = [e for e in evs if e.type == "policy.decided" and e.payload.get("run_id") == w.run]
+    stops = w.stop_records()
+    assert len(stops) == 1, stops
+    stop = thaw(stops[0].payload["projection"]["data"])
+    (limit_deny,) = [e for e in run_log if e.payload["decision_id"] == stop["decision_id"]]
+    threshold = limit_deny.seq
+    counted = [e.seq for e in run_log if e.seq <= threshold and e.payload["decision"] == "DENY"
+               and platform_cause(e.payload) is None]
+    assert limit_deny.payload["decision"] == "DENY" and stop["denials"] == len(counted) and (
+        counted[2:] == [threshold] or (len(counted) < 3 and platform_cause(limit_deny.payload) is not None
+                                       and stop["platform_denials"] >= PLATFORM_DENIAL_LIMIT)), \
+        (stop, [(e.seq, e.payload["decision"], e.payload["reasons"]) for e in run_log if e.seq <= threshold])
     late_allow = [e.seq for e in evs if e.type == "policy.decided" and e.payload.get("run_id") == w.run
                   and e.payload["decision"] != "DENY" and e.seq > threshold]
     late_res = [e.seq for e in evs if e.envelope["subject"]["type"] == "record:budget_reservation" and e.seq > threshold
                 and thaw(e.payload["projection"]["data"]).get("run_id") == w.run
                 and thaw(e.payload["projection"]["data"])["state"] == "RESERVED"]
     assert late_allow == [] and late_res == []  # AT-FR-POL-08: NEGATIVE nothing-admitted-after-the-threshold
-    stops = w.stop_records()
-    assert len(stops) == 1 and stops[0].seq == threshold + 1
+    assert stops[0].seq == threshold + 1
     assert all(r.data["state"] != "RESERVED" for r in _reservations(w.p.store, w.run))
 
 
@@ -542,6 +557,27 @@ def ask_registry(policy_trust, ask_bundle):
     reg.close()
 
 
+PLATFORM_NO_DECISION = (["fail_closed", "endpoint_timeout"], ["fail_closed", "decision_deadline"])
+
+
+def answered(w, call_, *, tries=3):
+    """The run's permission request `call_`, asked until the policy's decision for it is answered (checkpoint 29, CI run
+    51174878613 shard 12). The B2 endpoint answers a non-DENY only if it is final inside the request's window (200 ms
+    from receipt, K1 s2); on a slow host it fails closed instead, with no decision of the policy: a CR-0033 platform
+    DENY (fail_closed endpoint_timeout / decision_deadline: logged, not counted), 503 (not answerable) or 409
+    REQUEST_REFUSED (final, but after its answer window). The runtime asks again with a new request, as a model does
+    after the shim's fail-closed refusal; at most `tries` requests, and every refused one must be such a platform
+    outcome. Was: a single request, so a slow host's correct fail-closed answer failed the FR-POL-05 setup."""
+    for _ in range(tries):
+        r = ask(w.p, w.b2, w.run, w.bearer, call_)
+        body = r.body if isinstance(r.body, dict) else {}
+        refused = r.status == 503 or (r.status == 409 and body.get("reason") == "REQUEST_REFUSED") or \
+            (r.status == 200 and body.get("decision") == "DENY" and body.get("reasons") in PLATFORM_NO_DECISION)
+        if not refused:
+            return r
+    return r
+
+
 def _wait(w, seconds, *, step=120):
     """The run is alive but waiting: it heartbeats (its lease stays current) and decides nothing."""
     left = seconds
@@ -564,7 +600,7 @@ def test_cp27_fr_pol_05_ask_expiry_with_no_further_decision_suspends_the_run(tmp
     released; the owner can resume it (human.resume)."""
     w = Run(tmp_path, ask_registry)
     for _ in range(2):                                        # asked, then asked again while waiting (same request)
-        r = ask(w.p, w.b2, w.run, w.bearer, SHELL)
+        r = answered(w, SHELL)
         assert r.status == 200 and r.body["decision"] == "ASK", r.body
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
@@ -595,8 +631,8 @@ def test_cp27_fr_pol_05_a_run_that_continued_is_not_suspended_but_the_expiry_sti
     expires the run is not suspended (it can continue), but the expiry is its DENY at once (counted toward the
     rejection limit, no retry of the same parameters), logged once however often maintenance runs."""
     w = Run(tmp_path, ask_registry)
-    assert ask(w.p, w.b2, w.run, w.bearer, SHELL).body["decision"] == "ASK"
-    assert w.allow(0).body["decision"] == "ALLOW"
+    assert answered(w, SHELL).body["decision"] == "ASK"
+    assert answered(w, (ALLOWED[0], {"path": "README0.md"})).body["decision"] == "ALLOW"
     _wait(w, 3700)
     for _ in range(2):
         w.p.cp.maintenance(w.p.prj).run_due()
@@ -612,12 +648,12 @@ def test_cp27_fr_pol_05_a_granted_ask_is_not_suspended(tmp_path, ask_registry):
     """AT-FR-POL-05 (positive control): the security approver grants before expiry; the waiting run's next request is
     ALLOW and maintenance after the request's original expiry time suspends nothing."""
     w = Run(tmp_path, ask_registry)
-    assert ask(w.p, w.b2, w.run, w.bearer, SHELL).body["decision"] == "ASK"
+    assert answered(w, SHELL).body["decision"] == "ASK"
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
     w.p.cp.approvals.grant(apr.entity_id, {"id": "sam-sec", "kind": "human"}, rec["binds_digest"])
-    r = ask(w.p, w.b2, w.run, w.bearer, SHELL)
+    r = answered(w, SHELL)
     assert r.body["decision"] == "ALLOW", r.body
     _wait(w, 3700)
     w.p.cp.maintenance(w.p.prj).run_due()

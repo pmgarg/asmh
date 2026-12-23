@@ -186,21 +186,26 @@ def _phase_class_gate(draft: EventDraft, current: Callable[[str, str], Any] | No
     record's class is refused only when the write ADMITS it: a new record, or an existing record (`current(entity_type,
     entity_id)`, the projection committed in the writing transaction, read before this event's own projection is put)
     that did not carry this class. An existing record rewritten with its own class (a suspension, a failure, a lease
-    expiry, a cancellation) is no admission and still commits, so a run can always be stopped. With the verified
+    expiry, a cancellation) is no admission and still commits, so a run can always be stopped; checkpoint 29 (review
+    R1, cold review P2-2): only a K2 transition's own write of its entity, a bookkeeping update of a run's lifecycle
+    records or a write inside a stop transition (data_admission.rewrite_allowed), never a product record's new
+    content. With the verified
     profile every tag is checked as before. Without `current` every write counts as an admission (fail closed)."""
     payload = draft.payload if isinstance(draft.payload, Mapping) else {}
     after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
     data = (after or {}).get("data") if isinstance((after or {}).get("data"), Mapping) else {}
     tag = data.get("data_class")
     if isinstance(tag, str):
-        from asmh.core.data_admission import phase_profile_problem, stop_audit_allowed, store_class_refusal
+        from asmh.core.data_admission import (phase_profile_problem, rewrite_allowed, stop_audit_allowed,
+                                              store_class_refusal)
         from asmh.core.enablement import RUNTIME_PHASE
         if current is not None and phase_profile_problem() is not None:
             et, eid = (after or {}).get("entity_type"), (after or {}).get("entity_id")
             cur = current(et, eid) if isinstance(et, str) and isinstance(eid, str) else None
             before = cur.data if cur is not None and isinstance(cur.data, Mapping) else None
-            if before is not None and before.get("data_class") == tag:
-                return                              # no class is added: not an admission (D1, fail-safe)
+            if before is not None and before.get("data_class") == tag and rewrite_allowed(et):
+                return                              # no class is added: not an admission (D1, fail-safe); a product
+                                                    # record is rewritten only in a stop scope (checkpoint 29 R1)
             if stop_audit_allowed({tag}):
                 return                              # the stop transition's own audit record (D1, fail-safe)
         store_class_refusal(tag, RUNTIME_PHASE, f"{draft.subject_type} write")

@@ -120,9 +120,9 @@ def test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind(tmp_p
     out.write_text(json.dumps(probe, indent=1, sort_keys=True, default=str))
     assert probe["runtime"] == "microvm" and sorted(probe["cells"]) == builder_run_cells(), probe
     bad = {k: c for k, c in probe["cells"].items() if not _store_unreachable(c)}
-    assert not bad, bad
+    assert not bad, bad  # AT-FR-VR-12: NEGATIVE builder-and-verifier-run-kinds-cannot-reach-protected-tests-or-graders
     ctl = probe["control"]
-    assert ctl and ctl["completed"] and ctl["reachable"] and ctl["exposure_problems"], ctl
+    assert ctl and ctl["completed"] and ctl["reachable"] and ctl["exposure_problems"], ctl  # AT-FR-VR-12: POSITIVE control-boot-with-the-store-mounted-finds-it
     from asmh.evals.protected_roots import digest
     assert probe["protected_roots"]["digest"] == digest(inv), probe["protected_roots"]
     assert not [x for r in roots.values() for x in r.iterdir() if x.name.startswith(".asmh-store-canary")]
@@ -241,7 +241,7 @@ def test_at_fr_rt_06_cancel_stops_the_microvm_run_within_the_timeout_and_release
     ended = wait_for(lambda: (jobs.run_due() or True) and (p.cp.dispatcher.drain() or True)
                      and p.state("task", impl) == "CANCELLED", timeout=CANCEL_TIMEOUT_S)
     took = time.monotonic() - t0
-    assert ended and took < CANCEL_TIMEOUT_S, (p.state("task", impl), p.state("execution_run", run), took)
+    assert ended and took < CANCEL_TIMEOUT_S, (p.state("task", impl), p.state("execution_run", run), took)  # AT-FR-RT-06: POSITIVE microvm-cancel-completes-within-the-timeout
     assert p.state("execution_run", run) == "CANCELLED"
     assert wait_for(lambda: not os.path.exists(f"/proc/{pid}"), timeout=30), pid
     assert not t.adapter.alive(run)
@@ -278,7 +278,7 @@ def test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_th
     assert cc.tick()["waiting"] == [impl] and t.adapter.alive(run) and rt.vmm_pid(name) == pid
     p.clock.advance(seconds=2)
     assert cc.tick()["forced"] == [impl]
-    assert not os.path.exists(f"/proc/{pid}"), pid                                   # the microVM is gone
+    assert not os.path.exists(f"/proc/{pid}"), pid  # AT-FR-RT-06: POSITIVE missed-timeout-destroys-the-microvm
     (iso, ver), box = _records(p, run)
     assert iso["status"] == "FAILED" and ver == 2 and iso["exit_code"] is None, iso
     assert box["status"] == "DESTROYED" and box["destroy_reason"] == "cancel.timeout", box
@@ -286,7 +286,7 @@ def test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_th
     assert p.state("execution_run", run) == "CANCELLED" and p.state("task", impl) == "CANCELLED"
     forced = _r11(p, run)
     assert forced and forced[-1].payload["command"]["payload"]["trigger"] == "cancel.timeout", forced
-    assert EngineRunLeases(p.eng).lease(run) is None                                # the lease is revoked
+    assert EngineRunLeases(p.eng).lease(run) is None  # AT-FR-RT-06: NEGATIVE missed-timeout-revokes-the-lease
 
 
 def test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory(microvm_trial, tmp_path):
@@ -316,11 +316,11 @@ def test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_gu
         os.environ.pop("ASMH_TEST_HARNESS_SECRET", None)
     n = len(planted)
     leaked = [h for h in scan["found"] if not h.endswith(f"secret#{n}") and f"secret#{n}(" not in h]
-    assert leaked == [], leaked
+    assert leaked == [], leaked  # AT-NFR-SE-03: NEGATIVE no-harness-secret-in-a-live-microvm
     assert scan["unreadable"] == [], scan["unreadable"][:10]
     assert scan["guest_memory_read"] and scan["memory_bytes"] >= scan["guest_memory_bytes"], scan
     assert {"rootfs", "spec", "status"} <= set(scan["drives"]) and sum(d.startswith("vd") for d in scan["drives"]) >= 2
-    assert any(h.endswith(f"secret#{n}") for h in scan["memory"]), scan["memory"]           # positive control
+    assert any(h.endswith(f"secret#{n}") for h in scan["memory"]), scan["memory"]  # AT-NFR-SE-03: POSITIVE decoy-found-in-guest-memory
     assert any(h.startswith("drive:vd") and h.endswith(f"secret#{n}") for h in scan["filesystem"]), scan["filesystem"]
     t.adapter.destroy(run, reason="test end")
 

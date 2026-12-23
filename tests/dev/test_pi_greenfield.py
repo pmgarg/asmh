@@ -47,7 +47,8 @@ def feed(p, kind):
         from tests.dev.stage_fixtures import research_plan_body
         plan = research_plan_body(p.prj)
         shell = {"name": "shell", "input": {"command": "pwd; ls -A"}}
-        # K1 s2: a permission the control plane does not answer within 3 x 250 ms is refused (fail closed). On a busy
+        # K1 s2: a permission the control plane does not answer within 250 ms of its first send is refused (fail
+        # closed; checkpoint 29 cold review P1-1, was 3 x 250 ms, one per delivery). On a busy
         # CI runner the in-process plane once stalled past that window (CI 49234285788 attempt 1); a real model would
         # retry such a transient refusal, so the scripted one does too (never on a policy DENY)
         turns = [{"tools": [shell]}, {"retry": shell, "on": list(TRANSIENT_NO_DECISION), "max": 2},
@@ -107,7 +108,8 @@ def test_a_real_pi_runtime_takes_a_greenfield_request_to_planning_through_propos
 
 def stall_first_permission(monkeypatch, delay_s: float = 1.0) -> dict:
     """Stall EVERY delivery of the run's FIRST permission request (by its idempotency key) for `delay_s` before the
-    control plane handles it, so the shim's whole 3 x 250 ms window passes without an answer. Keyed, not counted: a
+    control plane handles it, so the shim's whole 250 ms permission window (checkpoint 29: the operation's, from its
+    first send) passes without an answer. Keyed, not counted: a
     delivery that never reaches the endpoint, or a retry, cannot shift the stall onto another request. Returns a
     record of the deliveries ({"first": key, "arrivals": [(key, stalled)], "replies": [(key, reasons)]})."""
     import threading

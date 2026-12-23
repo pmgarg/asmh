@@ -69,6 +69,8 @@ def test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_th
     a = _phase(state, "test_start", pi=pi)
     assert a["outcome"] == "AWAITING_HUMAN" and not a["errors"], a
     assert a["waiting"] and set(a["judged"]) == {"OPEN"} and a["baselines"] == 0 and a["merges"] == 0, a
+    # checkpoint 29: the Pi runtime's build started in its own checkout of baseline 0 (CR-0010), recorded before it
+    assert a["intake_baselines"] == (1 if pi else 0), a
     assert a["limits"]["outcome"] is None and a["limits"]["rounds"] > 0, a["limits"]   # not final: resumable
     # 3. later, the person signs the packets that are on disk
     assert _sign_open_packets(state, creds["owner-test-verifier"])

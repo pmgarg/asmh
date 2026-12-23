@@ -622,7 +622,7 @@ class IntegrationController:
         return dict(thaw(bound))
 
     def record_intake_baseline(self, approval_id: str, *, approvals: Any, approval_problems: Callable[[Mapping], list],
-                               target_branch: str = "main") -> dict:
+                               target_branch: str = "main", delegate: Mapping[str, Any] | None = None) -> dict:
         """CR-0010 baseline 0: the repository state the OWNER accepted at intake, recorded as `record:verified_baseline`
         with sequence 0 (the first increment's warm start, FR-CX-05), as the integration controller.
 
@@ -632,7 +632,13 @@ class IntegrationController:
         current discovery report. The commit is the brownfield report's `brownfield_baseline.repo_commit` (bound through
         the report digest) or, for greenfield, the head of `target_branch` in the project repository, which must be the
         control plane's empty initial commit (no parents, empty tree). evidence = [], basis = {kind OWNER_ACCEPTED_INTAKE,
-        approval_id}. Idempotent (one sequence-0 record per project); refused once any baseline with sequence >= 1 exists."""
+        approval_id}. Idempotent (one sequence-0 record per project); refused once any baseline with sequence >= 1 exists.
+
+        `delegate` (checkpoint 29; CR-0012 items 3 and 6, C1): the owner-delegated evaluation operator principal, passed
+        by the composition ONLY when its CR-0012 check holds for this project (an evaluation project on the owner-approved
+        protocol and rule). Its DISCOVERY decision is then the owner's decision for baseline 0 of this project, exactly as
+        B's approver_authorised accepts it for the DISCOVERY approval itself; on every other project nothing but a human
+        decision is accepted."""
         from asmh.policy.api import binds_digest
         with self.engine.store.read() as u:
             mine = [thaw(p.data) | {"id": p.entity_id} for p in u.projections.list(f"record:{BASELINE_RECORD}")
@@ -652,7 +658,8 @@ class IntegrationController:
             E.append(f"approval {approval_id} is not a GRANTED DISCOVERY approval ({rec.get('kind')}, {rec.get('state')})")
         if rec.get("project_id") != self.project_id or (rec.get("scope") or {}).get("target") != f"project/{self.project_id}":
             E.append("the DISCOVERY approval is for another project")
-        if (rec.get("approver") or {}).get("kind") != "human":
+        approver = dict(rec.get("approver") or {})
+        if approver.get("kind") != "human" and not (delegate is not None and approver == dict(delegate)):
             E.append("the DISCOVERY approval was not decided by a human")
         b = rec.get("binds") if isinstance(rec.get("binds"), Mapping) else {}
         if not isinstance(report, Mapping) or rdigest != record_digest(report):

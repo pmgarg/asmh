@@ -244,6 +244,11 @@ class ApiApp:
     def _dispatch(self, handler, req: Request, auth: Authorized, path: str, body: Any) -> Response:
         if not auth.operation.mutating:
             return handler(req)
+        if auth.operation.principal == "run":
+            # checkpoint 29 (review R1): the five B2 run endpoints keep their OWN idempotency record, written in the
+            # transaction of their effect and replayed only under the run's current admission (RunEndpoints._replay).
+            # This layer's reply cache answered their stored ALLOW before the endpoint ran (no admission re-check)
+            return handler(req)
         scope = (f"{auth.principal.get('kind')}:{auth.principal.get('id')}", operation_key(auth.operation) + path,
                  req.idempotency_key or "")
         digest = _digest(body)

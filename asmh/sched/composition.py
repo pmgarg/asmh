@@ -942,6 +942,10 @@ class ControlPlane:
         # maintenance runs the cancellation controller, so an owner's cancel request ends the run (R09 -> adapter ->
         # R11, or at the timeout: lease revoked, sandbox destroyed, cancel.timeout) without a caller ticking it
         self.run_sandbox: Any = None
+        # checkpoint 29 (E04, FR-VR-13 audit-crash owner route): the plane's one VerificationController, set by
+        # `verification()`; the maintenance cancellation job stops a VERIFYING task's verification job through it (K2
+        # T19 guard run_cancelled), so an owner's cancel of a VERIFYING task (K4 :cancel, P17 tasks.cancel_all) ends it
+        self.verification_controller: Any = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
@@ -2963,9 +2967,35 @@ class ControlPlane:
     def intake_baseline(self, controller: Any, approval_id: str, *, target_branch: str = "main") -> dict:
         """CR-0010 (owner card 2026-12-13): baseline 0 of the controller's project is the owner-accepted intake
         commit, recorded by D's integration controller from the project's DISCOVERY approval, judged current by B."""
+        # checkpoint 29: on an evaluation project the CR-0012 operator decides DISCOVERY as owner (item 3, B's
+        # approver_authorised under operator_allowed); only there is its decision the owner's for baseline 0
+        delegate = dict(EVAL_OPERATOR) if self.operator_allowed(controller.project_id) else None
         return controller.record_intake_baseline(approval_id, approvals=self.approvals,
                                                  approval_problems=self.approval_problems,
-                                                 target_branch=target_branch)
+                                                 target_branch=target_branch, delegate=delegate)
+
+    def integrates(self, project_id: str) -> bool:
+        """Whether the project's merges go through this plane's integration controller (composed once per project by
+        ``integration_controller``): its build tasks then start from its verified baselines (C's PiTrial, S1.17.8)."""
+        return isinstance(project_id, str) and project_id in self._integration
+
+    def intake_baseline_due(self, project_id: str) -> dict | None:
+        """CR-0010 item 2 on the production path (checkpoint 29): "when the owner's DISCOVERY approval is GRANTED and
+        current, the integration controller records" baseline 0. Called by the trial runtime before a build task's
+        first checkout: a project with a composed integration controller, no verified baseline yet and a GRANTED
+        DISCOVERY approval gets its sequence-0 baseline through ``intake_baseline`` (D's controller: a human decision
+        binding the current discovery report, B's currency check; any problem refuses, PolicyDenied). Otherwise
+        nothing is written (None): no controller, a baseline exists, or no granted DISCOVERY approval."""
+        ctl = self._integration.get(project_id) if isinstance(project_id, str) else None
+        if ctl is None or latest_verified_baseline(self.engine, project_id) is not None:
+            return None
+        with self.store.read() as u:
+            granted = sorted(a.entity_id for a in u.projections.list("approval")
+                             if a.data.get("project_id") == project_id and a.data.get("kind") == "DISCOVERY"
+                             and a.state == "GRANTED")
+        if not granted:
+            return None
+        return self.intake_baseline(ctl, granted[-1])
 
     def intake_approval_current(self, project_id: str) -> Callable[[str, str], bool]:
         """C's warm-start port for baseline 0 (CR-0010 item 3): approval_current(approval_id, commit) holds only if the
@@ -3007,6 +3037,7 @@ class ControlPlane:
         # start tree is repaired from (asmh.verify.regression start_history; restored by run.create_or_resume)
         vc.start_checkpoint = self.checkpoints.tag_start
         vc.register(self.dispatcher)
+        self.verification_controller = vc        # checkpoint 29: the maintenance cancellation job's stop port
         return vc
 
     def _run_tree_of_run(self, run: Mapping[str, Any]) -> Any:
@@ -3182,8 +3213,12 @@ class ControlPlane:
                                          log=logging.getLogger("asmh.requirement_review").warning)
             jobs.register("signed_requirement_review", HEARTBEAT, lambda: rr.step(project_id))
         if self.run_sandbox is not None:          # checkpoint 24 round 2 (FR-RT-06): cancel requests are acted on
+            # checkpoint 29 (E04): with the plane's verification controller as the stop port of a VERIFYING task
+            # (before, none was composed here: its verification_stop was never recorded and T19 stayed refused, so the
+            # owner's cancel of a VERIFYING task, e.g. one escalated after a crash lost its monitor audit, never ended)
             jobs.register("cancellation", HEARTBEAT,
-                          lambda: self.cancellation(project_id, sandbox=self.run_sandbox).tick(),
+                          lambda: self.cancellation(project_id, sandbox=self.run_sandbox,
+                                                    verification=self.verification_controller).tick(),
                           due=lambda now: self._cancel_pending(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
