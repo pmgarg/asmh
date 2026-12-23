@@ -65,6 +65,9 @@ from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_
                            QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
 from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding
+from asmh.req.api import recovery_consultation
+
+RECOVERY_ASK_EXPIRY_S = 7 * 86400     # owner decision 7: the owner's ASK of a recovery consultation (as an ESCALATION)
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
@@ -1765,25 +1768,122 @@ class ControlPlane:
             self._books[project_id] = DiagnosisBook(project_id=project_id, clock=self.clock.iso, engine=self.engine)
         return self._books[project_id]
 
+    @classmethod
+    def _run_failure_class(cls, ctx: Any, d: Mapping) -> str | None:
+        return cls._run_failure_class_of(ctx.view, ctx.entity, d)
+
     @staticmethod
-    def _run_failure_class(ctx: Any, d: Mapping) -> str | None:
+    def _run_failure_class_of(view: Any, entity: Any, d: Mapping) -> str | None:
         """Checkpoint 24 round 2 (AT-FR-SM-04): the K5 failure class of the task's CURRENT run when that run FAILED,
         read in the guard's own transaction from the run's ACCEPTED K1 result (C's run_result_of: only a result the run
         endpoints accepted, authenticated, fenced and K5-checked). T09 carries the class in its guard inputs only and
         nothing records it on the task, so T16's replan_class read None and a run that reported a replan class
         (REQUIREMENT_MISUNDERSTANDING, MISSING_INFORMATION, INCOMPATIBLE_DEPENDENCY, ARCHITECTURAL_LIMIT; LLD C03.5)
         stayed FAILED_RETRYABLE for good. The current run only: a class of an earlier attempt never decides."""
-        if ctx.entity.state != "FAILED_RETRYABLE":
+        if entity.state != "FAILED_RETRYABLE":
             return None
         run_id = d.get("current_run_id")
         if not isinstance(run_id, str):
             return None
         from asmh.adapters.api import run_result_of
-        res = run_result_of(ctx.view, dict(d, id=ctx.entity.entity_id), run_id)
+        res = run_result_of(view, dict(d, id=entity.entity_id), run_id)
         if not isinstance(res, Mapping) or res.get("status") != "FAILED" or not isinstance(res.get("failure"), Mapping):
             return None
         fc = res["failure"].get("class")
         return fc if isinstance(fc, str) and fc else None
+
+    def _recovery_inputs(self, view: Any, entity: Any, d: Mapping) -> tuple[Any, str | None]:
+        """(current diagnosis of the task's current failure, failure class) exactly as the T14-T16 recovery guards
+        read them (the persisted DiagnosisBook; the task's failure_class, else its current run's accepted K1 result)."""
+        f = d.get("last_failure")
+        facts = None if f is None else FailureFacts(entity.entity_id, f["attempt"], f["candidate"], tuple(f["observed"]))
+        pid = d.get("project_id")
+        diag = self.book(pid).current_for(facts) if facts else None
+        return diag, d.get("failure_class") or self._run_failure_class_of(view, entity, d)
+
+    def _recovery_consultation_unanswered(self, view: Any, entity: Any, d: Mapping, diag: Any,
+                                          failure_class: str | None) -> str | None:
+        """Owner decision 7 (FR-VR-21, LLD C03.5 "replan after clarification"): why T16 must still hold a task whose
+        failure is a requirement misunderstanding (None: no consultation needed, or the owner's GRANT of its ASK,
+        bound to the task's current binds, answered it; asmh.req.recovery_consultation.unanswered)."""
+        recovery = recovery_consultation.recovery_of(entity.entity_id, d, diag, failure_class)
+        if recovery is None:
+            return None
+        current = self.approval_guards.current_digest(view, ("task", entity.entity_id))
+        return recovery_consultation.unanswered(view, entity.entity_id, d, recovery["key"], current, self.clock.dt())
+
+    def consult_before_replan(self, project_id: str) -> list[dict]:
+        """Owner decision 7 (FR-VR-21; LLD C03.5 row REQUIREMENT_MISUNDERSTANDING "Open consultation on the
+        requirement"): the verification controller step, run before the scheduler's tick (trial conductor) and as the
+        maintenance job ``recovery_consultation``. For every FAILED_RETRYABLE task of the project whose current failure
+        is a requirement misunderstanding (diagnosis or, undiagnosed, failure class) it opens the consultation on the
+        task's requirement through C's RequirementsService (once per failure) and asks the owner: an ASK approval of
+        the task bound to the task's CURRENT binds (B's task_binds), requested by the verification controller. T16
+        holds until that ASK is GRANTED (``_recovery_consultation_unanswered``). Idempotent; returns what it did."""
+        with self.store.read() as u:
+            ids = sorted(t.entity_id for t in u.projections.list("task")
+                         if t.state == "FAILED_RETRYABLE" and t.data.get("project_id") == project_id
+                         and not t.data.get("cancel_requested"))
+        out = []
+        for tid in ids:
+            with self.store.read() as u:
+                view = ReadView(u)
+                t = view.projection("task", tid)
+                if t is None or t.state != "FAILED_RETRYABLE":
+                    continue
+                d = thaw(t.data)
+                diag, fc = self._recovery_inputs(view, t, d)
+            recovery = recovery_consultation.recovery_of(tid, d, diag, fc)
+            if recovery is None:
+                continue
+            try:
+                out.append(self.requirements.open_recovery_consultation(
+                    tid, recovery, ask=lambda tid=tid: self._request_task_ask(tid),
+                    ask_state=lambda aid, tid=tid: self._task_ask_state(tid, aid)))
+            except AsmhError as e:       # reported, never silent; the task stays held (T16 refuses without it)
+                out.append({"task": tid, "action": "REFUSED", "reason": f"{type(e).__name__}: {e}"})
+        return out
+
+    def _task_ask_state(self, task_id: str, approval_id: str) -> str:
+        """LIVE: the ASK is REQUESTED or GRANTED and bound to the task's current binds; ENDED: DENIED (the owner's no:
+        never asked again, the task stays held until the owner changes the requirement or cancels it); STALE: anything
+        else, an EXPIRED ask included (expiry counts as deny for that ask; the question is still open, so it is asked
+        again, at most once per expiry period)."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            a = view.projection("approval", approval_id)
+            current = self.approval_guards.current_digest(view, ("task", task_id))
+        if a is None or a.data.get("kind") != "ASK" or thaw(a.data.get("subject")) != {"type": "task", "id": task_id}:
+            return "STALE"
+        if a.state == "DENIED":
+            return "ENDED"
+        if a.state in ("REQUESTED", "GRANTED") and a.data.get("binds_digest") == current:
+            return "LIVE"
+        return "STALE"
+
+    def _request_task_ask(self, task_id: str) -> str:
+        """The owner's ASK of the task for its recovery consultation, bound to the task's CURRENT binds (B's
+        task_binds: basis, failure facts, attempt budget), so the owner's GRANT is current exactly while the failure it
+        answers is. An ASK of the task already REQUESTED for exactly these binds (a crash before it was recorded on the
+        consultation) is reused: the owner is never asked twice."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            t = view.projection("task", task_id)
+            binds = self.subject_binds["task"](view, task_id)
+            current = self.approval_guards.current_digest(view, ("task", task_id))
+            prior = sorted(a.entity_id for a in view.projections("approval")
+                           if a.data.get("kind") == "ASK" and a.state == "REQUESTED"
+                           and thaw(a.data.get("subject") or {}) == {"type": "task", "id": task_id}
+                           and a.data.get("binds_digest") == current
+                           and dict(a.data.get("created_by") or {}) == dict(PROTECTED_CONTROLLER))
+        if t is None or binds is None:
+            raise Unavailable(f"task {task_id}: no binds for its recovery consultation ASK (fail closed)")
+        if prior:
+            return prior[0]
+        return self.approvals.request(project_id=t.data["project_id"], kind="ASK",
+                                      scope={"action": "approve.ASK", "target": f"task/{task_id}"}, binds=binds,
+                                      subject=("task", task_id), requested_by=dict(PROTECTED_CONTROLLER),
+                                      expires_in_s=RECOVERY_ASK_EXPIRY_S)
 
     def _verification_guards(self) -> dict[str, Callable]:
         def verified(key):
@@ -1816,7 +1916,14 @@ class ControlPlane:
                 if name == "recovery_allows_retry":
                     return RECOVERY_GUARDS[name](diag)
                 if name == "replan_class":
-                    return RECOVERY_GUARDS[name](diag, d.get("failure_class") or self._run_failure_class(ctx, d))
+                    fc = d.get("failure_class") or self._run_failure_class(ctx, d)
+                    ok, why = RECOVERY_GUARDS[name](diag, fc)
+                    if not ok:
+                        return ok, why
+                    # owner decision 7 (FR-VR-21; LLD C03.5; K2 overlay CR-0042): a requirement misunderstanding is
+                    # replanned only after the owner answered its consultation
+                    held = self._recovery_consultation_unanswered(ctx.view, ctx.entity, d, diag, fc)
+                    return (held is None), held or why
                 return RECOVERY_GUARDS[name](diag, int(d.get("attempt", 0)),
                                             int(d.get("max_attempts", MAX_ATTEMPTS)))
             return guard
@@ -3258,6 +3365,8 @@ class ControlPlane:
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
         jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
+        # owner decision 7 (FR-VR-21): a requirement misunderstanding is consulted on before T16 replans it
+        jobs.register("recovery_consultation", HEARTBEAT, lambda: len(self.consult_before_replan(project_id)))
         # checkpoint 23 B2 (C06.7): a submitted requirement set has its human REQUIREMENT_REVIEW open (a crash between
         # Q01 and the request, a changed stakeholder map or clarification, a request that expired before a decision)
         jobs.register("requirement_review", HEARTBEAT, lambda: self.requirements.ensure_quality_review(project_id))

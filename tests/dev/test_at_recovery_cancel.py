@@ -30,7 +30,8 @@ RUN_REPORTED = {
     "UNKNOWN": ("UNKNOWN", "T14", "READY"),                          # one diagnostic re-run (attempt counted by K2)
     "LOCAL_DEFECT": ("UNKNOWN", "T14", "READY"),                     # a run's own word is no rule label: re-run
     "REGRESSION": ("UNKNOWN", "T14", "READY"),
-    "REQUIREMENT_MISUNDERSTANDING": (None, "T16", "INVALIDATED"),    # replan after clarification
+    "REQUIREMENT_MISUNDERSTANDING": (None, "T16", "INVALIDATED"),    # replan after clarification (owner decision 7:
+                                                                     # held until the owner answers the consultation)
     "MISSING_INFORMATION": (None, "T16", "INVALIDATED"),             # consultation or research: replan
     "INCOMPATIBLE_DEPENDENCY": (None, "T16", "INVALIDATED"),         # reopen the technology ADR: replan
     "ARCHITECTURAL_LIMIT": (None, "T16", "INVALIDATED"),             # reopen design
@@ -71,6 +72,7 @@ def _route(p, rounds=3):
     moved = []
     for _ in range(rounds):
         p.cp.diagnose_run_failures(p.prj)
+        p.cp.consult_before_replan(p.prj)                    # owner decision 7: the recovery consultation step
         p.clock.advance(days=1)                              # past any backoff (at most 15 min)
         moved.append({k: v for k, v in p.cp.scheduler(p.prj).tick().items() if v})
     return moved
@@ -101,6 +103,12 @@ def test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recov
     assert _fail_run(p, impl, run, cls)["status"] == "ACCEPTED"
     want_class, want_t, want_state = RUN_REPORTED[cls]
     moved = _route(p)
+    if cls == "REQUIREMENT_MISUNDERSTANDING":
+        # owner decision 7 (LLD C03.5 "replan after clarification"): held, with a consultation, until the owner answers
+        assert not {"T14", "T15", "T16"} & set(_transitions(p, impl)) and p.state("task", impl) == "FAILED_RETRYABLE"
+        (rec,) = [r for r in (thaw(p.proj("task", impl).data).get("consultations") or {}).values() if r.get("recovery")]
+        p.grant(rec["approval"], OWNER)
+        moved += _route(p)
     got = thaw(p.proj("task", impl).data)
     trs = _transitions(p, impl)
     if want_t == "T10":                                       # R13 couples T10 at once (non-retryable class)

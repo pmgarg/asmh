@@ -742,6 +742,11 @@ class Conductor:
             # (T15) can fire; without it the task stayed FAILED_RETRYABLE for good and the trial stalled
             self._turn(rec, "run failures", lambda: [f"{a.get('action')} {a.get('task')}"
                                                      for a in self.cp.diagnose_run_failures(pid)])
+        if callable(getattr(self.cp, "consult_before_replan", None)):
+            # owner decision 7 (FR-VR-21): a requirement misunderstanding is consulted on (the owner's ASK) before the
+            # scheduler's T16 may replan it; the task holds until the owner answers
+            self._turn(rec, "recovery consultations", lambda: [f"{a.get('action')} {a.get('task')}"
+                                                               for a in self.cp.consult_before_replan(pid)])
         self._turn(rec, "scheduler", lambda: [f"{t} {tid}" for t, ids in self.cp.scheduler(pid).tick().items()
                                               for tid in ids])
         if self.launcher is not None:

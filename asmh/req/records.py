@@ -183,6 +183,12 @@ def requirement_derive(*, req_id: str, project_id: str, task: Mapping[str, Any],
         raise ValidationError("; ".join(errs))
     crit = criterion_ids(req_id, b["acceptance_criteria"])
     adds = adds_behaviour(b["acceptance_criteria"], parent)
+    # owner decision 10 (FR-VR-17, C10.1): the derivation_scope rubric's four mandatory items, checked
+    # deterministically first; a child failing any item is refused as a derived requirement (not within its parent's
+    # scope: no scope review, Q01 + a SPEC approval as for a child that adds behaviour)
+    from asmh.req import derivation_scope
+    scope = derivation_scope.check(b["acceptance_criteria"], parent)
+    adds = adds or not scope["passed"]
     data: dict[str, Any] = {
         "id": req_id, "version": 1, "project_id": project_id, "data_class": parent.get("data_class", "SPEC"),
         "created_at": created_at, "created_by": {"id": task["id"], "kind": "agent_role"},
@@ -194,7 +200,7 @@ def requirement_derive(*, req_id: str, project_id: str, task: Mapping[str, Any],
                                              for c, a in zip(crit, b["acceptance_criteria"])]},
         "criteria": [c["id"] for c in crit], "lint_errors": lint_criteria(b["acceptance_criteria"]),
         "blocking_ambiguity": False, "clarifications": [], "rationale": b["rationale"],
-        "needs_spec_approval": adds, "scope_review": None}
+        "needs_spec_approval": adds, "scope_review": None, "derivation_scope": scope}
     for k in ("quality_characteristic", "target"):
         if k in parent:
             data[k] = parent[k]
@@ -205,15 +211,21 @@ def requirement_derive(*, req_id: str, project_id: str, task: Mapping[str, Any],
 
 
 def record_scope_review(data: Mapping[str, Any], *, verdict: str, review_ref: str, calibrated: bool,
-                        decided_by: Mapping[str, str] | None = None) -> dict[str, Any]:
+                        decided_by: Mapping[str, str] | None = None,
+                        parent: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Apply the independent REQUIREMENT_REVIEW result for a derived child (C10.1). PASS from a CALIBRATED judge, or
-    a QA/owner human-review decision, confirms the child is within scope (Q06 may fire). Anything else sets
+    a QA/owner human-review decision, confirms the child is within scope (Q06 may fire) only when the owner's four
+    derivation_scope items (decision 10) pass, recomputed here from the child and its committed `parent` version (no
+    parent given: they fail, closed): the review is advisory and never overrides a failed item. Anything else sets
     adds_behaviour, so the child goes through Q01 and a SPEC approval."""
+    from asmh.req import derivation_scope
     d = thaw(data)
     if "derived_from" not in d:
         raise ValidationError("scope review applies only to a derived requirement")
     human = decided_by is not None and decided_by.get("kind") == "human"
-    ok = verdict == "PASS" and (calibrated or human)
+    scope = derivation_scope.check_record(d, parent)
+    ok = verdict == "PASS" and (calibrated or human) and scope["passed"]
+    d["derivation_scope"] = scope
     d["scope_review"] = {"verdict": verdict, "review_ref": review_ref, "calibrated": calibrated,
                          "decided_by": dict(decided_by) if decided_by else None, "within_scope": ok}
     if not ok:
@@ -549,8 +561,17 @@ def derivation_within_parent_scope(ctx: GuardContext):
     d = _data(ctx)
     df = d.get("derived_from") or {}
     ok = df.get("adds_behaviour") is False and (d.get("scope_review") or {}).get("within_scope") is True
-    return (ok, "derived requirement adds behaviour or its scope is not confirmed by an independent review: "
-                "needs Q01 and SPEC approval")
+    if not ok:
+        return (False, "derived requirement adds behaviour or its scope is not confirmed by an independent review: "
+                       "needs Q01 and SPEC approval")
+    # owner decision 10 (FR-VR-17): the four derivation_scope items, recomputed in the transition's own transaction
+    # from the committed child and its committed parent version (a stored verdict is never trusted)
+    from asmh.req import derivation_scope
+    ref = df.get("parent") or {}
+    p = ctx.view.projection("requirement", ref.get("id", "")) if isinstance(ref, Mapping) and ref else None
+    scope = derivation_scope.check_record(d, thaw(p.data) if p is not None else None)
+    return (scope["passed"], "derivation_scope rubric (owner decision 10) fails: "
+            + "; ".join(derivation_scope.failed_items(scope)))
 
 
 def change_needed(ctx: GuardContext):
