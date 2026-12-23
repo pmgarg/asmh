@@ -64,7 +64,7 @@ def test_without_a_human_decision_the_check_is_unverifiable_and_one_review_is_re
     w = W()
     for _ in range(3):
         r = w.check(S1)
-        assert r["verdict"] == "UNVERIFIABLE" and "awaiting a human review" in r["reason"]
+        assert r["verdict"] == "UNVERIFIABLE" and "awaiting a human review" in r["reason"]  # AT-FR-SM-14: NEGATIVE judged-check-without-the-human-review-never-passes
     with w.p.eng.store.read() as u:
         aps = [a for a in ReadView(u).projections("approval") if a.data.get("kind") == "REVIEW"
                and (a.data.get("subject") or {}).get("type") == "judged_review"]
@@ -77,7 +77,7 @@ def test_a_human_reviewer_decides_pass_and_fail_bound_to_the_exact_snapshot():
     w.port.decide(w.p.prj, pend["review"], IF.REVIEWER, {"no in-memory storage": "PASS", "readable names": "FAIL"})
     assert w.p.approvals.record(pend["approval"])["state"] == "GRANTED"
     r = w.check(S1)
-    assert r["verdict"] == "PASS"                                      # a non-critical FAIL never decides
+    assert r["verdict"] == "PASS"                                      # a non-critical FAIL never decides  # AT-FR-SM-14: POSITIVE judged-check-completes-with-the-human-reviewers-decision
     w2 = W()
     pend = w2.pending(S1)
     w2.port.decide(w2.p.prj, pend["review"], IF.REVIEWER, {"no in-memory storage": "FAIL", "readable names": "PASS"})
@@ -95,7 +95,7 @@ def test_a_human_reviewer_decides_pass_and_fail_bound_to_the_exact_snapshot():
 def test_the_operator_a_service_an_agent_or_a_human_without_the_role_never_decides(who):
     w = W()
     pend = w.pending(S1)
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-FR-SM-14: NEGATIVE judged-check-decision-refused-without-an-entitled-human-reviewer
         w.port.decide(w.p.prj, pend["review"], who, {"no in-memory storage": "PASS", "readable names": "PASS"})
     assert w.check(S1)["verdict"] == "UNVERIFIABLE"
 

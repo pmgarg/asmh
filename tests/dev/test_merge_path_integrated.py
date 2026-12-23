@@ -139,7 +139,7 @@ def test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_cur
     assert a["merge_commit"] == head and m.host.tree_of(head) == tested
     assert m.host.parents_of(head) == [m.base, m.b.sha]
     r = m.ctl.requests[m.mr]
-    assert r.status == "MERGED" and r.reconciliation.problems == () and not m.incidents
+    assert r.status == "MERGED" and r.reconciliation.problems == () and not m.incidents  # AT-FR-TG-15: POSITIVE j03-p-merges-and-reconciles-match
     (bl,) = m.baselines()
     assert bl["commit"] == head and bl["verified_commit"] == m.b.sha and bl["tree"] == tested
     assert sorted(bl["evidence"]) == sorted(r.binding["evidence"])
@@ -178,7 +178,7 @@ def test_a_target_moved_between_authorisation_and_i01_aborts_the_merge(m):
     git(m.wc, "commit", "-qm", "other")
     git(m.wc, "push", "-q", str(m.host.repo), "main:main")
     m.drain()
-    assert m.intent_state() == "ABORTED"  # AT-FR-TG-12: NEGATIVE moved-head-merge-intent-aborted-at-i01
+    assert m.intent_state() == "ABORTED"  # AT-FR-TG-12: NEGATIVE moved-head-merge-intent-aborted-at-i01; AT-FR-TG-15: NEGATIVE j03-d-target-moved-after-authorisation-aborted-at-the-recheck
     (a,) = m.round()
     assert a["action"] == "REAUTHORISE" and m.baselines() == [], a                # cp22 Fverify-02
     moved = m.host.head("main")
@@ -210,9 +210,9 @@ def test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch(m):
     forged = m.host.commit_tree(r.binding["tree"], [m.base], f"squash\n\n{TRAILER}: {r.intent}\n")
     m.host.update_branch("main", forged, m.base)
     rc = m.ctl.reconcile(m.mr)
-    assert rc.status == "MISMATCH" and any("parents" in p for p in rc.problems), rc
-    assert m.ctl.requests[m.mr].status == "MISMATCH" and m.baselines() == []
-    assert [i["kind"] for i in m.incidents] == ["MERGE_TREE_MISMATCH"]
+    assert rc.status == "MISMATCH" and any("parents" in p for p in rc.problems), rc  # AT-FR-TG-15: NEGATIVE j03-f-mismatched-merge-result-detected
+    assert m.ctl.requests[m.mr].status == "MISMATCH" and m.baselines() == []  # AT-FR-TG-15: NEGATIVE j03-f-mismatch-blocks-promotion
+    assert [i["kind"] for i in m.incidents] == ["MERGE_TREE_MISMATCH"]  # AT-FR-TG-15: NEGATIVE j03-f-mismatch-opens-an-incident
     stored = thaw(m.b.p.proj("record:merge_request", m.mr).data)
     assert stored["reconciliation"]["problems"] and stored["status"] == "MISMATCH"
 

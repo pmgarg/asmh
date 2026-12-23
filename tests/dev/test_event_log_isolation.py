@@ -95,16 +95,16 @@ def test_every_untrusted_role_vm_refuses_any_host_path_reaching_the_state_dir(p,
     link = tmp_path / "innocent"
     os.symlink(state, link)
     for bad in (state, state / "events.db", tmp_path, link):
-        with pytest.raises(PolicyDenied):
+        with pytest.raises(PolicyDenied):  # AT-FR-CP-03: NEGATIVE role-vm-host-path-reaching-the-state-dir-refused
             plan_vm(p["id"], _paths(p, tmp_path, bad), state_dirs=(str(state),), mount_plan_check=check,
                     assurance_type="TEST_AUTHORING")
 
 
 def test_the_store_audit_reports_every_write_route_and_the_store_refuses_to_open_there(state, tmp_path):
     db = state / "events.db"
-    assert audit_store_access(db, sandbox_roots=[tmp_path / "sandboxes"]) == []
+    assert audit_store_access(db, sandbox_roots=[tmp_path / "sandboxes"]) == []  # AT-FR-CP-03: POSITIVE owner-only-store-outside-the-sandbox-roots-has-no-write-route
     os.chmod(db, 0o666)
-    with pytest.raises(PolicyDenied, match="FR-CP-03"):
+    with pytest.raises(PolicyDenied, match="FR-CP-03"):  # AT-FR-CP-03: NEGATIVE world-writable-store-refused-to-open
         require_safe_store(db, sandbox_roots=[tmp_path / "sandboxes"])
     os.chmod(db, 0o600)
     inside = tmp_path / "sandboxes" / "run_1"

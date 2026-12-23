@@ -34,18 +34,18 @@ def test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_hel
     assert [c["cycle"] for c in reg["cycles"]] == [1, 2] and reg["convergence"]["state"] != "STALLED"
     assert reg["cycles"][1]["objectives"] == ["build"]
     assert all(c["open_defects"] == 0 and c["spend_usd"] == 0.0 for c in reg["cycles"])
-    assert not p.proj("project", p.prj).data.get("on_hold")
+    assert not p.proj("project", p.prj).data.get("on_hold")  # AT-FR-TG-08: NEGATIVE not-held-before-the-configured-cycles
     caps.plan_cycle(p.prj, cands, actor=SVC, idempotency_key="cv-plan-3")     # closes cycle 3: no gain in 3 cycles
     reg = caps.register(p.prj)
     assert len(reg["cycles"]) == 3 and reg["convergence"]["state"] == "STALLED"
     prj = p.proj("project", p.prj)
-    assert prj.data["on_hold"] is True and prj.data["hold_reason"] == "CONVERGENCE_STALLED"
+    assert prj.data["on_hold"] is True and prj.data["hold_reason"] == "CONVERGENCE_STALLED"  # AT-FR-TG-08: POSITIVE non-converging-project-held-after-the-configured-cycles
     # checkpoint 23 pass 3: the STALLED ask is the project's convergence wait (WaitBounds: re-asked when it lapses,
     # used once, a DENY durable), its subject the wait record, bound to the wait's escalation digest
     from asmh.sched.waits import wait_record_id
     esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"
            and a.data["subject"] == {"type": "persistent_wait", "id": wait_record_id(p.prj, "convergence-stalled")}]
-    assert len(esc) == 1 and esc[0].state == "REQUESTED" and esc[0].data["project_id"] == p.prj
+    assert len(esc) == 1 and esc[0].state == "REQUESTED" and esc[0].data["project_id"] == p.prj  # AT-FR-TG-08: POSITIVE hold-carries-an-escalation
 
 
 def test_a_cycle_is_closed_with_the_committed_open_defects_and_the_spend_since_the_last_one(store):  # noqa: F811
