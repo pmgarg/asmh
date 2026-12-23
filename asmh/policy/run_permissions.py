@@ -53,6 +53,13 @@ counts as a refusal. Its second reason is not one of CR-0033's platform causes (
 no_verified_bundle, endpoint_timeout, endpoint_error:*), so it is an ORDINARY DENY: counted toward the run's rejection
 limit, so a run that keeps calling tools without an admission reaches its limit and is stopped (T07, else T10).
 D4: a key settled earlier by a non-DENY is never answered for such a run (Conflict REQUEST_REFUSED: no decision).
+
+Checkpoint 30 (review R1a, CP27-03 / CP26-02 class): `replay_refusal(run, request, request_key=..., answered=...)` is
+THE final authorization check of a non-DENY answer, and `answer_refusal` is the same check: the run's CURRENT data
+admission, its run admission barrier and the decision log's authoritative outcome. The run endpoints make it for every
+non-DENY they deliver (fresh decision, `settle`'s fallback, stored reply) before caching it and again before releasing
+it. Was: `answer_refusal` asked the decision log only, so the endpoints' first-response and fallback paths answered a
+logged ALLOW after the run's admission was revoked (the admission was checked only when `decide` started).
 """
 from __future__ import annotations
 
@@ -155,21 +162,37 @@ class RunPermissionDecider:
 
     def replay_refusal(self, run: Any, request: Mapping[str, Any], *, request_key: str,
                        answered: Mapping[str, Any], grace_s: float = 0.0) -> str | None:
-        """Checkpoint 29 (review R1, CP27-01 / CP26-02 class): why the request's STORED affirmative answer (`answered`,
-        an ALLOW / MODIFY / ASK / DEFER the run endpoints stored for its idempotency key) may not be replayed now, or
-        None. The replay is an authorization only under the run's CURRENT admission, re-checked here exactly as
-        `decide` checks it before deciding: the run's data admission (`admission_of`: governance phase profile, the
-        owner-signed admission re-verified with the register, the committed classes), the run admission barrier (its
-        stop record, limit binding and denials in the durable log: PolicyEngine.admission_refusal), and the decision
-        log itself (`answer_refusal`). The stored reply is trusted for nothing else. Nothing is logged or settled here
-        (a refused replay is answered with no decision by the caller, as D4's REQUEST_REFUSED)."""
+        """THE final authorization check of a non-DENY answer (checkpoint 29 review R1; checkpoint 30 review R1a,
+        CP27-03 / CP26-02 class): why `answered` (an ALLOW / MODIFY / ASK / DEFER for the request: a stored reply, the
+        decision a decision worker returned, or the decision `settle` returned after the caller's window passed or its
+        decision failed) may not be delivered to the run now, or None. Every path that delivers a non-DENY uses it (the
+        run endpoints call it before the reply is cached and again as the last step before the answer is released):
+        the answer is an authorization only under the run's CURRENT admission, re-checked here exactly as `decide`
+        checks it before deciding: the run's data admission (`admission_of`: governance phase profile, the owner-signed
+        admission re-verified with the register, the committed classes: CR-0029), the run admission barrier (its stop
+        record, limit binding and denials in the durable log: PolicyEngine.admission_refusal), and the decision log
+        itself (PolicyEngine.answer_refusal: the request's settled, released, not superseded decision inside its answer
+        window). The answer is trusted for nothing else. Nothing is logged or settled here (a refused answer is
+        answered with no decision by the caller, as D4's REQUEST_REFUSED); the logged decision itself (a historical
+        receipt) is unchanged."""
+        why = self.current_refusal(run, request)
+        if why is not None:
+            return why
+        return self.engine.answer_refusal(request_key, answered, grace_s=grace_s, run_id=run.run_id)
+
+    def current_refusal(self, run: Any, request: Mapping[str, Any]) -> str | None:
+        """Checkpoint 30 (review R1a): why the run's CURRENT admission refuses any non-DENY answer to `request` now,
+        or None: its data admission (`admission_of`, as `decide` checks it before deciding; a port that fails refuses)
+        and its run admission barrier (PolicyEngine.admission_refusal: stop record, limit binding, denials in the
+        durable log). The part of `replay_refusal` that does not need a settled request key (an arm session's
+        decisions are not settled under one: ArmSessionPolicy.permission checks this before it answers)."""
         why = self._admission_problem(run, request)
         if why is not None:
             return f"{DATA_ADMISSION_REFUSED}: {why}"
         why = self.engine.admission_refusal(run.run_id)
         if why is not None:
             return f"the run admits no new action: {why}"
-        return self.answer_refusal(run, request, request_key=request_key, answered=answered, grace_s=grace_s)
+        return None
 
     def answer_refusal(self, run: Any, request: Mapping[str, Any], *, request_key: str,
                        answered: Mapping[str, Any], grace_s: float = 0.0) -> str | None:
@@ -177,8 +200,11 @@ class RunPermissionDecider:
         or None: it must be the request's AUTHORITATIVE outcome in the decision log (PolicyEngine.answer_refusal: the
         record the engine settled under `request_key`, of this run, not superseded AND released) and inside the
         request's answer window (the release's bound deadline plus `grace_s`, the caller's settlement bound). Was:
-        the stored answer was compared with the settled record only, so a superseded or unreleased ALLOW replayed."""
-        return self.engine.answer_refusal(request_key, answered, grace_s=grace_s, run_id=run.run_id)
+        the stored answer was compared with the settled record only, so a superseded or unreleased ALLOW replayed.
+        Checkpoint 30 (review R1a): it is the ONE final authorization check (`replay_refusal`), so the run's current
+        data admission and run barrier are re-checked too. Was: the decision log only, so the endpoints' first-response
+        and fallback paths answered a logged ALLOW after the run's admission was revoked."""
+        return self.replay_refusal(run, request, request_key=request_key, answered=answered, grace_s=grace_s)
 
     def settle(self, run: Any, request: Mapping[str, Any], *, request_key: str, cause: str,
                latency_ms: float = 0.0, wait_s: float | None = None) -> dict[str, Any]:

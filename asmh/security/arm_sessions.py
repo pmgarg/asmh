@@ -194,7 +194,31 @@ class ArmSessionPolicy:
         if session is None or (session.project_id, session.task_id) != (claims.get("project_id"),
                                                                          claims.get("task_id")):
             raise PolicyDenied("the arm session is closed, expired, or not the one this token names")
-        return self.decider.decide(session, request)
+        d = self.decider.decide(session, request)
+        if d.get("decision") != "DENY":
+            why = self._answer_refusal(session, request)
+            if why is not None:     # checkpoint 30 (review R1a): no decision is answered (nothing executes)
+                raise PolicyDenied(f"the arm session's {d.get('decision')} is not answered: {why}",
+                                   reason="REQUEST_REFUSED", decision_id=d.get("decision_id"))
+        return d
+
+    def _answer_refusal(self, session: ArmSession, request: Mapping[str, Any]) -> str | None:
+        """Checkpoint 30 (review R1a, CP27-03 / CP26-02 class): the final authorization check of a non-DENY before it
+        is answered to the session, against what holds NOW (the decision only checked the admission when it started):
+        the session still OPEN and the same (the arm-session analogue of the run's lease), and the decider's
+        `current_refusal` (the session's data admission in the runtime phase and its run admission barrier). A decider
+        without the check refuses (fail closed); a check that fails refuses."""
+        now = self.sessions.session(session.run_id)
+        if now is None or (now.lease_id, now.fencing_token) != (session.lease_id, session.fencing_token):
+            return "the arm session is no longer open (closed or expired since the decision)"
+        check = getattr(self.decider, "current_refusal", None)
+        if not callable(check):
+            return "the decider offers no admission check (fail closed)"
+        try:
+            why = check(now, request)
+        except Exception as e:  # noqa: BLE001 - a check that cannot be made refuses the answer
+            return f"the admission check failed ({type(e).__name__}: {e})"
+        return None if why is None else str(why)
 
 
 def arm_session_problems(engine: Any, run_ids: Iterable[str], *, arm: str, mechanism_digest: str) -> list[str]:
