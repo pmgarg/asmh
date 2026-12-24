@@ -125,8 +125,21 @@ def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, 
     regression of a bound positive case does."""
     p = _done(store, evidence, base_registry, tmp_path)
     src = _archive(p, evidence, tmp_path / "src", "t2")
-    first = json.loads((src / "protected-tests.json").read_text())[0]
-    h, ob = first["handle"], first["record"]["obligation_id"]
+    # inventory order is by random handle. Only a test the CR-0024 analysis judged in the run can regress; a phase 2 tier 1
+    # test (TO-U-*) has no archived analysis, so any check is new to it
+    archived = json.loads((src / "protected-tests.json").read_text())
+    judged = {bool((t["facts"].get("analysis") or {}).get("checks")): t for t in archived}
+    h, ob = judged[True]["handle"], judged[True]["record"]["obligation_id"]
+
+    # 0. a check refusing a bound positive that no analysis judged then blocks as well, as a new check
+    if False in judged:
+        _stricter(monkeypatch, "operation", lambda rec: rec["obligation_id"] == judged[False]["record"]["obligation_id"])
+        root = tmp_path / "r0"
+        _copy(src, root, "t2")
+        r = replay(root)
+        assert not r["ok"] and {(x["handle"], x["classification"]) for x in r["false_refusals"]} == {
+            (judged[False]["handle"], "NEW_CHECK_REFUSES_BOUND_POSITIVE")}
+        monkeypatch.undo()
 
     # 1. an existing check made stricter refuses a bound positive case: REGRESSION, the gate blocks
     _stricter(monkeypatch, "operation", lambda rec: rec["obligation_id"] == ob)
