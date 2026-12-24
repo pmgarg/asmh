@@ -751,6 +751,8 @@ class _Page:
         x, unit = 0.0, s.size / 1000
         for c in codes:
             ch, w = font.meaning.get(c, UNKNOWN), font.widths.get(c, font.width)
+            if w and w > 0 and ch != "\xad" and all(unicodedata.category(x) in ("Cf", "Cc") and x not in "\t\r\n" for x in ch):
+                ch = UNKNOWN                                 # something as wide as a letter, and the table says there is nothing to see
             if ch == UNKNOWN:
                 run.why.add(LETTERS)
             if DRAWN in font.doubts:

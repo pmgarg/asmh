@@ -295,6 +295,20 @@ def test_what_ordinary_documents_do_is_certain():
     assert got.certain and " ".join(got.text.split()) == "role limit manager 500 Test 500", got
 
 
+@pytest.mark.parametrize("more,mapped,certain", [
+    (b"", b"<0035>", True), (b"/CIDToGIDMap/Identity", b"<0035>", True), (b"/CIDToGIDMap 7 0 R", b"<0035>", False),
+    (b"", b"<200B>", False), (b"", b"<00AD>", True)],
+    ids=["plain", "identity", "glyph-map", "nothing-to-see", "soft-hyphen"])
+def test_a_table_that_chooses_other_glyphs_or_hides_a_letter_is_a_doubt(more, mapped, certain):                   # review 4, A2
+    font = (b"<</Type/Font/Subtype/Type0/BaseFont/AAAAAA+X/Encoding/Identity-H/ToUnicode 6 0 R/DescendantFonts[<</Type/Font/Subtype/"
+            b"CIDFontType2/BaseFont/AAAAAA+X/DW 500%s>>]>>" % more)
+    table = stream(b"1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfrange <0020> <0034> <0020> <0036> <007e> <0036> endbfrange "
+                   b"1 beginbfchar <0035> " + mapped + b" endbfchar")
+    text = "".join("%04x" % ord(c) for c in "limit 500").encode()
+    got = read_pdf(pdf(b"BT /F1 12 Tf 50 700 Td <%s> Tj ET" % text, font=font, more={6: table, 7: stream(b"\0\0" * 200)}))
+    assert got.certain == certain, got
+
+
 def test_a_character_table_that_contradicts_the_font_is_no_reading():
     cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <35> <0039> endbfchar"            # the glyph 5 is said to be a 9
     lying = HELVETICA[:-2] + b"/ToUnicode 6 0 R>>"

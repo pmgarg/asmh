@@ -17,6 +17,7 @@ MAX_CODES = 400_000                     # entries one table may state
 CONTRADICTED = "a font whose character table contradicts its encoding"
 UNREAD = "a font whose character codes this reader cannot read"
 DRAWN = "a font whose letters are drawings of the file"
+MAPPED = "a font whose letters are chosen by a table of the file, which is not checked against what the text says"
 _LATIN = {"WinAnsiEncoding": "cp1252", "MacRomanEncoding": "mac_roman", "StandardEncoding": "ascii"}
 _PICTORIAL = re.compile(r"symbol|dingbat|webding|wingding", re.I)
 _BASE = re.compile(r"(Helvetica|Arial|Times|TimesNewRoman|Courier|CourierNew)(?:PS)?(?:MT)?(?:[-,](Roman|Bold|Italic|Oblique|BoldItalic|"
@@ -162,6 +163,8 @@ def _composite(doc: Document, f: dict, out: Font) -> None:
     if doc.get(f.get("Encoding")) != "Identity-H" or not isinstance(d, dict):
         out.doubts.add(UNREAD)
         return
+    if (own := doc.get(d.get("CIDToGIDMap"))) is not None and own != "Identity":
+        out.doubts.add(MAPPED)
     dw, w = doc.get(d.get("DW")), doc.get(d.get("W")) or []
     out.width = dw if isinstance(dw, (int, float)) else 1000
     i, left = 0, MAX_CODES
