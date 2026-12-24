@@ -461,6 +461,118 @@ def candidate_equivalent(commit: str, candidate: str, root: Path) -> str | None:
     return None
 
 
+# CR-0047 (owner speed-up decision 2026-12-24, item 3): a run of KVM workflow W at an ancestor of the candidate still
+# describes the candidate when every file that differs between them is KVM-INERT for W: a checklist output, a
+# requirement/ledger/CR paper (KVM_INERT_DIRS, KVM_INERT_FILES), a Markdown file outside the code trees, ANOTHER
+# workflow file under .github/workflows/, or a .py file under tests/ or tools/ that W cannot execute at either commit
+# (outside kvm_closure). Everything else (asmh/, evals/, W's own workflow file, the rest of .github/, lock files, data
+# files under tests/ or tools/, any file in W's closure, anything unparsable) is KVM-relevant: W must run again. CI
+# evidence keeps the exact rule (candidate_equivalent): only KVM records use this one.
+KVM_INERT_DIRS = ("candidates/", "governance/change-requests/", "governance/handoffs/")
+KVM_INERT_FILES = ("governance/implementation-ledger.json",)
+KVM_CODE_TREES = ("asmh/", "evals/", "tests/", "tools/", ".github/")
+_KVM_PY_PATH = re.compile(r"(?<![A-Za-z0-9_./-])((?:tests|tools)/[A-Za-z0-9_/.-]+\.py)")
+_KVM_MODULE = re.compile(r"(?:tests|tools)(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+
+
+def _git_files(root: Path, rev: str) -> set[str]:
+    return set((git(root, "ls-tree", "-r", "--name-only", rev) or "").splitlines())
+
+
+def _module_files(mod: str, files: set[str]) -> list[str]:
+    base = mod.replace(".", "/")
+    return [f for f in (base + ".py", base + "/__init__.py") if f in files]
+
+
+def kvm_closure(root: Path, rev: str, workflow: str) -> set[str] | None:
+    """The .py files under tests/ and tools/ the KVM workflow file `workflow` at `rev` can execute: the files it
+    names, every conftest.py and package __init__.py under tests/ and tools/, and transitively every tests.* / tools.*
+    module they import (absolute or relative) or name as a module string or a tests/ or tools/ path. None when a
+    file of the closure cannot be read or parsed (the caller then treats every changed file as relevant)."""
+    import ast
+    files = _git_files(root, rev)
+    if not files:
+        return None
+    todo = {f for f in files if f.startswith(("tests/", "tools/")) and f.endswith(("/conftest.py", "/__init__.py"))}
+    for wf in [workflow] if workflow in files else []:
+        text = git(root, "show", f"{rev}:{wf}")
+        if text is None:
+            return None
+        todo |= {m for m in _KVM_PY_PATH.findall(text) if m in files}
+        for m in _KVM_MODULE.findall(text):                  # `-p tests.dev.scenario_hits`, `python -m tools.x`
+            parts = m.split(".")
+            for i in range(1, len(parts) + 1):
+                todo |= set(_module_files(".".join(parts[:i]), files))
+    seen: set[str] = set()
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        src = git(root, "show", f"{rev}:{f}")
+        try:
+            tree = ast.parse(src if src is not None else "\0", filename=f)
+        except (SyntaxError, ValueError):
+            return None
+        pkg = f.rsplit("/", 1)[0].replace("/", ".")
+        for node in ast.walk(tree):
+            mods: list[str] = []
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    parts = pkg.split(".")
+                    if node.level - 1 > len(parts):
+                        return None
+                    stem = ".".join(parts[:len(parts) - (node.level - 1)])
+                    base = f"{stem}.{node.module}" if node.module else stem
+                else:
+                    base = node.module or ""
+                mods = [base] + [f"{base}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                mods = [m for m in _KVM_MODULE.findall(node.value)]
+                todo |= {m for m in _KVM_PY_PATH.findall(node.value) if m in files}
+            for m in mods:
+                if m.split(".")[0] in ("tests", "tools"):
+                    parts = m.split(".")
+                    for i in range(1, len(parts) + 1):        # a package's __init__ runs on import of its children
+                        todo |= set(_module_files(".".join(parts[:i]), files))
+    return seen
+
+
+def kvm_inert(path: str, closure: set[str], workflow: str) -> bool:
+    """True when a change to `path` cannot change what the KVM workflow file `workflow` executed (CR-0047)."""
+    if is_output(path) or path.startswith(KVM_INERT_DIRS) or path in KVM_INERT_FILES:
+        return True
+    if path.startswith(".github/workflows/") and path.count("/") == 2 and path != workflow:
+        return True
+    if path.startswith(("tests/", "tools/")):
+        return path.endswith(".py") and path not in closure
+    return path.endswith(".md") and not path.startswith(KVM_CODE_TREES)
+
+
+def kvm_candidate_equivalent(commit: str, candidate: str, root: Path, workflow: str) -> str | None:
+    """None when evidence of the KVM workflow file `workflow` produced at `commit` describes the candidate (CR-0047),
+    else why not: the candidate itself, or an ancestor that differs from it only in files inert for that workflow
+    (kvm_inert, its closure taken at both commits)."""
+    if commit == candidate:
+        return None
+    if git(root, "merge-base", "--is-ancestor", commit, candidate) is None:
+        return f"stale: commit {commit[:12]} is not the candidate {candidate[:12]} nor its ancestor"
+    changed = (git(root, "diff", "--name-only", commit, candidate) or "").splitlines()
+    if all(is_output(p) for p in changed):
+        return None
+    a, b = kvm_closure(root, commit, workflow), kvm_closure(root, candidate, workflow)
+    if a is None or b is None:
+        return (f"stale: the KVM closure of {commit[:12]} or {candidate[:12]} cannot be read, so every changed file "
+                "counts as KVM-relevant")
+    other = [p for p in changed if not kvm_inert(p, a | b, workflow)]
+    if other:
+        return (f"stale: commit {commit[:12]} differs from the candidate {candidate[:12]} in {len(other)} KVM-relevant "
+                f"file(s) (e.g. {other[0]}; CR-0047)")
+    return None
+
+
 def verify(root: Path = ROOT, record_path: Path | None = None) -> tuple[dict[str, list[dict]], list[str], str]:
     """(node id -> the valid records that show it passed (per parametrised instance too), problems, candidate)."""
     record_path = record_path or root / RECORD
@@ -1813,7 +1925,7 @@ def _kvm_failed_executions(inventories: dict[tuple[str, str], dict], records: li
     candidate = git(root, "rev-parse", "HEAD") or ""
     allow, why = kvm_precondition_allow_list() if KVM_PRECONDITION_POLICY == "A" else (None, None)
     for (wfp, head), inv in inventories.items():
-        if candidate_equivalent(head, candidate, root):
+        if kvm_candidate_equivalent(head, candidate, root, wfp):
             continue
         wf = Path(wfp).stem
         cells = {f"kvm:{wf}:verdict"}
@@ -2056,7 +2168,8 @@ def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = 
     wf = _check_kvm_run(run, run_id)
     spec, head, attempt = KVM_WORKFLOWS[wf], run["head_sha"], run["run_attempt"]
     tag = f"KVM run {run_id} ({wf})"
-    why = candidate_equivalent(head, candidate, root) if candidate else "no candidate commit"
+    why = (kvm_candidate_equivalent(head, candidate, root, kvm_workflow_path(wf)) if candidate
+           else "no candidate commit")
     if why:
         raise KVMRefused(f"{tag}: head_sha {head[:12]} is not the candidate {candidate[:12]} ({why})")
     jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs") or []
@@ -2219,7 +2332,7 @@ def _check_kvm_offline(rec: dict, root: Path, candidate: str) -> str | None:
         return "the recorded tree differs from the artifact's provenance"
     if cells != rec.get("nodes") or receipts != b["receipts"]:
         return "recorded KVM cells or receipts do not match the artifact's reports (fabricated record)"
-    return candidate_equivalent(rec["commit"], candidate, root)
+    return kvm_candidate_equivalent(rec["commit"], candidate, root, kvm_workflow_path(wf))
 
 
 def _verify_kvm_online(rec: dict, root: Path, fetch: Callable[[str], bytes], download: bool) -> None:
