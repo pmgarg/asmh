@@ -90,8 +90,13 @@ def test_full_collections_are_rarer_under_the_bound(thresholds):
             if len(keep) > 20_000:
                 keep = keep[10_000:]
         return gc.get_stats()[2]["collections"] - before
-    gc.set_threshold(700, 10, 10)
-    default = full_collections()
-    bound_full_collections()
-    bounded = full_collections()
+    gc.freeze()                     # what earlier tests left alive makes full collections rarer (CPython's 25 % rule)
+    gc.collect()
+    try:
+        gc.set_threshold(700, 10, 10)
+        default = full_collections()
+        bound_full_collections()
+        bounded = full_collections()
+    finally:
+        gc.unfreeze()
     assert default >= 2 and bounded < default, (default, bounded)

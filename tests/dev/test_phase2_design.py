@@ -51,7 +51,7 @@ def test_the_phase_2_loop_compiles_the_design_and_reaches_a_verified_merged_incr
         assert (ia.data["status"], ia.data["reason"]) == ("REFUSED", "the project has no verified baseline")
         # the merged increment is the next baseline: indexed, and with the implemented interfaces the reuse catalogue
         repo = p.cp.repositories[p.prj]
-        assert [a["action"] for a in repo.step(p.prj)] == ["REPOSITORY_INDEXED"], repo.current()[2]
+        assert repo.step(p.prj) == [] and repo.current()[0] is not None, repo.current()[2]        # a round of the trial indexed it
         specs = PD.read_specs(repo)
         with store.read() as u:
             cat = PD.build_catalogue(ReadView(u), p.prj, repo, specs)
