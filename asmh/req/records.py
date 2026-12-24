@@ -22,7 +22,7 @@ from typing import Any, Iterable, Mapping
 
 import yaml
 
-from asmh.core.api import GuardContext, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import GuardContext, PolicyDenied, RUNTIME_PHASE, ValidationError, record_digest, thaw
 from asmh.req.linter import criterion_ids, lint_criteria
 from asmh.schemas import k5
 
@@ -63,9 +63,28 @@ CONSTRAINT_REFUSAL = (
     "owner's source review, CR-0017). Cite the request part in the requirement's source_refs as usual.")
 
 
-def constraint_refusal(body: Any) -> str | None:
+# Phase 2 (S2.2.1, S2.2.5): the evidence the control plane collects itself before a merge (asmh.sched.phase2_constraints)
+CONSTRAINT_PHASE = 2
+COLLECTED_EVIDENCE = ("DIFF", "SOURCE", "COMMIT_MESSAGE", "TRAJECTORY")
+
+
+def _phase2_refusal(b: Mapping[str, Any]) -> str | None:
+    """From phase 2 a constraint is accepted for review when this control plane can decide its check before the merge."""
+    if b.get("relation") or b.get("check_kind") in ("MANUAL", "LLM_JUDGE"):
+        return None                              # a composite of constraints, or a QA human's recorded check
+    if b.get("check_kind") == "RULE" and b.get("evidence_type") in COLLECTED_EVIDENCE:
+        return None
+    return (f"constraint.add is refused (CR-0023): no check of kind {b.get('check_kind')} over {b.get('evidence_type')} "
+            f"evidence is evaluated before merge (evaluated: RULE over {list(COLLECTED_EVIDENCE)}, MANUAL, LLM_JUDGE), "
+            "so it would be an unverified obligation. State the rule as an acceptance criterion or a `prohibitions` "
+            "entry of a requirement.")
+
+
+def constraint_refusal(body: Any, *, phase: int = RUNTIME_PHASE) -> str | None:
     """Why a constraint.add body is refused (CR-0023), or None when an evaluator for its check is registered."""
     b = thaw(body) if isinstance(body, Mapping) else {}
+    if phase >= CONSTRAINT_PHASE:
+        return _phase2_refusal(b)
     checker = b.get("checker") if isinstance(b.get("checker"), Mapping) else {}
     kind, name = b.get("check_kind"), checker.get("name")
     if (kind, name) in CONSTRAINT_EVALUATORS or (kind, None) in CONSTRAINT_EVALUATORS:

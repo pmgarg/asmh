@@ -257,7 +257,8 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         t = _task(ctx)
         records.check_proposer("constraint.add", t.get("role"), t.get("kind"))
         key, seed = _key(ctx, "constraint.add")
-        why = records.constraint_refusal(ctx.body)       # CR-0023: nothing evaluates it in phase 1
+        intake = getattr(svc, "constraint_intake", None)          # phase 2: the plane's constraint register
+        why = records.constraint_refusal(ctx.body, **({"phase": records.CONSTRAINT_PHASE} if intake else {}))  # CR-0023
         if why:                                          # kept (never dropped) for its one rewrite (CR-0024)
             rid = stable_id("con", seed)
             with svc.engine.store.read() as u:
@@ -287,6 +288,8 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         issues = k5().issues("entities/constraint.schema.json", data)
         if issues:
             raise ValidationError(f"constraint invalid: {issues[:3]}")
+        if intake is not None:                     # PROPOSED in the register: it binds nothing until accepted
+            return {"entity": f"record:{CONSTRAINT_RECORD}", "id": cid, "version": intake(data)}
         p = svc.engine.put_record(CONSTRAINT_RECORD, cid, data, project_id=t["project_id"], actor=ACTOR,
                                   idempotency_key=key)
         return {"entity": f"record:{CONSTRAINT_RECORD}", "id": cid, "version": p.version}

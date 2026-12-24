@@ -38,7 +38,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.core.api import ValidationError, record_digest, thaw
 from asmh.thread import trace_behaviour
 from asmh.thread.trace import LEVELS, VALIDATOR_ID, edge_rules, required_levels, triple_allowed
-from asmh.thread.trace_builder import signatures_match
+from asmh.thread.trace_signature import match as signature_match
 
 VALIDATOR = {"id": VALIDATOR_ID, "kind": "service"}
 
@@ -91,7 +91,10 @@ class TraceValidator:
             s, i = self.b.symbols.get(f["id"]), self.b.interfaces.get(t["id"])
             if s is None or str(s.get("version")) != str(f["version"]):
                 return "FAIL", f"symbol {f['id']} does not exist at {f['version']}"
-            if i is None or not signatures_match(i.get("signature") or {}, s.get("signature") or {}):
+            same = signature_match(i, s) if i is not None else False
+            if same is None:                     # nothing comparable: neither proven nor contradicted
+                return "NOT_ASSESSED", f"interface {t['id']} states no signature a code symbol can show"
+            if not same:
                 return "FAIL", f"symbol {f['id']} signature does not match interface {t['id']}"
         if lk["edge"] == "tests" and t["type"] == "CODE_SYMBOL":
             if t["id"] not in set(self.b.coverage.get(f["id"]) or ()):
@@ -175,6 +178,8 @@ class TraceValidator:
         implemented = {x["to"]["id"] for x in implements}
         impl_symbols: dict[str, set[str]] = {}
         for x in implements:
+            if x["from"]["type"] not in ("CODE_SYMBOL", "CODE_FILE"):
+                continue                               # a commit implements an interface; it is no unit to cover by a test
             impl_symbols.setdefault(x["to"]["id"], set()).add(x["from"]["id"])
         tested_symbols = {x["to"]["id"] for x in tests if x["to"]["type"] in ("CODE_SYMBOL", "CODE_FILE")}
         behavioural = {x["to"]["id"] for x in verifies}
@@ -213,7 +218,7 @@ class TraceValidator:
             len([c for c in unrealised if crits[c] in mandatory]) + len(unimpl) + len(protected_unjustified)
 
         def ratio(a: int, n: int) -> float:
-            return round(a / n, 4) if n else 1.0
+            return round(a / n, 4) if n else 0.0          # nothing to trace is not a complete trace
         design_with_code = [i for i in on_path_ifs if i in implemented]
         code = sorted({s for i in on_path_ifs for s in impl_symbols.get(i, ())})
         feedback = [{"role": "DESIGN", "item": f"requirement {r} has no realising interface"} for r in orphans] + \
@@ -263,13 +268,13 @@ class TraceValidator:
 
 def apply(graph: Any, decisions: Iterable[Mapping[str, Any]], *, at: str) -> list[dict[str, Any]]:
     """Record decisions through TraceGraph.validate (B's store, identity asmh-verification-controller). TraceGraph
-    computes structural itself (endpoint currency); the deeper structural checks (signature, coverage) and every
-    REJECTED decision are reported as invalid edges by the report. Links already decided are skipped."""
+    computes endpoint currency itself; a structural result below PASS (signature, coverage) is handed over, so a link
+    the report rejects is never stored as VALIDATED."""
     out = []
     for d in decisions:
         if d["status"] not in ("VALIDATED", "REJECTED"):
             continue
-        assurance = {k: v for k, v in d["assurance"].items() if k != "structural"}
+        assurance = {k: v for k, v in d["assurance"].items() if k != "structural" or v != "PASS"}
         out.append(graph.validate(d["link_id"], by=VALIDATOR, at=at, assurance=assurance,
                                   evidence=[{"method": "PROVENANCE_RECORD", "ref": f"trace-validator {record_digest(dict(d))}"}],
                                   reason=d.get("reason") or ""))

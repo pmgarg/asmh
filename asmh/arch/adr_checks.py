@@ -18,6 +18,10 @@ architecture package. `compile_checks` turns each into a `Check` registered with
 * FITNESS_FUNCTION (level 2): a measurement (from the runner port, or the controller's metrics) compared with the
   spec's bound `{metric, max?|min?}`.
 
+Nothing checked is never PASS (phase 2 review R3): no Python module, a layer without any module of the repository, no
+compiled operation, a bound or measurement that is not a finite number and an ADR set without any compiled check are
+UNVERIFIABLE (a layer that no module belongs to is most often a renamed package, and the rule would guard nothing).
+
 Results feed ARC-1 (mandatory: every LAYERING / CONTRACT_TEST / MIGRATION_TEST check of an accepted ADR PASS;
 UNVERIFIABLE counts as FAIL) and ARC-3 (non-mandatory score: fitness functions within target). `suite_problems`
 is the AT-FR-AC-01 inspection: every accepted ADR with a checkable rule has an executable check in the suite.
@@ -27,6 +31,8 @@ from __future__ import annotations
 
 import ast
 import json
+import math
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -47,6 +53,10 @@ class Check:
     level: int
     spec: Mapping[str, Any]
     spec_digest: str
+
+
+def _finite(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def adr_problems(adr: Mapping[str, Any], claims: Mapping[str, str] | None = None) -> list[str]:
@@ -99,8 +109,8 @@ def spec_problems(kind: str, spec: Mapping[str, Any]) -> list[str]:
         if not spec.get("metric") or (spec.get("max") is None and spec.get("min") is None):
             E.append("FITNESS_FUNCTION needs metric and max or min")
         for k in ("max", "min"):
-            if spec.get(k) is not None and (not isinstance(spec[k], (int, float)) or isinstance(spec[k], bool)):
-                E.append(f"{k} must be a number")
+            if spec.get(k) is not None and not _finite(spec[k]):
+                E.append(f"{k} must be a finite number")
     else:
         E.append(f"unknown check kind {kind!r}")
     return E
@@ -222,6 +232,13 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
         return {"verdict": "FAIL", "evidence": viol}
     if bad:
         return {"verdict": "UNVERIFIABLE", "evidence": [f"unparsable: {b}" for b in bad]}
+    if not g:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["the repository has no Python module: nothing was checked"]}
+    named = [(f"layer {L['name']}", L["modules"]) for L in layers] + \
+        [(f"forbidden {f['from']} -> {f['to']}", [f["from"]]) for f in spec.get("forbidden") or []] + \
+        [(f"independent {p}", [p]) for grp in spec.get("independent") or [] for p in grp]
+    if empty := [n for n, ps in named if not any(_under(m, p) for m in g for p in ps)]:
+        return {"verdict": "UNVERIFIABLE", "evidence": [f"{n}: no module of the repository belongs to it" for n in empty]}
     return {"verdict": "PASS", "evidence": [f"{len(g)} modules, no layering violation"]}
 
 
@@ -234,17 +251,38 @@ def openapi_operations(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
             for m in ops if m.lower() in _METHODS}
 
 
+def canonical_path(path: str) -> str:
+    """`/x/{id}/`, `/x/<int:id>` and `/x/:id` are one route."""
+    p = re.sub(r"\{[^}/]*\}|<[^>/]*>|(?<=/):[A-Za-z_][^/]*", "{}", str(path).split("?", 1)[0].strip())
+    return p.rstrip("/") or "/"
+
+
+def operation_of(signature: Mapping[str, Any]) -> tuple[str, str] | None:
+    """(METHOD, path) stated by a design signature: SR-08 `operation: "POST /x"` or {method, path}."""
+    m, p = signature.get("method"), signature.get("path")
+    if not (m and p):
+        got = re.fullmatch(r"\s*([A-Za-z]+)\s+(/\S*)\s*", str(signature.get("operation") or ""))
+        if got is None:
+            return None
+        m, p = got.groups()
+    return (str(m).upper(), str(p)) if str(m).lower() in _METHODS and str(p).startswith("/") else None
+
+
 def check_contract_static(openapi: Mapping[str, Any], compilation: Mapping[str, Any]) -> dict[str, Any]:
-    """Every compiled API_OPERATION (signature {method, path}) is an operation of the repository's OpenAPI."""
-    ops = openapi_operations(openapi)
+    """Every compiled API_OPERATION is an operation of the repository's OpenAPI. The signature is the design's SR-08
+    shape `{operation: "POST /x", event_in, event_out}` (or the older {method, path}); path parameter names do not
+    matter. No compiled operation is UNVERIFIABLE: the check compared nothing."""
+    ops = {(m, canonical_path(p)) for m, p in openapi_operations(openapi)}
     want = []
     for i in compilation.get("interfaces") or []:
         if i.get("kind") == "API_OPERATION":
-            s = i.get("signature") or {}
-            if not s.get("method") or not s.get("path"):
-                return {"verdict": "UNVERIFIABLE", "evidence": [f"{i['id']}: signature has no method/path"]}
-            want.append((i["id"], str(s["method"]).upper(), s["path"]))
-    missing = [f"{iid}: {m} {p} not in the OpenAPI document" for iid, m, p in want if (m, p) not in ops]
+            op = operation_of(i.get("signature") or {})
+            if op is None:
+                return {"verdict": "UNVERIFIABLE", "evidence": [f"{i['id']}: signature states no HTTP operation"]}
+            want.append((i["id"], *op))
+    if not want:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["the design has no API operation: nothing was compared"]}
+    missing = [f"{iid}: {m} {p} not in the OpenAPI document" for iid, m, p in want if (m, canonical_path(p)) not in ops]
     if missing:
         return {"verdict": "FAIL", "evidence": missing}
     return {"verdict": "PASS", "evidence": [f"{len(want)} compiled operations present"]}
@@ -270,7 +308,8 @@ def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: 
                 except json.JSONDecodeError:
                     import yaml
                     doc = yaml.safe_load(text)
-                parts.append(check_contract_static(doc or {}, compilation))
+                parts.append(check_contract_static(doc, compilation) if isinstance(doc, Mapping) and isinstance(doc.get("paths"), Mapping) else
+                             {"verdict": "UNVERIFIABLE", "evidence": [f"{s['openapi']} is no OpenAPI document with paths"]})
         if s.get("command"):
             parts.append(_run_command(s["command"], s, runner))
         out = _combine(parts)
@@ -280,8 +319,8 @@ def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: 
         val = (metrics or {}).get(s["metric"])
         if val is None and s.get("command"):
             r = _run_command(s["command"], s, runner)
-            val = (r.get("metrics") or {}).get(s["metric"])
-        if not isinstance(val, (int, float)) or isinstance(val, bool):
+            val = (r.get("metrics") or {}).get(s["metric"]) if r["verdict"] == "PASS" else None
+        if not _finite(val):
             out = {"verdict": "UNVERIFIABLE", "evidence": [f"no measurement of {s['metric']}"]}
         else:
             ok = (s.get("max") is None or val <= s["max"]) and (s.get("min") is None or val >= s["min"])
@@ -295,7 +334,7 @@ def _run_command(argv: Sequence[str], spec: Mapping[str, Any], runner: Runner | 
         return {"verdict": "UNVERIFIABLE", "evidence": ["no verifier sandbox runner composed"]}
     r = runner(list(argv), spec)
     code = r.get("exit_code")
-    if not isinstance(code, int):
+    if not isinstance(code, int) or isinstance(code, bool):
         return {"verdict": "UNVERIFIABLE", "evidence": ["runner returned no exit code"]}
     return {"verdict": "PASS" if code == 0 else "FAIL", "evidence": [f"{' '.join(argv)} -> exit {code}"],
             "metrics": r.get("metrics") or {}}
@@ -318,11 +357,12 @@ def architecture_items(results: Iterable[Mapping[str, Any]], suite_gaps: Sequenc
     bad = [f"{r['check_id']}: {r['verdict']}" for r in arc1 if r["verdict"] != "PASS"] + list(suite_gaps)
     ff = [r for r in rs if r["kind"] == "FITNESS_FUNCTION"]
     score = round(sum(r["verdict"] == "PASS" for r in ff) / len(ff), 4) if ff else None
-    return {"ARC-1": {"verdict": "FAIL" if bad else "PASS", "evidence": bad or
-                      [f"{len(arc1)} compiled ADR checks PASS"]},
-            "ARC-3": {"verdict": "PASS" if score in (None, 1.0) else "FAIL", "score": score,
-                      "evidence": [f"{r['check_id']}: {r['verdict']}" for r in ff]}}
+    return {"ARC-1": {"verdict": "FAIL" if bad else "PASS" if arc1 else "UNVERIFIABLE",
+                      "evidence": bad or ([f"{len(arc1)} compiled ADR checks PASS"] if arc1 else
+                                          ["no accepted ADR has a compiled check: nothing was checked"])},
+            "ARC-3": {"verdict": "UNVERIFIABLE" if score is None else "PASS" if score == 1.0 else "FAIL", "score": score,
+                      "evidence": [f"{r['check_id']}: {r['verdict']}" for r in ff] or ["no fitness function is defined"]}}
 
 
-__all__ = ["KINDS", "Check", "adr_problems", "architecture_items", "check_contract_static", "check_layering",
-           "compile_checks", "import_graph", "openapi_operations", "run_check", "spec_problems", "suite_problems"]
+__all__ = ["KINDS", "Check", "adr_problems", "architecture_items", "canonical_path", "check_contract_static", "check_layering",
+           "compile_checks", "import_graph", "openapi_operations", "operation_of", "run_check", "spec_problems", "suite_problems"]

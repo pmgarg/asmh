@@ -24,7 +24,7 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import thaw
+from asmh.core.api import RUNTIME_PHASE, thaw
 
 ACK_RECORD = "proposal_ack"          # = runflow.ACK_RECORD (C's sink writes one per proposal)
 COMPLETION_GATE = "completion_gate"
@@ -414,7 +414,8 @@ CHECK_TEXT = {
     "discovery_intake": "the discovery rules above (the accepted request, personas, seed references)",
     "draft_review": "the specification review rules above for each draft",
     "report_review": "the report adds no specification-review finding (open ambiguity, conflict or question)",
-    "constraint_entity": "no constraint.add in phase 1 (CR-0023): rules go in criteria or prohibitions",
+    "constraint_entity": ("no constraint.add in phase 1 (CR-0023): rules go in criteria or prohibitions"
+                          if RUNTIME_PHASE < 2 else "a constraint.add whose check this deployment evaluates (CR-0023)"),
     "research_plan": "the plan check above",
     "design_coverage": "the coverage check above",
     "planner_admission": "the task-graph admission checks (objectives, links, acyclic graph, risk, priorities)",
