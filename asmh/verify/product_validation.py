@@ -98,6 +98,8 @@ class ProductValidationService:
     # A TransitionEngine: sessions and tickets are persisted as record:product_validation_session / record:defect_ticket
     # by the verification controller and reloaded on construction, so a restarted conductor reads the same currency
     engine: object | None = None
+    # phase 2 (asmh.verify.phase2_product.Phase2Product): exploratory job, regression replay and native runtimes; None: phase 1
+    phase2: object | None = None
 
     def __post_init__(self):
         if self.engine is None:
@@ -148,21 +150,34 @@ class ProductValidationService:
 
     # ------------------------------------------------------------------ one sandboxed run
     def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
-        if self.runner is not None:
-            return self.runner(snapshot, manifest, packaged)
+        extend = None if self.phase2 is None else self._extend
+        runner, kw = self.runner, {} if extend is None else {"extend": extend}
+        if runner is None and extend is not None:
+            judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
+            runner, kw = self.phase2.runner_for(manifest, judge=judge, extend=extend), {}
+        if runner is not None:
+            obs, v, *rest = runner(snapshot, manifest, packaged, **kw)
+            return (obs, v if extend is None else self.phase2.verdict(obs, v), *rest)
         kw = {"image": self.image} if self.image else {}
         if self.dependencies is not None:
             kw["dependencies"] = self.dependencies
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
             obs = J.validate(manifest, sb.act, judge)
+            if extend is not None:
+                extend(obs, sb.act, manifest)
             v = J.derive_product_verdict(obs, manifest)
+            v = v if extend is None else self.phase2.verdict(obs, v)
             sep = sb.separation()
             problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
             if problems:
                 v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
                      "reasons": v["reasons"] + [f"product sandbox separation or runtime evidence NOT_RUN: {p}" for p in problems]}
             return obs, v, sep, sb.artifact, list(sb.log)
+
+    def _extend(self, obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
+        self.phase2.extend(self.project_id, [t.record["regression_test"] for t in self.tickets.values() if t.status == "OPEN"],
+                           obs, act, manifest)
 
     def _refuse_stage(self, stage: str) -> None:
         if stage not in STAGES:
@@ -198,6 +213,8 @@ class ProductValidationService:
         verdict = v["verdict"] if v["verdict"] != "PASS" or not any(d.get("mandatory", True) for d in defects) else "FAIL"
         earlier = [dict(t.record, id=t.id) for t in sorted(self.tickets.values(), key=lambda t: t.order)]
         regs = J.regressions(obs, earlier, comps)
+        if self.phase2 is not None:
+            regs = self.phase2.regressions(regs, obs)
         replayable = lambda c: c not in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION") or \
             (c == "PACKAGING_DIFFERENCE" and "packaging" in comps) or (c == "REGRESSION_AFTER_INTEGRATION" and "integration" in comps)  # noqa: E731
         not_replayed = sorted(t["regression_test"] for t in earlier if self.tickets[t["id"]].status == "OPEN" and t.get("mandatory", True)
@@ -220,7 +237,7 @@ class ProductValidationService:
         ex = obs.get("exploration") or {}
         evidence = {"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
                     "journeys": obs.get("journeys"), "checks": obs.get("checks"), "exploration": ex, "comparisons": extra,
-                    "separation": sep}
+                    "separation": sep, **({"replays": obs.get("replays") or {}} if self.phase2 is not None else {})}
         ev_digest = digest(evidence)
         rec = {"artifact_type": "ProductValidationSession", "schema_version": "1.0.0-draft.3", "project_id": self.project_id,
                "version": 1, "created_at": self.clock(), "produced_by": {"principal": dict(CONTROLLER)}, "session": sid, "stage": stage,
@@ -250,6 +267,8 @@ class ProductValidationService:
         for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", []))}:
             self._save_ticket(self.tickets[tid])
         self.sessions.append(s)
+        if self.phase2 is not None:          # FR-VR-38: each defect has its executable scenario from the session that found it
+            self.phase2.propose(self.project_id, [self.tickets[t].record for t in tickets])
         return s
 
     def _tickets(self, sid: str, subject: str, stage: str, defects: list[dict]) -> list[str]:

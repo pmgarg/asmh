@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from asmh.verify import journeys as J
+from asmh.verify.native_explorer import encode
 from asmh.verify.cli_runtime import EXCERPT, CliSandbox, cli_isolated
 from asmh.verify.service import FrozenCandidate
 
@@ -330,18 +331,20 @@ class TestHostSandbox(CliSandbox):
         return dict(super().separation(), runtime="TEST_HOST_SANDBOX", host_generated_by="controller", host=self.host)
 
 
-def testhost_runner(image: str | None = None, judge=None):
+def testhost_runner(image: str | None = None, judge=None, extend=None):
     """``ProductValidationService(runner=testhost_runner())``: one session of a library product."""
     def run(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
         kw = {"image": image} if image else {}
         with TestHostSandbox(snapshot, manifest, packaged=packaged, **kw) as sb:
             t0 = time.monotonic()
             obs = J.validate(manifest, sb.act, judge)
+            if extend is not None:                    # phase 2: exploratory job and regression replay on the same product
+                extend(obs, sb.act, manifest)
             v = J.derive_product_verdict(obs, manifest)
             sep = dict(sb.separation(), session_s=round(time.monotonic() - t0, 3))
             problems = cli_isolated(sep)
             if problems:
                 v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
                      "reasons": v["reasons"] + [f"test host sandbox separation NOT_RUN: {x}" for x in problems]}
-            return obs, v, sep, sb.artifact, list(sb.log)
+            return obs, v, sep, sb.artifact, encode(list(sb.log))     # boundary inputs (NaN, 2**63) keep a JCS digest
     return run

@@ -122,7 +122,9 @@ class ProductValidation:
                  store_of: Callable[[str], ProductEvidenceStore | None] = lambda _pid: None, workdir: Path | None = None,
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
                  publisher: Any = None, dependencies: Callable | None = None,
-                 image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S):
+                 image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
+                 phase2: Any = None):
+        self.phase2 = phase2             # asmh.verify.phase2_product.Phase2Product when the deployed phase is >= 2
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
         # checkpoint 23 full review Fverify-04: image tag -> content id (default: `docker image inspect {{.Id}}`), read
         # live and reused for at most image_id_ttl_s; an image that cannot be inspected raises Unavailable
@@ -154,7 +156,9 @@ class ProductValidation:
         comp, _why = self._view(lambda v: _compilation(current_design_record(v, project_id)))
         if comp is None:
             return None
-        return sorted({i.get("kind") for i in comp.get("interfaces") or []} & set(RUNTIME_INTERFACE_KINDS))
+        # S2.7.4: with the TEST_HOST adapter a library is a runnable product too (phase 1 cannot run one)
+        kinds = set(RUNTIME_INTERFACE_KINDS) | ({"LIBRARY_API"} if self.phase2 is not None else set())
+        return sorted({i.get("kind") for i in comp.get("interfaces") or []} & kinds)
 
     def _browser(self, project_id: str) -> str | None:
         kinds = self.runtime_interfaces(project_id)
@@ -185,14 +189,21 @@ class ProductValidation:
         browser = self._browser(project_id)
         return {"image": self.image, "image_id": self._image_id(self.image or RUNNER_IMAGE),
                 "browser_image": browser, "browser_image_id": self._image_id(browser) if browser else None,
-                "services": {n: digest(repr(s)) for n, s in sorted(svcs.items())}}
+                "services": {n: digest(repr(s)) for n, s in sorted(svcs.items())}, **self._phase2_identity(project_id)}
+
+    def _phase2_identity(self, project_id: str) -> dict:
+        if self.phase2 is None:
+            return {}
+        ma = self.registry(project_id).active(self.requirements(project_id).digest)
+        return {"phase2": self.phase2.identity(None if ma is None else ma.manifest)}
 
     def service(self, project_id: str) -> ProductValidationService:
         store = self.store_of(project_id) or ProductEvidenceStore(project_id, self.clock, human_roles=self.human_roles)
         return ProductValidationService(project_id, self.clock, self.registry(project_id), store,
                                         dict(self.services_of(project_id) or {}), human_roles=self.human_roles,
                                         image=self.image, browser_image=self._browser(project_id), judge=self.judge,
-                                        runner=self.runner, engine=self.engine, dependencies=self.dependencies)
+                                        runner=self.runner, engine=self.engine, dependencies=self.dependencies,
+                                        phase2=self.phase2)
 
     def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str,

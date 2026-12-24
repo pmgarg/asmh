@@ -272,7 +272,7 @@ def test_correct_library_passes(tmp_path, stage):
     s = service()
     r = s.validate(snapshot(tmp_path), stage, REQV, environment=ENV).record
     assert r["verdict"] == "PASS", r["reasons"]
-    assert all(c["verdict"] == "PASS" for c in r["checks"]) and len(r["checks"]) == 8
+    assert all(c["verdict"] == "PASS" for c in r["checks"]) and len(r["checks"]) == len(manifest()["checks"]) == 7
     bundle = s.store.get(CONTROLLER, "evidence", r["evidence_digest"], purpose="gate")
     assert bundle["separation"]["runtime"] == "TEST_HOST_SANDBOX" and {o["action"]["op"] for o in bundle["observations"]} >= {"build", "install", "call"}
 

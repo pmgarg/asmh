@@ -12,7 +12,9 @@ channel CLI) and the session logic run unchanged:
   ``ARTIFACT`` (the package) for the packaged build, ``DEV_TREE`` (the build tree) for the development build;
 * START, READY and HEALTH run the manifest's startup / readiness / health commands; a CLI product has no network dependency, so a
   declared dependency is UNKNOWN (the session is UNVERIFIABLE, never PASS);
-* ``cli`` runs one command of the installed product (``interfaces.cli[].name`` -> ``path`` under the prefix) in a fresh container
+* ``cli`` runs one command of the installed product, DECLARED in the manifest (``interfaces.cli``: {name, argv, timeout_s}, the
+  CR-0017 contract the registry checks and the web product sandbox runs: argv[0] is a file under ``{target}``, the install
+  prefix); the action's ``args`` are appended to that argv; it runs in a fresh container
   with stdin, through a measuring runner compiled by the controller: wall time (``latency_ms``, ``cost_ms``), peak memory
   (``mem_mb``), exit code, signal and timeout are measured INSIDE the container, so container start-up never counts as product
   time; stdout is returned whole up to ``MAX_OUTPUT`` (larger output is marked truncated and has no ``stdout``, so an oracle on it
@@ -38,6 +40,7 @@ from pathlib import Path
 from typing import Mapping
 
 from asmh.verify import journeys as J
+from asmh.verify.native_explorer import encode
 from asmh.verify.service import ExecutorUnavailable, FrozenCandidate
 
 # gcc 14.4 (Debian bookworm based), pinned by digest; override only with another digest-pinned image
@@ -211,22 +214,37 @@ class CliSandbox:
         return {"status": "PASS" if self._installed else "FAIL", "exit_code": r.returncode,
                 "tail": (r.stdout + r.stderr).decode(errors="replace")[-EXCERPT:]}
 
-    def _command(self, name: str) -> str | None:
-        for c in (self.manifest.get("interfaces") or {}).get("cli") or []:
-            if isinstance(c, Mapping) and c.get("name") == name and _rel(c.get("path")):
-                return "/opt/product/" + c["path"]
-        return None
+    def _command(self, name) -> tuple[list[str] | None, int | None, str | None]:
+        """(argv inside the container, declared timeout in ms, None) or (None, None, why not). The declaration is the CR-0017
+        one, re-checked here with the registry's own rule; argv[0] must name a file under the install prefix, so a manifest
+        cannot run a tool of the toolchain image as if it were the product, and ``{artifact}`` / ``{source}`` (not mounted in
+        this sandbox) are refused instead of reaching the product as literal text."""
+        from asmh.verify.manifest import cli_command_errors, cli_commands
+        cmd = cli_commands(self.manifest).get(name)
+        if cmd is None:
+            return None, None, f"no CLI command {name!r} declared"
+        bad = cli_command_errors({"interfaces": {"cli": [cmd]}})
+        if bad:
+            return None, None, bad[0]
+        head = cmd["argv"][0]
+        if not head.startswith("{target}/") or not _rel(head[len("{target}/"):]):
+            return None, None, f"CLI command {name!r}: argv[0] must be a file under {{target}} (the installed product)"
+        if any(t in a for a in cmd["argv"] for t in ("{artifact}", "{source}")):
+            return None, None, f"CLI command {name!r}: {{artifact}} and {{source}} are not available to an installed CLI product"
+        return [a.replace("{target}", "/opt/product") for a in cmd["argv"]], int(cmd.get("timeout_s", 0)) * 1000 or None, None
 
     def _exec(self, name: str, args, stdin: str = "", timeout_ms: int | None = None) -> dict:
         if not self._installed:
             return {"status": "DOWN", "error": "product not installed"}
-        path = self._command(name)
-        if path is None:
-            return {"status": "FAIL", "error": f"no CLI command {name!r} declared"}
+        argv, declared_ms, why = self._command(name)
+        if argv is None:
+            return {"status": "FAIL", "error": why}
         if not isinstance(args, list) or not all(isinstance(x, str) for x in args):
             return {"status": "FAIL", "error": "args must be a list of strings"}
-        return self._measure(path, args, stdin if isinstance(stdin, str) else "",
-                             timeout_ms or (self.manifest.get("resource_budgets") or {}).get("cli_timeout_ms"))
+        tmo = timeout_ms or (self.manifest.get("resource_budgets") or {}).get("cli_timeout_ms") or declared_ms
+        if declared_ms and tmo:
+            tmo = min(int(tmo), declared_ms)               # an action never outlives the declared timeout
+        return self._measure(argv[0], [*argv[1:], *args], stdin if isinstance(stdin, str) else "", tmo)
 
     def _measure(self, path: str, args: list[str], stdin: str, timeout_ms=None) -> dict:
         """Run ``path args`` once in a fresh container through the measuring runner (product prefix and /tool read-only)."""
@@ -285,7 +303,10 @@ class CliSandbox:
         return {"status": "PASS" if o.get("status") == "PASS" else "FAIL", "exit_code": o.get("exit_code")}
 
     def _cli(self, a) -> dict:
-        return self._exec(str(a.get("command") or "main"), a.get("args") or [], a.get("stdin") or "", a.get("timeout_ms"))
+        # a check names its command in ``command``, a journey step (journeys.run_journeys) in ``name``
+        o = self._exec(str(a.get("command") or a.get("name") or "main"), a.get("args") or [], a.get("stdin") or "",
+                       a.get("timeout_ms"))
+        return dict(o, exit=o["exit_code"]) if "exit_code" in o else o
 
     def _logs(self, _a) -> dict:
         return {"status": "PASS", "lines": list(self._stderr_tail)}
@@ -315,18 +336,20 @@ def cli_isolated(sep: Mapping) -> list[str]:
     return p
 
 
-def cli_runner(image: str | None = None, judge=None):
+def cli_runner(image: str | None = None, judge=None, extend=None):
     """``ProductValidationService(runner=cli_runner())``: one session of a CLI product -> (obs, verdict, separation, artifact, log)."""
     def run(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
         kw = {"image": image} if image else {}
         with CliSandbox(snapshot, manifest, packaged=packaged, **kw) as sb:
             t0 = time.monotonic()
             obs = J.validate(manifest, sb.act, judge)
+            if extend is not None:                    # phase 2: exploratory job and regression replay on the same product
+                extend(obs, sb.act, manifest)
             v = J.derive_product_verdict(obs, manifest)
             sep = dict(sb.separation(), session_s=round(time.monotonic() - t0, 3))
             problems = cli_isolated(sep)
             if problems:
                 v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
                      "reasons": v["reasons"] + [f"CLI sandbox separation NOT_RUN: {x}" for x in problems]}
-            return obs, v, sep, sb.artifact, list(sb.log)
+            return obs, v, sep, sb.artifact, encode(list(sb.log))     # boundary inputs (NaN, 2**63) keep a JCS digest
     return run
