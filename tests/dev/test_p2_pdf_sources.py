@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -568,6 +569,17 @@ message Order { reserved 4, 6 to 9; string id = 1 [deprecated = true]; State sta
   message Line { optional uint32 count = 1; repeated string tags = 2; } }
 message Ask { string id = 1; }
 service Shop { rpc GetOrder(Ask) returns (stream shop.v1.Order); }"""
+
+
+@pytest.mark.parametrize("body", [b'{"openapi": "3.0.0", %s}', b'{"\\u006fpenapi": "3.0.0", %s}', b'{"open\\u0061pi": "3.0.0", %s}', b'{"openap\\u0069": "3.0.0", %s}',
+                                  b'"\\x6fpenapi": 3.0.0\n%s', b'"\\U0000006fpenapi": 3.0.0\n%s'])
+def test_a_specification_is_in_the_reuse_catalogue_however_its_key_is_written(body):
+    """C10.6: a file skipped here would let the design add an interface the repository already has."""
+    json_paths, name = b'"paths": {"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "x"}}}}}', "a.json" if body.startswith(b"{") else "a.yaml"
+    files = {name: body % json_paths, "b.json": b'{"text": "caf\\u00e9"}'}
+    repo = SimpleNamespace(current=lambda: (None, {"commit": "0" * 40}, None), baseline_files=lambda suffixes: sorted(files), baseline_file=files.get)
+    got = PD.read_specs(repo)
+    assert list(got["files"]) == [name] and "/a" in str(got["files"][name]), got
 
 
 def test_a_proto_file_is_read_with_its_nested_messages_enums_and_services():

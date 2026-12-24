@@ -223,7 +223,7 @@ def index_catalogue(index: Any) -> list[dict[str, Any]]:
     return out
 
 
-_MAY_BE_SPEC = re.compile(rb"openapi|\\\\(?:u00[4-7]|x[4-7]|U000000[4-7])")       # the word, or a letter written as an escape
+_MAY_BE_SPEC = re.compile(rb"openapi|\\(?:u00[4-7]|x[4-7]|U000000[4-7])")       # the word, or a letter written as an escape
 
 
 def read_specs(repository: Any) -> dict[str, Any] | None:
