@@ -151,6 +151,35 @@ def test_only_a_usable_report_about_exactly_this_change_narrows(tmp_path):
         assert mutation_scope(ix, root, {**copy.deepcopy(rep), field: value})["mode"] == "WHOLE_REPOSITORY", field
 
 
+@pytest.mark.parametrize("generate,suffix", [(MU.generate_mutants, ".py"), (MU.generate_cxx_mutants, ".cpp")])
+def test_the_changed_lines_are_mutated_first_however_wide_the_impact(generate, suffix):
+    """Review 4, CV5: a change with few sites beside hundreds of affected functions got no mutant, and level 3 passed."""
+    line = (lambda i: f"def h{i}(a, b): return a + b\n") if suffix == ".py" else (lambda i: f"int h{i}(int a, int b) {{ return a + b; }}\n")
+    big, new = "".join(line(i) for i in range(400)), line(0) + line(1).replace("a + b", "a * b + 1")
+    for name in ("a", "m", "z"):
+        files = {f"k{suffix}": big, name + suffix: new, f"y{suffix}": big}
+        scope = {"mode": "CHANGED_AND_IMPACTED", "head_commit": "c", "lines": dict.fromkeys(files), "changed": {name + suffix: [[2, 2]]}}
+        ms, rec = MU.scoped_mutants(generate, files, 30, scope, "c")
+        own = [m for m in ms if m.in_change]
+        assert len(ms) == 30 and {(m.path, m.line) for m in own} == {(name + suffix, 2)}
+        assert len(own) == len([m for m in generate({name + suffix: new}, 100, {name + suffix: [[2, 2]]})]) >= 2
+        assert {m.path for m in ms} == set(files)                                                   # and the affected code after it
+        passed = MU.MutationResult(30, 30, 0, 0, 1.0, 0.7, "PASS", None, "", ())
+        killed = [(m, "KILLED") for m in ms]
+        assert MU.change_covered(passed, killed, ms, rec) == (passed, {**rec, "mutants_in_change": len(own)})
+        r, rec2 = MU.change_covered(passed, [x for x in killed if not x[0].in_change], ms, rec)      # none of them was built
+        assert (r.outcome, r.failure_class, rec2["mutants_in_change"]) == ("UNVERIFIABLE", "NOT_RUN", 0)
+        # a wide change does not take the whole budget; another commit's scope names no changed line
+        wide, _ = MU.scoped_mutants(generate, files, 30, {**scope, "changed": {f"k{suffix}": None}}, "c")
+        assert sum(m.in_change for m in wide) == 20 and len(wide) == 30
+        assert not any(m.in_change for m in MU.scoped_mutants(generate, files, 30, scope, "d")[0])
+    # a line end only the parser sees moves its line numbers: such a file is taken whole
+    mark = "#" if suffix == ".py" else "//"
+    odd = {f"o{suffix}": f"{mark} x\r{mark}\n{new}"}
+    ms, _ = MU.scoped_mutants(generate, odd, 30, {**scope, "lines": {f"o{suffix}": [[9, 9]]}, "changed": {f"o{suffix}": [[9, 9]]}}, "c")
+    assert ms and all(m.in_change for m in ms)
+
+
 def test_cxx_mutants_stay_in_the_scope():
     src = "int a(int x) {\n  return x + 1;\n}\nint b(int x) {\n  return x * 2;\n}\n"
     got = MU.generate_cxx_mutants({"src/l.cpp": src, "src/m.cpp": src}, 50, {"src/l.cpp": [(4, 6)]})

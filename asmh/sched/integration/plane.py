@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import RUNTIME_PHASE, ValidationError
+from asmh.core.api import RUNTIME_PHASE, ValidationError, evaluation_of, thaw
 from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
@@ -168,11 +168,17 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         return put(admission_id, target, subject=subject)
     native = NativeToolchain(place_archive=place) if phase >= NATIVE_PHASE else None
     calibrations = None
+
+    def qualified() -> bool:
+        with cp.engine.store.read() as u:
+            p = u.projections.get("project", project_id)
+        return bool((evaluation_of(None if p is None else thaw(p.data)) or {}).get("registration"))
     if native is not None and qa_signers is not None:           # owner decision 9: no signer register, no calibrated performance
         calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: NativeToolchain().identity()["native_image_id"],
-                                               cp.clock.dt)
+                                               cp.clock.dt, qualified_of=qualified)
         native = NativeToolchain(place_archive=place, calibrations=calibrations)
-        calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), cp.clock.dt)
+        calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), cp.clock.dt,
+                                                   qualified_of=qualified)
         cp.calibration_ports[project_id] = calibrations
     timing = None if calibrations is None else calibrations.port
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds

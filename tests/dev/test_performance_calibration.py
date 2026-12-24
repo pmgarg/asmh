@@ -128,6 +128,29 @@ def test_another_harness_ends_a_calibration(world, monkeypatch):
     assert judge(cal, 1.0)[0] == "UNVERIFIABLE"
 
 
+def test_a_development_key_counts_on_no_production_plane_and_in_no_qualified_project(world, tmp_path):
+    """Review 4, CV4. TRUST: the protected register's port states the use it needs; a registered evaluation project needs QUALIFIED
+    whatever the port says. Both kinds of calibration (native and HTTP) read the same rule."""
+    from asmh.evals.deployment import ProtectedQaSigners
+    cal, sign, entry, _ = world
+    cal.register(sign())
+    assert judge(cal, 1.0)[0] == "PASS"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "q")], check=True)
+    real = register_entry((tmp_path / "q.pub").read_text(), "qa-real", use="QUALIFIED", registered_by="owner")
+    (tmp_path / "reg.json").write_text(json.dumps({"format": "asmh-qa-signer-register/1", "entries": [real, entry]}))
+    dev = cal.register_of
+    for c in (cal, cal.http):
+        assert c._use() is None and not c.qualified_of()
+        c.register_of = ProtectedQaSigners(tmp_path / "reg.json", checkout=None)
+        assert c._use() == "QUALIFIED"
+    assert judge(cal, 1.0, "c2")[0] == "UNVERIFIABLE"                                              # registered before, not used now
+    with pytest.raises(ValidationError, match="QUALIFIED is required"):
+        cal.register(sign())
+    cal.register_of, cal.qualified_of = dev, lambda: True
+    with pytest.raises(ValidationError, match="QUALIFIED is required"):
+        cal.register(sign())
+
+
 def test_a_forged_altered_or_older_record_is_not_registered(world, qa):
     cal, sign, entry, p = world
     good = sign(now=T0 + timedelta(minutes=30))

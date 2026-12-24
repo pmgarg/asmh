@@ -24,9 +24,9 @@ from __future__ import annotations
 import ast
 import copy
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 MAX_MUTANTS = 30                       # registered threshold site (CONTROLLER_RECORD)
 AOR = {ast.Add: ast.Sub, ast.Sub: ast.Add, ast.Mult: ast.FloorDiv, ast.Div: ast.Mult, ast.FloorDiv: ast.Mult,
@@ -44,6 +44,7 @@ class Mutant:
     operator: str
     description: str
     source: str              # the whole mutated file
+    in_change: bool = False  # on a line the change itself touched (never set when no changed lines are given)
 
 
 def is_test_file(path: str) -> bool:
@@ -136,7 +137,12 @@ def scoped_mutants(generate: "Callable[..., list[Mutant]]", files: Mapping[str, 
     """(the mutants of ``generate`` in the scope, the scope the evidence records). A scope that holds no mutation site is no
     reason to test nothing: the whole repository is mutated, and the record says so."""
     lines, rec = scope_lines(scope, commit)
-    ms = generate(files, max_mutants, lines)
+    changed = (scope or {}).get("changed") if (scope or {}).get("head_commit") == commit else None
+    if changed is not None:                      # git counts lines by "\n" alone, a parser also by a lone "\r": such a file is taken whole
+        odd = {p for p, t in files.items() if re.search("\r(?!\n)", t)}
+        changed = {p: None if p in odd else v for p, v in changed.items()}
+        lines = lines and {p: None if p in odd else v for p, v in lines.items()}
+    ms = generate(files, max_mutants, lines, changed)
     if lines is not None and not ms:
         lines, rec = scope_lines({**rec, "mode": WHOLE_REPOSITORY, "reason": "the change and the code it affects hold no "
                                   "mutation site"}, commit)
@@ -144,9 +150,35 @@ def scoped_mutants(generate: "Callable[..., list[Mutant]]", files: Mapping[str, 
     return ms, rec
 
 
-def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None) -> list[Mutant]:
+def change_covered(result: "MutationResult", results: Iterable[tuple[Mutant, str]], drawn: Iterable[Mutant],
+                   rec: dict | None) -> tuple["MutationResult", dict | None]:
+    """(the result, the recorded scope with ``mutants_in_change``: how many judged mutants stand on a line the change touched). A change
+    that has mutation sites, of which none was judged, is not shown to be tested: never a PASS (owner decision 8)."""
+    if rec is None or "changed" not in rec:
+        return result, rec
+    n = sum(1 for m, r in results if m.in_change and r in ("KILLED", "SURVIVED"))
+    if not n and result.outcome == "PASS" and any(m.in_change for m in drawn):
+        result = replace(result, outcome="UNVERIFIABLE", failure_class="NOT_RUN",
+                         detail="no mutant on the lines the task changed could be judged")
+    return result, {**rec, "mutants_in_change": n}
+
+
+def _drawn(sites: list, max_mutants: int, in_change: Callable[[Any], bool]) -> list:
+    """At most ``max_mutants`` sites: the change's own first, all of them when they fit into two thirds of the budget (or beside the
+    others), and the rest spread evenly over the code it affects. In both parts the order of the sites is kept."""
+    def spread(rows: list, n: int) -> list:
+        return rows if len(rows) <= n else [rows[int(k * len(rows) / n)] for k in range(n)]
+    if len(sites) <= max_mutants:
+        return sites
+    own, rest = [s for s in sites if in_change(s)], [s for s in sites if not in_change(s)]
+    first = spread(own, max(max_mutants - len(rest), max_mutants - max_mutants // 3))
+    return first + spread(rest, max_mutants - len(first)) if len(first) < max_mutants else first
+
+
+def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None,
+                     changed: Lines | None = None) -> list[Mutant]:
     """Deterministic first-order mutants of the non-test Python files (path -> source), only at sites that touch ``lines`` when
-    given."""
+    given; sites on ``changed`` lines come first (:func:`_drawn`)."""
     if type(max_mutants) is not int or max_mutants < 1:
         raise ValueError("max_mutants must be a positive integer")
     all_sites = []
@@ -160,17 +192,15 @@ def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, l
         nodes = list(ast.walk(tree))
         for idx, op, desc in _sites(tree):
             at = getattr(nodes[idx], "lineno", 0)
-            if _within(lines, path, at, getattr(nodes[idx], "end_lineno", None) or at):
-                all_sites.append((path, tree, idx, op, desc, at))
-    if len(all_sites) > max_mutants:
-        step = len(all_sites) / max_mutants
-        all_sites = [all_sites[int(k * step)] for k in range(max_mutants)]
+            end = getattr(nodes[idx], "end_lineno", None) or at
+            if _within(lines, path, at, end):
+                all_sites.append((path, tree, idx, op, desc, at, changed is not None and _within(changed, path, at, end)))
     out = []
-    for n, (path, tree, idx, op, desc, line) in enumerate(all_sites):
+    for n, (path, tree, idx, op, desc, line, own) in enumerate(_drawn(all_sites, max_mutants, lambda s: s[-1])):
         src = ast.unparse(_apply(tree, idx))
         if src == ast.unparse(tree):
             continue
-        out.append(Mutant(f"M{n:03d}", path, line, op, desc, src + "\n"))
+        out.append(Mutant(f"M{n:03d}", path, line, op, desc, src + "\n", own))
     return out
 
 
@@ -193,10 +223,11 @@ def cxx_product_source(path: str) -> bool:
     return p.suffix in CXX_SOURCES and not CXX_NOT_PRODUCT & {x.lower() for x in p.parts[:-1]} and not is_test_file(path)
 
 
-def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None) -> list[Mutant]:
+def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None,
+                         changed: Lines | None = None) -> list[Mutant]:
     """Deterministic first-order mutants of the product's C and C++ sources (path -> source): one operator, boolean or integer
     literal changed in the text, outside comments, literals and preprocessor lines. The text is not parsed, so a mutant may not
-    compile; the caller builds each one and does not count those. ``lines``: as in :func:`generate_mutants`. At most ``max_mutants``, evenly spaced over all sites."""
+    compile; the caller builds each one and does not count those. ``lines``, ``changed``: as in :func:`generate_mutants`. At most ``max_mutants``."""
     if type(max_mutants) is not int or max_mutants < 1:
         raise ValueError("max_mutants must be a positive integer")
     sites = []
@@ -206,18 +237,16 @@ def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANT
         src = files[path]
         masked = _CXX_OPAQUE.sub(lambda m: "".join("\n" if c == "\n" else "\0" for c in m.group(0)), src)
         for m in _CXX_SITES.finditer(masked):
-            at = src.count("\n", 0, m.start()) + 1 if lines is not None else 0
+            at = src.count("\n", 0, m.start()) + 1 if lines is not None or changed is not None else 0
             if not _within(lines, path, at, at):
                 continue
             old = m.group(0)
             op, new = _CXX_OPS[old] if m.group("op") else ("BCR", "false" if old == "true" else "true") if m.group("bool") \
                 else ("CRP", str(int(old) + 1))
-            sites.append((path, m.start(), old, op, new))
-    if len(sites) > max_mutants:
-        step = len(sites) / max_mutants
-        sites = [sites[int(k * step)] for k in range(max_mutants)]
+            sites.append((path, m.start(), old, op, new, changed is not None and _within(changed, path, at, at)))
     return [Mutant(f"M{n:03d}", path, files[path].count("\n", 0, at) + 1, op, f"{old} -> {new}",
-                   files[path][:at] + new + files[path][at + len(old):]) for n, (path, at, old, op, new) in enumerate(sites)]
+                   files[path][:at] + new + files[path][at + len(old):], own)
+            for n, (path, at, old, op, new, own) in enumerate(_drawn(sites, max_mutants, lambda s: s[-1]))]
 
 
 @dataclass(frozen=True)

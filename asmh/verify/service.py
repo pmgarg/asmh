@@ -1213,7 +1213,7 @@ class VerifierService:
         if bad:
             return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", f"the protected suite of {bad} does not pass on "
                                 "the unmutated candidate; mutation score undefined")]
-        sources = {p: (fc.root / p).read_text(errors="replace") for p in fc.files if p.endswith(".py")}
+        sources = {p: (fc.root / p).read_bytes().decode(errors="replace") for p in fc.files if p.endswith(".py")}
         results = []
         mutants, scope = MU.scoped_mutants(MU.generate_mutants, sources, plan.max_mutants, plan.mutation_scope, fc.commit)
         for m in mutants:
@@ -1234,7 +1234,7 @@ class VerifierService:
                     if o != "PASS":
                         status = "UNVERIFIABLE"
             results.append((m, status))
-        r = MU.mutation_outcome(results, threshold)
+        r, scope = MU.change_covered(MU.mutation_outcome(results, threshold), results, mutants, scope)
         return [CheckResult(3, "mutation", r.outcome, r.failure_class,
                             f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of "
                             f"{r.mutants}; {len(suites)} in-process criteria and {len(blackbox)} black-box tests run "
@@ -1265,7 +1265,7 @@ class VerifierService:
         if bad:
             return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", f"the protected tests {bad} do not pass on the "
                                 "unmutated candidate; mutation score undefined")]
-        sources = {p: (fc.root / p).read_text(errors="replace") for p in fc.files if MU.cxx_product_source(p)}
+        sources = {p: (fc.root / p).read_bytes().decode(errors="replace") for p in fc.files if MU.cxx_product_source(p)}
         results, unbuilt = [], 0
         mutants, scope = MU.scoped_mutants(MU.generate_cxx_mutants, sources, plan.max_mutants, plan.mutation_scope, fc.commit)
         for m in mutants:
@@ -1275,7 +1275,7 @@ class VerifierService:
                     continue
                 got = {s.protected(body)[0] for _h, body in sorted(tests.items())}
             results.append((m, "KILLED" if "FAIL" in got else "UNVERIFIABLE" if got != {"PASS"} else "SURVIVED"))
-        r = MU.mutation_outcome(results, threshold)
+        r, scope = MU.change_covered(MU.mutation_outcome(results, threshold), results, mutants, scope)
         return [CheckResult(3, "mutation", r.outcome, r.failure_class,
                             f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of {r.mutants} "
                             f"built C++ mutants; {unbuilt} did not build; {len(tests)} test host tests)", facts=_mutation_facts(r, scope))]

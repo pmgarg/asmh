@@ -156,9 +156,11 @@ def sign_calibration(body: Mapping, private_key: Path) -> dict:
     return sign_attestation(body, private_key, namespace=NAMESPACE)
 
 
-def envelope_problems(env: Any, register: Any, *, problems: Callable[[Any], list[str]] | None = None, namespace: str = NAMESPACE) -> list[str]:
+def envelope_problems(env: Any, register: Any, *, problems: Callable[[Any], list[str]] | None = None, namespace: str = NAMESPACE,
+                      require_use: str | None = None) -> list[str]:
     """Problems of a signed record (empty: an ACTIVE human QA key signed exactly this complete record). ``problems`` and ``namespace``:
-    of another kind of calibration (asmh.verify.http_timing)."""
+    of another kind of calibration (asmh.verify.http_timing). ``require_use``: the use a qualified check needs (owner point 8:
+    a development key never yields what a qualified trial accepts)."""
     from asmh.verify.qa_signers import signature_valid
     if register is None:
         return ["no QA signer register composed (fail closed)"]
@@ -172,6 +174,8 @@ def envelope_problems(env: Any, register: Any, *, problems: Callable[[Any], list
     entry = register.active(qa.get("identity"), qa.get("key_id"))
     if entry is None or qa.get("kind") != "human" or qa.get("role") != "QA" or body["use"] != entry["use"]:
         return ["the signer is not an ACTIVE QA key of the register for this use"]
+    if require_use is not None and body["use"] != require_use:
+        return [f"a {body['use']} calibration where {require_use} is required (owner point 8)"]
     d = record_digest(body)
     if env["body_digest"] != d or not signature_valid(entry["public_key"], d, env["signature"], namespace=namespace):
         return ["the QA signature does not verify over this exact record"]
@@ -202,6 +206,7 @@ class PerformanceCalibrations:
     image_of: Callable[[], str]
     now: Callable[[], datetime]
     machine_of: Callable[[], Mapping] = machine_identity
+    qualified_of: Callable[[], bool] = lambda: False       # whether the project is a registered evaluation project
     http: Any = None                    # the project's asmh.verify.http_timing.HttpTimingCalibrations
     record: ClassVar[str] = RECORD
 
@@ -210,7 +215,12 @@ class PerformanceCalibrations:
         return TimingPort(self)
 
     def _envelope_problems(self, env: Any) -> list[str]:
-        return envelope_problems(env, self.register_of())
+        return envelope_problems(env, self.register_of(), require_use=self._use())
+
+    def _use(self) -> str | None:
+        """The use a signer must have: what the register's own port requires (the production one: QUALIFIED), and QUALIFIED for a
+        registered evaluation project whatever the port says, as for its product validation manifest."""
+        return "QUALIFIED" if self.qualified_of() else getattr(self.register_of, "require_use", None)
 
     def _harness(self) -> str:
         return harness_digest()

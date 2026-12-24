@@ -172,7 +172,7 @@ class HttpTimingCalibrations(PC.PerformanceCalibrations):
     record = RECORD
 
     def _envelope_problems(self, env: Any) -> list[str]:
-        return PC.envelope_problems(env, self.register_of(), problems=body_problems, namespace=NAMESPACE)
+        return PC.envelope_problems(env, self.register_of(), problems=body_problems, namespace=NAMESPACE, require_use=self._use())
 
     def _harness(self) -> str:
         return harness_digest()

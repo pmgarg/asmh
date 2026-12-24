@@ -149,12 +149,17 @@ def mutation_scope(index: RepoIndex, root: str | Path, report: Mapping[str, Any]
     (:func:`_uncertain_files`), and a file of which every definition is affected is taken whole. The scope says that it is
     APPROXIMATE and lists every uncertainty with the files it added, so no reader takes it for a complete one.
 
+    ``changed`` holds the changed lines alone, in every scope: level 3 draws from them first (asmh.verify.mutation).
+
     WHOLE_REPOSITORY, with the reason, when the report is not usable: a stale index, no fixpoint, the cost limit, another
     change than the repository holds, or an uncertainty that names no place the index knows."""
     change = report["change"]
     out: dict[str, Any] = {"base_commit": change["base_commit"], "head_commit": change["head_commit"],
                            "impact_report_digest": record_digest(dict(report)), "completeness": report["completeness"]}
     end, unsure = report["closure"], list(report["uncertainty"])
+    b, h, hunks = _diff_hunks(root, change["base_commit"], change["head_commit"])
+    own = {p: None if hs is None else [[min(s), max(s)] for _a, _n, c, k in hs if (s := _span(c, k))] for p, hs in hunks.items()}
+    out["changed"] = {p: None if v is None else [list(x) for x in v] for p, v in sorted(own.items())}
 
     def whole(why: str) -> dict[str, Any]:
         return {**out, "mode": WHOLE_REPOSITORY, "reason": why}
@@ -165,11 +170,9 @@ def mutation_scope(index: RepoIndex, root: str | Path, report: Mapping[str, Any]
         return whole(f"the impact analysis is {report['completeness']} and names no uncertainty")
     if index.commit != change["base_commit"]:
         return whole("the index is of another commit than the change's base")
-    b, h, hunks = _diff_hunks(root, change["base_commit"], change["head_commit"])
     if (b, h) != (change["base_commit"], change["head_commit"]) or sorted(hunks) != sorted(change["changed_files"]):
         return whole("the impact analysis names another change than the repository holds")
-    lines: dict[str, list[list[int]] | None] = {
-        p: None if hs is None else [[min(s), max(s)] for _a, _n, c, k in hs if (s := _span(c, k))] for p, hs in hunks.items()}
+    lines: dict[str, list[list[int]] | None] = own
 
     def moved(path: str, line: int) -> int:
         return line + sum(k - n for a, n, _c, k in hunks.get(path) or () if (a + n - 1 if n else a) < line)
