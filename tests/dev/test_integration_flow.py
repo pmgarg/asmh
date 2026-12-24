@@ -3679,9 +3679,11 @@ def dev_qa_register(pv, pid) -> list[str]:
     if not req.mandatory_criteria or req.approved_interfaces is None:
         return []
     from asmh.verify.api import cli_only_criteria
+    from asmh.verify.manifest import cli_observations
     cli = set(cli_only_criteria(list(req.approved_interfaces)))
     ready = pv.manifest_ready(pid)[0]
-    if ready and cli <= _cli_journey_criteria(pv.registry(pid).active(req.digest).manifest):
+    m = pv.registry(pid).active(req.digest).manifest if ready else {}
+    if ready and all(c in _cli_journey_criteria(m) or any(cli_observations(m, c, checks=req.cli_checks)) for c in cli):
         return []
     m = dev_qa_manifest(sorted(set(req.mandatory_criteria) | cli), prohibitions=req.mandatory_prohibitions,
                         interfaces=req.approved_interfaces)

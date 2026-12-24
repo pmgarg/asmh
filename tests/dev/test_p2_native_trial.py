@@ -22,6 +22,7 @@ import pytest
 from asmh.core.api import bytes_digest, thaw
 from asmh.verify.api import TEST_HOST_CHECK, TESTHOST_LANGUAGE
 from tests.dev import phase2_trial as P2T
+from tests.dev import test_cli_product as TCP
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_testhost_product as TTH
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
@@ -44,7 +45,7 @@ SPEC = [  # title, request parts, given, when, then, (function, calls, oracle)
 PRODUCT = {"build_command": ("sh", "build.sh"), "timeout_s": 300, "native": NATIVE}
 
 
-def _elicitation(p, t):
+def _elicitation(p, t, SPEC=SPEC):
     return [("requirement.draft", "artifact", {
         "title": title, "statement": f"The library provides the {title.lower()}.", "kind": "FUNCTIONAL", "priority": "MANDATORY",
         "acceptance_criteria": [{"given": g, "when": w, "then": th}], "prohibitions": [], "source_refs": IF._cite(p, *parts),
@@ -151,3 +152,124 @@ def test_a_cpp_library_reaches_a_verified_increment_through_the_test_host(store,
     routes = design_routes(comp, criteria_texts=p.cp._criteria_texts(p.prj), phase=2)
     assert routes and {r for r, _ in routes.values()} == {TEST_HOST_CHECK}, routes
     assert not p.listing("record:verifier_capability_gap")
+
+
+# ------------------------------------------------------------------ a C++ command-line product
+# The command is judged in the product session (CR-0018: a CLI-only criterion has no protected test); the library function it is
+# built on is judged by the test host. A build task whose criteria are ALL CLI-only is refused at planning (CR-0018 item 5).
+CLI = {"text": "Build a C++17 command nummedian on a library function numlib::median. The function numlib::median returns 2.5 for 4, 1, 3, 2. "
+               "For the input 1 x the command nummedian exits with status 2."}
+CLI_SPEC = [
+    ("Median of an even count", ("S1.a", "S2.a"), "the library numlib with the header numlib/numlib.hpp built as C++17",
+     "numlib::median is called with 4, 1, 3, 2", "it returns 2.5", SPEC[1][5]),
+    ("Refusal of a word", ("S3.a",), "the installed command nummedian", "nummedian is run with the input 1 x",
+     "the command exits with status 2", None),
+]
+CLI_PRODUCT = {"build_command": ("sh", "build.sh"), "timeout_s": 300, "native": NATIVE}
+CLI_MAIN = """#include <cstdio>
+#include <iostream>
+#include <string>
+#include "numlib/numlib.hpp"
+int main() {
+  std::vector<double> xs;
+  std::string w;
+  while (std::cin >> w) {
+    std::size_t n = 0;
+    try { xs.push_back(std::stod(w, &n)); } catch (const std::exception&) { n = 0; }
+    if (n != w.size()) { std::cerr << "not a number: " << w << "\\n"; return 2; }
+  }
+  if (xs.empty()) { std::cerr << "no numbers\\n"; return 3; }
+  std::printf("%.3f\\n", numlib::median(xs));
+  return 0;
+}
+"""
+
+
+def _cli_files() -> dict[str, str]:
+    files = {**_files(TTH.SAMPLE), "CMakeLists.txt": CMAKE, "run-tests.sh": RUN_TESTS, "src/main.cpp": CLI_MAIN}
+    for f, old, new in (
+            ("build.sh", "tar -czf", 'g++ -O2 -std=c++17 -Iinclude -o "$out"/build/pkg/nummedian src/main.cpp src/numlib.cpp\ntar -czf'),
+            ("build.sh", "lib include", "lib include nummedian"),
+            ("install.sh", '  cp "$DEV_TREE/include', '  cp "${DEV_BUILD:-$DEV_TREE}/build/pkg/nummedian" "$PREFIX/"\n  cp "$DEV_TREE/include')):
+        assert files[f].count(old) == 1, (f, old)
+        files[f] = files[f].replace(old, new)
+    return files
+
+
+def _cli_design(p, t):
+    by = lambda word: sorted(c for c, x in _criteria(p).items() if word in x["when"])      # noqa: E731
+    cpp = {"binding": {"language": "CPP", "encoding": "BINARY"}}
+    lib = {**P2T.iface("IF-MEDIAN", "LIBRARY_API", {"symbol": "numlib::median", "parameters": [{"name": "xs", "type": "vector<double>"}],
+                                                    "returns": "double"}, by("numlib::median"), pure=True,
+                       breaking_change_policy="NEW_VERSION"), **cpp}
+    cmd = {**P2T.iface("IF-NUMMEDIAN", "CLI_COMMAND", {"command": "nummedian", "arguments": ["--version"], "exit_codes": [0, 2]},
+                       by("nummedian is run"), pure=True, breaking_change_policy="NEW_VERSION"), **cpp}
+    return [("design_compilation.submit", "artifact", {"compilation": P2T.submission(p, [lib, cmd], domain="CLI_OR_LIBRARY")})]
+
+
+def _cli_manifest(criteria, *, prohibitions=(), interfaces=None):
+    from asmh.verify.api import cli_only_criteria
+    m = TCP.manifest()
+    cli = sorted(set(cli_only_criteria(list(interfaces or ()))) & set(criteria)) or sorted(criteria)
+    run = lambda text: [{"op": "cli", "command": "nummedian", "stdin": text}]      # noqa: E731
+    m["build"]["artifact"], m["startup"] = NATIVE["artifact"], {"command_name": "nummedian", "stdin": "1"}
+    m["interfaces"]["cli"] = [{"name": "nummedian", "argv": ["{target}/nummedian"]}]
+    m["checks"] = [{"id": "median", "criteria": sorted(set(criteria) - set(cli)) or cli, "channel": "CLI", "actions": run("4 1 3 2"),
+                    "oracle": {"type": "EXPECTED_OUTPUT", "field": "stdout", "expected": "2.500\n"}},
+                   {"id": "refusal", "criteria": cli, "channel": "CLI", "actions": run("1 x"),
+                    "oracle": {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 2}}]
+    return m
+
+
+@pytest.fixture
+def command(monkeypatch):
+    monkeypatch.setattr(IF, "TRIAL_REQUEST", CLI)
+    monkeypatch.setattr(IF, "TRIAL_PRODUCT", CLI_PRODUCT)
+    monkeypatch.setattr(IF, "dev_qa_manifest", _cli_manifest)
+    # the product runs as a command, so its library's compatibility is not analysed: K06 leaves it UNKNOWN and an architect decides
+    # (FR-AC-07). The synthetic reviewer stands in for that person here
+    plain = IF._Phase2Reviewer.decide
+
+    def decide(self, a):
+        from asmh.evals.conductor import HumanDecision
+        if a.get("kind") == "REVIEW" and (a.get("subject") or {}).get("type") == "library_compat":
+            return HumanDecision(grant=True, principal=dict(IF.REVIEWER))
+        return plain(self, a)
+    monkeypatch.setattr(IF._Phase2Reviewer, "decide", decide)
+
+
+@needs_native
+@pytest.mark.parametrize("store", ["memory"], indirect=True)
+def test_a_cpp_command_reaches_a_verified_increment_through_the_product_session(store, evidence, base_registry, tmp_path, command):  # noqa: F811
+    files = _cli_files()
+    p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry,
+                                  script=_script(ELICITATION=lambda p, t: _elicitation(p, t, CLI_SPEC), DESIGN=_cli_design,
+                                                 IMPLEMENTATION=_builder(lambda p, t: files)))
+    assert not rec.errors, rec.errors
+    assert all(st == "ACCEPTED" for _, _, st, _ in agents.acks), [a for a in agents.acks if a[2] != "ACCEPTED"]
+    assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.actions[-12:])
+    done = [a["action"] for a in rec.actions if a["actor"] == "integration" and a["action"].startswith("AUTHORISED")]
+    assert done and "cli_evidence=['evd_" in done[0], done                   # the session is the signed evidence of the exit status
+
+
+WRONG = TTH.SEEDED["wrong_result"]
+
+
+@needs_native
+@pytest.mark.parametrize("store", ["memory"], indirect=True)
+@pytest.mark.parametrize("change, why", [
+    (("build.sh", "set -eu\n", "set -eu\necho x > generated.hpp\n"), "level 1 build FAIL"),     # the source is mounted read-only
+    (WRONG, "-MEDIAN'")], ids=["writes-into-its-source", "wrong-result"])
+def test_a_bad_library_build_is_refused_and_never_merged(store, evidence, base_registry, tmp_path, library, change, why):  # noqa: F811
+    files = {**_files(TTH.SAMPLE), "CMakeLists.txt": CMAKE, "run-tests.sh": RUN_TESTS}
+    f, old, new = change
+    assert files[f].count(old) == 1
+    files[f] = files[f].replace(old, new)
+    p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=12, work=tmp_path / "w", merges=True, policy_registry=base_registry,
+                                  script=_script(IMPLEMENTATION=_builder(lambda p, t: files)))
+    refused = [a["action"] for a in rec.actions if a["actor"] == "verification" and a["action"].startswith("T12_REFUSED")]
+    assert refused and why in refused[0], (rec.outcome, rec.actions[-12:])
+    if change is WRONG:                                                        # its build and own tests pass; only the median fails
+        assert "-MEAN'" not in refused[0] and "level 1" not in refused[0], refused
+    assert not [a for a in rec.actions if a["actor"] == "integration" and a["action"].startswith(("AUTHORISED", "MERGED"))]
+    assert not [t for t in p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"] and rec.outcome != "DONE"
