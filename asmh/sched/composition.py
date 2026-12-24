@@ -1026,6 +1026,7 @@ class ControlPlane:
         self.budget.tell = lambda pid, task, why: self.waits.escalate(
             pid, f"budget-suspension:{task}", f"task {task} used up its budget and could not be suspended ({why}); its calls stay refused, and "
             "it is started again when its lease ends unless its budget or its work changes", details={"task_id": task}, hold=False)
+        self.budget.settle = lambda pid, task: self.waits.settle(pid, f"budget-suspension:{task}")
         # cold review 26 (FR-POL-08): an expired lease of a run at its rejection limit fails the task (T10, owner
         # escalation) instead of restarting it with a fresh run whose denial count starts at zero
         self.rejection: RejectionLimitSuspension | None = None

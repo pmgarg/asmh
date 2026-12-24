@@ -2,3 +2,4 @@
 1: first run of the three phase 2 microVM legs (2026-12-24)
 2: the discovered commands again, after the copy-back fix and the image's back ends (2026-12-24)
 3: the C++ evaluation repository: discovered commands and index (2026-12-24)
+4: the C++ evaluation repository again, with a guest that needs no iproute2 (2026-12-25)

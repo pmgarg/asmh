@@ -59,6 +59,8 @@ class BudgetControl:
         self.stopped: Callable[[str], Any] | None = None
         # (project_id, task_id, why): the owner is told of a task whose suspension for budget was refused, once for the task
         self.tell: Callable[[str, str, str], Any] | None = None
+        # (project_id, task_id): the task was suspended after all (T07 asks the owner itself), so the first question ends
+        self.settle: Callable[[str, str], Any] | None = None
 
     def compose_admission(self, admission: Any, stopped: Callable[[str], Any] | None = None) -> None:
         self.admission, self.stopped = admission, stopped
@@ -145,6 +147,11 @@ class BudgetControl:
                                              f"budget-exhausted:{task_id}:{t.version}", t.data["project_id"],
                                              payload={"reason": BUDGET_EXHAUSTED, "details": list(reasons),
                                                       **({"need": dict(amounts(need))} if need else {})}))
+        if self.settle is not None:
+            try:
+                self.settle(t.data["project_id"], task_id)
+            except AsmhError:                 # the suspension stands; the older question then lapses by itself
+                pass
         return {"state": res.state, "events": list(res.response.get("events", ()))}
 
 
