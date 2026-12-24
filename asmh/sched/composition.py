@@ -98,6 +98,7 @@ from asmh.sched.task_effects import TaskRunEffects, task_binds, verification_clo
 from asmh.sched.budget import BudgetControl
 from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
+from asmh.sched.owner_channel import owner_channel_problems
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials, SourceArchiveController,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
@@ -811,7 +812,8 @@ class ControlPlane:
     # checkpoint 23 pass 2 P2-RV-01: the review directory of the person's signed requirement review and stakeholder map
     # on a K4 deployment (asmh.evals.requirement_review.SignedRequirementReview): its packets are written and its signed
     # files ingested by the `signed_requirement_review` maintenance job. None = no file channel on this plane (a
-    # runner composes the same step as a conductor worker)
+    # runner composes the same step as a conductor worker). From phase 2 on also the owner's research decisions. Both are made
+    # by asmh.sched.api.owner_channel(register, directory); start() reports a phase 2 plane without them (startup_problems)
     requirement_review_dir: Any = None
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
     # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
@@ -843,6 +845,7 @@ class ControlPlane:
         if self.phase2_research is not None:
             self.research_factory = self.research_factory or self.phase2_research.controller
             self.research_run_profile = self.research_run_profile or self.phase2_research.run_profile()
+        self.startup_problems: list[str] = []   # what start() found missing in the composition (logged; nothing is opened by it)
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
         self._start_lock = threading.Lock()
         self._in_start = threading.local()      # F-core-02 (cp23): recovery() of an anchored plane only inside start()
@@ -2344,6 +2347,9 @@ class ControlPlane:
                     anchor.anchor(self.store)
                     self._anchored_at = self.clock.ts()
                 self._started = out
+                self.startup_problems = owner_channel_problems(self)
+                for problem in self.startup_problems:
+                    logging.getLogger("asmh.startup").warning("%s", problem)
             out = self._started
         if out.read_only:
             raise Unavailable(f"the control plane's store is read-only after recovery: "

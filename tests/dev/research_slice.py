@@ -294,4 +294,5 @@ def TRN(ledger_run: str) -> str:
 
 
 def settings(**kw: Any) -> ResearchSettings:
-    return ResearchSettings(catalog=R.SourceCatalog.from_mapping(CATALOG), **kw)
+    """CATALOG is only proposed: a slice reads the web from the sources its owner signed (tools/reviewer_cli.py research-catalog)."""
+    return ResearchSettings(catalog=R.SourceCatalog.from_mapping(CATALOG), **{"require_owner_catalog": True, **kw})

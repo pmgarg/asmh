@@ -57,3 +57,7 @@ def verification_plane(cp, project_id, **ports):
 
 
 __all__ += ["verification_plane"]
+
+
+from asmh.sched.owner_channel import owner_channel, owner_channel_problems  # noqa: E402
+__all__ += ["owner_channel", "owner_channel_problems"]

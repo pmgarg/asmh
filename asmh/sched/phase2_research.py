@@ -71,6 +71,9 @@ class ResearchSettings:
     """Deployment policy of research (a person decides it; absent = the refusing default).
 
     catalog: the curated source catalog; its domains are the fetch allow-list. extra_allow: further hosts, UNVERIFIED.
+    require_owner_catalog: no research task starts before an owner's decision on the sources is in force (the evaluation projects:
+    what may be read is the owner's word, not the script's). `catalog` and `extra_allow` are then only the proposal the owner's
+    packet shows; nothing is read from them.
     approved_stack(project) -> names of the approved stack documents (rule 1 of C09.1).
     claim_check_budget: K5 budget of one claim-check job (default: the project's planning budget or budget).
     experiment_budget: K5 grant of one experiment task; without it no experiment is leased (G03).
@@ -80,6 +83,7 @@ class ResearchSettings:
     datasets(project_id) -> {sha256 digest: host file}: the approved datasets an experiment may read."""
     catalog: R.SourceCatalog = field(default_factory=R.SourceCatalog)
     extra_allow: tuple[str, ...] = ()
+    require_owner_catalog: bool = False
     approved_stack: Callable[[str], Iterable[str]] = lambda _pid: ()
     indexed_repositories: Callable[[str], Iterable[str]] = lambda _pid: ()
     claim_check_budget: Mapping[str, Any] | None = None
@@ -91,6 +95,13 @@ class ResearchSettings:
 
 def compose_research(cp: Any) -> "ResearchPlane | None":
     return ResearchPlane(cp, cp.research_settings or ResearchSettings()) if cp.deployed_phase >= 2 else None
+
+
+def _catalog_content(catalog: R.SourceCatalog, extra: Iterable[str]) -> dict[str, Any]:
+    """The sources in the form an owner's decision has."""
+    return {"catalog": {e.org: {"quality": e.quality, "domains": list(e.domains), "version_pattern": e.version_pattern,
+                                **({"current_version": e.current_version} if e.current_version is not None else {})}
+                        for e in catalog.entries}, "extra_allow": sorted(extra)}
 
 
 def depth_id(task_id: str) -> str:
@@ -159,11 +170,28 @@ class ResearchPlane:
     def sources(self, project_id: str) -> tuple[R.SourceCatalog, tuple[str, ...]]:
         """(curated catalog, further UNVERIFIED hosts) of a project, read at every use: the owner's signed decision when
         there is one (asmh.sched.research_decisions; one that does not verify allows nothing), else the deployment
-        policy of `ResearchSettings`."""
+        policy of `ResearchSettings`, unless that policy is to wait for the owner."""
         decided, c = owner_catalog(self.cp, project_id)
-        if not decided:
+        if not decided and not self.s.require_owner_catalog:
             return self.s.catalog, tuple(self.s.extra_allow)
         return (R.SourceCatalog(), ()) if c is None else (R.SourceCatalog.from_mapping(c["catalog"]), tuple(c["extra_allow"]))
+
+    def proposed_sources(self, project_id: str) -> dict[str, Any] | None:
+        """What the owner is asked to decide when the project must wait for their decision and there is none: the sources the
+        deployment proposes, in the form of a decision."""
+        if not self.s.require_owner_catalog or owner_catalog(self.cp, project_id)[0]:
+            return None
+        return _catalog_content(self.s.catalog, self.s.extra_allow)
+
+    def sources_wait(self, project_id: str, view: Any = None) -> str | None:
+        """Why no research of this project may start yet: the owner's decision on its sources is required and none is in force."""
+        if not self.s.require_owner_catalog:
+            return None
+        decided, content = owner_catalog(self.cp, project_id, view)
+        if content is not None:
+            return None
+        return ("the owner's decision on the research sources does not verify now: sign it again" if decided
+                else "the owner has not decided the research sources of this project yet")
 
     def granted(self, project_id: str, key: str, view: Any = None) -> Any:
         """`approved_stack` or `experiment_budget` of the owner's decision in force (one that does not verify grants
@@ -178,9 +206,7 @@ class ResearchPlane:
     def catalog_view(self, project_id: str) -> dict[str, Any]:
         """The sources in force, in the form an owner's decision has."""
         cat, extra = self.sources(project_id)
-        return {"catalog": {e.org: {"quality": e.quality, "domains": list(e.domains), "version_pattern": e.version_pattern,
-                                    **({"current_version": e.current_version} if e.current_version is not None else {})}
-                            for e in cat.entries}, "extra_allow": sorted(extra),
+        return {**_catalog_content(cat, extra),
                 **{k: thaw(v) if isinstance(v, Mapping) else list(v) for k in OPTIONAL_KEYS
                    if (v := self.granted(project_id, k))}}
 
@@ -213,6 +239,8 @@ class ResearchPlane:
             lvl = selected_level(ctx.view, str(d.get("project_id")), tid)
             if type(lvl) is not int:
                 return False, "C09.1: the controller has not selected the depth of this research task yet"
+            if tid == ctx.entity.entity_id and (why := self.sources_wait(str(d.get("project_id")), ctx.view)):
+                return False, f"C09.15: {why}"
             return self._level2.capability_available(ctx) if lvl >= 2 else (True, "")
         return {"capability_available": capability_available}
 
@@ -361,20 +389,27 @@ class ResearchPlane:
         return ResearchDecisions(self.cp, self.cp.requirement_review_dir).step(project_id)
 
     def human_needs(self, project_id: str) -> list[dict[str, Any]]:
-        """The claim checks only a person can decide now (SR-12), for a trial that would else end as stalled."""
+        """What only a person can decide now, for a trial that would else end as stalled: the sources research must wait for
+        (C09.15) and the claim checks (SR-12)."""
         with self.cp.store.read() as u:
             rows = [p for p in u.projections.list(f"record:{R.CLAIM_CHECK}")
                     if p.data.get("project_id") == project_id and p.data.get("status") == "AWAITING_HUMAN"]
         root = self.cp.requirement_review_dir
         packet = None if root is None else str(ResearchDecisions(self.cp, root).directory(project_id) / "packet.json")
+        cli = lambda cmd, name: (f"copy {packet} to your own machine; there: python tools/reviewer_cli.py {cmd} --packet packet.json "  # noqa: E731
+                                 f"--credential-file <your key> --out {name}; copy only {name} back beside the packet")
         out = []
+        why = self.sources_wait(project_id)
+        if why and any(not t.data.get(R.RESEARCH_OF) and t.state not in TERMINAL_TASK for t in self._research_tasks(project_id)):
+            out.append({"kind": "RESEARCH_SOURCES", "why": why, "packet": packet, "action":
+                        f"projects/{project_id}/research-sources" if packet is None else
+                        "write the sources you accept to catalog.yaml (packet.json proposes some under catalog.proposed); "
+                        + cli("research-catalog --catalog catalog.yaml", "catalog.json")})
         for p in sorted(rows, key=lambda p: p.entity_id):
             job = (p.data.get("checker") or {}).get("job_id")
             out.append({"kind": "CLAIM_CHECK", "job_id": job, "check_id": p.entity_id, "packet": packet, "action":
                         f"verification-jobs/{job}:human-decision" if packet is None else
-                        f"copy {packet} to your own machine; there: python tools/reviewer_cli.py claim-check --packet packet.json "
-                        f"--job {job} --verdict PASS|FAIL --rationale TEXT --credential-file <your key> --out claim-check.json; "
-                        f"copy only claim-check.json back beside the packet"})
+                        cli(f"claim-check --job {job} --verdict PASS|FAIL --rationale TEXT", "claim-check.json")})
         return out
 
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, Any]) -> dict[str, Any]:

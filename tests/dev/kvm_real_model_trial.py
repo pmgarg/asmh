@@ -955,9 +955,9 @@ def _plane_report(report: dict, p, op) -> None:
                 print(f"APPROVAL REVIEW: {w['kind']} {(w['subject'] or {}).get('type')} {w['approval']} (key role "
                       f"{' or '.join(w['signer_roles'])}): {w['sign']}", flush=True)
     research = getattr(p.cp, "phase2_research", None)
-    report["claim_checks_waiting"] = research.human_needs(p.prj) if research is not None else []
-    for w in report["claim_checks_waiting"]:
-        print(f"CLAIM CHECK: {w['job_id']}: {w['action']}", flush=True)
+    report["research_waiting"] = research.human_needs(p.prj) if research is not None else []
+    for w in report["research_waiting"]:
+        print(f"{w['kind'].replace('_', ' ')}: {w.get('job_id') or w.get('why')}: {w['action']}", flush=True)
     with p.store.read() as u:
         tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                  for t in u.projections.list("task") if t.data.get("project_id") == p.prj}

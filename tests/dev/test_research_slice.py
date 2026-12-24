@@ -132,7 +132,10 @@ def drive(tmp_path, producer, verifier, policy_trust, signed_base, monkeypatch):
     def go(controls=baseline_agent, plane=lambda *a: {}):
         return S.drive(ledger_run="slice-0", budget=5.0, state=state, archive_root=tmp_path / "archive", provenance="SCRIPTED",
                        baseline_controls=controls, plane=plane, policy_bundle=(policy_trust, signed_base), monkeypatch=monkeypatch,
-                       research=S.settings(transport=DictTransport({S.DOC: PAGE}), claim_check_budget=dict(F.BUDGET)), script=SCRIPT,
+                       # DEVELOPMENT: no person in this one-process drive, so the proposed sources are read unsigned
+                       # (test_p2_real_trial_people.py drives the same slice with the owner's signed decision)
+                       research=S.settings(transport=DictTransport({S.DOC: PAGE}), claim_check_budget=dict(F.BUDGET),
+                                           require_owner_catalog=False), script=SCRIPT,
                        extra_workers=qa_stand_in, producer=producer, verifier=verifier, environment=DR.environment, carry_of=DR.carry_of,
                        source_review=lambda report: None, requirement_review=lambda report, st: None, rounds=DR.ROUNDS,
                        conductor_opts=DR.WAIT)

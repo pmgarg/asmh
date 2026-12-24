@@ -47,7 +47,7 @@ OPTIONAL_KEYS = ("approved_stack", "experiment_budget")
 ENTRY_KEYS = {"quality", "domains", "current_version", "version_pattern"}
 
 
-MAX_AGE, MAX_SKEW = timedelta(days=14), timedelta(hours=1)     # of an unused signed decision; a signer's clock ahead of the plane's
+MAX_AGE, MAX_SKEW = timedelta(days=14), timedelta(hours=1)     # of an unused signed decision; a signer's clock ahead of this machine's
 
 def catalog_id(project_id: str) -> str:
     return R.derived_id("art", f"{CATALOG_RECORD}:{project_id}")
@@ -128,6 +128,12 @@ def verify_decision(signed: Any, trust: Any, human_roles: Callable[[str], Any], 
             or not isinstance(body["content"], Mapping):
         raise ValidationError("research decision: unknown decision or missing content")
     return body
+
+
+def _now() -> datetime:
+    """The machine's own time, not the plane's clock: the signer's machine wrote a real time, and an evaluation trial runs its
+    plane on a clock of its own (starting anywhere, moved forward by the drive)."""
+    return datetime.now(timezone.utc)
 
 
 def _fresh(decided_at: Any, now: datetime) -> None:
@@ -217,8 +223,10 @@ class ResearchDecisions:
             checks = [(p, u.projections.get("record:claim_ledger", str(p.data.get("ledger_id"))))
                       for p in u.projections.list(f"record:{R.CLAIM_CHECK}")
                       if p.data.get("project_id") == project_id and p.data.get("status") == "AWAITING_HUMAN"]
+        proposed = self.cp.phase2_research.proposed_sources(project_id)
         return {"format": "asmh-research-packet/1", "project_id": project_id,
-                "catalog": {"replaces": state_of(cat), "in_force": self.cp.phase2_research.catalog_view(project_id)},
+                "catalog": {"replaces": state_of(cat), "in_force": self.cp.phase2_research.catalog_view(project_id),
+                            **({"proposed": proposed} if proposed is not None else {})},
                 "depths": [{"task_id": p.data["task_id"], "objective": tasks[p.entity_id].data.get("objective"),
                             "level": p.data["level"], "rule": p.data["rule"], "replaces": state_of(p)}
                            for p in depths if tasks[p.entity_id] is not None and tasks[p.entity_id].state in
@@ -242,7 +250,7 @@ class ResearchDecisions:
     def apply(self, project_id: str, signed: Any) -> str:
         """APPLIED, or REVIEW_REQUESTED: a depth below the rule result waits for a GRANTED REVIEW (LLD C09.1)."""
         body = verify_decision(signed, self.cp.reviewer_trust, self.cp.directory.human_roles, project_id=project_id)
-        _fresh(body["decided_at"], self.cp.clock.dt())
+        _fresh(body["decided_at"], _now())
         if body["decision"] == CATALOG:
             catalog_content(body["content"])
             rid = catalog_id(project_id)

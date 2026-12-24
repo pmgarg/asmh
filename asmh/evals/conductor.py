@@ -715,7 +715,7 @@ class Conductor:
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
         if getattr(self.cp, "phase2_research", None) is not None:
-            out["claim check"] = self.cp.phase2_research.human_needs        # SR-12: the person's, never an approval
+            out["research"] = self.cp.phase2_research.human_needs     # C09.15 sources, SR-12 claim checks: a person's, no approval
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [

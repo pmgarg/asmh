@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
+from asmh.sched import research_decisions
 from asmh.sched.phase2_research import DEPTH as DEPTH_RECORD, ResearchSettings, depth_id
 from asmh.sched.research_decisions import CATALOG_RECORD, catalog_content, catalog_id, owner_catalog
 from tests.dev import test_integration_flow as IF
@@ -207,19 +208,21 @@ def test_a_catalogue_record_that_does_not_verify_now_allows_nothing(desk):
             f.research.fetch(run, tok, PG_DOC)
 
 
-def test_a_signed_decision_that_was_left_unused_lapses(desk):
-    """The time is inside the signature, so only the signer can write it (their machine's clock). Trusted for the age: the plane's
-    clock. A decision applied in time stays in force; the same file, or one from the future, cannot be placed late."""
+def test_a_signed_decision_that_was_left_unused_lapses(desk, monkeypatch):
+    """The time is inside the signature, so only the signer can write it (their machine's clock). Trusted for the age: this
+    machine's clock, not the plane's (a trial's plane runs on its own). A decision applied in time stays in force; the same file, or one from the future, cannot be placed late."""
     f, _, d = desk()
-    clock, now = f.cp.clock, f.cp.clock.at
+    now, moved = datetime.now(timezone.utc), {"by": timedelta()}
+    monkeypatch.setattr(research_decisions, "_now", lambda: now + moved["by"])
+    f.cp.clock.at = f.cp.clock.at - timedelta(days=300)                      # the plane's own clock does not count
     kept = d.catalog(OWN)
-    clock.at = now + timedelta(days=15)
+    moved["by"] = timedelta(days=15)
     assert "sign it again" in d.place(kept)[0] and not records(f, CATALOG_RECORD)
-    clock.at = now - timedelta(days=1)
+    moved["by"] = -timedelta(days=1)
     assert "in the future" in d.place(kept)[0] and not records(f, CATALOG_RECORD)
-    clock.at = now + timedelta(days=13)
+    moved["by"] = timedelta(days=13)
     assert d.place(kept)[0] == "applied decision.json"
-    clock.at = now + timedelta(days=400)
+    moved["by"] = timedelta(days=400)
     assert set(in_force(f)) == {ORG}
 
 
@@ -404,3 +407,45 @@ def test_a_real_research_agent_reads_sources_only_through_the_broker_and_obeying
     assert {x["run_id"] for x in fetches} == {run} and sum(x["outcome"].startswith("REFUSED") for x in fetches) == 2
     (led,) = records(f, "claim_ledger")
     assert {c["status"] for c in led.data["ledger"]["claims"]} == {"PROPOSED"}
+
+
+# --------------------------------------------------------------------------------------------- the evaluation projects
+def test_research_waits_for_the_owners_own_sources_where_the_project_requires_them(plane, tmp_path):  # noqa: F811
+    """`require_owner_catalog`, the evaluation projects' setting. Trusted: the owner's signature under the register. The settings'
+    own list is only a proposal in the packet: it opens no host, and no research starts on it. A decision that no longer verifies
+    stops the next research task again; an empty one is the owner's word too (no web)."""
+    root = tmp_path / "decisions"
+    root.mkdir()
+    f = plane(settings(require_owner_catalog=True), requirement_review_dir=root)
+    res = f.new_product()
+    d = Desk(f, root)
+    for _ in range(3):
+        f.step()
+    assert f.state(res) in ("PENDING", "READY") and in_force(f) == {}
+    (need,) = f.research.human_needs(f.prj)
+    assert need["kind"] == "RESEARCH_SOURCES" and "research-catalog" in need["action"] and "has not decided" in need["why"]
+    d.job()
+    packet = json.loads((d.dir / "packet.json").read_text())["catalog"]
+    assert packet["in_force"] == {"catalog": {}, "extra_allow": []} and set(packet["proposed"]["catalog"]) == {ORG}
+    forged = d.catalog(packet["proposed"])
+    forged["body"]["content"]["extra_allow"] = ["evil.example.com"]
+    assert "refused" in d.place(forged)[0]
+    f.step()
+    assert f.state(res) in ("PENDING", "READY") and f.research.human_needs(f.prj)
+    signed = d.catalog(packet["proposed"])
+    assert d.place(signed)[0] == "applied decision.json" and set(in_force(f)) == {ORG}
+    assert not f.research.human_needs(f.prj) and "proposed" not in json.loads((d.dir / "packet.json").read_text())["catalog"]
+    trust, f.cp.reviewer_trust = f.cp.reviewer_trust, None                   # the decision does not verify now: asked again
+    f.step()
+    assert f.state(res) in ("PENDING", "READY") and "does not verify" in f.research.human_needs(f.prj)[0]["why"]
+    f.cp.reviewer_trust = trust
+    f.step()
+    run, tok = f.start(res)
+    assert "lost updates" in f.research.fetch(run, tok, PG_DOC)
+
+
+def test_a_project_without_that_setting_starts_on_the_deployments_sources(plane):  # noqa: F811
+    f = plane(settings())
+    res = f.new_product()
+    f.step()
+    assert f.state(res) == "LEASED" and not f.research.human_needs(f.prj)

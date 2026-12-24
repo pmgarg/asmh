@@ -233,7 +233,7 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
     out = {"report": {k: report.get(k) for k in keep}, "error": err,
            "requirement_review": report.get("requirement_review"), "final_state": report.get("final_state"),
            "source_review": report.get("source_review"), "approval_review": report.get("approval_review"),
-           "claim_checks_waiting": report.get("claim_checks_waiting"), "slice_archive": report.get("slice_archive"),
+           "research_waiting": report.get("research_waiting"), "slice_archive": report.get("slice_archive"),
            "slice": report.get("slice"), "baseline": report.get("baseline"),
            "plane": {k: report.get(k) for k in ("model_provenance", "isolation", "evidence_class", "tasks", "blockers")},
            "record": TR.read_record(STATE)}
