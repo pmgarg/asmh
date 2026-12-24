@@ -27,7 +27,7 @@
     },
     "FR-RT-12": {
       "blocked_on": "REVIEW",
-      "reason": "owner decision 3 (2026-12-23), CR-0038: no subagent start request exists in phase 1; tool count: a builder run offers 7 tools (5 harness + 2 proposal tools), reviewer reading needed; CR-0038 merged by the owner 2026-12-24, the reviewer must accept it"
+      "reason": "CR-0049 (owner decision 2026-12-24): six builder tools, proven (test_cp30_rt12_six_tools.py); CR-0038: no subagent start request in phase 1; the reviewer must accept CR-0049 and CR-0038"
     },
     "FR-RT-13": {
       "blocked_on": "REVIEW",
@@ -35,7 +35,7 @@
     },
     "FR-AD-03": {
       "blocked_on": "PHASE",
-      "reason": "owner decision 11 (2026-12-23), CR-0046: deployment target chosen in phase 4; GitHub API repository host is phase 4 work (phase 1 uses a Git repository on the controller's host)"
+      "reason": "owner decision 11 (2026-12-23), CR-0046: deployment target chosen in phase 4; CR-0052 (2026-12-24): the GitHub product-repository adapter moves to phase 4 (phase 1 uses a local Git repository on the controller's host)"
     },
     "FR-VR-14": {
       "blocked_on": "OWNER",
@@ -46,8 +46,8 @@
       "reason": "K2 T16 change request (known item K2)"
     },
     "FR-VR-08": {
-      "blocked_on": "OWNER",
-      "reason": "needs >= 20 real failures labelled blind by the owner (decision 9); acceptance tooling tools/classifier_accuracy.py ready (export blind packet, owner-signed labels, sealed answers, verdict)"
+      "blocked_on": "PHASE",
+      "reason": "CR-0051 (owner decision 2026-12-24, \"Approve all four\"): the accuracy measurement (>= 80% on >= 20 real failures labelled blind, CR-0044) is deferred to phase 2 or later; tooling tools/classifier_accuracy.py ready; the AT's other clauses (diagnosis record on every failed evidence record; low confidence yields UNKNOWN) are not yet mapped at COMPOSED level"
     },
     "FR-VR-19": {
       "blocked_on": "OWNER",
@@ -70,8 +70,8 @@
       "reason": "independent human REQUIREMENT_REVIEW and stakeholder map need the owner key (owner decision 2026-12-18 item 2)"
     },
     "FR-SM-04": {
-      "blocked_on": "OWNER",
-      "reason": "S1.9.5: needs >= 20 real failures labelled blind by the owner (decision 9) (FR-SM-04 clauses themselves proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*)"
+      "blocked_on": "PHASE",
+      "reason": "CR-0051 (owner decision 2026-12-24, \"Approve all four\"): the S1.9.5 accuracy dependency (>= 20 real failures labelled blind, CR-0044) is deferred to phase 2 or later; FR-SM-04 routing clauses proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*; the reviewer must accept CR-0051"
     },
     "FR-SM-16": {
       "blocked_on": "REVIEW",

@@ -20,17 +20,18 @@ SIX = ["view", "search", "edit", "write", "shell", "propose"]
 
 
 def test_a_builder_run_with_proposal_kinds_is_offered_exactly_the_six_tools():
+    """AT-FR-RT-12: the default tool manifest of a builder run that may propose has six tools (CR-0049)."""
     assert PT.TOOL_NAMES == ("propose",)
     assert PT.proposal_config("builder", "IMPLEMENTATION")["proposal_kinds"]         # a builder may propose
-    assert pi_adapter.run_tools(list(TOOLS), True) == SIX
+    assert pi_adapter.run_tools(list(TOOLS), True) == SIX  # AT-FR-RT-12: POSITIVE builder-run-offers-at-most-six-tools
     assert pi_adapter.run_tools(list(TOOLS), False) == SIX[:5]
     assert pi_adapter.MAX_RUN_TOOLS == 6
 
 
 def test_a_run_offering_more_than_six_tools_is_refused_at_launch(monkeypatch):
-    """Fail closed: a seventh tool (the former `proposal_schema`) refuses the launch instead of reaching the model."""
+    """AT-FR-RT-12: fail closed: a seventh tool (the former `proposal_schema`) refuses the launch instead of reaching the model."""
     monkeypatch.setattr(pi_adapter, "PROPOSAL_TOOLS", ("propose", "proposal_schema"))
-    with pytest.raises(LaunchRefused, match="TOOL_LIMIT_EXCEEDED"):
+    with pytest.raises(LaunchRefused, match="TOOL_LIMIT_EXCEEDED"):  # AT-FR-RT-12: NEGATIVE a-seventh-tool-refuses-the-launch
         pi_adapter.run_tools(list(TOOLS), True)
 
 

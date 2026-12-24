@@ -1837,11 +1837,11 @@
       "asmh/verify/recovery_qualification.py",
       "asmh/verify/run_failures.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "each run-reported and verifier-observed failure class is routed per the LLD recovery table and the attempt limit is enforced on the composed plane; the builder hold (S1.9.5) keeps the row open: needs >= 20 real failures labelled blind by the owner (decision 9); the decision 9 accuracy tooling is mapped as component evidence (tests/dev/test_cp30_classifier_accuracy.py)",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "phase 1 part: each run-reported and verifier-observed failure class is routed per the LLD recovery table and the attempt limit is enforced on the composed plane. Deferred part (CR-0051, owner decision 2026-12-24 \"Approve all four\"): the S1.9.5 dependency on >= 20 real failures labelled blind and the FR-VR-08 accuracy threshold moves to phase 2 or later; deferred, not tested; the decision 9 accuracy tooling is mapped as component evidence (tests/dev/test_cp30_classifier_accuracy.py)",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": "OWNER",
+     "blocked_on": "PHASE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']",
@@ -1879,6 +1879,14 @@
       "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
       "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
       "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis"
+     ],
+     "deferred_parts": [
+      {
+       "clause_part": "human labels of real failures and the FR-VR-08 accuracy threshold",
+       "cr": "CR-0051",
+       "owner_authorization": "Approve all four",
+       "milestone": "phase 2 or later"
+      }
      ]
     }
    ],
@@ -9204,6 +9212,22 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "the composed Pi qualification records no subagent (declared unsupported) and that the tools the model of a real run was offered are only the declared tools plus the two proposal tools"
+      },
+      {
+       "id": "tests/dev/test_cp30_rt12_six_tools.py::test_a_builder_run_with_proposal_kinds_is_offered_exactly_the_six_tools",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_rt12_six_tools.py::test_a_run_offering_more_than_six_tools_is_refused_at_launch",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp30_rt12_six_tools.py::test_propose_answers_the_schema_and_a_schema_refusal_carries_it_on_the_real_pi_runtime",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "real Pi runtime: offered tools are the six, proposal_schema unknown, propose schema_only answers the schema"
       }
      ],
      "positive": [
@@ -9216,26 +9240,39 @@
        "node": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
        "scenario": "pi-run-offers-only-its-declared-tools",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp30_rt12_six_tools.py::test_a_builder_run_with_proposal_kinds_is_offered_exactly_the_six_tools",
+       "scenario": "builder-run-offers-at-most-six-tools",
+       "case": null
       }
      ],
-     "negative": [],
+     "negative": [
+      {
+       "node": "tests/dev/test_cp30_rt12_six_tools.py::test_a_run_offering_more_than_six_tools_is_refused_at_launch",
+       "scenario": "a-seventh-tool-refuses-the-launch",
+       "case": null
+      }
+     ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/conformance.py",
       "asmh/adapters/pi/adapter.py",
       "asmh/adapters/pi/asmh_extension.ts",
       "asmh/adapters/pi/channel.py",
       "asmh/adapters/pi/image/Dockerfile",
       "asmh/adapters/pi/model_channel.py",
       "asmh/adapters/pi/runtime.py",
+      "asmh/adapters/proposal_tool.py",
       "asmh/adapters/runflow.py",
       "tools/build_pi_image.sh"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "subagent part: under owner decision 3 (2026-12-23), CR-0038 no subagent start request exists in phase 1 (FR-RT-13 row: a runtime that can start one is never selected or started), so 'subagent start requests carry the same policy bundle and rule set' has no case; the qualified Pi runtime declares no subagent and offers only its declared tools. Tool-count part not proven: Pi declares 5 harness tools (view, search, edit, write, shell) but a builder run with proposal kinds offers its model 7 (plus propose, proposal_schema), and no check refuses a default manifest above 6 tools (no negative case)",
+     "verdict_reason": "tool-count part: under CR-0049 (owner decision 2026-12-24, 'Approve all four') a builder run offers its model six tools (view, search, edit, write, shell, propose; proposal_schema folded into propose schema_only), asserted on the adapter and on the real Pi runtime; a launch offering more than six tools is refused TOOL_LIMIT_EXCEEDED before any server starts (negative). subagent part: under owner decision 3 (2026-12-23), CR-0038 no subagent start request exists in phase 1 (FR-RT-13 row), so 'subagent start requests carry the same policy bundle and rule set' has no case. The reviewer must accept CR-0049 before the row is relied on",
      "independent_verdict": null,
      "limitations": [
-      "whether the two proposal tools count toward the 'at most 6' default manifest is a reviewer/owner reading (REVIEW); no refusal exists for a manifest above 6",
-      "draft.6 amendments A-P24-2, A-R2-5, A-R3-9, A-R4-8 (viewer window, edit lint guard, language detection) are not claimed by this mapping"
+      "draft.6 amendments A-P24-2, A-R2-5, A-R3-9, A-R4-8 (viewer window, edit lint guard, language detection) are not claimed by this mapping",
+      "CR-0049 (2026-12-24) must be accepted by the independent reviewer"
      ],
      "blocked_on": "REVIEW",
      "review": "docstring and assertions of each mapped function read against the pass condition",
@@ -11913,10 +11950,10 @@
       "tools/classifier_accuracy.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "needs >= 20 real failures labelled blind by the owner (decision 9). Owner decision 9 (approved 2026-12-23) fixes the threshold the AT left TBC before any result: >= 80% correct on >= 20 REAL failures labelled blind by the owner. The acceptance tooling is mapped as COMPONENT evidence only (synthetic archives and labels): 16/20 PASS, 15/20 FAIL, 19 labelled BLOCKED, labels altered after the owner's OWNER_APPROVER signature refused, system answers changed after export refused (salted commitment signed with the labels), the blind packet carries no classification. The measurement itself does not exist yet: the repository holds no archived run (run archives are runner-private), so 0 real recorded failures are countable here. The AT's other clauses (a diagnosis record on every failed evidence record; low confidence yields UNKNOWN) are not mapped in this row.",
+     "verdict_reason": "Deferred part (CR-0051, owner decision 2026-12-24 \"Approve all four\"): the accuracy measurement (>= 80% on >= 20 REAL failures labelled blind, CR-0044) moves to phase 2 or later; deferred, not tested. needs >= 20 real failures labelled blind by the owner (decision 9). Owner decision 9 (approved 2026-12-23) fixes the threshold the AT left TBC before any result: >= 80% correct on >= 20 REAL failures labelled blind by the owner. The acceptance tooling is mapped as COMPONENT evidence only (synthetic archives and labels): 16/20 PASS, 15/20 FAIL, 19 labelled BLOCKED, labels altered after the owner's OWNER_APPROVER signature refused, system answers changed after export refused (salted commitment signed with the labels), the blind packet carries no classification. The measurement itself does not exist yet: the repository holds no archived run (run archives are runner-private), so 0 real recorded failures are countable here. The AT's other clauses (a diagnosis record on every failed evidence record; low confidence yields UNKNOWN) are not mapped in this row.",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": "OWNER",
+     "blocked_on": "PHASE",
      "review": "body of each mapped function read against decision 9 and the pass condition",
      "unreviewed_candidates": [
       "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']",
@@ -11933,6 +11970,14 @@
       "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
       "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
       "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis"
+     ],
+     "deferred_parts": [
+      {
+       "clause_part": "Classifier accuracy on a labelled failure set reaches the threshold set in phase 0 (TBC)",
+       "cr": "CR-0051",
+       "owner_authorization": "Approve all four",
+       "milestone": "phase 2 or later"
+      }
      ]
     }
    ],
@@ -17472,7 +17517,7 @@
      "independent_verdict": null,
      "limitations": [
       "deployment target deferred to phase 4 (owner decision 11 (2026-12-23), CR-0046)",
-      "repository host: GitHub API adapter not built in phase 1 (githost.py: 'A remote host (GitHub) ... is phase 4 work'); the decision 11 wording 'GitHub for code' needs the CR text to say whether phase 1's local Git host satisfies it",
+      "repository host: the GitHub product-repository adapter moves to phase 4 (CR-0052, owner decision 2026-12-24 'Approve all four'); phase 1 uses the local Git product repository (asmh.sched.integration.githost)",
       "no single adapter inventory file exists; the classes are read where production code fixes them"
      ],
      "blocked_on": "PHASE",
@@ -17494,6 +17539,14 @@
       "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
       "tests/dev/test_run_mediation.py::test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exist",
       "tests/dev/test_run_mediation.py::test_program_cells_the_policy_allows_still_fail_against_the_container"
+     ],
+     "deferred_parts": [
+      {
+       "clause_part": "the GitHub product-repository adapter",
+       "cr": "CR-0052",
+       "owner_authorization": "Approve all four",
+       "milestone": "phase 4"
+      }
      ]
     }
    ],
