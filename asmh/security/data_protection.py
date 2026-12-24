@@ -82,6 +82,11 @@ _EVIDENCE_AUDIT += ("usage_gap",)
 # runtime for its required policies; asmh.sched.scheduler). Unclassified, it was refused on every protected plane, so the
 # rejection was never logged there (found by the Fcold-01 scan in the checkpoint 30 precheck CI)
 _EVIDENCE_AUDIT += ("runtime_rejection",)
+# phase 2 (C09, S2.3.1, S2.6.1): the research controller's and broker's records. Unclassified, each write was refused on
+# a protected plane, so no research could run there
+_EVIDENCE_AUDIT += ("research_control", "research_proposal", "research_depth", "research_fetch", "claim_check",
+                    "experiment_budget", "constraint_check")      # constraint_check: S2.1 consistency check results
+_SPEC += ("spike_report", "research_report", "research_evidence", "research_source")
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

@@ -32,7 +32,7 @@ import copy
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import RUNTIME_PHASE, NotFound, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.research import semantics as S
 from asmh.research import quantities as Q
 from asmh.research.broker import FETCH_RECORD, SourceCatalog, derive_source, fetch_log, snapshot_text
@@ -54,6 +54,7 @@ JOB_BINDING = "claim_check_order"         # job task data: {task_id, ledger_id, 
 LIVE_JOB_RUN = frozenset({"RUNNING", "SUSPENDED", "RESUMING"})
 QA_ROLES = frozenset({"qa", "owner"})
 EXPERIMENT_PROFILE = "research_experiment"
+RESEARCH_OF = "research_of"               # task data of an experiment task: the research task whose plan it runs
 LEVEL1_NODE = "LEVEL-1"                   # the task's own question, for level 1 research (no plan)
 ENDED = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 AGENT_CLAIM_FIELDS = ("answers", "passage_verdicts", "independent_origins", "checked_by")
@@ -152,6 +153,13 @@ class ResearchController:
             return self._view.projection("task", task_id)
         with self.engine.store.read() as u:
             return u.projections.get("task", task_id)
+
+    def root(self, task_id: str) -> str:
+        """The research task whose plan, ledger and spikes this task works on: itself, or for a task the control plane
+        opened to run the SPIKE nodes of a plan in the research_experiment profile, the task of that plan (written on
+        the task at its creation; a planner's proposal has no such field)."""
+        t = self._task(task_id)
+        return str((t.data.get(RESEARCH_OF) if t is not None else None) or task_id)
 
     def _selected(self, project_id: str, task_id: str) -> int | None:
         if self.selected_level is None:
@@ -342,7 +350,8 @@ class ResearchController:
             return None
         r = reps[-1]
         rep = thaw(r.data["report"])
-        return {"report_id": r.entity_id, "report": rep, "report_version_digest": S.report_version_digest(rep)}
+        return {"report_id": r.entity_id, "report": rep, "report_version_digest": S.report_version_digest(rep),
+                "audited": r.data.get("status") == "AUDITED"}
 
     def claim_check_job(self, project_id: str, task_id: str, job_id: str, run_id: str) -> dict:
         """The CLAIM_CHECK job behind a submission, from committed state only (AUTH-4, FR-RS-06). Trusted: the task and
@@ -417,8 +426,15 @@ class ResearchController:
         verdicts = self._recheck_passages(ledger, der, r["verdicts"])
         route = self.judge_route(CLAIM_CHECK_FAMILY, checker["judge"])
         status = "PENDING_APPLY" if route == "JUDGE" else "AWAITING_HUMAN"
-        cid = S.derived_id("art", f"claim_check:{run_id}:{idempotency_key}")
-        body = {"task_id": task_id, "ledger_id": rec.entity_id, "ledger_digest": r["ledger_digest"],
+        # one submission per job: a retry of the same body is answered with the first, anything else is refused
+        cid = S.derived_id("art", f"claim_check:{job_id}")
+        sub = record_digest({k: v for k, v in r.items() if k != "checker"})
+        prior = self._get(CLAIM_CHECK, cid)
+        if prior is not None:
+            if prior.data.get("submission_digest") == sub and prior.data["checker"].get("session_id") == run_id:
+                return cid
+            raise Conflict(f"claim check job {job_id} already submitted its verdicts")
+        body = {"submission_digest": sub, "task_id": task_id, "ledger_id": rec.entity_id, "ledger_digest": r["ledger_digest"],
                 "verdicts": verdicts, "relevance": relevance,
                 "report_statements": r.get("report_statements"), "report_digest": rep_dg,
                 "checker": checker, "status": status}
@@ -451,7 +467,7 @@ class ResearchController:
         return out
 
     def decide_claim_check(self, *, project_id: str, check_id: str, decision: str, principal: Mapping,
-                           idempotency_key: str):
+                           idempotency_key: str, rationale: str | None = None):
         """A human QA decision on an AWAITING_HUMAN claim check (uncalibrated judge fallback)."""
         if not isinstance(principal, Mapping) or principal.get("kind") != "human" \
                 or not set(self.human_roles(str(principal.get("id")))) & QA_ROLES:
@@ -461,12 +477,22 @@ class ResearchController:
             raise NotFound(f"no claim check {check_id} awaiting a human decision")
         d = thaw(chk.data)
         d.pop("project_id", None)
+        if rationale:
+            d["rationale"] = str(rationale)
         if decision != "PASS":
             d.update(status="REJECTED", decided_by=dict(principal))
             return self._put(CLAIM_CHECK, check_id, d, project_id, principal, idempotency_key)
         d.update(status="PENDING_APPLY", decided_by=dict(principal))
         self._put(CLAIM_CHECK, check_id, d, project_id, principal, idempotency_key)
         return self._apply(project_id, check_id, method="HUMAN", key=f"apply:{idempotency_key}")
+
+    def resume_claim_check(self, *, project_id: str, check_id: str, principal: Mapping):
+        """Finish a check whose human PASS was recorded but not applied (a crash between the two)."""
+        chk = self._get(CLAIM_CHECK, check_id)
+        if chk is None or chk.data.get("project_id") != project_id or chk.data.get("status") != "PENDING_APPLY" \
+                or dict(chk.data.get("decided_by") or {}) != dict(principal):
+            raise NotFound(f"no claim check {check_id} decided by this person and waiting to be applied")
+        return self._apply(project_id, check_id, method="HUMAN", key=f"resume:{check_id}")
 
     def _apply(self, project_id: str, check_id: str, *, method: str, key: str):
         chk = thaw(self._get(CLAIM_CHECK, check_id).data)
@@ -506,7 +532,7 @@ class ResearchController:
         if chk.get("report_statements") is not None:
             self._audit_report(project_id, task_id, led, chk["report_statements"], chk.get("report_digest"), key)
         chk.pop("project_id", None)
-        chk["status"] = "APPLIED"
+        chk.update(status="APPLIED", applied_ledger_digest=ledger_digest({"ledger": led}))
         self._put(CLAIM_CHECK, check_id, chk, project_id, CONTROLLER, f"{key}:done")
         self.record_level1_evidence(project_id=project_id, task_id=task_id)
         return out

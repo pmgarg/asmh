@@ -29,6 +29,9 @@ def _task(key, pid="prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"):
     kind, _, at = key.partition("/")
     role = {"RESEARCH": "research", "IMPLEMENTATION": "builder", "REPAIR": "builder",
             "VERIFICATION_JOB": "verifier"}.get(kind, "planner")
+    if kind == "RESEARCH" and at:                          # keyed by the fields only the controller writes (phase 2, C09)
+        return {"kind": kind, "role": role, "project_id": pid,
+                **({"research_level": 1} if at == "LEVEL1" else {"research_level": 2, "research_of": "tsk_root"})}
     return {"kind": kind, "role": role, "project_id": pid, **({"assurance_type": at} if at else {})}
 
 

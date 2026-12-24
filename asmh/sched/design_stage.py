@@ -50,6 +50,8 @@ from asmh.policy.api import binds_digest, select_architecture
 from asmh.schemas.registry import k5
 
 RESEARCH_PLAN = "research_plan"
+# phase 2 (C09): what a RISK_ACCEPTANCE or REVIEW of level 1 research, or a REVIEW that lowers a depth, binds
+RESEARCH_SUBJECTS = ("research_evidence", "research_control", "research_depth")
 CLAIM_LEDGER = "claim_ledger"
 ADR = "architecture_decision"
 ADR_ACCEPTANCE = "adr_acceptance"
@@ -115,7 +117,7 @@ def artifact_binds(view, artifact_id: str) -> dict[str, Any] | None:
     """Binds provider for approvals whose subject is a design-stage artifact (research plan, ADR, interface
     contract, architecture comparison, claim ledger): one artifact digest of its current content (B's bind keys). None for any
     other artifact, so the composition can chain it with C's design_binds."""
-    for rt in (RESEARCH_PLAN, CLAIM_LEDGER, ADR, INTERFACE_CONTRACT, COMPARISON):
+    for rt in (RESEARCH_PLAN, CLAIM_LEDGER, ADR, INTERFACE_CONTRACT, COMPARISON, *RESEARCH_SUBJECTS):
         p = view.projection(f"record:{rt}", artifact_id)
         if p is not None:
             return {"artifact_digests": [content_digest(p.data)]}
@@ -304,10 +306,14 @@ def _project_of(ctx: GuardContext) -> str:
 def _claims(view, project_id: str, now: datetime) -> dict[str, str]:
     """Claim statuses are derived (SR-12; agents may set only PROPOSED). Before the C09 pipeline derives them, a
     ledger's statuses count only when an expert's GRANTED REVIEW binds the ledger's current digest; otherwise every
-    claim in it is PROPOSED."""
+    claim in it is PROPOSED. Phase 2: they also count when the research controller derived exactly this ledger content
+    from an APPLIED independent claim check (record:claim_check, written only by that controller)."""
     out: dict[str, str] = {}
+    checked = {(c.data.get("ledger_id"), c.data.get("applied_ledger_digest")) for c in _records(view, "claim_check", project_id)
+               if c.data.get("status") == "APPLIED"}
     for led in _records(view, CLAIM_LEDGER, project_id):
-        reviewed = granted_on(view, project_id, "REVIEW", led.entity_id, content_digest(led.data), now) is not None
+        reviewed = granted_on(view, project_id, "REVIEW", led.entity_id, content_digest(led.data), now) is not None \
+            or (led.entity_id, record_digest(thaw(led.data).get("ledger"))) in checked
         for c in thaw(led.data).get("ledger", {}).get("claims", []):
             out[c.get("id")] = c.get("status") if reviewed else "PROPOSED"
     return out
@@ -426,9 +432,16 @@ class DesignStagePredicates:
     def research_resolved(self, ctx: GuardContext):
         pid = _project_of(ctx)
         plans = _records(ctx.view, RESEARCH_PLAN, pid)
+        level2 = _available("research_level2", self.phase)
+        if self.phase >= 2 and self.automated_research is not None and not level2:
+            # FR-RS-02, FR-RS-11: every research task resolves (level 1 by its independently checked evidence); every plan
+            # (level 2 or 3) additionally keeps the expert route below until research_level2 is available
+            ok, why = self.automated_research(ctx)
+            if not ok or not plans:
+                return ok, why
         if not plans:
             return False, "no research plan"
-        if _available("research_level2", self.phase):
+        if level2:
             if self.automated_research is None:
                 return False, "the C09 research pipeline is not composed (fail closed)"
             return self.automated_research(ctx)
@@ -822,7 +835,8 @@ class DesignStageController:
     It decides nothing a guard decides: P05 and P07 still evaluate their own predicates."""
 
     def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None,
-                 escalate: Callable[[str, Mapping[str, Any]], Any] | None = None, waits: Any = None):
+                 escalate: Callable[[str, Mapping[str, Any]], Any] | None = None, waits: Any = None,
+                 before: Callable[[str], list[str]] | None = None):
         """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
         a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing.
         `waits` (checkpoint 23 pass 2 Fruntime-02): the plane's WaitBounds. A stage whose rework is spent, or whose
@@ -832,6 +846,7 @@ class DesignStageController:
         ESCALATED (as before: nothing asks the owner)."""
         self.engine, self.approvals, self.clock, self.escalate = engine, approvals, clock, escalate
         self.waits = waits
+        self.before = before                    # phase 2: the C09 research plane's step (asmh.sched.phase2_research)
         self.requested_by = dict(requested_by or DESIGN_CONTROLLER)
 
     def _generation(self, project_id: str, kind: str) -> tuple[int, bool]:
@@ -851,7 +866,7 @@ class DesignStageController:
 
     def step(self, project_id: str) -> list[str]:
         from asmh.core.api import ReadView
-        done: list[str] = []
+        done: list[str] = list(self.before(project_id)) if self.before is not None else []
         now = self.clock()
         with self.engine.store.read() as u:
             view = ReadView(u)

@@ -33,7 +33,7 @@ def test_with_factory_research_kinds_are_committed_by_c09():
         assert p.cp.proposal_owners[k] == "A"
 
 
-def test_automated_route_only_from_phase_5():
+def test_a_plan_keeps_the_expert_route_until_phase_5_and_the_automated_route_is_needed_too():
     calls = []
     route = lambda ctx: (calls.append(ctx) or (True, ""))          # noqa: E731
     early = DS.DesignStagePredicates(phase=2, automated_research=route)
@@ -51,4 +51,8 @@ def test_automated_route_only_from_phase_5():
     assert late.research_resolved(C()) == (True, "") and len(calls) == 1
     assert none.research_resolved(C())[0] is False
     ok, why = early.research_resolved(C())
-    assert not ok and "expert-review route" in why and len(calls) == 1
+    assert not ok and "expert-review route" in why and len(calls) == 2       # both are asked: the route and the REVIEW
+    refusing = DS.DesignStagePredicates(phase=2, automated_research=lambda ctx: (False, "not audited"))
+    assert refusing.research_resolved(C()) == (False, "not audited")
+    phase1 = DS.DesignStagePredicates(phase=1, automated_research=route)
+    assert "expert-review route" in phase1.research_resolved(C())[1] and len(calls) == 2

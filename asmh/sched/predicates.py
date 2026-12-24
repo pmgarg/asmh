@@ -199,6 +199,10 @@ class ControlPredicates:
         return research_depth(ctx.view, pid, discovery_approved=approved,
                               brownfield_verified=self.brownfield_verified)
 
+    def depth(self, ctx: GuardContext) -> tuple[int, str]:
+        """The project-level depth P03/P04 decide with, for the phase 2 task-level selector (asmh.sched.phase2_research)."""
+        return self._depth(ctx)
+
     def research_required(self, ctx: GuardContext):
         lvl, rule = self._depth(ctx)
         return _r(lvl >= 2, f"depth selector level {lvl} ({rule}) is below level 2")

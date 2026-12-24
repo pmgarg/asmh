@@ -47,7 +47,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
-from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (RUNTIME_PHASE, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
                            AHEAD_OF_LOG, projection_divergence)
@@ -68,6 +68,7 @@ from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_resolved
+from asmh.sched.phase2_research import compose_research
 
 RECOVERY_ASK_EXPIRY_S = 7 * 86400     # owner decision 7: the owner's ASK of a recovery consultation (as an ESCALATION)
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
@@ -824,8 +825,16 @@ class ControlPlane:
     # route are not composed (phase 1 behaviour: expert-review route, fail closed above it).
     research_factory: Callable[[Any], Any] | None = None           # engine -> ResearchController(engine, ...)
     research_run_profile: Callable[[Any], str | None] | None = None
+    # The deployed phase of this plane's phase 2 behaviour (RUNTIME_PHASE unless a composition states another); below 2
+    # nothing changes. From 2 the C09 research plane is composed by default (asmh.sched.phase2_research) with this policy
+    deployed_phase: int = RUNTIME_PHASE
+    research_settings: Any = None
 
     def __post_init__(self):
+        self.phase2_research = compose_research(self)
+        if self.phase2_research is not None:
+            self.research_factory = self.research_factory or self.phase2_research.controller
+            self.research_run_profile = self.research_run_profile or self.phase2_research.run_profile()
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
         self._start_lock = threading.Lock()
         self._in_start = threading.local()      # F-core-02 (cp23): recovery() of an anchored plane only inside start()
@@ -873,7 +882,8 @@ class ControlPlane:
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
-        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=_run_profile,
+        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=(_run_profile if self.phase2_research is None else
+                                                        self.phase2_research.profile_for(_run_profile)),
                                            policy_bundle_of=(self.policy_bundle_in_force
                                                              if self.policy_engine is not None else None))
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
@@ -907,7 +917,8 @@ class ControlPlane:
         # build run's verified candidate from its tree when the run ended between two checkpoint rounds
         self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of or self._run_tree_of_run,
                                        clock=self.clock.ts)
-        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
+        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", (SchedulerGuards() if self.phase2_research is None
+                        else self.phase2_research.dependency_guards()).predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
                                          brownfield_verified=self.brownfield_verified,
@@ -918,13 +929,14 @@ class ControlPlane:
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("A", DesignStagePredicates(clock=self.clock.dt,
                                              protected_readiness=self._protected_readiness,
+                                             **({"phase": self.deployed_phase} if self.phase2_research is not None else {}),
                                              automated_research=(self._research_resolved
                                                                  if self.research_factory is not None else None)).predicates()),
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", trace_guards(self._trace_versions)),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None), self._current_versions)),
-                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
+                 ("C", REQUIREMENT_GUARDS), ("C", self._capability_guards()), ("C", dict(self.runtime_guards)),
                  ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
         for owner, part in parts:
             for name, fn in part.items():
@@ -940,6 +952,8 @@ class ControlPlane:
                 if name in effects:
                     raise ValidationError(f"in-transaction effect {name} has two owners")
                 effects[name] = fn
+        if self.phase2_research is not None:      # G03: an experiment run's own budget, reserved inside T03
+            effects["run.create_or_resume"] = self.phase2_research.reserving(effects["run.create_or_resume"])
         self.unowned_predicates = tuple(sorted(PREDICATES - set(guards)))
         self.unowned_effects = tuple(sorted(IN_TXN - set(effects)))
         standin_guards, standin_effects = self._standin_parts()
@@ -1007,7 +1021,9 @@ class ControlPlane:
         self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
-                                                 waits=self.waits)   # Fruntime-02: a spent/unrevised stage -> owner
+                                                 waits=self.waits,   # Fruntime-02: a spent/unrevised stage -> owner
+                                                 before=(self.phase2_research.step if self.phase2_research is not None
+                                                         else None))
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
@@ -1039,6 +1055,11 @@ class ControlPlane:
         observe = getattr(getattr(self.policy_engine, "registry", None), "observe", None)
         if callable(observe):
             observe(lambda _loaded: self.announce_policy_bundle())
+
+    def _capability_guards(self) -> dict[str, Callable]:
+        base = CapabilityRegister().guards()
+        return base if self.phase2_research is None else \
+            {**base, **self.phase2_research.capability_guards(base["capability_available"])}
 
     def policy_bundle_in_force(self) -> dict[str, str] | None:
         """FR-POL-04: {version, digest} of the signed bundle this plane's policy engine decides with now (the registry
@@ -2858,7 +2879,9 @@ class ControlPlane:
         # cold review 4 N4-02: the backend's create/destroy (a microVM's boot or teardown) run outside the plane lock
         manager = SandboxManager(self.engine, Unlocked(backend, self.mutations, SANDBOX_BACKEND_EFFECTS),
                                  state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
-                                 workspace_of=workspace_of, candidate_roots=tuple(candidate_roots))
+                                 workspace_of=workspace_of, candidate_roots=tuple(candidate_roots),
+                                 profile_checks=(self.phase2_research.profile_checks()
+                                                 if self.phase2_research is not None else None))
         for effect, (owner, handler) in sandbox_effects(manager).items():
             self.dispatcher.register(effect, owner, handler)
         return manager
@@ -3598,6 +3621,7 @@ class ControlPlane:
                             ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None)),
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
+                            *((("D", self.phase2_research.committers()),) if self.phase2_research is not None else ()),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed
                             # DependencyController (admission, never installation); none composed: fail closed
@@ -3720,6 +3744,8 @@ class ControlPlane:
             t = u.projections.get("task", job_id)
         if t is None or t.data.get("kind") != "VERIFICATION_JOB":
             raise NotFound(f"verification job {job_id} not found")
+        if self.phase2_research is not None and t.data.get("assurance_type") == "CLAIM_CHECK":
+            return self.phase2_research.decide(t, verdict, rationale, actor)
         pid = t.data.get("project_id")
         scorer = self.rubric_scorer(pid)
         found = self.judge_job_of({"id": job_id, "project_id": pid})
