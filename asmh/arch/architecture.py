@@ -205,7 +205,9 @@ def compare_architectures(alternatives: Sequence[Mapping[str, Any]], basis: Mapp
     estimated = False
     for a in alternatives:
         rec = a["compilation"]
-        cov = derive_coverage(rec, crit)
+        # C10.19: an ALTERNATIVE realisation is judged as the REVIEW of this comparison would approve it; otherwise a
+        # design declaring one could never be selected, and only a reviewed selection can approve it
+        cov = derive_coverage(rec, crit, alternatives_approved=True)
         sat[a["name"]] = round(1 - len(cov["criteria_without_interface"]) / max(len(crit), 1), 6)
         feas = []
         for c in basis["constraints"]:

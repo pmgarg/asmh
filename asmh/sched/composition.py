@@ -1036,7 +1036,8 @@ class ControlPlane:
         # phase 2 (C10): the design compiler over the project's repository index (asmh.sched.phase2_design)
         if self.deployed_phase >= 2:
             self.design_compiler = DesignCompiler(self.engine, self.approvals, self.clock.dt,
-                                                  repository_of=self.repositories.get, trace_versions=self._trace_versions)
+                                                  repository_of=self.repositories.get, trace_versions=self._trace_versions,
+                                                  waits=self.waits)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
                                                  compiler=self.design_compiler,
@@ -2091,8 +2092,8 @@ class ControlPlane:
             return [f"no accepted design compilation ({why}): interfaces and test obligations come first"]
         ref = {"artifact_id": rec.entity_id, "digest": design_record_digest(rec.data)}
         crit = approved_criteria(view, project_id)
-        alt_ok = DesignStagePredicates(clock=self.clock.dt)._selected_comparison(   # the same rule as P07
-            view, project_id, rec, comp, crit)[0] is not None
+        alt_ok = DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,                 # P07's rule
+                                       compiler=self.design_compiler).alternatives_approved(view, project_id, rec, comp, crit)
         cov = derive_coverage(comp, crit, alternatives_approved=alt_ok)
         report = {"artifact_type": "DesignCoverageReport", "compilation": ref, "verdict": cov["verdict"],
                   "checked_by": {"id": "asmh-control-plane", "kind": "service"}}
@@ -4262,6 +4263,20 @@ class ControlPlane:
                 or "owner" not in set(self.directory.human_roles(aid)):
             raise PolicyDenied("only a human owner re-opens an escalation they denied (P3-RV-07)")
         return self.waits.reopen(project_id, key, by={"id": aid, "kind": "human"})
+
+    def set_architecture_basis(self, project_id: str, *, weights: Mapping[str, float] | None = None,
+                               constraints: Any = (), actor: Mapping[str, str]) -> str:
+        """SR-25 (S2.7.9): the owner's weights and further feasibility constraints of the project's architecture basis. A
+        comparison derived on the basis before is no longer current; the design stage derives it again. Only an
+        authenticated human with the owner role of the trusted directory; never while no design compiler is deployed."""
+        aid = (actor or {}).get("id")
+        if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
+                or "owner" not in set(self.directory.human_roles(aid)):
+            raise PolicyDenied("only a human owner sets the weights and constraints of an architecture basis (SR-25)")
+        if self.design_compiler is None:
+            raise PolicyDenied("the architecture basis is frozen by the design compiler (phase 2)")
+        return self.design_compiler.architecture.owner_basis(project_id, weights, list(constraints),
+                                                             {"id": aid, "kind": "human"})
 
     def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the

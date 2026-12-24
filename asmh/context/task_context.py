@@ -262,6 +262,14 @@ COMPILED_ORDER_RULE = (
     "its own interfaces call, unless it builds that interface itself or it is implemented already."
     if RUNTIME_PHASE >= 2 else "")
 
+# Phase 2 (S2.7.8, LLD C10.19): a criterion several interfaces realise
+REALISATION_RULE = (
+    "\nA criterion several interfaces realise is JOINT: each of them must provide it. When the design offers several ways "
+    "to provide it and only some will be used, declare it in `compilation.realisation_modes` ({criterion, mode: "
+    "\"ALTERNATIVE\", selected: [interface ids]}, every selected interface realising it): an architect reviews that "
+    "selection before the design is accepted, and until then it counts as JOINT."
+    if RUNTIME_PHASE >= 2 else "")
+
 # CR-0018 (APPROVED 2026-12-15 22:17 UTC): protected tests reach only what the running service exposes over its network
 # interface; a packaging/build/install criterion is declared as below and verified by a controller-observed
 # product-validation journey, never by a protected test.
@@ -351,7 +359,7 @@ DELIVERABLES: dict[str, str] = {
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
               + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
-              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE,
+              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE + REALISATION_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
@@ -1191,6 +1199,28 @@ class TaskContext:
         return [CandidateItem("DEFECT_REPORT", f"defects/{key}", _cap("\n".join(lines), self.max_chars), "SPEC",
                               pinned=True)]
 
+    @staticmethod
+    def _other_architecture(u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """SR-25 (S2.6.3): the control plane asks this DESIGN task for another architecture than the project's design. The
+        reason is shown only on a control-plane task and while the design it names is this project's."""
+        from asmh.sched.api import is_control_plane_task
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "ARCHITECTURE_ALTERNATIVE" or not is_control_plane_task(task):
+                continue
+            rec = u.projections.get("record:design_compilation", str(r.get("record")))
+            if rec is None or rec.data.get("project_id") != pid:
+                continue
+            return [CandidateItem("OBJECTIVE", f"architecture-alternative/{rec.entity_id}", (
+                "This task asks for ANOTHER architecture (SR-25). The project already has the design "
+                f"design_compilation/{rec.entity_id}; the controller compares two or more different designs of the same "
+                "approved requirements before one is chosen. Submit one `design_compilation.submit` that decomposes the "
+                "product differently: other interface kinds, operations, events, data ownership or reuse, realising "
+                "every approved criterion as completely as the existing design. Other names or wording do not make "
+                "another design, and the same decomposition is refused. Do not send `interface_contract.update` or "
+                "`adr.draft` in this task, and do not choose between the designs: the controller derives the "
+                "selection and an architect reviews it."), "SPEC", pinned=True)]
+        return []
+
     def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016: the denial a rework task answers, verified against committed state (the DENIED approval of the
         stage's kind, of exactly that digest, of a record of this project), with the findings and the ref of the item
@@ -1207,7 +1237,7 @@ class TaskContext:
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
-        out = []
+        out = self._other_architecture(u, pid, task) if kind == "DESIGN" else []
         for r in task.get("reason") or ():
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue

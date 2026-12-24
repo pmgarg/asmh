@@ -256,10 +256,13 @@ class CompileResult:
 def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synthesizer, *, project_id: str,
                    version: int = 1, produced_by: Mapping[str, Any] | None = None,
                    catalogue: Sequence[Mapping[str, Any]] = (), previous: Mapping[str, Any] | None = None,
-                   now: datetime | None = None) -> CompileResult:
+                   now: datetime | None = None,
+                   realisation_modes: Sequence[Mapping[str, Any]] = ()) -> CompileResult:
     """P15 Alg. 1 over `graph`. `catalogue`: interfaces already known (earlier compilations of the project and the
     brownfield catalogue, C10.15). `previous`: an earlier (possibly stopped) compilation; its DESIGNED nodes are not
-    synthesised again (resume, and no repeated model work for unchanged requirements)."""
+    synthesised again (resume, and no repeated model work for unchanged requirements). `realisation_modes` (C10.19): the
+    design's JOINT/ALTERNATIVE declarations, kept in the compilation; the acceptance obligations of a criterion follow
+    `criterion_realisers`. The declaration approves nothing: coverage stays INCOMPLETE until its selection is reviewed."""
     state: dict[str, str] = {n: "UNPROCESSED" for n in graph.nodes}
     prev_ifs: dict[str, list[dict]] = {}
     if previous:
@@ -367,7 +370,15 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
     events, flows, ev_problems = derive_events(ifs)
     problems += ev_problems
     edges = derive_call_edges(ifs, flows, profile)
-    obligations = derive_obligations(graph, ifs, profile, order_nodes)
+    modes = [dict(m) for m in realisation_modes]
+    declared = [m.get("criterion") for m in modes]
+    problems += [f"C10.19: criterion {c} has more than one realisation mode" for c in sorted(
+        {str(c) for c in declared if declared.count(c) > 1})]
+    known_criteria = {c for i in ifs for c in i.get("realises", [])}
+    problems += [f"C10.19: realisation mode for {c}, which no interface realises" for c in declared
+                 if c not in known_criteria]
+    obligations = derive_obligations(graph, ifs, profile, order_nodes,
+                                     criterion_realisers({"interfaces": ifs, "realisation_modes": modes}))
     order = implementation_order(ifs, edges, profile, order_nodes)
     n = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     comp = {
@@ -384,6 +395,7 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
         "test_obligations": obligations,
         "implementation_order": order,
         "low_confidence_extractions": low_confidence(graph),
+        **({"realisation_modes": sorted(modes, key=lambda m: str(m.get("criterion")))} if modes else {}),
     }
     by_id = {i["id"]: i for i in ifs}
     for f in comp["data_flows"]:                       # SR-01: computed, never declared
@@ -540,18 +552,17 @@ def _assertion(then: str, kinds: Sequence[str]) -> dict[str, Any]:
 
 
 def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]], profile: Profile,
-                       order_nodes: Sequence[str]) -> list[dict[str, Any]]:
+                       order_nodes: Sequence[str],
+                       realisers: Mapping[str, Iterable[str]] | None = None) -> list[dict[str, Any]]:
     """For every approved criterion: one tier-2 (acceptance) obligation per realising interface (tier 1 when
     only CLI commands realise it, CR-0018), at that interface's
     level, and, when several interfaces realise it (JOINT, C10.19), one more tier-2 obligation over all of them at the
     interaction's level (END_TO_END, INTEGRATION or PROTOCOL_CONFORMANCE). Given -> preconditions and fixtures (ancestor
     obligations as fixtures), When -> trigger, Then -> assertions (C10.14 TEST_CONTRACT). One tier-1 UNIT obligation per
-    interface is given to builders. Tier-2 tests are written by the test-authoring session (C13.3), never builders."""
+    interface is given to builders. Tier-2 tests are written by the test-authoring session (C13.3), never builders.
+    `realisers`: criterion -> the interfaces that must provide it (`criterion_realisers`)."""
     by_id = {i["id"]: i for i in ifs}
-    realisers: dict[str, list[str]] = {}
-    for i in ifs:
-        for c in i.get("realises", []):
-            realisers.setdefault(c, []).append(i["id"])
+    realisers = criterion_realisers({"interfaces": ifs}) if realisers is None else realisers
     obls: list[dict[str, Any]] = []
     node_obls: dict[str, list[str]] = {}
     for r in reversed(order_nodes):                    # ancestors first: their obligations are the fixtures of children

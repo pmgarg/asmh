@@ -15,7 +15,7 @@ from asmh.arch.capabilities import (DESIGN_RECORD, FALLBACKS, Capability, Capabi
 
 from asmh.arch.design_first import planning_refusals  # noqa: F401
 from asmh.arch.architecture import (ARCH_DIMENSIONS, HeldArtifacts, compare_architectures,  # noqa: F401
-                                    comparison_problems, design_fingerprint, feasibility_check, feasibility_verdict,
+                                    comparison_problems, constraint_digest, design_fingerprint, feasibility_check, feasibility_verdict,
                                     freeze_basis, spike_meets, still_current)
 from asmh.arch.compat import compare as schema_compare  # noqa: F401
 from asmh.arch.compiler import (CompileResult, CycleError, ProposedSynthesizer, SpecSynthesizer,  # noqa: F401
@@ -26,19 +26,20 @@ from asmh.arch.coverage import (check_submitted_report, cli_only_criteria, cover
 from asmh.arch.profiles import PROFILES, Profile, check_profile_record, profile  # noqa: F401
 from asmh.arch.semantic import (analyzer_required, compat_analysis, compat_evidence, contract_digest,  # noqa: F401
                                 tool_covers, derive_flow_compat, derive_implementation_state,  # noqa: F401
-                                derive_interface_reuse, interface_change, schema_compat, sr08_interface)
+                                derive_interface_reuse, interface_change, normalise_signature, schema_compat,
+                                sr08_interface)
 
 __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
            "design_binds", "design_record_digest", "manual_design_reviewed", "register", "register_problems",
            # phase 2 w1
-           "ARCH_DIMENSIONS", "HeldArtifacts", "compare_architectures", "comparison_problems", "design_fingerprint",
+           "ARCH_DIMENSIONS", "HeldArtifacts", "compare_architectures", "comparison_problems", "constraint_digest", "design_fingerprint",
            "feasibility_check", "feasibility_verdict", "freeze_basis", "spike_meets", "still_current", "schema_compare",
            "CompileResult", "CycleError", "ProposedSynthesizer", "SpecSynthesizer", "Synthesizer", "compile_design",
            "criterion_realisers", "elicitation_questions", "order_problems", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue",
            "check_submitted_report", "cli_only_criteria", "coverage_report", "derive_coverage", "satisfaction",
            "PROFILES", "Profile", "check_profile_record", "profile",
            "analyzer_required", "compat_analysis", "compat_evidence", "contract_digest", "tool_covers", "derive_flow_compat", "derive_implementation_state", "derive_interface_reuse",
-           "interface_change", "schema_compat", "sr08_interface"]
+           "interface_change", "normalise_signature", "schema_compat", "sr08_interface"]
 
 # Phase 2 (S2.2.2, S2.2.3): ADR rule checks and quality targets into the ARCHITECTURE and QUALITY gates
 from asmh.arch.adr_checks import (architecture_items as adr_check_items, compile_checks as compile_adr_checks,  # noqa: E402

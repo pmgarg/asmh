@@ -517,7 +517,8 @@ class EvaluationOperator:
         if comp is None:
             return out
         crit = approved_criteria(view, pid)
-        cov = derive_coverage(comp, crit) if crit else {"verdict": "NO_CRITERIA"}
+        # C10.19: whether an ALTERNATIVE selection is approved is the architecture review's decision; P07 checks both
+        cov = derive_coverage(comp, crit, alternatives_approved=True) if crit else {"verdict": "NO_CRITERIA"}
         out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))

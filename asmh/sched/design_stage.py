@@ -483,6 +483,8 @@ class DesignStagePredicates:
             old = current.get(iface.get("id"))
             if old is None or record_digest(old) == record_digest(iface):
                 continue                                     # a new interface, or no change
+            if self.compiler is not None and self.compiler.defines(ctx.view, pid, iface):
+                continue                                     # phase 2: the contract of an alternative not selected (SR-25)
             if granted_on(ctx.view, pid, "REVIEW", c.entity_id, content_digest(c.data), now) is None:
                 bad.append(c.entity_id)
         return not bad, f"interface changes awaiting REVIEW: {bad}"
@@ -515,7 +517,7 @@ class DesignStagePredicates:
         if gaps:     # CR-0022 condition 12: escalated to the owner by the design stage controller, never design rework
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
-        alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
+        alt_ok = self.alternatives_approved(ctx.view, pid, rec, comp, crit)
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
             k for k, v in d.items() if v and k != "verdict")
@@ -565,6 +567,20 @@ class DesignStagePredicates:
                 return False, why
         return True, ""
 
+    def alternatives_approved(self, view, pid, rec, comp, criteria) -> bool:
+        """C10.19 (K5 realisation_modes): an ALTERNATIVE realisation of the current design counts only after an architect
+        REVIEWED the architecture selection of exactly this compilation: the latest comparison that assessed it selects
+        it, a live GRANTED REVIEW binds that comparison, and (phase 2) the controller derives the same selection again.
+        Trusts no field of the compilation; an absent, pending, denied, expired or superseded review approves nothing."""
+        cid, _why = self._selected_comparison(view, pid, rec, comp, criteria)
+        if cid is None:
+            return False
+        p = view.projection(f"record:{COMPARISON}", cid)
+        if granted_on(view, pid, "REVIEW", cid, content_digest(p.data), self.clock()) is None:
+            return False
+        return not _available("design_compiler", self.phase) or (
+            self.compiler is not None and self.compiler.comparison_problem(view, pid, cid) is None)
+
     def _selected_comparison(self, view, pid, rec, comp, criteria) -> tuple[str | None, str]:
         """The LATEST comparison that assessed the current compilation decides (a newer one that selected nothing is
         never skipped). Returns (comparison id, "") when it selects the current compilation, else (None, why)."""
@@ -587,7 +603,7 @@ class DesignStagePredicates:
             oc, _ = compilation_of(other)
             if oc is None or design_record_digest(other.data) != ref.get("digest"):
                 continue                                     # an alternative that is not a stored compilation
-            cov = derive_coverage(oc, criteria)
+            cov = derive_coverage(oc, criteria, alternatives_approved=True)      # what its REVIEW would approve
             sat[a["name"]] = round(1 - len(cov["criteria_without_interface"]) / max(len(criteria), 1), 6)
             if cov["verdict"] == "COMPLETE":                 # incomplete coverage is INELIGIBLE whatever its score
                 complete.append(a)
@@ -932,7 +948,9 @@ class DesignStageController:
                 if kind == "DESIGN":
                     comp, why = compilation_of(rec)
                     crit = approved_criteria(view, project_id)
-                    cov = derive_coverage(comp, crit) if comp is not None and crit else {"verdict": why or "NO_CRITERIA"}
+                    # an ALTERNATIVE waiting for its architecture review is no finding of the author's
+                    cov = derive_coverage(comp, crit, alternatives_approved=True) if comp is not None and crit \
+                        else {"verdict": why or "NO_CRITERIA"}
                     findings = {k: v for k, v in cov.items() if v}
                 cands.append((kind, rec.entity_id, dig, rec.version, apr, findings, "REVIEW_DENIED"))
             ddig = thaw(pj.data).get("discovery_report_digest") if pstate == "DISCOVERY" else None
