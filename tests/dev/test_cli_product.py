@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from asmh.verify.cli_runtime import CXX_IMAGE, CliSandbox, cli_isolated, cli_runner
-from asmh.verify.manifest import RuntimeManifestRegistry
+from asmh.verify.manifest import RuntimeManifestRegistry, cli_only_errors
 from asmh.verify.product_runtime import run_lifecycle
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.product_validation import ProductValidationService
@@ -210,3 +210,27 @@ def test_command_resolution_follows_the_declared_argv_contract():
                 [{"name": "numstat", "argv": ["{target}/numstat", "{source}/x"]}]):
         argv, _t, why = resolve(bad)
         assert argv is None and why, bad
+
+
+# ------------------------------------------------------------------ phase 2: a CLI-only criterion judged by the command's own output
+CMD = {"id": "IF-1", "kind": "CLI_COMMAND", "name": "numstat", "signature": {"command": "numstat", "arguments": [], "exit_codes": [0, 2]},
+       "realises": [C1]}
+
+
+@pytest.mark.parametrize("change, ok", [
+    (lambda m, c: None, True),
+    (lambda m, c: c.update(mandatory=False), False),
+    (lambda m, c: c.update(criteria=[]), False),
+    (lambda m, c: c.update(actions=[]), False),
+    (lambda m, c: c.update(actions=[{"op": "cli", "command": "other"}]), False),            # a command the manifest does not declare
+    (lambda m, c: c["oracle"].update(field="latency_ms"), False),                           # not what the command says
+    (lambda m, c: c["oracle"].update(type="JUDGED"), False),
+    (lambda m, c: m["profile"].update(category="SERVICE"), False),                          # a service's install script: CR-0018's journey
+], ids=["ok", "optional", "no-criterion", "no-action", "undeclared", "timing", "judged", "service"])
+def test_only_an_attested_check_of_a_declared_commands_output_covers_a_cli_only_criterion(change, ok):
+    m = manifest()
+    m["checks"] = m["checks"][2:3]                                                          # invalid-input-exit
+    change(m, m["checks"][0])
+    errors = lambda **kw: cli_only_errors(m, (CMD,), kw.pop("attested", lambda o: True), **kw)  # noqa: E731
+    assert (errors(cli_checks=True) == []) is ok
+    assert errors(cli_checks=True, attested=lambda o: False) and errors()                   # unattested; and phase 1 as before

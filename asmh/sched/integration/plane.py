@@ -18,6 +18,7 @@ project its own verifier through ``verifier_of``.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -27,7 +28,7 @@ from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
+from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_versions)
 
@@ -81,6 +82,11 @@ def _need(**ports: Any) -> None:
     missing = sorted(k for k, v in ports.items() if v is None)
     if missing:
         raise ValidationError(f"verification plane: ports {missing} are required (fail closed)")
+
+
+def _roots(cp: Any) -> tuple:
+    r = getattr(cp, "sandbox_roots", ()) or ()
+    return (r,) if isinstance(r, (str, os.PathLike)) else tuple(r)
 
 
 def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path, evidence_producer: Any,
@@ -207,12 +213,16 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         return plane
     _need(host=host, repo_name=repo_name, policy_allows=policy_allows, human_roles=human_roles, qa_signers=qa_signers)
     (work / "product").mkdir(parents=True, exist_ok=True)
+    product2 = phase2_product.compose(cp)                                # S2.8.x (None before phase 2)
     pv = ProductValidation(cp.engine, cp.clock.iso, services_of=services_of, human_roles=human_roles,
                            workdir=work / "product", qa_signers=qa_signers,
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
                            publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
                            dependencies=dependencies,                    # B section 9: PV installs admitted deps too
-                           phase2=phase2_product.compose(cp))            # S2.8.x (None before phase 2)
+                           phase2=product2,
+                           store_of=None if product2 is None else product_evidence_stores(       # S2.8.4: reviewable evidence
+                               cp.clock.iso, human_roles=human_roles, root=getattr(cp, "protected_root", None),
+                               sandbox_roots=_roots(cp)))
     phase2_compat.attach(cp, pv, host)                                   # S2.7.4: K06 library compatibility (phase 2)
     system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
     plane.product = pv

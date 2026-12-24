@@ -155,11 +155,33 @@ def runs_cli_then_file(journey: Mapping, manifest) -> bool:
     return False
 
 
-def cli_only_errors(manifest, approved_interfaces, attested: Callable[[Mapping], bool]) -> list[str]:
+def judges_cli_output(check: Mapping, manifest) -> bool:
+    """A CLI channel check of a command-line product (category CLI_TOOL) that runs only commands the manifest declares and judges
+    what they print or their exit status by a deterministic oracle: the observable result of a command that writes no file."""
+    if ((manifest or {}).get("profile") or {}).get("category") != "CLI_TOOL" or check.get("channel") != "CLI":
+        return False
+    cmds, acts, o = cli_commands(manifest), check.get("actions") or [], check.get("oracle") or {}
+    return bool(acts) and all(isinstance(a, Mapping) and a.get("op") == "cli" and a.get("command") in cmds for a in acts) \
+        and o.get("type") in ("EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL") \
+        and str(o.get("field")).split(".")[0] in ("exit_code", "stdout", "stderr", "json")
+
+
+def cli_observations(manifest, criterion: str, *, checks: bool) -> tuple[list[Mapping], list[Mapping]]:
+    """The mandatory (journeys, checks) that observe a CLI-only criterion. ``checks``: a phase 2 control plane, whose CLI adapter
+    runs the installed command itself (asmh.verify.cli_runtime); phase 1 has journeys only (CR-0018)."""
+    named = lambda k: [x for x in (manifest or {}).get(k) or [] if isinstance(x, Mapping) and x.get("mandatory", True)  # noqa: E731
+                       and criterion in (x.get("criteria") or ())]
+    return [j for j in named("journeys") if runs_cli_then_file(j, manifest)], \
+        [c for c in named("checks") if judges_cli_output(c, manifest)] if checks else []
+
+
+def cli_only_errors(manifest, approved_interfaces, attested: Callable[[Mapping], bool],
+                    cli_checks: bool = False) -> list[str]:
     """CR-0018 items 1, 4 and 5: every criterion the APPROVED design realises only through CLI_COMMAND interfaces the service
     does not expose must be named by a mandatory, QA-attested journey that runs a declared CLI command and then checks the
     file it writes; and the service may not serve such an interface (its name in ``interfaces.api``), since a criterion the
-    running service exposes needs a protected test, not a journey."""
+    running service exposes needs a protected test, not a journey. ``cli_checks`` (phase 2): of a command-line product a
+    QA-attested CLI check of the command's output or exit status observes the criterion too (cli_observations)."""
     if approved_interfaces is None:
         return []
     cli_only = cli_only_criteria(approved_interfaces)
@@ -174,12 +196,11 @@ def cli_only_errors(manifest, approved_interfaces, attested: Callable[[Mapping],
     if both:
         E.append(f"FR-VR-36 (CR-0018): the approved design declares {both} CLI-only, but the manifest serves them in "
                  "interfaces.api; an interface the running service exposes is verified by a protected test")
-    cov = {c for j in (manifest or {}).get("journeys") or [] if isinstance(j, dict) and j.get("mandatory", True)
-           and attested(j) and runs_cli_then_file(j, manifest) for c in j.get("criteria") or []}
-    miss = sorted(c for c in cli_only if c not in cov)
+    miss = sorted(c for c in cli_only if not any(attested(x) for xs in cli_observations(manifest, c, checks=cli_checks) for x in xs))
     if miss:
         E.append(f"FR-VR-36 (CR-0018): CLI-only criteria {miss} have no mandatory QA-attested journey that runs a declared "
-                 "CLI command and then checks the file it writes")
+                 "CLI command and then checks the file it writes" +
+                 (", nor a check of a declared command's output (CLI_TOOL)" if cli_checks else ""))
     return E
 
 
@@ -273,6 +294,7 @@ class RequirementsView:
     known_criteria: frozenset[str]
     mandatory_prohibitions: tuple[str, ...] = ()
     approved_interfaces: tuple | None = None
+    cli_checks: bool = False              # a phase 2 control plane: its CLI adapter observes commands (cli_observations)
 
 
 def binding_errors(m: Mapping, req: RequirementsView, is_attested: Callable[[Mapping], bool]) -> list[str]:
@@ -287,7 +309,7 @@ def binding_errors(m: Mapping, req: RequirementsView, is_attested: Callable[[Map
     miss = [c for c in req.mandatory_criteria if c not in cov]
     if miss:
         E.append(f"FR-VR-33/36: mandatory criteria with no mandatory QA-attested verification obligation: {miss}")
-    E += cli_only_errors(m, req.approved_interfaces, is_attested)
+    E += cli_only_errors(m, req.approved_interfaces, is_attested, req.cli_checks)
     crit = {i.get("prohibition") for j in obl if j.get("mandatory", True) and is_attested(j)
             and (j.get("oracle") or {}).get("type") == "JUDGED"
             and any(isinstance(a, dict) and a.get("op") == "source" for a in j.get("corroborate") or [])
@@ -401,7 +423,8 @@ class RuntimeManifestRegistry:
             dict(i, realises=[cmap.get(c, c) for c in (i.get("realises") or [])]) for i in req.approved_interfaces)
         mapped = RequirementsView(digest=req.digest, mandatory_criteria=tuple(cmap[c] for c in req.mandatory_criteria if c in cmap),
                                   known_criteria=frozenset(req.known_criteria) | set(cmap.values()),
-                                  mandatory_prohibitions=req.mandatory_prohibitions, approved_interfaces=ifaces)
+                                  mandatory_prohibitions=req.mandatory_prohibitions, approved_interfaces=ifaces,
+                                  cli_checks=req.cli_checks)
         signed = lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"  # noqa: E731 - the template was signed whole
         return E + [f"the ACTIVE runtime manifest v{ma.version} no longer fits the current requirements or design: {e}"
                     for e in binding_errors(ma.manifest, mapped, signed)]
@@ -615,7 +638,7 @@ class RuntimeManifestRegistry:
         mapped = RequirementsView(digest=req.digest,
                                   mandatory_criteria=tuple(cmap[c] for c in req.mandatory_criteria),
                                   known_criteria=frozenset(req.known_criteria) | set(cmap.values()),
-                                  approved_interfaces=req.approved_interfaces)
+                                  approved_interfaces=req.approved_interfaces, cli_checks=req.cli_checks)
         names = {o.get("id"): set(o.get("criteria") or []) for o in template_obligations(template)}
         # the version binding {id, version} only (checkpoint 23 Fverify-01 added the requirement's kind/statement/NFR
         # fields to the routing texts; the QA attestation binds the requirement version, as before)

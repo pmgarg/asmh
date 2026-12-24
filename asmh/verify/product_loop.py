@@ -36,13 +36,15 @@ import shutil
 import subprocess
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, evaluation_of, thaw
-from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, runs_cli_then_file
+from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, cli_observations
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
+from asmh.verify.product_persist import product_evidence_stores
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
 from asmh.verify.service import RUNNER_IMAGE
 from asmh.verify.product_store import ProductEvidenceStore
@@ -119,7 +121,7 @@ class ProductValidation:
     def __init__(self, engine: Any, clock: Callable[[], str], *, services_of: Callable[[str], Mapping[str, ServiceSpec]],
                  human_roles: Callable[[str], Iterable[str]] = lambda _id: (), image: str | None = None,
                  browser_image: str = BROWSER_IMAGE, judge: Callable | None = None,
-                 store_of: Callable[[str], ProductEvidenceStore | None] = lambda _pid: None, workdir: Path | None = None,
+                 store_of: Callable[[str], ProductEvidenceStore | None] | None = None, workdir: Path | None = None,
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
                  publisher: Any = None, dependencies: Callable | None = None,
                  image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
@@ -140,6 +142,8 @@ class ProductValidation:
         # registered, so every pre-attestation is refused and the project waits for a human QA (fail closed)
         self.qa_signers = qa_signers
         self.image, self.browser_image, self.judge, self.store_of = image, browser_image, judge, store_of
+        if store_of is None:             # S2.8.4: from phase 2 a session's evidence bundle outlives the call that made it
+            self.store_of = product_evidence_stores(clock, human_roles=human_roles) if phase2 is not None else lambda _pid: None
         self.workdir, self.runner = workdir, runner      # runner: ProductValidationService's sandbox seam (default: Docker)
 
     def _view(self, fn):
@@ -150,7 +154,7 @@ class ProductValidation:
         return RuntimeManifestRegistry(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
 
     def requirements(self, project_id: str) -> RequirementsView:
-        return self._view(lambda v: requirements_view(v, project_id))
+        return replace(self._view(lambda v: requirements_view(v, project_id)), cli_checks=self.phase2 is not None)
 
     def runtime_interfaces(self, project_id: str) -> list[str] | None:
         """Runtime interface kinds of the CURRENT design; None when no K5 design compilation is current."""
@@ -331,19 +335,19 @@ class ProductValidation:
         and the reasons a criterion got none."""
         cli = cli_only_criteria(comp.get("interfaces"))
         m = ma.manifest
-        ran = {j.get("id"): j.get("verdict") for j in session.record.get("journeys") or []}
+        ran = {(k, j.get("id")): j.get("verdict") for k in ("journeys", "checks") for j in session.record.get(k) or []}
         out, why = [], []
         for crit in sorted(targets):
             rid = crit.partition(".")[0]
             if rid not in reqs:
                 why.append(f"{crit}: its requirement has no APPROVED version")
                 continue
-            js = [j for j in m.get("journeys") or [] if j.get("mandatory", True) and crit in (j.get("criteria") or ())
-                  and runs_cli_then_file(j, m)]
+            seen = cli_observations(m, crit, checks=self.phase2 is not None)
+            js = [(k, j) for k, xs in zip(("journeys", "checks"), seen) for j in xs]
             if not js:
                 why.append(f"{crit}: no mandatory journey runs a declared CLI command and then checks its file")
                 continue
-            failed = [j["id"] for j in js if ran.get(j["id"]) != "PASS"]
+            failed = [j["id"] for k, j in js if ran.get((k, j["id"])) != "PASS"]
             if failed:
                 why.append(f"{crit}: journeys {failed} did not PASS in session {session.id}")
                 continue
@@ -357,7 +361,7 @@ class ProductValidation:
                     requirement={"id": rid, "version": reqs[rid], "criterion_id": crit}, candidate=candidate,
                     candidate_digest=candidate_digest, suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest},
                     environment_digest=env, obligation_id=ob, logs_digest=session.record["evidence_digest"],
-                    details=details(sorted(j["id"] for j in js)))))
+                    details=details(sorted(j["id"] for _k, j in js)))))
         return out, why
 
     def publish_system_cli_evidence(self, project_id: str, *, tree: str | None, candidate: str, candidate_digest: str,

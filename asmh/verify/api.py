@@ -124,6 +124,8 @@ from asmh.verify.system import (SystemVerification, request_system_rerun, system
 __all__ += ["SystemVerification", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
             "system_jobs", "system_limitation", "system_scope"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
+from asmh.verify.product_persist import product_evidence_stores  # noqa: E402,F401
+__all__ += ["product_evidence_stores"]
 from asmh.verify.product_loop import (PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation,  # noqa: E402
                                      criteria_texts, requirements_view)
 
