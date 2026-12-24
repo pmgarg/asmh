@@ -249,6 +249,32 @@ def _role(path: str) -> str:
     return "other"
 
 
+MAX_YAML = 200_000                              # values of one YAML document with its aliases replaced, and keys of one configuration file
+
+
+def yaml_documents(text: str) -> list[Any]:
+    """The documents of an untrusted YAML file. One whose aliases expand to more than MAX_YAML values, or that contains itself, is refused
+    (YAMLError) on its unexpanded nodes: a file of 1 KB can name 10^9 values."""
+    out = []
+    for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
+        size: dict[int, float] = {}
+
+        def count(n: Any) -> float:
+            if id(n) not in size:
+                size[id(n)] = float("inf")          # met again before it is done: it contains itself
+                kids = [x for p in n.value for x in p] if isinstance(n, yaml.MappingNode) else n.value if isinstance(n, yaml.SequenceNode) else ()
+                size[id(n)] = 1 + sum(map(count, kids))
+            return size[id(n)]
+        try:
+            too_many = root is not None and count(root) > MAX_YAML
+        except RecursionError:
+            too_many = True
+        if too_many:
+            raise yaml.YAMLError("the document expands to more values than are read")
+        out.append(yaml.constructor.SafeConstructor().construct_document(root) if root is not None else None)
+    return out
+
+
 def _config_keys(path: str, data: bytes) -> tuple[list[tuple[str, int]], str | None]:
     """Dotted keys of a configuration file with their (approximate) definition lines. Returns (keys, error)."""
     text = data.decode("utf-8", "replace")
@@ -270,8 +296,10 @@ def _config_keys(path: str, data: bytes) -> tuple[list[tuple[str, int]], str | N
     try:
         if ext in (".yaml", ".yml"):
             keys: list[str] = []
-            for doc in yaml.safe_load_all(text):
+            for doc in yaml_documents(text):
                 keys += flatten(doc)
+                if len(keys) > MAX_YAML:
+                    raise ValueError("more keys than are read")
         elif ext == ".json":
             keys = flatten(json.loads(text))
         elif ext == ".toml":

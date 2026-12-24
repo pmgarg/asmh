@@ -19,31 +19,30 @@ S2.7.8, S2.7.9; FR-AC-05..FR-AC-14; review findings R8, R10). No agent and no se
 * the SR-25 operations (:meth:`freeze_basis`, :meth:`record_feasibility`, :meth:`compare`) keep the frozen basis, the
   controller-observed feasibility checks and the comparison; :meth:`comparison_problem` derives the comparison again at P07.
 
+Reading a source (asmh.arch.source_host) happens in a process of its own with limits, BEFORE a store transaction is opened: a file made
+to be slow costs one bounded wait of its own request, holds no lock and becomes the owner's question.
+
 Extraction (R8). `resolve_sources` gives a source confidence 1.0 only when the controller itself finds it: the exact
 text in the accepted request or a tracked file (TEXT, CODE), the exact rows of a tracked CSV/TSV file (TABLE), a tracked
 OpenAPI or Protocol Buffers file it can parse, and in it the words the planner states about it (API_SPEC), the exact text of a
-tracked PDF file's pages (PDF); AND when the reader has no doubt about the file (asmh.arch.source_text, asmh.arch.pdf_text: a page
-with a picture, hidden or covered text, bytes that are no text, rows that do not fit their header). `source_texts` gives the
+tracked PDF file's pages (PDF); AND when the reader has no doubt about it (asmh.arch.source_text, asmh.arch.pdf_text: a page
+with a picture, hidden or covered text, bytes that are no text, rows that do not fit their header; asmh.arch.reading: in a PDF the
+doubts of the page or line it was found on and of the whole file; words that are only in a comment are never certain). `source_texts` gives the
 planner the text and the doubts. What an IMAGE or DIAGRAM shows, a scanned or otherwise unreadable PDF, and any reading with a
 doubt stays low confidence, whatever confidence the planner claims, and is a question that names the doubt, which the owner answers (record:source_extraction, a REVIEW with required role owner; C10.2). Trust: a tracked file is what
 the project's baseline commit holds; the planner writes only the claim that is looked for in it."""
 from __future__ import annotations
 
 import copy
-import json
 import re
-import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
-
-import yaml
 
 from asmh.arch.api import (PROFILES, adaptation_problems, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
                            check_submitted_report, compare_architectures, comparison_problems, compile_design,
                            coverage_report, current_design_record, derive_coverage, derive_implementation_state,
-                           design_record_digest, extraction_question, feasibility_check, freeze_basis, is_pdf, proto_text, read_rows,
-                           read_source, requirement_graph, spec_catalogue, spec_doubts, suffix, visible_markup, Reading,
-                           OPAQUE, SPECS, TABLES, TEXTS)
+                           design_record_digest, extraction_question, feasibility_check, freeze_basis, is_pdf, parse_spec, read_rows,
+                           requirement_graph, suffix, Reading, SourceReader, NOT_FOUND, OPAQUE, SPECS, TABLES, TEXTS)
 from asmh.core.api import (IDEMPOTENCY_SCOPE, AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest,
                            thaw)
 from asmh.req.api import accepted_request_text
@@ -68,20 +67,13 @@ LOW = 0.5                         # the ceiling of an extraction the controller 
 VISUAL = ("PAGE", "REGION", "FIGURE", "TABLE", "CELL")            # K5 sourceLocator kinds that are not plain text
 ATTACHMENTS = (".pdf", *TABLES, *OPAQUE)   # a file of these kinds is asked about when no node names it, whatever part of it is cited
 NOT_HELD = "the project's indexed baseline does not hold the file, or it is larger than 4 MB"
-NOT_FOUND = "the controller does not find these words in what it can read of the file"
+MAX_CATALOGUE = 20_000_000                 # characters of all specifications of a baseline together in the reuse catalogue
 MAX_EXTRACTION_ASKS = 3           # TBC (owner-tunable): asks of one extraction question before the reviewer route decides
 STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "VERIFIED", "INTEGRATED")
 
 
 def _norm(t: Any) -> str:
     return " ".join(str(t or "").split())
-
-
-def _states(text: str, said: str) -> bool:
-    """Whether `text` holds the words `said` one after the other. A value is never found inside a longer one: "limit is 50" is not
-    in "limit is 500" nor in "limit is 50.5"."""
-    want, have = (_norm(unicodedata.normalize("NFKC", x)) for x in (said, text))
-    return bool(want) and re.search(rf"(?<![^\W_])(?<!\d[.,]){re.escape(want)}(?![^\W_])(?![.,]\d)", have) is not None
 
 
 def _iso(at: datetime) -> str:
@@ -94,56 +86,45 @@ def _records(view: Any, record_type: str, project_id: str) -> list:
 
 
 # ------------------------------------------------------------------------------------------------ C10.2 extraction (R8)
-def parse_spec(path: str, body: bytes) -> Any:
-    """A tracked API specification as the compiler reads it: an OpenAPI 3 mapping (JSON or YAML) or Protocol Buffers
-    text; None when it is neither (it is then not an API_SPEC the controller could extract)."""
-    try:
-        text = body.decode("utf-8")
-        if path.lower().endswith(".proto"):
-            text = proto_text(text)
-            return text if spec_catalogue(text) else None
-        doc = json.loads(text) if path.lower().endswith(".json") else yaml.safe_load(text)
-        return doc if isinstance(doc, Mapping) and "openapi" in doc and isinstance(doc.get("paths"), Mapping) else None
-    except (ValueError, yaml.YAMLError, RecursionError):
-        return None
-
-
-def extract(source: Mapping[str, Any], request_text: str | None,
-            tracked: Callable[[str], bytes | None]) -> dict[str, Any]:
+def extract(source: Mapping[str, Any], request_text: str | None, tracked: Callable[[str], bytes | None],
+            reader: SourceReader | None = None) -> dict[str, Any]:
     """The source as the controller could reproduce it: K5 fields only (anything else a caller adds, a `confirmed_by`
-    for example, is dropped), confidence 1.0 when it found the extraction itself in a reading without a doubt, else at most LOW with
-    `doubts`, the reasons the owner is told."""
+    for example, is dropped), confidence 1.0 when it found the extraction itself in a place no doubt concerns, else at most LOW with
+    `doubts`, the reasons the owner is told. Never called while a store transaction is open (it may start the reading process)."""
     out = {"source_id": str(source.get("source_id")), "modality": source.get("modality") or "TEXT",
            **({"extraction": str(source["extraction"])} if source.get("extraction") else {})}
-    sid, said = out["source_id"], _norm(out.get("extraction"))
+    sid, said, modality = out["source_id"], _norm(out.get("extraction")), out["modality"]
     body = None if sid == "request" else tracked(sid)
-    modality, doubts, found = out["modality"], [], False
-    if sid == "request":
-        got = Reading(request_text)
-    elif body is None:
-        got = Reading(None, (NOT_HELD,))
-    else:
-        got = read_source(sid, body, code=modality == "CODE")
+    doubts: list[str] = []
+    found, file, got = False, None, Reading(request_text) if sid == "request" else Reading(None, (NOT_HELD,))
+    if body is not None:
+        file = (reader or SourceReader())(sid, body, code=modality == "CODE", spec=modality == "API_SPEC")
+        got = file.reading
+
+    def states() -> bool:
+        """Whether the text states the words, with the doubts about them; words that only a comment holds are not stated."""
+        ok, why = got.about(said) if got.text is not None and said else (False, got.doubts)
+        doubts.extend(why)
+        if ok and file is not None and file.stated is not None and not file.stated.about(said)[0]:
+            doubts.append("the words are only in a comment or a hidden part of the file")
+        return ok
     # a PDF named as TEXT is read as a PDF: its raw bytes hold strings no page shows; a table or a document of another program, by
     # whatever name, is not read at all
     if modality in ("TEXT", "CODE", "PDF") and (modality != "PDF" or body is not None and (is_pdf(body) or suffix(sid) == ".pdf")):
-        doubts += got.doubts
-        found = bool(got.text and said) and _states(got.text, said)
-        if found and modality == "CODE" and suffix(sid) in TEXTS and not _states(visible_markup(got.text), said):
-            doubts.append("the words are only in a comment of the file")
+        found = states()
     elif modality == "TABLE" and suffix(sid) in TABLES and body is not None:
         doubts += got.doubts
-        rows, odd = read_rows(got.text or "", TABLES[suffix(sid)])
-        want, bad = read_rows(out.get("extraction") or "", TABLES[suffix(sid)])
-        doubts += odd
-        found = bool(want) and not bad and all(r in rows for r in want)
-    elif modality == "API_SPEC" and body is not None and (doc := parse_spec(sid, body)) is not None:
-        doubts += spec_doubts(sid, body, doc)
-        found = not said or _states(got.text or "", said)
+        rows = {tuple(r) for r in read_rows(got.text or "", TABLES[suffix(sid)])[0]}
+        want, bad = _claimed_rows(out.get("extraction") or "", TABLES[suffix(sid)])
+        found = bool(want) and not bad and all(tuple(r) in rows for r in want)
+    elif modality == "API_SPEC" and file is not None and file.document is not None:
+        doubts += file.spec_doubts
+        found = states() if said else True
         if found and not doubts:
-            out["document"] = doc
+            out["document"] = file.document
     else:
-        doubts += got.doubts or (f"only the planner's model describes it: the controller does not read this file as {modality}",)
+        doubts += [*got.doubts, *(file.spec_doubts if file is not None else ())] or [
+            f"only the planner's model describes it: the controller does not read this file as {modality}"]
     if not found and got.text is not None and not doubts:
         doubts.append(NOT_FOUND if said else "nothing is stated about what it says")
     try:
@@ -151,14 +132,19 @@ def extract(source: Mapping[str, Any], request_text: str | None,
     except (TypeError, ValueError):
         claimed = 0.0
     return {**out, "confidence": 1.0} if found and not doubts else \
-        {**out, "confidence": round(max(0.0, min(claimed, LOW)), 3), "doubts": list(doubts)}
+        {**out, "confidence": round(max(0.0, min(claimed, LOW)), 3), "doubts": list(dict.fromkeys(doubts))}
 
 
-def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracked: Callable[[str], bytes | None]
+def _claimed_rows(said: str, delimiter: str) -> tuple[list[list[str]], bool]:
+    """(the rows the planner quotes, whether they are no table); a quotation needs no header, so the doubts of a header do not apply."""
+    rows, why = read_rows(said, delimiter)
+    return rows, not rows and bool(why)
+
+
+def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], extracted: Mapping[str, dict[str, Any]]
                     ) -> dict[str, list[dict[str, Any]]]:
-    """{requirement id: extracted sources}: what the planner's nodes name, plus every visual or tabular source and
+    """`extracted`: `extract` of every source of `nodes` by `_claim`, made before the view was opened. {requirement id: extracted sources}: what the planner's nodes name, plus every visual or tabular source and
     attachment an APPROVED requirement cites that no node names (an unread attachment is a question, never silently absent)."""
-    text = accepted_request_text(view, project_id)
     out: dict[str, dict[tuple, dict]] = {}                  # two statements about one file are two extractions
     approved = {r.entity_id: thaw(r.data) for r in view.projections("requirement")
                 if r.data.get("project_id") == project_id and r.state == "APPROVED" and not r.data.get("stale")}
@@ -166,7 +152,7 @@ def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracke
         rid = (n.get("requirement") or {}).get("id")
         if rid in approved:
             for s in n.get("sources") or ():
-                e = extract(s, text, tracked)
+                e = extracted[_claim(s)]
                 out.setdefault(rid, {})[(e["source_id"], e["modality"], e.get("extraction") or "")] = e
     for rid, d in approved.items():
         for ref in d.get("source_refs") or ():
@@ -177,6 +163,10 @@ def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracke
                     "TABLE" if ref["kind"] in ("TABLE", "CELL") or suffix(sid) in TABLES else "IMAGE",
                     "confidence": 0.0, "doubts": ["the design does not say what it took from it"]}
     return {rid: [s for _, s in sorted(v.items())] for rid, v in sorted(out.items())}
+
+
+def _claim(source: Mapping[str, Any]) -> str:
+    return record_digest(thaw(source))
 
 
 def cited_files(view: Any, project_id: str, suffix: str | tuple[str, ...]) -> list[str]:
@@ -233,9 +223,40 @@ def index_catalogue(index: Any) -> list[dict[str, Any]]:
     return out
 
 
-def build_catalogue(view: Any, project_id: str, repository: Any) -> dict[str, Any]:
-    """The interfaces the project already has: those of its own designs that were implemented, those of the design
-    the implementation works from (C10.5: changing a STABLE contract needs a new version, whether or not it is built yet), the API specifications
+_MAY_BE_SPEC = re.compile(rb"openapi|\\\\(?:u00[4-7]|x[4-7]|U000000[4-7])")       # the word, or a letter written as an escape
+
+
+def read_specs(repository: Any) -> dict[str, Any] | None:
+    """The interfaces every API specification of the indexed baseline declares, read before a view is opened: {commit, files: {path:
+    interfaces}, unread: {path: why}}. A specification that is partly read gives what was read; one the reader gave up on, or that
+    does not fit any more, is named in `unread`. Files that are no specification are left out."""
+    if repository is None:
+        return None
+    _ix, meta, why = repository.current()
+    if why:
+        return None
+    out: dict[str, Any] = {"commit": meta["commit"], "files": {}, "unread": {}}
+    reader, room = SourceReader(), MAX_CATALOGUE
+    for f in repository.baseline_files(suffixes=SPECS):
+        body = repository.baseline_file(f)
+        if body is None or not f.lower().endswith(".proto") and not _MAY_BE_SPEC.search(body):
+            continue
+        got = reader(f, body, spec=True)
+        if got.interfaces:
+            room -= sum(len(str(i)) for i in got.interfaces)
+            if room < 0:
+                out["unread"][f] = "the specifications of the baseline declare more than the controller reads"
+            else:
+                out["files"][f] = got.interfaces
+        elif got.reading.text is None and got.spec_doubts:
+            out["unread"][f] = got.spec_doubts[0]
+    return out
+
+
+def build_catalogue(view: Any, project_id: str, repository: Any, specs: Mapping[str, Any] | None) -> dict[str, Any]:
+    """`specs`: `read_specs` of the same repository, made before the view was opened. The interfaces the project already has: those of its
+    own designs that were implemented, those of the design the implementation works from (C10.5: changing a STABLE contract needs a new
+    version, whether or not it is built yet), the API specifications
     tracked in its baseline (full signatures) and the baseline's indexed interfaces. `status` UNAVAILABLE with the reason
     when the project has a baseline whose index cannot be used now: P07 then waits, reuse is never assumed absent."""
     p = view.projection(f"record:{IMPLEMENTATION}", _stable(IMPLEMENTATION, project_id))
@@ -255,9 +276,12 @@ def build_catalogue(view: Any, project_id: str, repository: Any) -> dict[str, An
             out.update(status="UNAVAILABLE", reason=why or "the index is of another commit")
         else:
             out["index_digest"] = meta["index_digest"]
-            for f in repository.baseline_files(suffixes=(".proto", ".json", ".yaml", ".yml")):
-                body = repository.baseline_file(f)
-                for i in spec_catalogue(parse_spec(f, body)) if body is not None else ():
+            if specs is None or specs["commit"] != meta["commit"]:       # indexed between the two: the next step reads them
+                return {**out, "status": "UNAVAILABLE", "reason": "its specifications were read at another commit", "entries": []}
+            if specs["unread"]:
+                out["unread"] = dict(specs["unread"])
+            for f, declared in specs["files"].items():
+                for i in declared:
                     # an id of its own: a design interface that happens to have the same id is compared by signature,
                     # never as another version of an entry whose semantics were only read from the specification
                     sid = f"IF-SPEC-{i['id'][3:50]}-{record_digest({'f': f, 'i': i['id']})[-8:].upper()}"
@@ -445,9 +469,11 @@ class DesignCompiler:
         open_route(self.engine, project_id)               # S2.2.3: this plane's QUALITY gate measures targets
         digest = record_digest(submitted)
         repo = self.repository_of(project_id)
-        tracked = repo.baseline_file if repo is not None else (lambda _path: None)
+        text, extracted = self._extract(project_id, submitted, repo)
         with self.engine.store.read() as u:
             view = ReadView(u)
+            if accepted_request_text(view, project_id) != text:
+                raise Conflict("the accepted request changed while the design's sources were read: submit again")
             cur = current_design_record(view, project_id)
             if cur is not None and u.idempotency.get(
                     IDEMPOTENCY_SCOPE, f"record:{DESIGN}:{cur.entity_id}:{idempotency_key}") is not None:
@@ -461,7 +487,7 @@ class DesignCompiler:
                             "accepted (requirements must be approved or the owner must resolve the part first): "
                             + "; ".join(uncovered[:8]))
             errs += DS.setting_reference_problems(view, project_id, submitted)
-            proposal = self._proposal(view, project_id, submitted, cur, tracked, by, run_id, task_id)
+            proposal = self._proposal(view, project_id, submitted, cur, extracted, by, run_id, task_id)
             # FR-AC-08: a redesign that feedback asked for changes the decision the feedback names, and no other
             if (ad := AD.scope(view, project_id, task_id, cur)) is not None:
                 proposal = AD.carry(ad, proposal, submitted, DS.approved_criteria(view, project_id))
@@ -475,29 +501,40 @@ class DesignCompiler:
         return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
                            idempotency_key=idempotency_key, submission=True, adaptation=ad)
 
+    def _extract(self, pid: str, submitted: Mapping[str, Any], repo: Any) -> tuple[str | None, dict[str, dict[str, Any]]]:
+        """(the accepted request, `extract` of every source the submission names by `_claim`): read before the view the design is made in
+        is opened."""
+        with self.engine.store.read() as u:
+            text = accepted_request_text(ReadView(u), pid)
+        reader, files = SourceReader(), {}
+
+        def tracked(path: str) -> bytes | None:
+            if path not in files:
+                files[path] = repo.baseline_file(path) if repo is not None else None
+            return files[path]
+        return text, {_claim(s): extract(s, text, tracked, reader) for n in submitted.get("nodes") or () for s in n.get("sources") or ()}
+
     def source_texts(self, project_id: str) -> list[tuple[str, str, Reading]]:
-        """(file, modality, reading) of every document, table, specification and text file an APPROVED requirement cites: what a DESIGN
+        """Never called while a store transaction is open. (file, modality, reading) of every document, table, specification and text file an APPROVED requirement cites: what a DESIGN
         task is shown, and the text its extraction is looked for in. The reading says what was left out and why it is not certain; a file
         the repository baseline does not hold, or of a kind nothing here reads, has no text and the reason."""
         repo = self.repository_of(project_id)
         with self.engine.store.read() as u:
             cited = cited_files(ReadView(u), project_id, (*ATTACHMENTS, *SPECS, *TEXTS))
-        out = []
+        out, reader = [], SourceReader()
         for f in cited:
             body, kind = repo.baseline_file(f) if repo is not None else None, suffix(f)
-            got = Reading(None, (NOT_HELD,)) if body is None else read_source(f, body)
+            file = reader(f, body, spec=kind in SPECS) if body is not None else None
+            got = file.reading if file is not None else Reading(None, (NOT_HELD,))
             modality = "PDF" if kind == ".pdf" else "TABLE" if kind in TABLES else "TEXT" if kind in TEXTS else "IMAGE"
-            if kind in TABLES and got.text is not None:
-                got = Reading(got.text, got.doubts + read_rows(got.text, TABLES[kind])[1])
-            elif kind in SPECS:
-                doc = parse_spec(f, body) if body is not None else None
-                modality = "TEXT" if doc is None else "API_SPEC"
-                got = got if doc is None else Reading(got.text, got.doubts + spec_doubts(f, body, doc))
+            if kind in SPECS:
+                modality = "TEXT" if file is None or file.document is None else "API_SPEC"
+                got = got if modality == "TEXT" else Reading(got.text, tuple(dict.fromkeys(got.doubts + file.spec_doubts)))
             out.append((f, modality, got))
         return out
 
     @staticmethod
-    def _proposal(view, pid, submitted, cur, tracked, by, run_id, task_id) -> dict[str, Any]:
+    def _proposal(view, pid, submitted, cur, extracted, by, run_id, task_id) -> dict[str, Any]:
         effects: dict[str, set[str]] = {}
         for o in submitted.get("test_obligations") or ():
             for x in ((o.get("contract") or {}).get("expected") or {}).get("side_effects") or ():
@@ -518,7 +555,7 @@ class DesignCompiler:
         for i in interfaces:
             i.pop("verification", None)
             i.update(reuse={"decision": "NEW"}, status="PROPOSED", requirement_nodes=[])
-        sources = resolve_sources(view, pid, submitted.get("nodes") or (), tracked)
+        sources = resolve_sources(view, pid, submitted.get("nodes") or (), extracted)
         # C10.4 on structured sources: an operation or message of a specification the controller read itself, whose name
         # a criterion uses, is an interface of the design even when the planner left it out (deterministic, no model)
         reqs = {r.entity_id: thaw(r.data) for r in view.projections("requirement")}
@@ -571,9 +608,10 @@ class DesignCompiler:
         repo, at = self.repository_of(pid), self.clock()
         at = at.replace(microsecond=at.microsecond // 1000 * 1000)
         version = 1 + (int((thaw(cur.data).get("content") or {}).get("version") or cur.version) if cur is not None else 0)
+        specs = read_specs(repo)
         with self.engine.store.read() as u:
             view = ReadView(u)
-            cat = build_catalogue(view, pid, repo)
+            cat = build_catalogue(view, pid, repo, specs)
             res, errs = compile_proposal(view, pid, proposal, cat["entries"], version=version, at=at)
             if res is not None and not errs:
                 errs = list(validate_design_compilation(res.compilation)) or DS.configuration_problems(res.compilation)
@@ -752,11 +790,12 @@ class DesignCompiler:
     def _recompile(self, pid: str, rec: Any) -> list[str]:
         """Compile the stored proposal again when a confirmation arrived or the project's catalogue changed (its index
         became usable, or the baseline moved). Requirement changes are the planner's: P07 names them."""
-        d = thaw(rec.data)
+        d, repo = thaw(rec.data), self.repository_of(pid)
+        specs = read_specs(repo)
         with self.engine.store.read() as u:
             view = ReadView(u)
             confirmed = any(confirmation(view, pid, x) for x, _r, _s in self._open_sources(pid, rec))
-            cat = build_catalogue(view, pid, self.repository_of(pid))
+            cat = build_catalogue(view, pid, repo, specs)
             stale = DS.requirement_version_problems(view, pid, d["content"])
         dig = record_digest(cat)
         if stale or not (confirmed or dig != d["compiled"]["catalogue"]["digest"]):
@@ -1063,4 +1102,4 @@ class DesignCompiler:
 
 __all__ = ["CATALOGUE", "CONFIRMATION", "COVERAGE", "DesignCompiler", "EXTRACTION", "IMPLEMENTATION", "build_catalogue",
            "compile_proposal", "confirmation", "extract", "extraction_id", "implemented_interfaces", "index_catalogue", "parse_spec",
-           "resolve_sources"]
+           "read_specs", "resolve_sources"]

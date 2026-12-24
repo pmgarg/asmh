@@ -6,7 +6,8 @@ like an object, a table or a trailer (inside a stream, a string, a comment, afte
 never guessed: missing or damaged cross-reference data, an entry that names another object than the one at its place, two entries
 of one section that differ, bytes after the end of the file, a stream whose length is not what the file says, an encrypted file,
 another filter than Flate, ASCIIHex and ASCII85 or another predictor than PNG. ``Limit`` (a ``Bad``): the bounds on decoded size,
-objects, nesting and work."""
+objects, nesting and work. Every loop whose length the file chooses is charged with ``Document.spend``; one unit is about a
+microsecond. What is not foreseen here ends at the limits of the reading process (asmh.arch.source_host)."""
 from __future__ import annotations
 
 import base64
@@ -14,11 +15,12 @@ import re
 import zlib
 from typing import Any
 
-MAX_TEXT, MAX_OBJECTS, MAX_DEPTH = 32 * 1024 * 1024, 1_000_000, 40
+MAX_TEXT, MAX_OBJECTS, MAX_DEPTH, MAX_WORK = 32 * 1024 * 1024, 1_000_000, 40, 20_000_000
 _WS = b"\x00\t\n\x0c\r "
 _TOKEN = re.compile(rb"[^\x00\t\n\x0c\r ()<>\[\]{}/%]+")
 _NUMBER = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)\Z")
 _BLANK = re.compile(rb"(?:[\x00\t\n\x0c\r ]+|%[^\r\n]*)*")
+_FAST = re.compile(rb"[\x00\t\n\x0c\r ]*(?:([+-]?\d{1,15}(?:\.\d*)?|[+-]?\.\d+)|([A-Za-z'\"][A-Za-z0-9*'\"]*)|<([0-9A-Fa-f]*)>)(?=[\x00\t\n\x0c\r \[\]<>()/]|\Z)")   # most tokens
 _OCTAL = re.compile(rb"[0-7]{1,3}")
 _REF = re.compile(rb"[\x00\t\n\x0c\r ]+(\d{1,5})[\x00\t\n\x0c\r ]+R(?![A-Za-z0-9])")
 _ESC = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}
@@ -91,6 +93,14 @@ class Lexer:
         """The next object, an Op for a bare word (the closing brackets included), None at the end."""
         if depth > MAX_DEPTH:
             raise Limit("nesting")
+        if m := _FAST.match(self.b, self.i):
+            self.i = m.end()
+            w = m.group(k := m.lastindex)
+            if k == 1:
+                return float(w) if b"." in w else int(w)
+            if k == 3:
+                return bytes.fromhex((w if len(w) % 2 == 0 else w + b"0").decode())
+            return {b"true": True, b"false": False}.get(w, Op(w.decode("latin-1")))
         self._skip()
         b, i = self.b, self.i
         if i >= len(b):
@@ -176,7 +186,7 @@ class Document:
     """``trailer`` is the newest one; ``get`` gives the object a reference names, None for one the file does not define."""
 
     def __init__(self, data: bytes) -> None:
-        self.data, self.left = data, MAX_TEXT
+        self.data, self.left, self.work = data, MAX_TEXT, MAX_WORK
         self.entries: dict[int, tuple] = {}                 # object number -> (1, offset, generation) | (2, object stream, index) | (0,)
         self.cache: dict[tuple, Any] = {}
         self.packed: dict[int, tuple[bytes, list[int], int]] = {}
@@ -205,12 +215,18 @@ class Document:
         if not isinstance(self.trailer.get("Root"), Ref):
             raise Bad("no catalogue")
 
+    def spend(self, n: int) -> None:
+        self.work -= n + 1
+        if self.work < 0:
+            raise Limit("too much content")
+
     def _section(self, at: int) -> tuple[dict[int, tuple], dict]:
         if self.data[at:at + 4] != b"xref":
             return self._xref_stream(at)
         out, i = {}, at + 4
         while m := _SECTION.match(self.data, i):
             first, count, i = int(m.group(1)), int(m.group(2)), m.end()
+            self.spend(min(count, len(self.data)))
             for n in range(first, first + count):
                 m = _ENTRY.match(self.data, i)
                 if m is None or len(out) > MAX_OBJECTS:
@@ -247,6 +263,7 @@ class Document:
             raise Bad("damaged cross-reference stream")
         if sum(index[1::2]) > MAX_OBJECTS:
             raise Limit("too many objects")
+        self.spend(sum(index[1::2]) * 2)
         body, step, out, i = self.decode(s), sum(w), {}, 0
         if step == 0 or len(body) < step * sum(index[1::2]):
             raise Bad("damaged cross-reference stream")
@@ -269,6 +286,7 @@ class Document:
             raise Bad("the cross-reference information names another object than the file has there")
         lx = Lexer(self.data, m.end())
         o = lx.value(0)
+        self.spend(lx.i - at >> 2)
         if isinstance(o, dict) and (m := _STREAM.match(self.data, lx.i)):
             size = self.get(o.get("Length"), depth + 1)
             end = m.end() + size if type(size) is int and size >= 0 else -1
@@ -276,6 +294,7 @@ class Document:
                 raise Bad("stream length")
             if "F" in o:
                 raise Bad("a stream in another file")
+            self.spend(size >> 8)
             o, lx.i = Stream(o, self.data[m.end():end]), e.end()
         if not _ENDOBJ.match(self.data, lx.i):
             raise Bad("an object without its end")
@@ -311,6 +330,7 @@ class Document:
             if type(count) is not int or type(first) is not int or not 0 <= count <= MAX_OBJECTS:
                 raise Bad("object stream")
             lx = Lexer(body[:first])
+            self.spend(2 * count)
             head = [lx.next() for _ in range(2 * count)]
             if any(type(x) is not int for x in head):
                 raise Bad("object stream")
@@ -318,7 +338,10 @@ class Document:
         body, head, first = self.packed[stream]
         if 2 * index + 1 >= len(head) or head[2 * index] != n:
             raise Bad("the cross-reference information names another object than the object stream has there")
-        return Lexer(body, first + head[2 * index + 1]).value(0)
+        lx = Lexer(body, first + head[2 * index + 1])
+        o = lx.value(0)
+        self.spend(max(0, lx.i - first - head[2 * index + 1]) >> 2)
+        return o
 
     # ------------------------------------------------------------------------------------------------ filters
     def decode(self, s: Stream) -> bytes:
@@ -346,6 +369,7 @@ class Document:
                     raise Bad("ascii85") from None
             else:
                 raise Bad("filter " + re.sub(r"[^A-Za-z0-9]", "", str(name))[:20])
+            self.spend(len(raw) >> 5)
             self.left -= len(raw)
             if self.left < 0:
                 raise Limit("too large")
@@ -367,6 +391,7 @@ class Document:
             row, how = bytearray(raw[i + 1:i + 1 + width]), raw[i]
             if how > 4:
                 raise Bad("predictor")
+            self.spend(width * (0, 1, 1, 1, 2)[how] + 1)
             for x in range(width) if how else ():
                 a, b, c = row[x - bpp] if x >= bpp else 0, prior[x], prior[x - bpp] if x >= bpp else 0
                 near = a + b - c

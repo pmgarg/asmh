@@ -44,7 +44,7 @@ from typing import Any, Mapping, Protocol, Sequence
 import yaml
 
 from asmh.core.api import ValidationError, record_digest
-from asmh.repo.index import checkout_state, _git
+from asmh.repo.index import checkout_state, yaml_documents, _git
 from asmh.repo.sources import tree_file
 
 SANDBOX_ISOLATION = ("MICROVM",)        # C19 isolation class (asmh.security agent_vm / asmh.verify microvm)
@@ -272,7 +272,10 @@ _SHELL = "|;&><`$"
 
 def _ci_scripts(path: str, body: str, skipped: list[dict[str, str]]) -> list[tuple[str, str, str]]:
     """(source, script, working directory) of every shell step of the CI file's Linux jobs."""
-    doc = yaml.safe_load(body) or {}
+    docs = yaml_documents(body)
+    if len(docs) > 1:
+        raise yaml.YAMLError("a CI file is one document")
+    doc = docs[0] if docs and docs[0] else {}
     out = []
     if path == ".gitlab-ci.yml":
         for job, spec in doc.items():

@@ -18,6 +18,7 @@ CONTRADICTED = "a font whose character table contradicts its encoding"
 UNREAD = "a font whose character codes this reader cannot read"
 DRAWN = "a font whose letters are drawings of the file"
 _LATIN = {"WinAnsiEncoding": "cp1252", "MacRomanEncoding": "mac_roman", "StandardEncoding": "ascii"}
+_PICTORIAL = re.compile(r"symbol|dingbat|webding|wingding", re.I)
 _BASE = re.compile(r"(Helvetica|Arial|Times|TimesNewRoman|Courier|CourierNew)(?:PS)?(?:MT)?(?:[-,](Roman|Bold|Italic|Oblique|BoldItalic|"
                    r"BoldOblique))?(?:MT)?\Z")
 _METRICS = {                                             # Adobe Core 14 AFM: the advances of U+0020 to U+007E
@@ -93,6 +94,9 @@ class Font:
     def __init__(self, size: int = 1) -> None:
         self.size, self.meaning, self.widths, self.width = size, {}, {}, None
         self.doubts: set[str] = set()
+        self.glyphs: dict[int, Any] = {}                     # Type3: code -> the content stream that draws it
+        self.matrix, self.resources = (0.001, 0.0, 0.0, 0.001, 0.0, 0.0), {}
+        self.boxes: dict[int, Any] = {}                      # Type3: code -> what its drawing covers (asmh.arch.pdf_text)
 
     def codes(self, s: bytes) -> list[int]:
         return list(s) if self.size == 1 else [int.from_bytes(s[i:i + 2], "big") for i in range(0, len(s), 2)]
@@ -107,7 +111,7 @@ def read_font(doc: Document, f: Any) -> Font:
     out = Font(2 if f.get("Subtype") == "Type0" else 1)
     table = None
     if isinstance(tu := doc.get(f.get("ToUnicode")), Stream):
-        table = to_unicode(doc.decode(tu))
+        table = to_unicode(doc.decode(tu), doc.spend)
     elif tu is not None:
         out.doubts.add(UNREAD)
     base = str(doc.get(f.get("BaseFont")) or "")
@@ -117,8 +121,12 @@ def read_font(doc: Document, f: Any) -> Font:
         return out
     if f.get("Subtype") == "Type3":
         out.doubts.add(DRAWN)                                # each glyph is a small page of its own: it can hold anything
+        _drawn(doc, f, out)
     core = _BASE.match(base) if doc.get(f.get("FontDescriptor")) is None else None
     own = _encoding(doc, f, core)
+    if _PICTORIAL.search(base) and table is None and f.get("Subtype") != "Type3":
+        out.doubts.add(UNREAD)                               # its glyphs are not the letters a text encoding names
+        own = {}
     out.meaning = dict(own)
     for c, t in (table or {}).items():
         if c in own and fold(own[c]) != fold(t):
@@ -128,6 +136,24 @@ def read_font(doc: Document, f: Any) -> Font:
             out.meaning[c] = t
     _widths(doc, f, core, out, own)
     return out
+
+
+def _drawn(doc: Document, f: dict, out: Font) -> None:
+    """The drawings of a Type3 font by character code."""
+    procs, enc, m = doc.get(f.get("CharProcs")), doc.get(f.get("Encoding")), doc.get(f.get("FontMatrix"))
+    m = [doc.get(x) for x in m] if isinstance(m, list) else []
+    if len(m) == 6 and all(type(x) in (int, float) for x in m):
+        out.matrix = tuple(m)
+    out.resources, at = doc.get(f.get("Resources")) or {}, 0
+    for x in (doc.get(enc.get("Differences")) or ()) if isinstance(enc, dict) else ():
+        doc.spend(1)
+        x = doc.get(x)
+        if type(x) is int:
+            at = x
+        elif isinstance(x, Name):
+            if isinstance(procs, dict) and str(x) in procs:
+                out.glyphs[at] = doc.get(procs[str(x)])
+            at += 1
 
 
 def _composite(doc: Document, f: dict, out: Font) -> None:
@@ -141,10 +167,12 @@ def _composite(doc: Document, f: dict, out: Font) -> None:
     i, left = 0, MAX_CODES
     while isinstance(w, list) and i + 1 < len(w):
         a, b = doc.get(w[i]), doc.get(w[i + 1])
+        doc.spend(len(b) if isinstance(b, list) else 1)
         if type(a) is int and isinstance(b, list):
             out.widths.update({a + k: x for k, x in enumerate(b[:65536]) if isinstance(x, (int, float))})
             i += 2
         elif type(a) is int and type(b) is int and i + 2 < len(w) and isinstance(x := doc.get(w[i + 2]), (int, float)):
+            doc.spend(max(0, min(b, 65535) - a) >> 2)
             out.widths.update({k: x for k in range(a, min(b, 65535) + 1)})
             i, left = i + 3, left - max(0, min(b, 65535) - a)
             if left < 0:
@@ -167,6 +195,7 @@ def _encoding(doc: Document, f: dict, core: Any) -> dict[int, str]:
             out[c] = {"'": "\u2019", "`": "\u2018"}.get(t, t) if latin == "ascii" else t
     at = 0
     for x in (doc.get(enc.get("Differences")) or ()) if isinstance(enc, dict) else ():
+        doc.spend(1)
         x = doc.get(x)
         if type(x) is int:
             at = x
@@ -198,7 +227,7 @@ def _widths(doc: Document, f: dict, core: Any, out: Font, own: dict[int, str]) -
             out.widths[c] = table[base - 32] if 32 <= base < 127 else 1000
 
 
-def to_unicode(body: bytes) -> dict[int, str]:
+def to_unicode(body: bytes, spend: Any = lambda _n: None) -> dict[int, str]:
     """The bfchar and bfrange sections of a ToUnicode table. A code it gives two meanings, or one no reader can see (a control or a
     private character, one letter that is said to be several digits or a whole word), is UNKNOWN."""
     lx, table, stack = Lexer(body), {}, []
@@ -208,6 +237,7 @@ def to_unicode(body: bytes) -> dict[int, str]:
     def put(code: int, raw: bytes) -> None:
         nonlocal left
         left -= 1
+        spend(3)
         if left < 0:
             raise Limit("character table")
         t = raw.decode("utf-16-be", "replace")
@@ -217,6 +247,7 @@ def to_unicode(body: bytes) -> dict[int, str]:
             t = UNKNOWN
         table[code] = t
     while (t := lx.next()) is not None:
+        spend(1)
         if not isinstance(t, Op):
             stack.append(t)
             continue
@@ -239,4 +270,4 @@ def to_unicode(body: bytes) -> dict[int, str]:
     return table
 
 
-__all__ = ["CONTRADICTED", "Font", "UNKNOWN", "UNREAD", "read_font", "to_unicode"]
+__all__ = ["CONTRADICTED", "DRAWN", "Font", "UNKNOWN", "UNREAD", "read_font", "to_unicode"]

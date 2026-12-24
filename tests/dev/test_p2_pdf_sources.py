@@ -266,6 +266,15 @@ def test_a_page_tree_that_contradicts_itself_is_refused(body):
     assert got.text is None and "page tree" in got.doubts[0] and _x(body, "limit 7 EUR") <= 0.5 and _x(body, "limit 500 EUR") <= 0.5
 
 
+@pytest.mark.parametrize("kind,paint", [(k, p) for k in (1, 2, 3, 4) for p in ("sh", "pattern")])
+def test_a_shading_that_can_draw_a_shape_is_a_doubt_and_a_gradient_is_none(kind, paint):
+    sh = b"<</ShadingType %d/ColorSpace/DeviceGray/Function 6 0 R/Coords[%s]>>" % (kind, b"0 0 0 9" if kind == 2 else b"0 0 0 0 0 9")
+    body, res = (b"q 50 400 200 200 re W n /S sh Q ", b"/Shading<</S %s>>" % sh) if paint == "sh" else (
+        b"q /Pattern cs /S scn 50 400 200 200 re f Q ", b"/Pattern<</S<</PatternType 2/Shading %s>>>>" % sh)
+    got = read_pdf(pdf(at("limit", 50) + body, resources=res, more={6: b"<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>"}))
+    assert got.certain == (kind in (2, 3)), got
+
+
 def test_text_in_the_order_of_the_page_is_certain_however_it_is_cut_up():
     """Words and numbers of a line shown in parts, one after the other; cells apart; a column written after another; a mask put away."""
     line = at("limit", 50) + at("1", 78) + at(".", 84.7) + at("5", 88) + at("EUR", 98)
@@ -325,11 +334,285 @@ def test_a_lossy_reading_of_any_other_source_is_never_certain():
             ("a.yaml", b"openapi: 3.0.0\npaths:\n  /a: {get: {operationId: a}}\n  /a: {get: {operationId: b}}\n", "", "API_SPEC", "a key twice"),
             ("a.json", b'{"openapi":"3.0.0","paths":{"/a":{"$ref":"b.json"}}}', "", "API_SPEC", "other files"),
             ("a.json", b'{"openapi":"3.0.0","paths":{"/a":{}}}', "limit is 900", "API_SPEC", "does not find these words"),
-            ("a.proto", b"message A { string a = 1; oneof x { string b = 2; } } message B { int32 c = 1; }", "", "API_SPEC", "nested messages")]:
+            ("a.proto", b'import "b.proto"; message A { string a = 1; } message B { b.C c = 1; }', "", "API_SPEC", "other files")]:
         got = PD.extract({"source_id": f, "modality": kind, "extraction": claim, "confidence": 1.0}, "text", lambda _f, body=body: body)
         assert got["confidence"] == 0.5 and "document" not in got and any(why in d for d in got["doubts"]), (f, body, got)
     assert _x(b"<p>limit 500", "limit 500", "CODE", "a.html") == 1.0                              # its exact characters
-    assert PD.parse_spec("a.proto", b"// message Old { string a = 1; }\nmessage New { string b = 1; // string c = 2;\n}").count("message") == 1
+    assert PD.parse_spec("a.proto", b"// message Old { string a = 1; }\nmessage New { string b = 1; // string c = 2;\n}")[0].count("message") == 1
+
+
+# ------------------------------------------------------------------------------------------------ review of 24 December: what was certain and wrong
+def _extract(sid, modality, body, said):
+    return PD.extract({"source_id": sid, "modality": modality, "extraction": said, "confidence": 1.0}, None, lambda _f: body)
+
+
+@pytest.mark.parametrize("content,said", [
+    (show("The limit is") + show("500 EUR", 121) + b"BT /F1 12 Tf 114.4 700 Td (1) Tj ET ", "limit is 500"),                  # the page shows 1500 EUR
+    (b"BT /F1 12 Tf 50 700 Td [(The limit is )-556(500 EUR)] TJ ET BT /F1 12 Tf 114 700 Td (1) Tj ET ", "limit is 500"),
+    (show("The limit is 5") + b"BT /F1 12 Tf 115.5 700 Td (00 EUR) Tj ET ", "limit is 5"),                                    # 5 00 EUR
+    (show("Rate 25 percent") + b"BT /F1 12 Tf 82.6 700 Td (.) Tj ET ", "Rate 25 percent"),                                    # 2.5
+    (show("Offset 500") + b"BT /F1 12 Tf 85 700 Td (-) Tj ET ", "Offset 500"),                                                # -500
+    (show("limit 10") + show("x", 300) + b"BT /F1 7 Tf 88.5 705 Td (2) Tj ET ", "limit 10")])                                 # ten squared
+def test_a_statement_whose_neighbours_touch_it_is_never_certain(content, said):
+    assert _x(pdf(content), said) == 0.5
+    assert _x(pdf(content + show("another line", 50, 500)), "another line") == 1.0                 # the doubt is about its line
+
+
+def test_one_number_in_three_runs_is_one_number():
+    """Its thin middle part does not make the outer parts look like texts that touch; many doubts on a page are doubts about the page."""
+    fonts = {**objects(show("Rate 1") + b"BT /F2 12 Tf 83.346 700 Td (.) Tj /F1 12 Tf (5) Tj ET", more={6: HELVETICA.replace(b"Helvetica", b"Helvetica-Bold")}),
+             3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"}
+    assert read_pdf(classic(fonts)) == Reading("Rate 1.5") and _x(classic(fonts), "Rate 1") == 0.5
+    many = b"".join(show("a", 50 + 50 * (i % 10), 50 + i) * 2 for i in range(400))
+    got = read_pdf(pdf(many + show("limit 500")))
+    assert len(got.spots) <= 2 and all(s[2] is None for s in got.spots) and _x(pdf(many + show("limit 500")), "limit 500") == 0.5
+
+
+def test_a_quotation_ends_where_its_words_and_numbers_end():
+    for more in ("0", "00", " 000", "'000", ",000", ".5", ",5", "\u2009000", " \n000", "/10", "e3", "-10", "\u201310", ":30", "\u00d710", "\u00b2", "th"):
+        body = f"The limit is 5{more} EUR".encode()
+        assert _x(body, "limit is 5", "TEXT", "p.txt") == 0.5 and _x(body, f"limit is 5{more}", "TEXT", "p.txt") == 1.0, more
+    for before in ("1", "1 ", "1.", "1,", "1'", "-", "\u2212"):
+        assert _x(f"Pay {before}500 EUR".encode(), "500 EUR", "TEXT", "p.txt") == 0.5, before
+    for text in ("The limit is 5.", "(The limit is 5)", "The limit is 5, or 7", "The limit is 5 EUR", "The limit is 5\n6 people", "x. The limit is 5"):
+        assert _x(text.encode(), "limit is 5", "TEXT", "p.txt") == 1.0, text
+    assert _x(b"max_limit = 5", "limit = 5", "CODE", "a.py") == 0.5 and _x(b"a manager-free zone", "a manager", "TEXT", "p.txt") == 0.5
+
+
+TINT = b"<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[%s]/N 1>>"
+
+
+@pytest.mark.parametrize("before,kw", [
+    (b"/S cs 1 scn ", {"resources": b"/ColorSpace<</S[/Separation/Black/DeviceRGB " + TINT % b"1 1 1" + b"]>>"}),
+    (b"/G gs ", {"resources": b"/ExtGState<</G<</TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>>>"}),
+    (b"/G gs ", {"resources": b"/ExtGState<</G<</TR2[9 0 R 9 0 R 9 0 R 9 0 R]>>>>"}),
+    (b"0 g ", {"resources": b"/ColorSpace<</DefaultGray[/Separation/X/DeviceRGB " + TINT % b"1 1 1" + b"]>>"}),
+    (b"1 Tr 0.5 w [0 1000] 500 d ", {}), (b"1 Tr 0.01 w ", {}), (b"2 Tr 5 w 1 G ", {}),
+    (b"/C cs 1 scn ", {"resources": b"/ColorSpace<</C[/CalGray<</WhitePoint[0.95 1 1.08]/Gamma 0.01>>]>>"})])
+def test_text_nobody_sees_is_doubted_whatever_hides_it(before, kw):
+    assert _x(pdf(b"q " + before + show("for directors") + b"Q ", **kw), "for directors") == 0.5
+
+
+def test_a_colour_that_is_seen_is_certain():
+    for before, kw in [(b"/S cs 1 scn ", {"resources": b"/ColorSpace<</S[/Separation/Black/DeviceRGB " + TINT % b"0 0 0" + b"]>>"}),
+                       (b"/G gs ", {"resources": b"/ExtGState<</G<</TR/Identity/TR2/Default>>>>"}), (b"1 Tr 0.5 w [] 0 d ", {}),
+                       (b"/C cs 0 scn ", {"resources": b"/ColorSpace<</C[/CalGray<</WhitePoint[0.95 1 1.08]/Gamma 2.2>>]/DefaultRGB[/CalRGB<</WhitePoint[0.95 1 1.08]>>]>>"})]:
+        assert _x(pdf(b"q " + before + show("for directors") + b"Q ", **kw), "for directors") == 1.0, (before, read_pdf(pdf(b"q " + before + show("a") + b"Q ", **kw)))
+
+
+def two_pages(first: bytes, second: bytes, resources: bytes = b"", more: dict | None = None) -> bytes:
+    page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 5 0 R/T3 6 0 R>>" + resources + b">>>>"
+    square = b"600 0 d1 0 0 500 500 re f"
+    drawn = b"<</Type/Font/Subtype/Type3/FontBBox[0 0 0 0]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</b 7 0 R>>/Encoding<</Differences[33/b]>>/FirstChar 33/Widths[600]>>"
+    return classic({1: b"<</Type/Catalog/Pages 2 0 R>>", 2: b"<</Type/Pages/Kids[3 0 R 8 0 R]/Count 2>>", 3: page % 4, 4: stream(first), 5: HELVETICA,
+                    6: drawn, 7: stream(square), 8: page % 9, 9: stream(second), **(more or {})})
+
+
+def test_a_doubt_is_about_its_page_or_line_and_not_about_the_whole_file():
+    bullet = b"BT /T3 12 Tf 30 600 Td (!) Tj ET "
+    drawing = b"300 300 m 310 330 l 320 300 l 315 310 l 305 310 l h f "
+    body = two_pages(show("limit 500") + bullet + show("one approver", 50, 600), show("limit 900") + drawing)
+    got = read_pdf(body)
+    assert {d.rsplit("(", 1)[1] for d in got.doubts} == {"page 1)", "page 2)"}, got.doubts                     # all are listed
+    assert _x(body, "limit 500") == 1.0                                  # neither the drawing of page 2 nor the bullet elsewhere
+    x = _extract("p.pdf", "PDF", body, "one approver")
+    assert x["confidence"] == 0.5 and any("drawings of the file (page 1)" in d for d in x["doubts"])            # the bullet stands on its line
+    x = _extract("p.pdf", "PDF", body, "limit 900")
+    assert x["confidence"] == 0.5 and x["doubts"] == ["a drawing, which is not read (page 2)"]
+    x = _extract("p.pdf", "PDF", body, "one approver limit 900")          # over the page break: the doubts of both
+    assert x["confidence"] == 0.5 and {d[-3:-1] for d in x["doubts"]} == {" 1", " 2"}
+    assert _extract("p.pdf", "PDF", body, "limit 700")["doubts"][-1] == "the controller does not find these words in what it can read of the file"
+    # the same words on a page without a doubt: that place counts
+    assert _x(two_pages(show("limit 500") + drawing, show("limit 500")), "limit 500") == 1.0
+    # a drawn letter that paints far from where it stands, or does more than paint, is doubted where it may paint
+    for proc in (b"600 0 d1 0 0 500 9000 re f", b"600 0 d0 /G gs 0 0 9 9 re f", b"600 0 d0 BT (x) Tj ET"):
+        assert _x(two_pages(show("limit 500") + bullet, b"", more={7: stream(proc)}), "limit 500") == 0.5, proc
+    # what holds for the whole file holds for every page
+    whole = classic(objects(show("limit 500"), catalog=b"/AcroForm<</XFA 6 0 R>>", more={6: stream(b"x")}))
+    assert "dynamic form" in _extract("p.pdf", "PDF", whole, "limit 500")["doubts"][0]
+
+
+@pytest.mark.parametrize("sid,body,said", [
+    ("a.yaml", b"openapi: 3.0.0\npaths:\n  /a:\n    get:\n      # maximum is 100\n      responses: {200: {description: maximum is 500}}\n", "maximum is 100"),
+    ("a.proto", b"// maximum is 100\nmessage A { string id = 1; } /* maximum is 500 */", "maximum is 100"),
+    ("a.json", b'{"openapi":"3.0.0","paths":{},"x-a":{"limit": 100, "limit": 500}}', '"limit": 100'),
+    ("r.csv", b"country,days\nDE,14,30\nFR,14\n", "DE,14,30"),
+    ("d.csv", b"country,days,days\nDE,14,30\n", "DE,14,30"), ("s.csv", b"country;days\nDE;14\n", "DE;14"),
+    ("p.md", b"The limit is ~~100~~ 500 EUR", "100"), ("p.md", b"~~The limit is 100 EUR.~~\n\nThe limit is 500 EUR", "The limit is 100 EUR"),
+    ("p.md", b"[//]: # (The limit is 100)\nThe limit is 500", "The limit is 100"), ("p.md", b"<div hidden>The limit is 100</div>\nThe limit is 500", "The limit is 100"),
+    ("p.md", b'[a]: http://x.org "The limit is 100"\nThe limit is 500', "The limit is 100"),
+    ("p.rst", b".. The limit is 100\n\nThe limit is 500", "The limit is 100"), ("p.rst", b"..\n   The limit is 100\n\nThe limit is 500", "The limit is 100"),
+    ("p.adoc", b"// The limit is 100\nThe limit is 500", "The limit is 100"), ("p.adoc", b"////\nThe limit is 100\n////\nThe limit is 500", "The limit is 100"),
+    ("a.py", b"x = 500  # limit is 100\n", "limit is 100"), ("a.c", b"int x = 500; // limit is 100\n", "limit is 100"), ("a.php", b"<?php /* limit is 100 */ ?>", "limit is 100")])
+def test_what_a_file_does_not_state_is_not_certain_by_any_modality(sid, body, said):
+    for modality in ("TEXT", "CODE", *(("API_SPEC",) if sid[2:] in ("yaml", "json", "proto") else ()), *(("TABLE",) if sid.endswith("csv") else ())):
+        if modality == "CODE" and b"<div hidden>" in body:
+            continue                                                                        # its exact characters
+        assert _extract(sid, modality, body, said)["confidence"] == 0.5, modality
+
+
+def test_what_the_same_files_do_state_is_certain():
+    for sid, modality, body, said in [
+            ("a.yaml", "TEXT", b"a: 1\n---\nlimit: 500 # was 100\n", "limit: 500"), ("a.py", "CODE", b"x = 500  # limit is 100\n", "x = 500"),
+            ("p.md", "TEXT", b"# Policy\nSee [a].\n\n[a]: http://x.org\nThe limit is **500** EUR <br> x", "The limit is **500** EUR"),
+            ("p.rst", "TEXT", b"Policy\n======\n\n.. note:: The limit is 500\n\n| a | b |\n", "The limit is 500"), ("p.adoc", "TEXT", b"= Policy\nThe limit is 500", "The limit is 500"),
+            ("c.csv", "TABLE", b"country,days\nDE,14\n", "country,days\nDE,14"), ("a.c", "CODE", b'#define LIMIT 500\nchar *u = "http://x";', "#define LIMIT 500")]:
+        assert _extract(sid, modality, body, said)["confidence"] == 1.0, sid
+
+
+OAS = {"openapi": "3.0.3", "info": {"title": "x", "version": "1.0"}, "security": [{"key": []}],
+       "components": {"schemas": {"O": {"type": "object", "properties": {"id": {"type": "string"}, "s": {"$ref": "#/components/schemas/S"}}}, "S": {"enum": ["A", "B"]}},
+                      "parameters": {"P": {"name": "page", "in": "query", "schema": {"type": "integer"}}},
+                      "responses": {"R": {"description": "made", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/O"}}}},
+                                    "E": {"description": "bad", "content": {"application/problem+json": {"schema": {"type": "object"}}}}},
+                      "requestBodies": {"B": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/O"}}}}}},
+       "paths": {"/orders/{id}": {"parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                                  "get": {"operationId": "read", "parameters": [{"name": "status", "in": "query", "required": True, "schema": {"type": "string"}},
+                                                                                {"$ref": "#/components/parameters/P"}, {"name": "X-Tenant", "in": "header", "required": True, "schema": {"type": "string"}}],
+                                          "responses": {"200": {"$ref": "#/components/responses/R"}, "400": {"$ref": "#/components/responses/E"}}},
+                                  "put": {"operationId": "write", "requestBody": {"$ref": "#/components/requestBodies/B"}, "responses": {"204": {"description": "ok"}}}}}}
+
+
+def _spec(doc, name="a.json"):
+    import json
+    return _extract(name, "API_SPEC", json.dumps(doc).encode() if isinstance(doc, dict) else doc, "")
+
+
+def test_an_openapi_file_is_read_with_its_parameters_and_references():
+    from asmh.arch.api import spec_catalogue
+    got = _spec(OAS)
+    assert got["confidence"] == 1.0, got
+    read, write = (i for i in spec_catalogue(got["document"]))
+    schema = {"type": "object", "properties": {"id": {"type": "string"}, "s": {"enum": ["A", "B"]}}}
+    p = read["signature"]["parameters"]
+    assert read["signature"]["returns"] == schema and read["signature"]["error_bodies"] == {"400": {"type": "object"}}
+    assert p["required"] == ["header", "path", "query"] and p["properties"]["query"] == {
+        "type": "object", "properties": {"page": {"type": "integer"}, "status": {"type": "string"}}, "required": ["status"]}
+    assert p["properties"]["header"]["required"] == ["X-Tenant"] and p["properties"]["path"]["required"] == ["id"]
+    assert read["semantics"]["preconditions"] == ["the caller is authorised by key"] and read["semantics"]["errors"] == [{"code": "400", "condition": "bad"}]
+    assert write["signature"]["parameters"]["properties"]["body"] == schema and "body" in write["signature"]["parameters"]["required"]
+
+
+@pytest.mark.parametrize("change,why", [
+    (lambda d, op: op.update(requestBody={"content": {"multipart/form-data": {"schema": {}}}}), "not JSON"),
+    (lambda d, op: op["responses"].update({"200": {"$ref": "#/components/responses/None"}}), "a part it does not have"),
+    (lambda d, op: d["components"]["schemas"].update(S={"$ref": "b.json#/S"}), "other files"),
+    (lambda d, op: d["components"]["schemas"].update(S={"properties": {"o": {"$ref": "#/components/schemas/O"}}}), "contains itself"),
+    (lambda d, op: op.update(callbacks={"a": {}}), "callbacks"),
+    (lambda d, op: op["responses"].update({"202": {"description": "later"}}), "several success answers"),
+    (lambda d, op: op["responses"]["400"].update({"$ref": "#/components/responses/E", "headers": {}}), "beside a reference"),
+    (lambda d, op: op["parameters"].append({"name": "f", "in": "query", "style": "deepObject", "schema": {}}), "whose form is not read"),
+    (lambda d, op: op["parameters"].append({"name": "f", "in": "query", "content": {"application/json": {}}}), "whose form is not read"),
+    (lambda d, op: op["parameters"].append({"name": "f", "in": "path", "required": True, "schema": {}}), "its path does not name"),
+    (lambda d, op: d["paths"].update({"/y": {"trace": {}}}), "trace"), (lambda d, op: d.update(openapi="4.0"), "version"),
+    (lambda d, op: d.update(webhooks={"a": {}}), "webhooks")])
+def test_what_the_reader_of_an_openapi_file_leaves_out_is_a_doubt(change, why):
+    import copy
+    d = copy.deepcopy(OAS)
+    change(d, d["paths"]["/orders/{id}"]["get"])
+    got = _spec(d)
+    assert got["confidence"] == 0.5 and "document" not in got and any(why in x for x in got["doubts"]), got
+
+
+PROTO = b"""syntax = "proto3"; package shop.v1;
+enum State { option allow_alias = false; NEW = 0; PAID = 1; }
+message Order { reserved 4, 6 to 9; string id = 1 [deprecated = true]; State state = 2; map<string, Line> lines = 3;
+  oneof pay { string card = 5; bytes cash = 10; }
+  message Line { optional uint32 count = 1; repeated string tags = 2; } }
+message Ask { string id = 1; }
+service Shop { rpc GetOrder(Ask) returns (stream shop.v1.Order); }"""
+
+
+def test_a_proto_file_is_read_with_its_nested_messages_enums_and_services():
+    from asmh.arch.api import spec_catalogue
+    plain = PROTO.replace(b" option allow_alias = false;", b"")
+    got = _spec(plain, "a.proto")
+    assert got["confidence"] == 1.0, got
+    by = {i["name"]: i for i in spec_catalogue(got["document"])}
+    assert set(by) == {"Order", "Order.Line", "Ask", "Shop.GetOrder"}
+    f = {x["name"]: x for x in by["Order"]["signature"]["fields"]}
+    assert f["state"]["enum"] == {"NEW": 0, "PAID": 1} and f["card"]["oneof"] == "pay" and f["lines"]["type"] == "map<string, Line>"
+    assert f["id"]["options"] == {"deprecated": True} and by["Order"]["signature"]["reserved"] == ["4, 6 to 9"]
+    assert by["Order.Line"]["signature"]["fields"][0] == {"name": "count", "type": "uint32", "number": 1, "repeated": False, "optional": True}
+    call = by["Shop.GetOrder"]
+    assert call["kind"] == "API_OPERATION" and call["signature"]["operation"] == "RPC /shop.v1.Shop/GetOrder" and call["signature"]["response"]["stream"] is True
+    assert call["signature"]["request"] == {"message": "Ask", "fields": [{"name": "id", "type": "string", "number": 1, "repeated": False}]}
+    for body, why in [(PROTO, "options that are not read"), (plain + b" message X { Nowhere n = 1; }", "does not declare"),
+                      (plain + b" message X { extensions 100 to 199; }", "extensions"), (plain + b" enum Free { A = 0; }", "no message uses"),
+                      (plain + b" extend Order { string x = 100; }", "extends"), (plain + b" message X { string a = 1; string b = 1; }", "one number")]:
+        got = _spec(body, "a.proto")
+        assert got["confidence"] == 0.5 and any(why in x for x in got["doubts"]), (why, got)
+
+
+# ------------------------------------------------------------------------------------------------ files made to be slow or large
+def _heavy(content: bytes, **kw) -> bytes:
+    return pdf(zlib.compress(content, 9), filt=b"/Filter/FlateDecode", **kw)
+
+
+def _bomb(depth: int) -> bytes:
+    body = "openapi: 3.0.0\nx0: &x0 {type: string}\n" + "".join(
+        f"x{i}: &x{i} {{type: object, properties: {{{', '.join(f'p{j}: *x{i - 1}' for j in range(10))}}}}}\n" for i in range(1, depth))
+    return (body + 'paths:\n  /a: {get: {responses: {200: {description: ok, content: {application/json: {schema: *x%d}}}}}}\n' % (depth - 1)).encode()
+
+
+HOSTILE = {
+    "paint": lambda: _heavy(b"0 0 612 792 re f\n" * 60_000 + b"BT /F1 9 Tf 9 9 Td " + b"(a) Tj T* " * 60_000 + b"ET"),
+    "operands": lambda: _heavy(b"[]" * 8_000_000), "states": lambda: _heavy(b"/G gs " * 30_000, resources=b"/ExtGState<</G<<%s>>>>" % b"".join(b"/k%d 1" % i for i in range(60_000))),
+    "annotations": lambda: classic({**objects(b""), 2: b"<</Type/Pages/Kids[%s]/Count 5000>>" % (b"<</MediaBox[0 0 9 9]/Annots 6 0 R>>" * 5000),
+                                    6: b"[" + b"8 0 R " * 100_000 + b"]", 8: b"<</Subtype/Popup>>"})}
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_work_in_a_pdf_is_bounded_by_what_it_costs(name):
+    import time
+    body, at = HOSTILE[name](), time.process_time()
+    assert read_pdf(body).text is None and time.process_time() - at < 25
+
+
+def test_an_alias_bomb_or_a_reference_bomb_is_no_specification():
+    assert _spec(_bomb(3), "a.yaml")["confidence"] == 1.0
+    for body in (_bomb(9), b"openapi: 3.0.0\npaths: {}\na: &a [*a]\n", b"openapi: 3.0.0\npaths: {}\nx: [" + b"1," * 900_000 + b"]\n"):
+        got = _spec(body, "a.yaml")
+        assert got["confidence"] == 0.5 and "document" not in got and len(str(got)) < 2000, got
+    schemas = {"s0": {"type": "string"}, **{f"s{i}": {"properties": {f"p{j}": {"$ref": f"#/components/schemas/s{i - 1}"} for j in range(10)}} for i in range(1, 9)}}
+    got = _spec({"openapi": "3.0.0", "components": {"schemas": schemas}, "paths": {"/a": {"get": {"responses": {
+        "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/s8"}}}}}}}}})
+    assert got["confidence"] == 0.5 and any("too large" in d for d in got["doubts"])
+
+
+def test_an_alias_bomb_stalls_no_other_reader_of_the_repository():
+    """The index of the baseline, the discovery of its CI and an ADR's contract check read the project's YAML too."""
+    import time
+    from asmh.arch import adr_checks as AC
+    from asmh.repo import discovery, index
+    merge = b"a0: &a0 {k: 1}\n" + b"".join(b"a%d: &a%d {<<: [%s]}\n" % (i, i, b", ".join([b"*a%d" % (i - 1)] * 10)) for i in range(1, 12))
+    for body in (_bomb(9), merge, b"a: &a {b: *a}\n"):
+        at = time.monotonic()
+        keys, why = index._config_keys("app.yaml", body)
+        assert keys == [] and "YAMLError" in why and time.monotonic() - at < 2
+        with pytest.raises(index.yaml.YAMLError):
+            discovery._ci_scripts(".gitlab-ci.yml", body.decode(), [])
+        with pytest.raises(AC.SpecError):
+            AC.parse_document(body.decode(), False)
+    keys, why = index._config_keys("app.yaml", b"a: &a {b: 1}\nc: {<<: *a, d: 2024-01-01}\n---\ne: [1]\n")
+    assert why is None and [k for k, _line in keys] == ["a", "a.b", "c", "c.b", "c.d", "e"]
+
+
+@pytest.mark.parametrize("limit,value", [("WALL_SECONDS", 1), ("CPU_SECONDS", 1), ("MEMORY", 45_000_000)])
+def test_the_reading_process_is_ended_at_its_limits(monkeypatch, limit, value):
+    """The limits hold whatever the reader does, also for work its own budget does not foresee; the answer is the owner's question."""
+    import time
+    from asmh.arch import source_host as SH
+    monkeypatch.setattr(SH, "_cache", type(SH._cache)())
+    monkeypatch.setattr(SH, limit, value)
+    body, at = (Path(__file__).parents[2] / "design/baseline/ASMH-assurance-pack-v1.0.pdf").read_bytes(), time.monotonic()
+    got = _extract("p.pdf", "PDF", body, "verification")
+    assert got["confidence"] == 0.5 and got["doubts"] == [SH.TOO_MUCH] and time.monotonic() - at < 15
+    at = time.monotonic()
+    assert _extract("p.pdf", "PDF", body, "threat")["doubts"] == [SH.TOO_MUCH] and time.monotonic() - at < 0.5        # not tried again
+    monkeypatch.setattr(SH, "_cache", type(SH._cache)())
+    late = PD.extract({"source_id": "p.pdf", "modality": "PDF", "extraction": "x"}, None, lambda _f: body, SH.SourceReader(0))
+    assert late["doubts"] == [SH.NO_TIME] and not SH._cache                                          # the request's time is over: said, and tried again
 
 
 def test_two_statements_about_one_file_are_two_extractions(tmp_path):
@@ -459,6 +742,49 @@ def test_a_value_the_page_does_not_show_never_passes_p07_without_the_owner(tmp_p
     assert problem(p) == "design coverage is INCOMPLETE"
     (ask,) = p.listing("record:source_extraction")
     assert "owner" in [a.data["required_role"] for a in p.listing("approval") if a.data["subject"]["id"] == ask.entity_id]
+
+
+@pytest.mark.parametrize("path,body,modality,why", [
+    ("docs/policy.pdf", HOSTILE["paint"], "PDF", "too much content"),
+    ("docs/policy.pdf", (Path(__file__).parents[2] / "design/baseline/ASMH-assurance-pack-v1.0.pdf").read_bytes, "PDF", "gave up on the file"),
+    ("docs/api.yaml", lambda: _bomb(9), "API_SPEC", "expands to more values")], ids=["work", "killed", "aliases"])
+def test_a_hostile_file_does_not_stall_the_plane_and_asks_the_owner(tmp_path, monkeypatch, path, body, modality, why):        # AT-FR-AC-05
+    """While the design task's context is built and the submission is read, other threads use the store (whose one lock a read held over
+    the reading would keep); then the file is a question to the owner, P07 waits, and a step of the controller reads nothing again."""
+    import threading
+    import time
+    from asmh.arch import source_host as SH
+    monkeypatch.setattr(SH, "_cache", type(SH._cache)())
+    monkeypatch.setattr(SH, "WALL_SECONDS", 3 if why.startswith("gave") else SH.WALL_SECONDS)
+    p, c = _with_file(tmp_path, path, body(), "SECTION")
+    comp = submission(p, [api("IF-APPROVE", "POST /approve", [c])])
+    comp["nodes"][0]["sources"] = [{"source_id": path, "modality": modality, "extraction": "limit is 500", "confidence": 1.0}]
+    shown, waits, failed = [], [], []
+
+    def work():
+        try:
+            shown.append(_design_context(p))
+            submit(p, comp)
+        except BaseException as e:                                       # shown by the assertion below
+            failed.append(e)
+    t, began = threading.Thread(target=work), time.monotonic()
+    t.start()
+    while t.is_alive():
+        at = time.monotonic()
+        p.listing("approval")
+        with p.store.transaction():                                      # a writer gets the store too
+            pass
+        waits.append(time.monotonic() - at)
+        time.sleep(0.01)
+    assert not failed, failed
+    assert max(waits) < 1.5 and time.monotonic() - began < 60, (max(waits), time.monotonic() - began)
+    assert any(path in v and why in v for v in map(str, shown[0].values()))
+    at = time.monotonic()
+    p.cp.design_stage.step(p.prj)
+    assert time.monotonic() - at < 3                                    # the answer is kept
+    (q,) = thaw(current(p).data)["content"]["low_confidence_extractions"]
+    assert why in q["question"] and problem(p) == "design coverage is INCOMPLETE"
+    assert [a.data["required_role"] for a in p.listing("approval") if a.state == "REQUESTED"] == ["owner"]
 
 
 def test_a_file_that_cannot_be_read_is_said_to_the_designer_with_the_reason(tmp_path):

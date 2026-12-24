@@ -38,6 +38,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from asmh.arch.api_spec import SpecError, parse_document
 from asmh.core.api import record_digest, thaw
 
 KINDS = ("LAYERING", "CONTRACT_TEST", "MIGRATION_TEST", "FITNESS_FUNCTION")
@@ -332,8 +333,10 @@ def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: 
                 try:
                     doc = json.loads(text)
                 except json.JSONDecodeError:
-                    import yaml
-                    doc = yaml.safe_load(text)
+                    try:
+                        doc = parse_document(text, False)[0]
+                    except SpecError:                        # not well-formed, or it expands without end
+                        doc = None
                 parts.append(check_contract_static(doc, compilation) if isinstance(doc, Mapping) and isinstance(doc.get("paths"), Mapping) else
                              {"verdict": "UNVERIFIABLE", "evidence": [f"{s['openapi']} is no OpenAPI document with paths"]})
         if s.get("command"):

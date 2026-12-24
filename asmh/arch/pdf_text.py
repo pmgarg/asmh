@@ -1,43 +1,53 @@
 """Text of a PDF file, by the controller itself (S2.4.1; LLD C10.2, FR-AC-05): no model, no dependency.
 
 ``read_pdf(data)`` gives a :class:`Reading`: the text the document's pages show, one after the other, and the ``doubts``, every reason
-why the pages show more, less or other than that text. The reading is certain (C10.2: confidence 1.0) only with a text and no doubt;
+why the pages show more, less or other than that text, each with the page it is about, and where it is about some letters only (unknown or
+drawn letters, a raised digit, texts that touch or overprint) the part of the page's height they stand in. A statement is certain (C10.2:
+confidence 1.0) only when no doubt concerns the place it stands in (asmh.arch.reading);
 a caller that uses the text without the doubts states more than was read. ``text`` is None when the file itself cannot be read
 (asmh.arch.pdf_file: objects come from the cross-reference information only, or the file is refused).
 
 Read: the page tree, page contents and the form XObjects they paint (own Matrix, BBox, Resources), the text operators with their
 position, colour, clipping and what is painted before and after them. Left out of the text, with a doubt: text the page does not
 show at all (render modes 3 and 7, outside the page box or a clipping path). Kept, with a doubt: text that may not be readable
-(colour of its background, painted over, struck through, cut by a clip, under 3 points, printed over other text, mirrored), letters
-whose meaning is not known (U+FFFD) and text that stands close beside other text of its line in another order than the file shows them.
-Not read, with a doubt: pictures, annotations that show something, optional content, patterns, soft masks (their group can show text),
-drawings that are more than lines, boxes and ovals, attachments, dynamic forms, content that is missing or cannot be decoded. A page
-tree whose nodes contradict each other (a page with kids, a wrong count or parent) is refused: viewers show different pages of it.
+(colour of its background, or a colour a default colour space or transfer function changes, outlines in dashes, painted over, struck
+through, cut by a clip, under 3 points, printed over other text, mirrored), text that touches other text on its line without following it in
+the file ("1" drawn before "500"), text close beside other text of its line in another order than the file shows them, and letters whose
+meaning is not known (U+FFFD). Not read, with a doubt: pictures, annotations that show something, optional content, patterns, soft masks
+(their group can show text), drawings that are more than lines, boxes and ovals, attachments, dynamic forms, content that is missing or
+cannot be decoded. A page tree whose nodes contradict each other (a page with kids, a wrong count or parent) is refused: viewers show
+different pages of it.
 
 NOT detected, so a certain reading rests on it:
 * a font file whose glyph shapes are other characters than the font's own tables say (asmh.arch.pdf_fonts). C10.2 asks for
   confirmation where extraction has an ERROR RATE (a model's description of a picture). The character table is the file's own statement
   of its text, the one every viewer copies, searches and reads aloud; a table that lies is made on purpose, by who commits the source,
   who could as well state another limit openly. Asking about it would ask about every PDF with an embedded font. So: 1.0, and stated here;
-* letters drawn from separate lines, boxes or ovals only ("l", "0", a pixel font), and what lines, boxes and arrows between texts mean;
-* the order in which texts that stand apart are read (columns, table cells, more than half a letter height between them): it is the
-  file's order;
+* letters drawn from separate lines, boxes or ovals only ("l", "0", a comma or a slash beside a number, a pixel font), and what lines, boxes
+  and arrows between texts mean;
+* an embedded ICC profile that maps a colour to another one than its kind (gray, RGB, CMYK) says, and what a printer's own black plate shows;
+* what a doubtful part of a page, or another page, says ABOUT a statement found in a part without a doubt ("see the exceptions in figure 2"):
+  the designer is shown every doubt of the file;
+* the order in which texts that stand apart are read (columns, table cells, more than half a letter height between them):
+  it is the file's order;
 * what a script of the file would change, or a viewer adds that is not in the file.
 
-It reads untrusted bytes: nothing is executed; nesting, object count, decoded size and work are bounded (beyond: no text)."""
+It reads untrusted bytes: nothing is executed; nesting, object count, decoded size and work are bounded (beyond: no text), and the control
+plane runs it in a process with limits of its own (asmh.arch.source_host)."""
 from __future__ import annotations
 
 import math
 import re
 import unicodedata
-from functools import lru_cache
-from typing import Any, Iterator, NamedTuple
+from typing import Any, Iterator
 
 from asmh.arch.pdf_file import Bad, Document, Lexer, Limit, Name, Op, Ref, Stream
-from asmh.arch.pdf_fonts import UNKNOWN, Font, read_font
+from asmh.arch.pdf_fonts import DRAWN, UNKNOWN, Font, read_font
+from asmh.arch.reading import Reading
 
-MAX_PAGES, MAX_OPS, MAX_WORK = 5_000, 5_000_000, 20_000_000
+MAX_PAGES, MAX_OPS, MAX_ARGS, MAX_CHARS = 5_000, 5_000_000, 1_000, 4_000_000
 MAX_NESTED, FORM_OPS = 20, 200            # forms inside forms; what painting one form counts for, whatever it holds
+MAX_SPOTS = 300                           # places of one page with doubts of their own
 TINY = 3.0                                # points: smaller text is not readable in print
 CONTRAST = 1.5                            # the ratio of luminances (WCAG 2) below which text counts as not visible
 GRID = 32
@@ -63,19 +73,10 @@ OVERPRINT = "text printed over other text"
 MIRRORED = "mirrored text"
 LETTERS = "letters whose meaning is not known"
 RAISED = "a raised or lowered digit beside a number"
+TOUCHING = "texts that touch on one line but stand apart in the file (what they say together is not known)"
 MASKED = "text under a transparency effect this reader does not compute"
 SOFT_MASK = "something painted through a soft mask, whose own content is not read"
 ORDER = "text placed beside other text in another order than the file shows them"
-
-
-class Reading(NamedTuple):
-    """What a source file says, as far as the controller can read it: the text (None: none), and why it may not be all or right."""
-    text: str | None
-    doubts: tuple[str, ...] = ()
-
-    @property
-    def certain(self) -> bool:
-        return self.text is not None and not self.doubts
 
 
 def _mul(a: tuple, b: tuple) -> tuple:
@@ -176,26 +177,45 @@ def _simple(poly: list[tuple]) -> bool:
 
 
 class _Grid:
-    """Boxes of one page by place, so that only the near ones are compared. Everything outside the page is clamped to its edge."""
+    """Boxes of one page by place, so that only the near ones are compared. Everything outside the page is clamped to its edge; a box
+    over much of the page is in ``wide``, not in every cell. Every look is charged with what it touches."""
 
-    def __init__(self, box: tuple) -> None:
+    def __init__(self, box: tuple, spend: Any) -> None:
         self.x, self.y, self.w, self.h = box[0], box[1], (box[2] - box[0]) / GRID, (box[3] - box[1]) / GRID
         self.cells: dict[tuple[int, int], list] = {}
         self.items: list = []
+        self.wide: list[int] = []
+        self.spend = spend
 
-    def _span(self, b: tuple) -> Iterator[tuple[int, int]]:
+    def _span(self, b: tuple) -> tuple[range, range]:
         def k(v: float, o: float, s: float) -> int:
             return int(max(0.0, min(GRID - 1.0, (v - o) / s)))
-        return ((i, j) for i in range(k(b[0], self.x, self.w), k(b[2], self.x, self.w) + 1)
-                for j in range(k(b[1], self.y, self.h), k(b[3], self.y, self.h) + 1))
+        return range(k(b[0], self.x, self.w), k(b[2], self.x, self.w) + 1), range(k(b[1], self.y, self.h), k(b[3], self.y, self.h) + 1)
 
     def add(self, b: tuple, item: Any) -> None:
-        for c in self._span(b):
-            self.cells.setdefault(c, []).append(len(self.items))
+        xs, ys = self._span(b)
+        if len(xs) * len(ys) > 2 * GRID:
+            self.wide.append(len(self.items))
+        else:
+            self.spend(len(xs) * len(ys))
+            for i in xs:
+                for j in ys:
+                    self.cells.setdefault((i, j), []).append(len(self.items))
         self.items.append(item)
 
     def near(self, b: tuple) -> list:
-        return [self.items[i] for i in sorted({i for c in self._span(b) for i in self.cells.get(c, ())})]
+        xs, ys = self._span(b)
+        if len(xs) * len(ys) >= len(self.items):
+            self.spend(len(self.items))
+            return list(self.items)
+        got = set(self.wide)
+        for i in xs:
+            for j in ys:
+                cell = self.cells.get((i, j), ())
+                self.spend(len(cell))
+                got.update(cell)
+        self.spend(len(got))
+        return [self.items[i] for i in sorted(got)]
 
 
 class _State:
@@ -208,6 +228,8 @@ class _State:
         self.tile = False                                    # the fill is a pattern that paints content of its own
         self.fill_alpha = self.stroke_alpha = 1.0
         self.mask = self.blend = False                       # a soft mask, a blend mode
+        self.altered = False                                 # a transfer function or a default colour space: no colour is what it says
+        self.dash = False
         self.line = 1.0
         self.font, self.size, self.tc, self.tw, self.tz, self.tl, self.rise, self.mode = None, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0
 
@@ -228,6 +250,11 @@ class _Run:
         self.s, self.at, self.end, self.along, self.up, self.style = s, at, at, along, up, style
         self.parts: list[str] = []
         self.first = self.last = None                        # where its first and last visible letter start and end
+        self.why: set[str] = set()                           # doubts about these letters only
+        self.drawn: list[tuple] = []                         # what the drawings of its letters cover
+        self.after: _Run | None = None                       # the run it goes on from without a gap
+        self.edges = ["", ""]                                # its first and last visible letter
+        self.low = self.high = None                          # the part of the page's height it stands in
 
 
 def _luminance(c: tuple) -> float:
@@ -249,17 +276,18 @@ class _Page:
 
     def __init__(self, doc: "_Pages", node: dict, resources: dict, box: tuple) -> None:
         self.doc, self.doubts = doc, set()
+        self.spots: list[tuple[str, float, float]] = []      # doubts about one place of the page
         self.out: list = []
         self.s, self.saved = _State(), []
         self.page = _Area([[(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])]])
         self.s.clips = (self.page,)
-        self.paints, self.shown = _Grid(box), _Grid(box)     # what is painted, the boxes of the text shown
+        self.paints, self.shown = _Grid(box, doc.spend), _Grid(box, doc.spend)     # what is painted, the boxes of the text shown
         self.path: list[list[tuple]] = []
         self.clip_next: bool | None = None
         self.tm = self.tlm = _IDENTITY
         self.run: _Run | None = None
-        self.prior: tuple | None = None                      # (end, along, size, last letter) of the text shown last
-        self.before: _Run | None = None                      # the run that ended last
+        self.prior: tuple | None = None                      # (end, along, size) of the text shown last
+        self.latest: _Run | None = None                      # the run shown last
         self.forms: list = []
         parts = doc.get(node.get("Contents"))
         if parts is None and node.get("Contents") is not None:
@@ -275,18 +303,43 @@ class _Page:
                 raise
             except Bad:
                 self.doubts.add(MISSING)
+        self._defaults(resources)
         self._content(b"\n".join(body), resources)
         self.flush()
         self._annotations(node)
 
-    def text(self) -> str:
-        return "".join(x if isinstance(x, str) else "".join(x.parts) for x in self.out)
+    def lines(self) -> list[tuple[str, float | None, float | None]]:
+        """The text line by line, each with the part of the page's height its letters stand in."""
+        out, words, low, high = [], [], None, None
+        for x in (*self.out, "\n"):
+            if isinstance(x, _Run) and x.parts != ["\n"]:
+                words += x.parts
+                if x.low is not None:
+                    low, high = min(x.low, low if low is not None else x.low), max(x.high, high if high is not None else x.high)
+            elif x == " ":
+                words.append(x)
+            else:
+                out.append(("".join(words), low, high))
+                words, low, high = [], None, None
+        return out
+
+    def _defaults(self, resources: dict) -> None:
+        """Default colour spaces give the device colours another meaning; only one that is a plain space of the same kind does not."""
+        d = self.doc.get(resources.get("ColorSpace"))
+        for key, probe in (("DefaultGray", [0.0]), ("DefaultRGB", [0.0] * 3), ("DefaultCMYK", [0.0, 0.0, 0.0, 1.0])) if isinstance(d, dict) else ():
+            space = self.doc.get(d.get(key))
+            if space is not None:
+                name = str(self.doc.get(space[0])) if isinstance(space, list) and space else str(space)
+                got = self._rgb(space, probe) if name in ("ICCBased", "CalGray", "CalRGB", "DeviceGray", "DeviceRGB", "DeviceCMYK") else None
+                if got is None or max(got) > 0.05:
+                    self.s.altered = True
 
     def _annotations(self, node: dict) -> None:
         got = self.doc.get(node.get("Annots"))
         if got is None and node.get("Annots") is not None:
             self.doubts.add(MISSING)
         for a in got if isinstance(got, list) else ():
+            self.doc.spend(1)
             a = self.doc.get(a)
             if not isinstance(a, dict):
                 self.doubts.add(MISSING)
@@ -301,10 +354,12 @@ class _Page:
         lx, args, depth, lenient = Lexer(body), [], len(self.saved), 0
         try:
             while (t := lx.next()) is not None:
+                self.doc.spend_op()
                 if not isinstance(t, Op) or t == "null":
                     args.append(t)
+                    if len(args) > MAX_ARGS:
+                        raise Limit("operands")
                     continue
-                self.doc.spend_op()
                 if t == "BI":
                     self.flush()
                     self._picture()
@@ -346,6 +401,7 @@ class _Page:
         if not isinstance(g, dict):
             raise Bad("graphics state")
         self.flush()
+        self.doc.spend(len(g))
         for key, v in g.items():
             v = self.doc.get(v)
             if key in ("ca", "CA") and isinstance(v, (int, float)):
@@ -354,10 +410,21 @@ class _Page:
                 self.s.mask = v != "None"
             elif key == "BM":
                 self.s.blend = (self.doc.get(v[0]) if isinstance(v, list) and v else v) not in ("Normal", "Compatible")
+            elif key in ("TR", "TR2"):
+                self.s.altered = self.s.altered or v is not None and v not in ("Identity", "Default")
+            elif key == "D" and isinstance(v, list) and v:
+                self.s.dash = self._dashes(v[0])
             elif key == "LW" and isinstance(v, (int, float)):
                 self.s.line = float(v)
             elif key == "Font" and isinstance(v, list) and len(v) == 2 and isinstance(v[1], (int, float)):
                 self.s.font, self.s.size = self.doc.font(v[0]), float(v[1])
+
+    def _dashes(self, v: Any) -> bool:
+        v = self.doc.get(v)
+        return not isinstance(v, list) or bool(v)
+
+    def _d(self, a: list, _r: dict) -> None:
+        self.s.dash = len(a) != 2 or self._dashes(a[0])
 
     @property
     def group_alpha(self) -> float:
@@ -406,6 +473,7 @@ class _Page:
         path, clip, self.path, self.clip_next = self.path, self.clip_next, [], None
         if op != "n" or clip is not None:
             self.flush()
+        self.doc.spend(sum(map(len, path)) * 4)
         if op != "n" and path:
             if not all(_simple(p) for p in path):
                 self.doubts.add(DRAWING)
@@ -431,7 +499,7 @@ class _Page:
             return
         if self.s.mask:
             self.doubts.add(SOFT_MASK)                       # the mask's group can draw letters, which show through what is painted
-        colour = None if self.s.effect else colour
+        colour = None if self.s.effect or self.s.altered else colour
         for run, box in self.shown.near(area.box):
             if self._holds(area, self.s.clips, box) != OUT:
                 self.doubts.add(COVERED)
@@ -446,8 +514,16 @@ class _Page:
             got = min(got, c.holds(box))
         return got
 
-    def _shade(self, _a: list, _r: dict) -> None:
+    def _draws(self, shading: Any) -> bool:
+        """Whether a shading can show letters: any but a gradient along a line or between circles is a picture of its own."""
+        x = self.doc.get(shading)
+        x = x.d if isinstance(x, Stream) else x
+        return not isinstance(x, dict) or self.doc.get(x.get("ShadingType")) not in (2, 3)
+
+    def _shade(self, a: list, r: dict) -> None:
         self.flush()
+        if self._draws(self._resource(r, "Shading", a)):
+            self.doubts.add(DRAWING)
         self._painted(self.s.clips[-1], None, self.s.fill_alpha)
 
     def _picture(self) -> None:
@@ -464,7 +540,7 @@ class _Page:
         pattern = bool(a) and isinstance(a[-1], Name)
         if pattern:
             p = self._resource(r, "Pattern", a)
-            tile = isinstance(p, Stream) or not isinstance(p, dict)
+            tile = isinstance(p, Stream) or not isinstance(p, dict) or self._draws(p.get("Shading"))
         setattr(self.s, which, None if pattern else self._rgb(space, [x for x in a if type(x) in (int, float)]))
         if not stroke:
             self.s.tile = pattern and tile
@@ -492,7 +568,9 @@ class _Page:
             s = self.doc.get(more[0])
             n = self.doc.get(s.d.get("N")) if isinstance(s, Stream) else None
             name = {1: "DeviceGray", 3: "DeviceRGB", 4: "DeviceCMYK"}.get(n, "") if type(n) is int else ""
-        size = {"DeviceGray": 1, "G": 1, "CalGray": 1, "DeviceRGB": 3, "RGB": 3, "CalRGB": 3, "DeviceCMYK": 4, "CMYK": 4}.get(name)
+        size = {"DeviceGray": 1, "G": 1, "DeviceRGB": 3, "RGB": 3, "DeviceCMYK": 4, "CMYK": 4}.get(name)
+        if name in ("CalGray", "CalRGB"):
+            return self._calibrated(name, self.doc.get(more[0]) if more else None, v)
         if size is not None:
             v = v if v is not None else [0.0, 0.0, 0.0, 1.0] if size == 4 else [0.0] * size
             if len(v) != size:
@@ -500,16 +578,37 @@ class _Page:
             v = [min(1.0, max(0.0, float(x))) for x in v]
             return tuple(v * 3) if size == 1 else tuple(v) if size == 3 else tuple((1 - x) * (1 - v[3]) for x in v[:3])
         if name == "Separation" and len(more) == 3 and v and len(v) == 1:
-            if self.doc.get(more[0]) in ("Black", "All"):
-                return (1.0 - min(1.0, max(0.0, float(v[0]))),) * 3
-            f = self.doc.get(more[2])
+            f = self.doc.get(more[2])                        # what a screen shows, also of a colour named Black
             if isinstance(f, dict) and self.doc.get(f.get("FunctionType")) == 2:
                 c0, c1, n = (self.doc.get(f.get(k, d)) for k, d in (("C0", [0.0]), ("C1", [1.0]), ("N", 1)))
+                self.doc.spend(len(c0) if isinstance(c0, list) else 1)
                 if isinstance(c0, list) and isinstance(c1, list) and len(c0) == len(c1) and isinstance(n, (int, float)) and n > 0 \
                         and all(type(x) in (int, float) for x in c0 + c1):
                     t = min(1.0, max(0.0, float(v[0]))) ** n
                     return self._rgb(more[1], [p + t * (q - p) for p, q in zip(c0, c1)], depth + 1)
         return None
+
+    def _calibrated(self, name: str, d: Any, v: list | None) -> tuple | None:
+        """A CalGray or CalRGB colour in sRGB; None when its parameters are not readable."""
+        n = 1 if name == "CalGray" else 3
+        v = [0.0] * n if v is None else v
+        if not isinstance(d, dict) or len(v) != n:
+            return None
+        def numbers(key: str, size: int, default: list) -> list:
+            x = self.doc.get(d.get(key))
+            x = default if x is None else [self.doc.get(y) for y in x] if isinstance(x, list) else [x]
+            if len(x) != size or any(type(y) not in (int, float) for y in x):
+                raise Bad("colour space")
+            return x
+        white, gamma = numbers("WhitePoint", 3, [0.0]), numbers("Gamma", n, [1.0] * n)
+        if min(white) <= 0 or min(gamma) <= 0:
+            return None
+        abc = [min(1.0, max(0.0, float(x))) ** g for x, g in zip(v, gamma)]
+        m = numbers("Matrix", 9, [1, 0, 0, 0, 1, 0, 0, 0, 1]) if n == 3 else None
+        x, y, z = [sum(abc[k] * m[3 * k + i] for k in range(3)) / white[i] for i in range(3)] if m else abc * 3
+        x, z = x * 0.9505, z * 1.089
+        lin = (3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.204 * y + 1.057 * z)
+        return tuple(12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055 for c in (min(1.0, max(0.0, c)) for c in lin))
 
     # ---- XObjects
     def _do(self, a: list, r: dict) -> None:
@@ -549,6 +648,8 @@ class _Page:
         self.s.clips += (_Area([[_at(self.s.ctm, *q) for q in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))]]),)
         self.forms.append((x, len(self.saved), alpha))
         self.path = []
+        if isinstance(res, dict):
+            self._defaults(res)
         self._content(body, res if isinstance(res, dict) else r)
         self.forms.pop()
         self.s = self.saved.pop()
@@ -621,12 +722,10 @@ class _Page:
         font = s.font
         if font is None:
             raise Bad("no font")
-        if font.doubts:
-            self.doubts |= font.doubts
         t = _mul(self.tm, s.ctm)
         along, up = math.hypot(t[0], t[1]) * abs(s.size * s.tz), math.hypot(t[2], t[3]) * abs(s.size)
         if not (along > 0 and up > 0 and along < 1e6 and up < 1e6):
-            self.doubts.add(SMALL)
+            self.doubts |= {SMALL, *font.doubts}
             return
         if min(along, up) < TINY / self.doc.unit:
             self.doubts.add(SMALL)
@@ -637,62 +736,119 @@ class _Page:
         d = (t[0] / h * k, t[1] / h * k)
         at = _at(t, 0, s.rise)
         codes = font.codes(raw)
-        joined = self._place(at, d, up, font.meaning.get(codes[0], "") if codes else "")
+        self.doc.spend(len(codes) + len(s.clips))
+        joined = self._place(at, d, up)
         style = (id(font), s.fill, s.stroke, s.fill_alpha, s.stroke_alpha, s.effect, s.mode, round(up, 3), d, s.clips)
         run = self.run
         if run is None or not joined or run.style != style:
+            before = self.run or self.latest
             self.flush()
             h = math.hypot(t[2], t[3])
             sign = 1 if s.size > 0 else -1
             run = self.run = _Run(s.copy(), at, d, (t[2] / h * sign * up, t[3] / h * sign * up), style)
+            run.after, run.why = before if joined else None, set(font.doubts)
             self.out.append(run)
-        x, unit, last = 0.0, s.size / 1000, ""
+        x, unit = 0.0, s.size / 1000
         for c in codes:
             ch, w = font.meaning.get(c, UNKNOWN), font.widths.get(c, font.width)
             if ch == UNKNOWN:
-                self.doubts.add(LETTERS)
+                run.why.add(LETTERS)
+            if DRAWN in font.doubts:
+                self._drawing(run, font, c, _mul((s.size * s.tz, 0, 0, s.size, x, s.rise), t))
             if w is None:
                 self.doubts.add(LETTERS)                     # no width: where the next letters stand is not known
                 w = 500
             step = (w * unit + s.tc + (s.tw if c == 32 and font.size == 1 else 0.0)) * s.tz
             if ch and not ch.isspace():
                 if step * k <= 0.35 * abs(w * unit * s.tz) and w >= 0 and not (w == 0 and _attached(ch)):
-                    self.doubts.add(OVERPRINT)
+                    run.why.add(OVERPRINT)
                 begin = _at(t, x, s.rise)
                 run.first = run.first or begin
                 run.last = _at(t, x + w * unit * s.tz, s.rise)
+                run.edges = [run.edges[0] or ch[0], ch[-1]]
             if s.tc * k > 0.6 * abs(s.size):
                 run.parts.append(" ")                        # letters this far apart are words of their own
-            run.parts.append(ch)
-            last = ch or last
+            run.parts.append(ch.replace("\n", " "))
             x += step
         self._advance(x)
         run.end = _at(_mul(self.tm, s.ctm), 0, s.rise)
-        self.prior = (run.end, d, up, last[-1:])
+        self.prior = (run.end, d, up)
 
-    def _place(self, at: tuple, d: tuple, up: float, first: str) -> bool:
+    def _drawing(self, run: _Run, font: Font, code: int, m: tuple) -> None:
+        """What the drawing of a Type3 letter covers, so that the doubt is about that place; when it cannot be told, about the page."""
+        if code not in font.boxes:
+            font.boxes[code] = _covers(self.doc, font, code)
+        box = font.boxes[code]
+        if box is None:
+            self.doubts.add(DRAWN)
+        elif box:
+            m = _mul(font.matrix, m)
+            run.drawn.append(_bounds([_at(m, x, y) for x in (box[0], box[2]) for y in (box[1], box[3])]))
+
+    def _place(self, at: tuple, d: tuple, up: float) -> bool:
         """Whether text at ``at`` goes on exactly where the text shown last ended: if not, a new line of text begins, so two table
-        cells are never joined into one number (closer than the end is kerning: "Te"), and the parts of one number in two fonts always are."""
+        cells are never joined into one number (closer than the end is kerning: "Te"), and the parts of one number in two fonts always are.
+        Texts that touch without following each other in the file are found by ``_touching``."""
         if self.prior is None:
             return False
-        end, way, size, last = self.prior
+        end, way, size = self.prior
         dx, dy = at[0] - end[0], at[1] - end[1]
         along, off = dx * way[0] + dy * way[1], -dx * way[1] + dy * way[0]
         near = min(up, size)
         if abs(way[0] - d[0]) + abs(way[1] - d[1]) < 0.01 and -0.28 * near <= along <= 0.12 * near and abs(off) <= 0.05 * near:
             return True
-        if 0.05 * near < abs(off) <= 0.7 * max(up, size) and abs(along) <= 0.3 * near and _power(last, first):
-            self.doubts.add(RAISED)
         self._gap("\n")
         return False
+
+    def _touching(self, run: _Run, box: tuple) -> None:
+        """Other text on the same line, before, after or inside this run, that it touches without being its direct continuation: the
+        page shows one word or number ("1" drawn before "500"), the file two texts. Digits count as touching over a narrow space too."""
+        up = math.hypot(*run.up)
+        d = run.along
+        a0, a1 = sorted(p[0] * d[0] + p[1] * d[1] for p in (run.first, run.last))
+        base = -run.first[0] * d[1] + run.first[1] * d[0]
+        joined, r = set(), run                               # the runs it goes on from, each without a gap ("1", ".", "5")
+        while (r := r.after) is not None and len(joined) < 20:
+            joined.add(id(r))
+        for other, _box in self.shown.near((box[0] - up, box[1] - up, box[2] + up, box[3] + up)):
+            if id(other) in joined or abs(other.along[0] - d[0]) + abs(other.along[1] - d[1]) > 0.02:
+                continue
+            size = math.hypot(*other.up)
+            off = abs(-other.first[0] * d[1] + other.first[1] * d[0] - base)
+            if off > 0.7 * max(up, size):
+                continue
+            b0, b1 = sorted(p[0] * d[0] + p[1] * d[1] for p in (other.first, other.last))
+            near, gap = min(up, size), max(a0 - b1, b0 - a1)
+            meet = (other.edges[1], run.edges[0]) if a0 - b1 >= b0 - a1 else (run.edges[1], other.edges[0])
+            digits = all(c.isdigit() for c in meet) or off > 0.05 * near and _power(*meet)
+            if gap >= (0.4 if digits else 0.2) * near:
+                continue
+            if off > 0.35 * max(up, size) and not digits:
+                continue                                     # a mark above or below, or another line
+            if other is self.latest and a0 - b1 >= 0.12 * near and off <= 0.05 * near and not digits:
+                continue                                     # a narrow space between two words in their order
+            if other is self.latest and a0 - b1 >= -0.28 * near and off > 0.05 * near and not any(c.isdigit() for c in meet):
+                continue                                     # an index or an exponent of a letter, in the order of the page
+            for r in (run, other):
+                self._spot(RAISED if digits and off > 0.05 * near else TOUCHING, r)
+
+    def _spot(self, why: str, run: _Run) -> None:
+        self.spots.append((why, run.low, run.high))
 
     # ------------------------------------------------------------------------------------------------ is it shown?
     def flush(self) -> None:
         """The run is over: is it on the page, in a colour one can see, and not over other text?"""
         run, self.run = self.run, None
-        if run is None or run.first is None:
+        if run is None:
             return
-        before, self.before = self.before, run
+        points = [(p[0] + f * run.up[0], p[1] + f * run.up[1]) for p in (run.at, run.end, run.first or run.at, run.last or run.at) for f in (-0.25, 0.9)]
+        for b in run.drawn:
+            points += [(b[0], b[1]), (b[2], b[3])]
+        _x, run.low, _z, run.high = _bounds(points)
+        for why in run.why:
+            self._spot(why, run)
+        if run.first is None:
+            return
         s = run.s
         a = [(p[0] + f * run.up[0], p[1] + f * run.up[1]) for p in (run.first, run.last) for f in (0.08, 0.6)]       # what makes a letter or digit readable
         box = _bounds(a)
@@ -716,19 +872,21 @@ class _Page:
             self.doubts.add(CUT)
         if s.effect:
             self.doubts.add(MASKED)
-        elif not self._visible(s, box):
-            self.doubts.add(FAINT)
-        for _run, other in self.shown.near(box):
+        elif DRAWN not in run.why and not self._visible(s, box, math.hypot(*run.up)):
+            self.doubts.add(FAINT)                           # a drawn letter paints itself: its own doubt stands
+        for under, other in self.shown.near(box):
             self.doc.spend(1)
             if other[0] < box[2] and box[0] < other[2] and other[1] < box[3] and box[1] < other[3]:
                 w = min(box[2], other[2]) - max(box[0], other[0])
                 if w > min(0.15 * math.hypot(*run.up), 0.25 * min(box[2] - box[0], other[2] - other[0])):        # a point is narrow
-                    self.doubts.add(OVERPRINT)
-                    break
-        self._order(run, box, before)
+                    self._spot(OVERPRINT, run)
+                    self._spot(OVERPRINT, under)
+        self._order(run, box)
+        self._touching(run, box)
         self.shown.add(box, (run, box))
+        self.latest = run
 
-    def _order(self, run: _Run, box: tuple, before: _Run | None) -> None:
+    def _order(self, run: _Run, box: tuple) -> None:
         """Whether the run stands where the file shows it: a digit put later into the gap before "5" makes "15" of it, and the text
         says "5 1". Text close beside the run must be the text shown just before it, and stand before it."""
         up = math.hypot(*run.up)
@@ -746,14 +904,19 @@ class _Page:
             after = start - ((run.last[0] - x) * dx + (run.last[1] - y) * dy)
             raised = off > 0.25 * size                       # an exponent or an index: it matters between digits (RAISED)
             if -0.3 * size < after <= 0.5 * size and start > 0 and not (raised and not _power(words[-1:], theirs[:1])):
-                self.doubts.add(ORDER)
+                self._spot(ORDER, run)
             if -0.5 * size <= end < 0.3 * size and start < 0 and (left is None or end >= left[0]):
                 left = (end, other, not raised or _power(theirs[-1:], words[:1]))
-        if left is not None and left[2] and left[1] is not before:
-            self.doubts.add(ORDER)
+        if left is not None and left[2] and left[1] is not self.latest:
+            self._spot(ORDER, run)
 
-    def _visible(self, s: _State, box: tuple) -> bool:
+    def _visible(self, s: _State, box: tuple, up: float) -> bool:
         """Whether the text has another colour than everything it can stand on: the page (white) and what was painted there before."""
+        if s.altered:
+            return False
+        width = s.line * math.sqrt(abs(s.ctm[0] * s.ctm[3] - s.ctm[1] * s.ctm[2]))
+        if s.mode in (1, 5) and (s.dash or width < 0.1):     # outlines in pieces, or too thin to be seen
+            return False
         under, wide = [], box[2] - box[0]
         for area, clips, colour, alpha in reversed(self.paints.near(box)):
             got = self._holds(area, clips, box)
@@ -773,6 +936,9 @@ class _Page:
             grounds = new if got == IN else grounds | new
             if len(grounds) > 64:
                 return False
+        if s.mode in (2, 6) and width > 0.03 * up and not (
+                s.stroke is not None and all(_contrast(_blend(s.stroke, s.stroke_alpha, g), g) >= CONTRAST for g in grounds)):
+            return False                                     # an outline in the colour of the ground eats the letter
         inks = [(s.fill, s.fill_alpha)] * (s.mode in (0, 2, 4, 6)) + [(s.stroke, s.stroke_alpha)] * (s.mode in (1, 2, 5, 6))
         return any(ink is not None and all(_contrast(_blend(ink, alpha, g), g) >= CONTRAST for g in grounds) for ink, alpha in inks)
 
@@ -780,6 +946,58 @@ class _Page:
 def _power(last: str, first: str) -> bool:
     """Whether a letter raised or lowered beside a digit makes another number of it: 10 and a raised 2 or -3."""
     return last.isdigit() and (first.isdigit() or first != "" and first in "+-\u2212\u2013")
+
+
+def _covers(doc: Document, font: Font, code: int) -> tuple | None:
+    """The box, in glyph space, of everything the drawing of a Type3 letter can paint (control points and line widths included): () for a
+    letter without a drawing, None when the drawing does more than paint paths and pictures."""
+    if code not in font.glyphs:
+        return ()
+    if not isinstance(s := font.glyphs[code], Stream):
+        return None
+    lx, args, m, saved, points, wide = Lexer(doc.decode(s)), [], _IDENTITY, [], [], 1.0
+    while (t := lx.next()) is not None:
+        doc.spend(3)
+        if not isinstance(t, Op):
+            args.append(t)
+            continue
+        if t in ("m", "l", "c", "v", "y"):
+            n = _numbers(args, len(args))
+            points += [_at(m, n[i], n[i + 1]) for i in range(0, len(n) - 1, 2)]
+        elif t == "re":
+            x, y, w, h = _numbers(args, 4)
+            points += [_at(m, *q) for q in ((x, y), (x + w, y), (x + w, y + h), (x, y + h))]
+        elif t == "cm":
+            m = _mul(tuple(_numbers(args, 6)), m)
+        elif t == "q":
+            saved.append(m)
+        elif t == "Q" and saved:
+            m = saved.pop()
+        elif t == "w":
+            wide = max(wide, abs(_numbers(args, 1)[0]))
+        elif t in ("Do", "BI"):
+            if t == "Do":
+                d = doc.get(font.resources.get("XObject")) if isinstance(font.resources, dict) else None
+                x = doc.get(d.get(str(args[-1]))) if isinstance(d, dict) and args else None
+                if not isinstance(x, Stream) or x.d.get("Subtype") != "Image":
+                    return None
+            else:
+                end = _EI.search(lx.b, lx.i)
+                if end is None:
+                    return None
+                lx.i = end.end()
+            points += [_at(m, *q) for q in ((0, 0), (1, 0), (1, 1), (0, 1))]
+        elif t not in _DRAWS:
+            return None
+        if t in ("S", "s", "B", "B*", "b", "b*") and points:
+            edge = wide * 10 * max(1.0, *(abs(x) for x in m[:4]))      # mitred corners reach ten line widths
+            b = _bounds(points)
+            points = [(b[0] - edge, b[1] - edge), (b[2] + edge, b[3] + edge)]
+        args = []
+    return _bounds(points) if points else ()
+
+
+_DRAWS = {"d0", "d1", "h", "f", "F", "f*", "S", "s", "B", "B*", "b", "b*", "n", "W", "W*", "g", "G", "rg", "RG", "k", "K", "J", "j", "M", "d", "i", "ri", "Q"}
 
 
 def _attached(ch: str) -> bool:
@@ -806,7 +1024,7 @@ def _clip(even_odd: bool):
 
 
 _OPERATORS = {
-    "q": _Page._save, "Q": _Page._restore, "cm": _Page._cm, "gs": _Page._gs, "w": _set("line"), "m": _Page._m, "l": _Page._l, "c": _Page._c,
+    "q": _Page._save, "Q": _Page._restore, "cm": _Page._cm, "gs": _Page._gs, "d": _Page._d, "w": _set("line"), "m": _Page._m, "l": _Page._l, "c": _Page._c,
     "v": lambda p, a, r: p._c(a, r, "v"), "y": lambda p, a, r: p._c(a, r, "y"), "h": _Page._h, "re": _Page._re, "W": _clip(False), "W*": _clip(True),
     **{op: (lambda p, a, r, op=op: p._paint(op)) for op in ("f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "n")},
     "sh": _Page._shade, "Do": _Page._do, "BDC": _Page._marked, "BMC": _Page._marked,
@@ -818,30 +1036,25 @@ _OPERATORS = {
     "T*": lambda p, a, r: p._td([0, -p.s.tl], r), "Tj": _Page._tj, "'": _Page._next_line, '"': _Page._next_line_spaced, "TJ": _Page._big_tj,
     "Tc": _set("tc"), "Tw": _set("tw"), "Tz": _set("tz", 0.01), "TL": _set("tl"), "Ts": _set("rise"), "Tr": _set("mode"),
 }
-_IGNORED = {"ET", "EMC", "MP", "DP", "ri", "i", "d", "J", "j", "M"}      # they change neither what is shown nor where
+_IGNORED = {"ET", "EMC", "MP", "DP", "ri", "i", "J", "j", "M"}      # they change neither what is shown nor where
 
 
 class _Pages(Document):
     def __init__(self, data: bytes) -> None:
         super().__init__(data)
-        self.ops, self.work, self.unit, self.fonts = MAX_OPS, MAX_WORK, 1.0, {}
+        self.ops, self.unit, self.fonts = MAX_OPS, 1.0, {}
 
     def spend_op(self, n: int = 1) -> None:
         self.ops -= n
         if self.ops < 0:
             raise Limit("too much content")
 
-    def spend(self, n: int) -> None:
-        self.work -= n + 1
-        if self.work < 0:
-            raise Limit("too much content")
-
     def font(self, f: Any) -> Font:
-        if not isinstance(f, Ref):
-            return read_font(self, f)
-        if f not in self.fonts:
-            self.fonts[f] = read_font(self, f)
-        return self.fonts[f]
+        key = f if isinstance(f, Ref) else id(f)             # a font written into the resources: kept with it, so the id stays its own
+        if key not in self.fonts:
+            self.spend(FORM_OPS)
+            self.fonts[key] = (f, read_font(self, f))
+        return self.fonts[key][1]
 
     def pages(self) -> Iterator[dict]:
         """The pages in document order, each with what it inherits (Resources, MediaBox, CropBox). A viewer finds its way by Type, Kids,
@@ -910,27 +1123,39 @@ def _where(pages: list[int]) -> str:
     return f"page{'s' if len(pages) > 1 else ''} {', '.join(map(str, pages[:5]))}" + (f" and {len(pages) - 5} more" if len(pages) > 5 else "")
 
 
-@lru_cache(maxsize=4)                      # a compilation and a context ask for the same file again
 def read_pdf(data: bytes) -> Reading:
-    """The text of the document's pages and every doubt about it (module docstring)."""
-    at = data[:1024].find(b"%PDF-") 
+    """The text of the document's pages, where its lines stand, and every doubt about it with its place (module docstring). The caller
+    that serves others runs it in a process of its own (asmh.arch.source_host): the bounds here are on work, not on time."""
+    at = data[:1024].find(b"%PDF-")
     if at < 0:
         return Reading(None, ("not a PDF file",))
     try:
-        doc, texts, where = _Pages(data[at:]), [], {}
+        doc, texts, lines, spots, size = _Pages(data[at:]), [], [], [], 0
         for n, page in enumerate(doc.pages(), 1):
             box, res, unit = doc.box(page), doc.get(page.get("Resources")), doc.get(page.get("UserUnit"))
             if box is None:
-                where.setdefault(MISSING, []).append(n)      # without a page size nothing says what is on the page
+                spots.append((MISSING, n, None, None))       # without a page size nothing says what is on the page
                 continue
             doc.unit = float(unit) if isinstance(unit, (int, float)) and unit > 0 else 1.0
             p = _Page(doc, page, res if isinstance(res, dict) else {}, box)
-            texts.append(p.text())
-            for d in p.doubts:
-                where.setdefault(d, []).append(n)
-        doubts = [f"{d} ({_where(v)})" for d, v in sorted(where.items(), key=lambda x: (x[1][0], x[0]))] + doc.beside_the_pages()
-        text = "\n".join(texts)
-        return Reading(text, tuple(doubts if text.strip() else [*doubts, NO_TEXT]))
+            for text, low, high in p.lines():
+                texts.append(text)
+                lines.append((n, low, high))
+                size += len(text) + 1
+            if size > MAX_CHARS:
+                raise Limit("too much text")
+            places = dict.fromkeys(p.spots)
+            if len(places) > MAX_SPOTS:                      # doubts all over the page are doubts about the page
+                places = dict.fromkeys((d, None, None) for d, _low, _high in places)
+            spots += [(d, n, None, None) for d in sorted(p.doubts)] + [(d, n, low, high) for d, low, high in places]
+        where: dict[str, list[int]] = {}
+        for d, n, _low, _high in spots:
+            if n not in where.setdefault(d, []):
+                where[d].append(n)
+        text, whole = "\n".join(texts), doc.beside_the_pages()
+        whole += [] if text.strip() else [NO_TEXT]
+        doubts = [f"{d} ({_where(v)})" for d, v in sorted(where.items(), key=lambda x: (x[1][0], x[0]))] + whole
+        return Reading(text, tuple(doubts), tuple(lines), (*((d, 0, None, None) for d in whole), *spots))
     except (Bad, RecursionError, OverflowError, ValueError, KeyError, TypeError, IndexError, AttributeError, ZeroDivisionError) as e:
         return Reading(None, ("the file cannot be read as a PDF" + (f": {e}" if isinstance(e, Bad) else ""),))
 
