@@ -69,7 +69,7 @@
     },
     "holds": [
      {
-      "name": "(?i)imsi|subscriber|msin|id$|identi|number",
+      "role": "identifier",
       "holds": [
        "001"
       ],
@@ -82,7 +82,19 @@
      }
     ],
     "says": [
-     "(?i)accept"
+     {
+      "word": "ACCEPT",
+      "instead": "REJECT\\w*|RELEASED|ERROR|DENIED|REFUSED"
+     }
+    ],
+    "input": {
+     "of": "attached|registered",
+     "is": "ABSENT"
+    },
+    "uncontradicted": [
+     {
+      "means": "attached"
+     }
     ]
    },
    "detach": {
@@ -98,7 +110,7 @@
     },
     "holds": [
      {
-      "name": "(?i)imsi|subscriber|msin|id$|identi|number",
+      "role": "identifier",
       "holds": [
        "001"
       ],
@@ -111,10 +123,22 @@
      }
     ],
     "says": [
-     "(?i)released"
+     {
+      "word": "RELEASED",
+      "instead": "REJECT\\w*|ACCEPT|ERROR|DENIED|REFUSED",
+      "otherwise": "RELEASED|ACCEPT"
+     }
     ],
     "errors": [
-     "(?i)unknown|not attached|no such|never attached"
+     {}
+    ],
+    "input": {
+     "of": "subscriber|attach|imsi"
+    },
+    "uncontradicted": [
+     {
+      "means": "detached"
+     }
     ]
    },
    "subscriber": {
@@ -125,8 +149,14 @@
      "R2.AC1"
     ],
     "run": [
-     "(?i)attach",
-     "(?i)detach"
+     {
+      "on": "(?i)attach",
+      "to": "PRESENT"
+     },
+     {
+      "on": "(?i)detach",
+      "to": "ABSENT"
+     }
     ]
    }
   },

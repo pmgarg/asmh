@@ -41,12 +41,9 @@
     "criteria": [
      "R1.AC1"
     ],
-    "signature": {
-     "operation": "^GET /approvers"
-    },
     "accepts": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "name": "^amount$",
       "holds": [
        1200,
        "1200"
@@ -75,7 +72,39 @@
      }
     ],
     "says": [
-     "(?i)\\btwo\\b|\\b2\\b|second|limit|above|exceed"
+     {
+      "rule": [
+       [
+        1200,
+        2
+       ],
+       [
+        1000,
+        {
+         "not": 2
+        }
+       ],
+       [
+        100,
+        {
+         "not": 2
+        }
+       ]
+      ],
+      "defers": "(?i)policy|limit",
+      "limit": 1000
+     }
+    ],
+    "request": "GET /approvers?amount=1200",
+    "input": {
+     "of": "amount",
+     "in": "expense|request|query",
+     "given": 1200
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     }
     ]
    }
   },

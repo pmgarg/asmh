@@ -68,9 +68,6 @@
     "criteria": [
      "R1.AC1"
     ],
-    "signature": {
-     "operation": "^GET /retention/\\S+"
-    },
     "answers": [
      {
       "name": "(?i)year|retention|duration|period|value|time",
@@ -88,7 +85,22 @@
      }
     ],
     "says": [
-     "(?i)\\b10\\b|year|class|table"
+     {
+      "value": 10,
+      "unit": "years?",
+      "except": "letter",
+      "defers": "(?i)table|class|retention"
+     }
+    ],
+    "request": "GET /retention/invoice",
+    "input": {
+     "of": "class|invoice|document",
+     "in": "request"
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     }
     ]
    },
    "end": {
@@ -98,9 +110,6 @@
     "criteria": [
      "R2.AC1"
     ],
-    "signature": {
-     "operation": "^GET /documents/\\S+/end$"
-    },
     "answers": [
      {
       "name": "(?i)date|end|until|expir|delet|retention",
@@ -117,7 +126,25 @@
      }
     ],
     "says": [
-     "(?i)start|issue|paid|payment|confirm|\\bdate\\b"
+     {
+      "means": "counted",
+      "of": "(?i)start|issue|paid|payment|confirm|\\bdate\\b"
+     }
+    ],
+    "request": "GET /documents/1/end",
+    "input": {
+     "of": "document|invoice|\\bid\\b",
+     "in": "request"
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     },
+     {
+      "value": 10,
+      "unit": "years?",
+      "except": "letter"
+     }
     ]
    }
   },

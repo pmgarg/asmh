@@ -7,30 +7,48 @@ does it REFUSE a value of another kind? An untyped name, `{}` and an unknown typ
 
 A case's reference states (each key optional, at least one per interface):
 
-  accepts, answers, holds   fields of the request, of the result, of the stored record or message: {name (regular expression), holds
-                            [values, one of which must fit], refuses [values, none of which may fit], list (inside an array), whole (the bare
-                            value without a name is fine too)}
-  says                      expressions the postconditions must meet
-  errors                    expressions, each met by one declared error
+  accepts, answers, holds   fields of the request, of the result, of the stored record or message: {name | role, holds [values, one of which
+                            must fit], refuses [values, none of which may fit], list (inside an array), whole (the bare value without a
+                            name is fine too)}. `name` is an expression: the criterion fixes the name. `role` (ROLES) leaves the name FREE:
+                            any name of that role, or a name of no known role that the whole design uses for it (`names_of`)
+  request                   "GET /expenses/EXP-2", a request of the criterion the operation must serve; its placeholders and its paging are free
+  says                      facts (asmh.arch.design_facts) the postconditions must state and may not contradict
+  uncontradicted            facts the postconditions may leave out and may not contradict
+  input                     {of, role, in, given, is, also}: the input of the criterion, for conditions: "an expense without an amount" is another one.
+                            `also`: other words for a condition that holds in the case
+  errors                    [{code}]: one declared error, with this code if the criterion gives one, for the OTHER class of that input. No declared
+                            error may be raised on the criterion's own input, no declared error of the other class may have another HTTP status
   names                     an expression the id, name, location or signature must meet
-  units, tolerance          of a numeric routine: an expression for the units, the largest absolute tolerance
-  run                       events, in order, that take the state machine from a state through others and back to it
+  units                     "SAME_AS_INPUT": the routine works in any unit and its result is in the unit of its input
+  tolerance                 the largest absolute tolerance of a numeric routine
+  run                       [{on, to}]: events, in order, that take the state machine from a state through others and back to it; `to` says whether
+                            the state after it is one in which the subject is PRESENT or ABSENT (attached, detached)
 
-TRUST: only the compiled design is read. Nothing here knows whether the statements are true, only that they are there and can be
-checked: a wrong but concrete design is found by the values of the reference and by the protected tests, not by this module."""
+TRUST: only the compiled design is read. Nothing here knows whether the design would work, only what it states: values, types, conditions
+and transitions are compared as data, prose by `design_facts`, where a statement that cannot be decided is not shown. What neither can
+see is left to the protected tests."""
 from __future__ import annotations
 
 import json
 import math
 import re
+from http import HTTPStatus
 from typing import Any, Iterable, Iterator, Mapping
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
 from asmh.arch.compiler import tolerance_of
+from asmh.arch.design_facts import ABSENT, FACTS, PRESENT, fact_problems, reading, sentences, told
 
 CONTENT_KEYS = ("accepts", "answers", "holds", "says", "errors", "names", "units", "tolerance", "run")
+_WORD = r"(?:^|_|(?<=[a-z0-9])(?=[A-Z]))"                            # where a word of a field name starts: total_amount, totalAmount
+ROLES = {                                                            # what a field is, by the words of its name
+    "identifier": re.compile(r"(?i:(?:^|_|expense|order|subscriber)(?:id|identifier|identity|number|no|ref|reference|key|code|uuid|guid)$)|I[dD]$|(?i:imsi|msin|subscriber$)"),
+    "amount": re.compile(rf"{_WORD}(?i:amount|value|total|sum|price|cents|eur|euros?|cost|fee|charge|money)(?![a-z])"),
+    "time": re.compile(rf"{_WORD}(?i:date|time|timestamp|day|month|year|created|updated|deleted|at|until|since|expires|expiry|end|start|duration)s?(?![a-z])"),
+    "count": re.compile(rf"{_WORD}(?i:count|quantity|qty|size|length|version|revision|page|index|position|rank|priority|age|limit|offset|days|years|approvers)(?![a-z])"),
+    "label": re.compile(rf"{_WORD}(?i:name|status|state|type|kind|title|description|note|comment|category|currency|unit|department|email|user|employee|owner|colou?r|error|message)(?![a-z])")}
 FACETS = {
     "accepts": (("parameters", "request", "request_schema", "request_body", "requestBody", "body", "payload", "payload_schema", "inputs", "input",
                  "arguments", "query", "path_parameters", "fields_in", "fields"), "event_in"),
@@ -263,25 +281,45 @@ def declared(i: Mapping[str, Any], facet: str, comp: Mapping[str, Any] | None = 
     return out
 
 
-def field_problems(what: str, schemas: Iterable[Mapping[str, Any]], want: Mapping[str, Any]) -> list[str]:
-    """[] when one of the schemas has the wanted field: always there, holding the case's value and refusing another kind of value."""
-    rx, near = want.get("name", ""), []
+def names_of(role: str, uses: Iterable[tuple[str, Iterable[Mapping[str, Any]], Mapping[str, Any]]]) -> list[str]:
+    """The design's own name for a role when no name in it is one of the role's: the one name of no known role that holds the case's values in
+    every place that needs the role, [] when there is none or more than one. `uses`: (interface, its schemas, the wanted field)."""
+    own: dict[str, set[str]] = {}
+    places = set()
+    for place, schemas, want in uses:
+        places.add(place)
+        for name, sub, needed, in_list in (f for s in schemas for f in fields(s) if f[0]):
+            if ROLES[role].search(name):
+                return []
+            if not any(rx.search(name) for rx in ROLES.values()) and _why_not(sub, needed, in_list, want) is None:
+                own.setdefault(name, set()).add(place)
+    everywhere = [n for n, at in own.items() if at == places]
+    return everywhere if len(own) == 1 and len(places) > 1 else []
+
+
+def _why_not(sub: Mapping[str, Any], needed: bool, in_list: bool, want: Mapping[str, Any]) -> str | None:
+    if want.get("list") and not in_list:
+        return "is not in a list"
+    if not needed:
+        return "is optional"
+    if not any(fits(sub, v) for v in want["holds"]):
+        return f"cannot hold {want['holds'][0]!r}"
+    bad = [v for v in want.get("refuses") or () if fits(sub, v)]
+    return f"has no usable type (it takes {bad[0]!r} as well)" if bad else None
+
+
+def field_problems(what: str, schemas: Iterable[Mapping[str, Any]], want: Mapping[str, Any], own: Iterable[str] = ()) -> list[str]:
+    """[] when one of the schemas has the wanted field: always there, holding the case's value and refusing another kind of value. `own`: the
+    design's names for the role of the field (`names_of`)."""
+    rx, near = ROLES[want["role"]] if "role" in want else re.compile(want.get("name") or "(?!)"), []
     for s in schemas:
         for name, sub, needed, in_list in fields(s):
-            if not (re.search(rx, name) if name else want.get("whole")):
+            if not (rx.search(name) or name in own if name else want.get("whole")):
                 continue
-            if want.get("list") and not in_list:
-                why = "is not in a list"
-            elif not needed:
-                why = "is optional"
-            elif not any(fits(sub, v) for v in want["holds"]):
-                why = f"cannot hold {want['holds'][0]!r}"
-            elif (bad := [v for v in want.get("refuses") or () if fits(sub, v)]):
-                why = f"has no usable type (it takes {bad[0]!r} as well)"
-            else:
+            if (why := _why_not(sub, needed, in_list, want)) is None:
                 return []
             near.append(f"{what} {name or 'value'!r} {why}")
-    return near[:1] or [f"{what} have no field {rx!r}"]
+    return near[:1] or [f"{what} have no field for the {want['role']}" if "role" in want else f"{what} have no field {want.get('name')!r}"]
 
 
 def _leaves(v: Any) -> list[str]:
@@ -306,38 +344,152 @@ def _transitions(sig: Mapping[str, Any]) -> list[tuple[str, str, str]]:
     return out
 
 
-def _runs(sig: Mapping[str, Any], events: Iterable[str]) -> bool:
-    """Whether the events take the machine from one of its states through others back to it, over states it declares."""
+_STATE = {PRESENT: r"attached|registered|connected|active|online|known|admitted|bound|joined|up|on|in|busy",
+          ABSENT: r"detached|deregistered|unregistered|unattached|disconnected|idle|inactive|offline|released|null|none|unknown|off|out|free|initial"}
+
+
+def _state(name: str, sig: Mapping[str, Any]) -> str | None:
+    """Whether the subject is there in this state, from its name ("NOT_ATTACHED", "MM-IDLE") or, for another name, the declared initial state."""
+    words = re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", name).lower())
+    said = next((k for w in words for k, rx in _STATE.items() if re.fullmatch(rx, w)), None)
+    if said and {"not", "no", "non", "never"} & set(words):
+        said = ABSENT if said == PRESENT else PRESENT
+    return said or (ABSENT if name == str(sig.get("initial") or sig.get("initial_state") or "") else None)
+
+
+def _run_problems(i: Mapping[str, Any], steps: Iterable[Mapping[str, str]]) -> list[str]:
+    """The machine as data: the steps lead from one of its states through others back to it, each into a state of the right kind; no transition on
+    their events leads to the other kind; one event leads from one state to one other; and its postconditions tell the same transitions."""
+    sig, steps, out = i.get("signature") or {}, list(steps), []
     states = {str(s.get("name") if isinstance(s, Mapping) else s) for s in sig.get("states") or ()}
-    ts = [t for t in _transitions(sig) if t[0] in states and t[2] in states and t[0] != t[2]]
+    ts = [t for t in _transitions(sig) if t[0] in states and t[2] in states]
     paths = [(s, s) for s in states]
-    for rx in events:
-        paths = [(start, b) for start, at in paths for a, on, b in ts if a == at and re.search(rx, on)]
-    return any(a == b for a, b in paths)
+    for w in steps:
+        paths = [(start, b) for start, at in paths for a, on, b in ts if a == at and a != b and re.search(w["on"], on)
+                 and (_state(b, sig) or w["to"]) == w["to"] and (_state(a, sig) or "") != w["to"] and (_state(a, sig) or _state(b, sig))]
+    if not any(a == b for a, b in paths):
+        out.append(f"no run of the machine takes {[w['on'] for w in steps]} and ends where it started: {json.dumps(sig.get('transitions'))[:200]}")
+    out += [f"transition {a} on {on} leads to {b}" for a, on, b in ts for w in steps if re.search(w["on"], on) and _state(b, sig) not in (None, w["to"])]
+    out += [f"{a} on {on} leads to more than one state" for a, on in sorted({t[:2] for t in ts}) if len({t[2] for t in ts if t[:2] == (a, on)}) > 1]
+    for text in sentences((i.get("semantics") or {}).get("postconditions") or ()):
+        for part in re.split(r",\s+|\s+and\s+(?=\w+ (?:takes|moves|leads|brings|returns))", text):
+            on = {t[1] for t in ts if re.search(rf"\b{re.escape(t[1])}\b", part)}
+            to = {s for s in states if re.search(rf"\b(?:to|into|becomes|->) (?:the )?(?:state )?{re.escape(s)}\b", part, re.I)}
+            if len(on) == len(to) == 1 and not re.search(r"\b(?:not|never|no)\b", part, re.I) and not any({t[1]} == on and {t[2]} == to for t in ts):
+                out.append(f"{part!r} is no transition of the machine")
+    return out
 
 
-def content_problems(i: Mapping[str, Any], want: Mapping[str, Any], comp: Mapping[str, Any] | None = None) -> list[str]:
-    """What the interface leaves open of what the case requires of it."""
-    sig, sem, out = i.get("signature") or {}, i.get("semantics") or {}, []
+# ------------------------------------------------------------------------------------------------ an operation against a request
+def serves(operation: Any, request: str) -> bool:
+    """Whether an operation answers the request of a criterion. A placeholder ({id}, :id, <id>) takes any one segment; a query parameter with a
+    placeholder or no value (paging) is free; one with a fixed value narrows the operation, so the request must have it."""
+    def parts(text: Any) -> tuple[str, list[str], dict[str, str]]:
+        verb, _, rest = " ".join(str(text).split()).partition(" ")
+        path, _, query = rest.partition("?")
+        return verb.upper(), path.strip("/").split("/"), {k: v for k, _, v in (q.partition("=") for q in query.split("&") if q)}
+
+    def free(v: str) -> bool:
+        return re.fullmatch(r"\{[^{}]+\}|<[^<>]+>|:\w+", v) is not None
+    (verb, path, query), (want, at, asked) = parts(operation), parts(request)
+    return verb == want and len(path) == len(at) and all(p == a or free(p) for p, a in zip(path, at)) \
+        and all(not v or free(v) or asked.get(re.sub(r"\W", "", k)) == v for k, v in query.items())
+
+
+# ------------------------------------------------------------------------------------------------ units, errors
+_ANY_UNIT = frozenset("""1 one none no unit units unitless less dimensionless dimension scalar pure number numbers any arbitrary generic whatever same as of in the a an its is
+    are own input inputs output outputs result value values element elements item items entry entries list data caller caller's user program uses used use chosen given
+    supplied passed keep keeps kept preserve preserves preserved unchanged inherited inherits agnostic independent free n/a na applicable for all both that which by
+    from to with they come comes measured identical equal equals like have has whose it them these those""".split())
+
+
+def _unit_problem(units: Any, own: Iterable[str]) -> str | None:
+    """SAME_AS_INPUT: every word of the stated units is one of "no unit", "any unit", "the unit of the input" or a parameter's name; a word that is
+    none of these names a unit, or says something nobody here can read."""
+    stated, mine = [u for u in _leaves(units) if u] if units is not None else [], {w.lower() for o in own for w in re.findall(r"\w+", o)}
+    strange = [w for u in stated for w in re.findall(r"[^\s,;:()\[\]\"`.]+", re.sub(r"\bnot applicable\b", "none", u.lower().replace("-", " "))) if w not in _ANY_UNIT | mine]
+    if stated and not strange:
+        return None
+    return f"units {units!r}" + (f": {strange[0]!r} is not the unit of the input" if strange else " state nothing")
+
+
+_PHRASES = {s.phrase.upper().replace(" ", "_").replace("-", "_"): s.value for s in HTTPStatus}
+
+
+def _statuses(e: Mapping[str, Any]) -> set[int]:
+    code, text = str(e.get("code") or ""), str(e.get("condition") or "")
+    found = {int(x) for x in re.findall(r"(?<!\d)[1-5]\d\d(?!\d)", code)} | {int(x) for x in re.findall(r"\bHTTP (?:status )?([1-5]\d\d)\b", text)}
+    return found or {n for p, n in _PHRASES.items() if p == re.sub(r"\W+", "_", code.upper())}
+
+
+def _case_input(want: Mapping[str, Any], own: Mapping[str, Iterable[str]]) -> dict[str, Any] | None:
+    """The input class of the criterion with the names the design has for it."""
+    if not (got := want.get("input")):
+        return None
+    names = [re.escape(n) for n in own.get(got.get("role") or "", ())]
+    of = "|".join([got["of"], *(rf"\b{n}\b" for n in names)])
+    return {**got, "of": of}
+
+
+def _error_problems(sem: Mapping[str, Any], want: Mapping[str, Any], case: Mapping[str, Any] | None) -> list[str]:
+    if not case:
+        return []
+    mine = case.get("is", PRESENT)
+    other = ABSENT if mine == PRESENT else PRESENT
+    rows = [(e, reading(str(e.get("condition")).replace("_", " "), case["of"], case.get("in", ""), case.get("given"))) for e in sem.get("errors") or ()]
+    out = [f"error {e.get('code')} is raised on the case's own input: {e.get('condition')!r}" for e, r in rows if mine in r]
+    raised = [e for e, r in rows if mine not in r and r & {other, "INVALID"}]
+    for w in want.get("errors") or ():
+        code = str(w.get("code") or "")
+        held = [e for e in raised if not code or (int(code) in _statuses(e) if code.isdigit() else code in f"{e.get('code')} {e.get('condition')}")]
+        if not held:
+            out.append(f"no declared error is {code or 'one'} for the input without {want['input'].get('role') or want['input']['of']}")
+        out += [f"error {e.get('code')} for {e.get('condition')!r}, the criterion says {code}" for e, r in rows
+                if code.isdigit() and other in r and mine not in r and _statuses(e) and int(code) not in _statuses(e)]
+    return out
+
+
+def content_problems(i: Mapping[str, Any], want: Mapping[str, Any], comp: Mapping[str, Any] | None = None,
+                     own: Mapping[str, Iterable[str]] | None = None) -> list[str]:
+    """What the interface leaves open of what the case requires of it, and what it says against it. `own`: {role: the design's name for it}."""
+    sig, sem, out, own = i.get("signature") or {}, i.get("semantics") or {}, [], own or {}
     for facet, what in (("accepts", "the request's fields"), ("answers", "the result's fields"), ("holds", "the record's fields")):
         if want.get(facet):
             got = declared(i, facet, comp)
             for w in want[facet]:
-                out += field_problems(what, got, w)
-    posts = " ; ".join(p for p in sem.get("postconditions") or () if not says_nothing(p, _own(i)))
-    out += [f"no postcondition says {rx!r}" for rx in want.get("says") or () if not re.search(rx, posts)]
-    errors = [f"{e.get('code')} {e.get('condition')}" for e in sem.get("errors") or ()]
-    out += [f"no declared error is {rx!r}" for rx in want.get("errors") or () if not any(re.search(rx, e) for e in errors)]
+                out += field_problems(what, got, w, own.get(w.get("role", ""), ()))
+    case, posts = _case_input(want, own), [p for p in sem.get("postconditions") or () if not says_nothing(p, _own(i))]
+    for fact, needed in [*((f, True) for f in want.get("says") or ()), *((f, False) for f in want.get("uncontradicted") or ())]:
+        shown, against = told(posts, fact, case)
+        out += [] if shown or against or not needed else [f"no postcondition says {json.dumps(fact, ensure_ascii=False)}"]
+        out += [f"against the case: {a}" for a in dict.fromkeys([*against, *told(sem.get("state_effects") or (), fact, case)[1]])]
+        if "stored" in json.dumps(fact) and sem.get("pure") is True:
+            out.append("it is declared pure, and has to store something")
+    out += _error_problems(sem, want, case)
     if (rx := want.get("names")) and not re.search(rx, " ".join([str(i.get(k)) for k in ("id", "name", "location")] + _leaves(sig))):
         out.append(f"nothing names {rx!r}")
-    if (rx := want.get("units")) and not (units := _leaves(sig.get("units"))) or rx and not all(re.search(rx, u) for u in units):
-        out.append(f"units {sig.get('units')!r}, expected {rx!r}")
+    if want.get("units") and (why := _unit_problem(sig.get("units"), [n for f in ("accepts", "answers") for s in declared(i, f, comp) for n, *_ in fields(s) if n])):
+        out.append(why)
     if (top := want.get("tolerance")) is not None and not ((tolerance_of(sig.get("tolerance")) or {}).get("abs", math.inf) <= top):
         out.append(f"tolerance {sig.get('tolerance')!r}, the case allows an absolute {top!r}")
-    if want.get("run") and not _runs(sig, want["run"]):
-        out.append(f"no run of the machine takes {want['run']} and ends where it started: {json.dumps(sig.get('transitions'))[:200]}")
+    if want.get("run"):
+        out += _run_problems(i, want["run"])
     return out
 
 
-__all__ = ["CONTENT_KEYS", "assertion_problems", "content_problems", "declared", "field_problems", "fields", "fits", "says_nothing", "schema_of",
-           "states_nothing", "vacuous"]
+def want_problems(want: Mapping[str, Any]) -> list[str]:
+    """What is wrong with what a case asks of one interface: a fact nobody can read, an unknown role, an error without the input it is about."""
+    out = [p for k in ("says", "uncontradicted") for f in want.get(k) or () for p in fact_problems(f)]
+    out += [f"field {f!r}: one of name, role, whole" for k in FACETS for f in want.get(k) or ()
+            if not ("name" in f or f.get("role") in ROLES or f.get("whole")) or "name" in f and "role" in f or not f.get("holds")]
+    if want.get("errors") and not want.get("input"):
+        out.append("errors without the input they are about")
+    if want.get("input") and not want["input"].get("of"):
+        out.append("an input without `of`")
+    if want.get("units") not in (None, "SAME_AS_INPUT"):
+        out.append(f"unknown rule for units {want['units']!r}")
+    return out + [f"run step {w!r}" for w in want.get("run") or () if not isinstance(w, Mapping) or not w.get("on") or w.get("to") not in (PRESENT, ABSENT)]
+
+
+__all__ = ["CONTENT_KEYS", "FACETS", "FACTS", "ROLES", "assertion_problems", "content_problems", "declared", "field_problems", "fields", "fits", "names_of",
+           "says_nothing", "schema_of", "serves", "states_nothing", "vacuous", "want_problems"]

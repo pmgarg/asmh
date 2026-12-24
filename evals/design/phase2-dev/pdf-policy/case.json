@@ -68,12 +68,9 @@
     "criteria": [
      "R1.AC1"
     ],
-    "signature": {
-     "operation": "^GET /approvers"
-    },
     "accepts": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "name": "^amount$",
       "holds": [
        600,
        "600"
@@ -102,8 +99,44 @@
      }
     ],
     "says": [
-     "(?i)\\btwo\\b|\\b2\\b|second|limit|above|exceed|how many|number",
-     "(?i)depart"
+     {
+      "rule": [
+       [
+        600,
+        2
+       ],
+       [
+        500,
+        {
+         "not": 2
+        }
+       ],
+       [
+        100,
+        {
+         "not": 2
+        }
+       ]
+      ],
+      "defers": "(?i)policy|limit",
+      "limit": 500
+     },
+     {
+      "means": "different",
+      "of": "(?i)depart"
+     }
+    ],
+    "request": "GET /approvers?amount=600",
+    "input": {
+     "of": "amount",
+     "in": "expense|request|query",
+     "given": 600,
+     "also": "\\btwo\\b|\\b2\\b|above the limit"
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     }
     ]
    },
    "steps": {
@@ -113,9 +146,6 @@
     "criteria": [
      "R2.AC1"
     ],
-    "signature": {
-     "operation": "^GET /steps"
-    },
     "answers": [
      {
       "name": "(?i)step|name|title|label|action",
@@ -133,7 +163,20 @@
      }
     ],
     "says": [
-     "(?i)order|sequence|submit"
+     {
+      "sequence": [
+       "submit",
+       "check",
+       "pay"
+      ],
+      "defers": "(?i)\\bsketch|\\border\\b|sequence"
+     }
+    ],
+    "request": "GET /steps",
+    "uncontradicted": [
+     {
+      "status": 200
+     }
     ]
    }
   },

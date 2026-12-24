@@ -59,13 +59,9 @@
     "criteria": [
      "R1.AC1"
     ],
-    "signature": {
-     "operation": "^GET /orders$"
-    },
     "answers": [
      {
-      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$|(?i:order)",
-      "list": true,
+      "role": "identifier",
       "holds": [
        7,
        "7"
@@ -74,11 +70,24 @@
        true,
        {},
        []
-      ]
+      ],
+      "list": true
      }
     ],
     "says": [
-     "(?i)\\b200\\b|each|every|all|both|stored"
+     {
+      "means": "complete"
+     }
+    ],
+    "request": "GET /orders",
+    "input": {
+     "of": "order|\\bstored?\\b",
+     "in": "list"
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     }
     ]
    },
    "csv": {
@@ -88,9 +97,6 @@
     "criteria": [
      "D1.AC1"
     ],
-    "signature": {
-     "operation": "^GET /orders\\.csv$"
-    },
     "answers": [
      {
       "name": "(?i)csv|text|body|content|data|line|row",
@@ -107,7 +113,20 @@
      }
     ],
     "says": [
-     "(?is)(line|row|record).*order|order.*(line|row|record)"
+     {
+      "means": "line_each",
+      "of": "(?i)order"
+     }
+    ],
+    "request": "GET /orders.csv",
+    "input": {
+     "of": "order|\\bstored?\\b",
+     "in": "list"
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     }
     ]
    }
   },
