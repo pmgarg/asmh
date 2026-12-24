@@ -1134,6 +1134,9 @@ class TaskContext:
             f"service must listen on all interfaces (0.0.0.0) on port {port}, never only on 127.0.0.1 or localhost, "
             "and must be ready to accept connections soon after it starts.",
             f"- It must write nothing under {ws} (keep any database or state file under /tmp or in memory).",
+            "- A build script runs with the source tree READ-ONLY too. It writes everything, the packaged artifact "
+            "included, below the folder in $ASMH_BUILD_OUT (use `${ASMH_BUILD_OUT:-.}` so it also works by hand); the "
+            "artifact's declared path is relative to that folder.",
             "Your own checks against 127.0.0.1 inside this workspace do not show these conditions: start the service "
             "exactly as above (binding 0.0.0.0) when you run it yourself."]
         if self.launch_configuration:
