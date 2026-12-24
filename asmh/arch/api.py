@@ -19,8 +19,8 @@ from asmh.arch.architecture import (ARCH_DIMENSIONS, HeldArtifacts, compare_arch
                                     freeze_basis, spike_meets, still_current)
 from asmh.arch.compat import compare as schema_compare  # noqa: F401
 from asmh.arch.compiler import (CompileResult, CycleError, ProposedSynthesizer, SpecSynthesizer,  # noqa: F401
-                                Synthesizer, compile_design, elicitation_questions, order_respected, planning_tasks,
-                                requirement_graph, spec_catalogue)
+                                Synthesizer, compile_design, criterion_realisers, elicitation_questions, order_problems,
+                                order_respected, planning_tasks, requirement_graph, spec_catalogue)
 from asmh.arch.coverage import (check_submitted_report, cli_only_criteria, coverage_report,  # noqa: F401
                                 derive_coverage, satisfaction)
 from asmh.arch.profiles import PROFILES, Profile, check_profile_record, profile  # noqa: F401
@@ -34,7 +34,7 @@ __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "Cap
            "ARCH_DIMENSIONS", "HeldArtifacts", "compare_architectures", "comparison_problems", "design_fingerprint",
            "feasibility_check", "feasibility_verdict", "freeze_basis", "spike_meets", "still_current", "schema_compare",
            "CompileResult", "CycleError", "ProposedSynthesizer", "SpecSynthesizer", "Synthesizer", "compile_design",
-           "elicitation_questions", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue",
+           "criterion_realisers", "elicitation_questions", "order_problems", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue",
            "check_submitted_report", "cli_only_criteria", "coverage_report", "derive_coverage", "satisfaction",
            "PROFILES", "Profile", "check_profile_record", "profile",
            "analyzer_required", "compat_analysis", "compat_evidence", "contract_digest", "tool_covers", "derive_flow_compat", "derive_implementation_state", "derive_interface_reuse",

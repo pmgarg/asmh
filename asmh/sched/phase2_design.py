@@ -224,6 +224,17 @@ def current_baseline(view: Any, project_id: str) -> dict | None:
     return max(recs, key=lambda d: d["sequence"], default=None)
 
 
+def implemented_interfaces(view: Any, project_id: str) -> set[str]:
+    """The interfaces of the design in force the design controller derived IMPLEMENTED or later (C10.13). Trusts only
+    its own record of exactly this design: absent, of another version or written by another identity, none is."""
+    rid = _stable(IMPLEMENTATION, project_id)
+    p, rec = view.projection(f"record:{IMPLEMENTATION}", rid), current_design_record(view, project_id)
+    if p is None or rec is None or p.data.get("design_digest") != design_record_digest(rec.data) \
+            or provenance_problem(view, IMPLEMENTATION, rid, CONTROLLER):
+        return set()
+    return {i for i, s in p.data["interfaces"].items() if STATES.index(s) >= STATES.index("IMPLEMENTED")}
+
+
 # ------------------------------------------------------------------------------------------------ the compilation
 def compile_proposal(view: Any, project_id: str, proposal: Mapping[str, Any], catalogue: Iterable[Mapping[str, Any]], *,
                      version: int, at: datetime) -> tuple[CompileResult | None, list[str]]:
@@ -791,5 +802,5 @@ class DesignCompiler:
 
 
 __all__ = ["CATALOGUE", "CONFIRMATION", "COVERAGE", "DesignCompiler", "EXTRACTION", "IMPLEMENTATION", "build_catalogue",
-           "compile_proposal", "confirmation", "extract", "extraction_id", "index_catalogue", "parse_spec",
+           "compile_proposal", "confirmation", "extract", "extraction_id", "implemented_interfaces", "index_catalogue", "parse_spec",
            "resolve_sources"]

@@ -36,6 +36,9 @@ are recorded as cancel requests right after (the scheduler cancels them with T18
    current approved version (an interface realising and a test obligation covering every criterion), every interface
    it targets is in that compilation, and an independent coverage check of that exact compilation is COMPLETE
    (`design_first(view, project_id, task) -> reasons`; the composition root's `ControlPlane._design_first`).
+11. compiled order (phase 2 S2.4.2, FR-AC-05, LLD C10.7; only when the design record in force is the design compiler's):
+   an IMPLEMENTATION task depends, directly or through others, on the task that builds each interface its own
+   interfaces call, unless that interface is implemented already (`design_order_errors`).
 
 Not here: K10 incident repairs (phase 6, R31).
 """
@@ -64,10 +67,11 @@ def effective_risk(declared: str, project_risk: str | None) -> str:
         raise ValidationError(f"project risk class {project_risk!r} is unknown: no task can be admitted")
     return max(declared, project_risk, key=RISK_ORDER.index)
 from asmh.sched.convergence import RECORD as CAPABILITY_REGISTER
-from asmh.arch.api import current_design_record
+from asmh.arch.api import criterion_realisers, current_design_record, order_problems
 from asmh.sched.design_stage import compilation_of, current_cli_only_criteria
 from asmh.sched.integration.controller import BASELINE_RECORD as VERIFIED_BASELINE
-from asmh.sched.planning import build_task_errors
+from asmh.sched.phase2_design import implemented_interfaces
+from asmh.sched.planning import BUILD_KINDS, build_task_errors
 from asmh.sched.project import MAX_ATTEMPTS, approved_requirement_refs
 from asmh.sched.scheduler import criterion_requirement, task_kinds
 
@@ -217,6 +221,45 @@ def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], ex
             f"carries the whole product, so that they extend it after it merges"]
 
 
+def design_order_errors(view, pid: str, add_tasks, ids: Mapping[str, str], existing: Mapping[str, Any],
+                        live: set[str], edges: list[tuple[str, str]]) -> list[str]:
+    """Check 11 (S2.4.2, C10.7): the new IMPLEMENTATION tasks follow the call edges of the compiled design. A task builds
+    the interfaces it names and those realising its criteria. An interface counts as implemented when a SUCCEEDED build
+    task carried its criteria or the design controller derived it IMPLEMENTED or later from signed evidence; a FAILED
+    task, or a record another identity wrote, implements nothing. Phase 1 designs carry no compiled order."""
+    new = [a for a in add_tasks if a["kind"] == "IMPLEMENTATION"]
+    rec = current_design_record(view, pid)
+    if not new or rec is None or "compiled" not in rec.data:
+        return []
+    comp, _ = compilation_of(rec)
+    if not comp:
+        return []                                      # check 10 refuses the task
+    by_criterion, defined = criterion_realisers(comp), {i["id"] for i in comp["interfaces"]}
+
+    def builds(data: Mapping[str, Any], named: bool = True) -> set[str]:
+        out = {i for c in data.get("acceptance_criteria_refs") or () for i in by_criterion.get(c, ())}
+        for r in (data.get("interface_refs") or ()) if named else ():
+            out.add(r["id"] if isinstance(r, Mapping) else str(r))
+        return out & defined
+
+    names = {ids[a["client_ref"]]: a["client_ref"] for a in add_tasks}
+    targets = {ids[a["client_ref"]]: builds(a) for a in add_tasks if a["kind"] in BUILD_KINDS}
+    built = implemented_interfaces(view, pid)
+    for t in live:
+        if existing[t].data.get("kind") in BUILD_KINDS and existing[t].state != "FAILED_TERMINAL":
+            targets[t] = builds(thaw(existing[t].data))
+            if existing[t].state == "SUCCEEDED":
+                built |= builds(thaw(existing[t].data), named=False)
+    deps: dict[str, set[str]] = {}
+    for a, b in edges:
+        deps.setdefault(a, set()).add(b)
+    show = lambda t: names.get(t, t)                                                               # noqa: E731
+    found = order_problems(comp, {show(t): v for t, v in targets.items()},
+                           {show(t): {show(d) for d in v} for t, v in deps.items()}, built,
+                           [a["client_ref"] for a in new])
+    return [f"C10.7 compiled order: {t}: {w}" for t, why in found.items() for w in why]
+
+
 class _Planned:
     """A task as planned (not yet committed), for the T03 checks admission can already decide."""
 
@@ -336,6 +379,7 @@ class PlannerAdmission:
             errs.append(f"FR-TG-01: dependency cycle through {[back.get(n, n) for n in cyc]}")
         else:
             errs += first_increment_errors(view, pid, body["add_tasks"], ids, existing, live, edges)
+            errs += design_order_errors(view, pid, body["add_tasks"], ids, existing, live, edges)    # 11. S2.4.2
         if errs:
             raise Rejected(errs)
         items = []

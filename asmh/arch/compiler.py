@@ -647,6 +647,55 @@ def planning_tasks(compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def criterion_realisers(compilation: Mapping[str, Any]) -> dict[str, set[str]]:
+    """criterion -> the interfaces an implementation of it must provide (C10.19): every realiser (JOINT), or only the
+    selected ones when the design declares the criterion ALTERNATIVE with a selection its realisers all contain."""
+    out: dict[str, set[str]] = {}
+    for i in compilation.get("interfaces") or ():
+        for c in i.get("realises") or ():
+            out.setdefault(c, set()).add(i["id"])
+    for m in compilation.get("realisation_modes") or ():
+        sel = set(m.get("selected") or ())
+        if m.get("mode") == "ALTERNATIVE" and sel and sel <= out.get(m.get("criterion"), set()):
+            out[m["criterion"]] = sel
+    return out
+
+
+def order_problems(compilation: Mapping[str, Any], targets: Mapping[str, Iterable[str]],
+                   depends_on: Mapping[str, Iterable[str]], built: Iterable[str] = (),
+                   check: Iterable[str] | None = None) -> dict[str, list[str]]:
+    """C10.7: a caller's task starts only after its callees are implemented. `targets`: task -> the interfaces it
+    builds, `depends_on`: task -> its direct dependencies, `built`: interfaces already implemented, `check`: the tasks
+    asked about (default all). Returns task -> problems; a task is in order when every callee of its interfaces is its
+    own, already built, or built by a task it depends on, directly or through others."""
+    targets = {t: set(v) for t, v in targets.items()}
+    built = set(built)
+    calls: dict[str, set[str]] = {}
+    for a, b in compilation.get("call_edges") or ():
+        calls.setdefault(a, set()).add(b)
+
+    def before(t: str) -> set[str]:
+        seen, todo = set(), list(depends_on.get(t, ()))
+        while todo:
+            d = todo.pop()
+            if d not in seen:
+                seen.add(d)
+                todo += depends_on.get(d, ())
+        return seen - {t}
+
+    out: dict[str, list[str]] = {}
+    for t in targets if check is None else check:
+        earlier = {i for d in before(t) for i in targets.get(d, ())}
+        need = {b: a for a in sorted(targets.get(t, ())) for b in calls.get(a, ())}
+        for b in sorted(set(need) - targets.get(t, set()) - built - earlier):
+            who = sorted(u for u, v in targets.items() if b in v and u != t)
+            out.setdefault(t, []).append(
+                f"it builds {need[b]}, which calls {b}: " +
+                (f"depend on {' or '.join(who)}, which builds {b}, or build both in one task" if who else
+                 f"no task builds {b}, and it is not implemented yet: plan it first or in this task"))
+    return out
+
+
 def order_respected(compilation: Mapping[str, Any], task_steps: Iterable[int]) -> bool:
     """AT-FR-AC-05: implementation tasks follow the compiled order (a task's step never precedes a callee's step)."""
     seen: set[int] = set()
@@ -659,6 +708,7 @@ def order_respected(compilation: Mapping[str, Any], task_steps: Iterable[int]) -
 
 
 __all__ = ["CompileResult", "CycleError", "LOW_CONFIDENCE", "MAX_INTERFACES_PER_NODE", "Node", "ProposedSynthesizer",
-           "RequirementGraph", "SpecSynthesizer", "Synthesizer", "compile_design", "derive_call_edges",
+           "RequirementGraph", "SpecSynthesizer", "Synthesizer", "compile_design", "criterion_realisers",
+           "derive_call_edges",
            "derive_events", "derive_obligations", "elicitation_questions", "implementation_order", "low_confidence",
-           "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue"]
+           "order_problems", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue"]

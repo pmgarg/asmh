@@ -255,6 +255,13 @@ FIRST_INCREMENT_RULE = (
     "service and its build or install scripts into separate first tasks: neither could merge alone. After the first "
     "merge, later tasks extend the product as usual.")
 
+# Phase 2 (S2.4.2, LLD C10.7): admission check 11 refuses a build task planned before what its interfaces call
+COMPILED_ORDER_RULE = (
+    "\nBuild order: a design the compiler produced lists its `implementation_order` and `call_edges` ([caller, "
+    "callee]). A build task depends (`depends_on`, directly or through others) on the task that builds each interface "
+    "its own interfaces call, unless it builds that interface itself or it is implemented already."
+    if RUNTIME_PHASE >= 2 else "")
+
 # CR-0018 (APPROVED 2026-12-15 22:17 UTC): protected tests reach only what the running service exposes over its network
 # interface; a packaging/build/install criterion is declared as below and verified by a controller-observed
 # product-validation journey, never by a protected test.
@@ -351,7 +358,8 @@ DELIVERABLES: dict[str, str] = {
                 "the approved requirement references of its capability and its dependencies (acyclic). When the "
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
-                "capability, signals) as `proposal_schema` shows. Do not write code.\n" + FIRST_INCREMENT_RULE,
+                "capability, signals) as `proposal_schema` shows. Do not write code.\n" + FIRST_INCREMENT_RULE
+                + COMPILED_ORDER_RULE,
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
                 "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
