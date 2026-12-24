@@ -499,3 +499,16 @@ def test_before_phase_5_level2_ends_at_expert_review():
     rec = w.ctl._get("research_plan", w.ctl.control(w.prj, w.task)["plan_id"])
     w.approvals.grant("REVIEW", rec.entity_id, R.plan_record_digest(rec.data))
     assert w.ctl.resolution(w.prj, w.task) == (True, "")
+
+
+def test_contradicting_evidence_stays_recorded_whatever_digest_the_agent_writes():
+    """The controller derives quote_digest and retrieved_at (K5 needs both; a model can compute neither)."""
+    w = World()
+    q = "Transaction Isolation"
+    w.fetch()
+    junk = lambda quote: dict(w.passage("SRC-1", quote), quote_digest="sha256:" + "0" * 64)      # noqa: E731
+    w.add_evidence(w.ledger([w.pg_claim(subtasks=["Q"], contradicting=[junk(q)])], [w.pg_source()]))
+    (c,) = w.claims().values()
+    assert c["contradicting"][0]["quote_digest"] == w.passage("SRC-1", q)["quote_digest"]
+    with pytest.raises(ValidationError, match="was dropped"):
+        w.add_evidence(w.ledger([w.pg_claim(subtasks=["Q"], contradicting=[junk("another")])], [w.pg_source()]))

@@ -158,7 +158,10 @@ class NativeSession:
         return "PASS", None, f"{len(cases)} passed", facts
 
     def protected(self, body: bytes) -> tuple[str, str | None, str]:
-        """Level 2 or 3: one protected test host test against the installed library."""
+        """Level 2 or 3: one protected test host test against the installed library. ``observed`` then holds what a quality target
+        is measured with (S2.2.3): the controller's own measure of each call's process, start-up included, and its peak memory.
+        The time the host program states for a call is made in the library's own process and is not used."""
+        self.observed = None
         spec, probs = TT.parse(body)
         if spec is None:
             return "UNVERIFIABLE", "TEST_REFUSED", "; ".join(probs)[:300]
@@ -171,7 +174,16 @@ class NativeSession:
                 # the installed library lacks a header, library or symbol of the approved design's API
                 return "FAIL", "BUILD_ERROR", f"{o.get('error')}: {o.get('tail') or ''}"[:500]
             self._library = want
-        return TT.judge(spec, self._sb.act)
+        seen: list[Mapping] = []
+
+        def act(a: dict) -> Mapping:
+            seen.append(self._sb.act(a))
+            return seen[-1]
+        out = TT.judge(spec, act)
+        ms, mem = [o.get("process_ms") for o in seen], [o.get("mem_mb") for o in seen]
+        self.observed = {"latency_ms": sorted(ms) if ms and None not in ms else None,
+                         **({"peak_memory_bytes": int(max(mem) * 1024 ** 2)} if mem and None not in mem else {})}
+        return out
 
 
 __all__ = ["NATIVE_IMAGE", "NATIVE_PHASE", "NativeSession", "NativeToolchain", "VerifierEnvironment", "native_plan"]

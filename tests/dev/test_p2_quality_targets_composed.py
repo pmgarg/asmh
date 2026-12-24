@@ -1,11 +1,17 @@
 """S2.2.3 on the composed phase 2 plane (FR-AC-03; LLD C13.19): the QUALITY gate lists every non-functional target with its
 check and its result.
 
-What it trusts: the APPROVED requirements (the owner's), the event log's times, the exact merge tree, and the answer times the
-verifier's own driver measured on that tree (the attempt record, written only by the verification controller). A number the
+What it trusts: the APPROVED requirements (the owner's), the event log's times, the exact merge tree, and what the
+verifier observed on that tree: its driver's answer times and the kernel's peak memory of the product's sandbox (the attempt
+record, written only by the verification controller). A number the
 candidate prints is never read. Probed: a missed target, a target nothing measures, a target of a metric whose tests left no
 record, a target set after coding started, more targets than an evidence record's text holds."""
 from __future__ import annotations
+
+import io
+import subprocess
+import sys
+import tarfile
 
 import pytest
 
@@ -13,12 +19,16 @@ from asmh.arch.quality import quality_gate
 from asmh.core.api import PreconditionFailed, ReadView, record_digest
 from asmh.sched.integration.worker import merge_checks
 from asmh.sched.phase2_gates import NOTHING_MEASURES
-from asmh.verify.api import latency, measures
+from asmh.verify.api import latency, measures, of_run
+from asmh.verify.behaviour import measured
+from asmh.verify.microvm import peak_memory_of
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401
 from tests.dev.test_verify_service import needs_grader
 
-MET = [("performance efficiency", "p95 add latency <= 5000 ms"), ("maintainability", "import cycles <= 0 count")]
+MET = [("performance efficiency", "p95 add latency <= 5000 ms"), ("maintainability", "import cycles <= 0 count"),
+       ("performance efficiency", "product memory usage <= 512 MB"), ("performance efficiency", "add throughput >= 0.5 requests/s"),
+       ("maintainability", "source size <= 5 MB")]
 UNMEASURED = [("reliability", "availability >= 99.9 %"),
               *(("security", f"open findings of class {n} {'x' * 60} <= 0 count") for n in range(22))]
 
@@ -47,8 +57,13 @@ def test_measured_targets_pass_the_design_the_verifier_and_the_merge_and_unmeasu
     rows = {r["target"]: r for r in q["targets"]}
     assert sorted(rows) == sorted(f.nfrs + f.late_nfrs)
     assert all(r["check"]["kind"] and r["check"]["ref"] and r["set_at"] for r in rows.values())
-    speed, cycles = (rows[r] for r in f.nfrs)
-    assert speed["verdict"] == cycles["verdict"] == "PASS" and speed["measured"] > 0 and "TO-ADD" in speed["measurement_ref"]
+    speed, cycles, memory, pace, size = (rows[r] for r in f.nfrs)
+    assert {rows[r]["verdict"] for r in f.nfrs} == {"PASS"}, rows
+    assert 1 < memory["measured"] < 512 and "whole sandbox" in memory["why"]
+    assert pace["measured"] > 0.5 and "one client" in pace["why"]
+    archive = subprocess.run(["git", "-C", str(f.host.repo), "archive", q["tree"]], capture_output=True, check=True).stdout
+    assert size["measured"] * 10 ** 6 == sum(m.size for m in tarfile.open(fileobj=io.BytesIO(archive)))
+    assert speed["measured"] > 0 and "TO-ADD" in speed["measurement_ref"]
     assert "answers of the merge tree's protected tests" in speed["why"]
     assert {(rows[r]["verdict"], rows[r]["why"], rows[r]["measured"]) for r in f.late_nfrs} == {
         ("UNVERIFIABLE", NOTHING_MEASURES, None)}
@@ -69,7 +84,8 @@ def test_measured_targets_pass_the_design_the_verifier_and_the_merge_and_unmeasu
 
 
 @needs_grader
-@pytest.mark.parametrize("target", ["max response time <= 0.000001 s", "python modules <= 1 count"])
+@pytest.mark.parametrize("target", ["max response time <= 0.000001 s", "python modules <= 1 count",
+                                    "peak memory <= 1 MB", "add throughput >= 1000000 requests/s", "source size <= 10 bytes"])
 def test_a_missed_target_refuses_the_merge_although_every_test_passes(flow, target):  # noqa: F811
     f = flow(nfrs=[("performance efficiency", target)])
     assert f.verify()[0]["action"] == "T12"
@@ -88,6 +104,10 @@ def test_the_design_is_refused_for_a_target_nothing_measures(flow):  # noqa: F81
 
 @pytest.mark.parametrize("target,how", [
     ("p95 add latency <= 5000 ms", "RESPONSE_TIME"), ("latency < 1 s", "RESPONSE_TIME"), ("import cycles <= 0 count", "TREE"),
+    ("peak memory <= 64 MiB", "MEMORY"), ("memory >= 1 MB", None), ("memory leak <= 1 MB", None), ("memory <= 5 ms", None),
+    ("memory usage under load <= 5 MB", None), ("add throughput >= 50 requests/s", "THROUGHPUT"), ("throughput >= 50 rps", "THROUGHPUT"),
+    ("throughput <= 50 rps", None), ("concurrent throughput >= 50 rps", None), ("throughput >= 50 MB", None),
+    ("source size <= 2 MB", "TREE"), ("files >= 1 count", "TREE"), ("package size <= 2 MB", None),
     ("latency >= 5 ms", None), ("latency under load <= 5 ms", None), ("concurrent user latency <= 5 ms", None),
     ("p99.9 latency <= 5 ms", None), ("latency <= 5 requests", None), ("import cycles <= 0 %", None), ("availability >= 99 %", None),
     ("fast", None), (None, None)])
@@ -103,6 +123,43 @@ def test_what_the_gate_measures(target, how):
     ("p99 latency", "ms", [], None)])
 def test_response_time_metrics(metric, unit, samples, want):
     assert latency(metric, unit, samples)[0] == want
+
+
+def seen(ms=(10.0, 30.0), answered=None, span=100.0, mem=50_000_000):
+    return {"latency_ms": list(ms), "peak_memory_bytes": mem,
+            "load": {"answered": len(ms) if answered is None else answered, "span_ms": span, "max_ms": max(ms)}}
+
+
+@pytest.mark.parametrize("target,rows,want", [
+    (("memory", "<=", "MB"), [seen(), seen(mem=70_000_000)], 70.0), (("memory", "<=", "MiB"), [seen(mem=1024 ** 2)], 1.0),
+    (("memory", "<=", "MB"), [seen(), seen(mem=None)], None), (("memory", "<=", "MB"), [], None), (("memory", "<=", "MB"), [seen(mem=0)], None),
+    (("throughput", ">=", "requests/s"), [seen()], 20.0), (("throughput", ">=", "requests/s"), [seen(span=20.0)], pytest.approx(1000 / 30)),
+    (("throughput", ">=", "requests/minute"), [seen([5.0] * 25, span=1000.0)], 1500.0),
+    (("throughput", ">=", "requests/s"), [seen([5.0] * 25, answered=5, span=1000.0)], 5.0),
+    (("throughput", ">=", "requests/s"), [seen(), {}], None), (("throughput", ">=", "requests/s"), [seen(answered=0)], None),
+    (("latency", "<=", "ms"), [seen(), None], None), (("latency", "<=", "ms"), [seen()], 30.0)])
+def test_a_run_shows_the_safe_side_of_a_bound_and_a_part_of_the_observations_shows_nothing(target, rows, want):
+    metric, op, unit = target
+    value, why = of_run(metric, op, unit, rows)
+    assert value == want and why
+
+
+def test_answers_that_failed_on_the_server_carry_no_throughput():
+    ex = [{"status": s, "ms": 10.0, "start_ms": i * 20.0} for i, s in enumerate((200, 404, 500, 503))]
+    assert measured(ex) == {"latency_ms": [10.0] * 4, "load": {"answered": 2, "span_ms": 70.0, "max_ms": 10.0}}
+    assert measured([{**ex[0], "ms": None}])["load"] is None and measured(ex[2:])["load"] is None
+
+
+def test_a_microvm_states_its_whole_memory_from_the_host_and_an_ended_one_none():
+    p = subprocess.Popen([sys.executable, "-c", "x = bytearray(60_000_000); print(1, flush=True); input()"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE)
+    try:
+        p.stdout.readline()
+        assert 60_000_000 < peak_memory_of(p) < 200_000_000
+    finally:
+        p.kill()
+        p.communicate()
+    assert peak_memory_of(p) is None
 
 
 def test_other_metrics_and_units_are_no_response_time():

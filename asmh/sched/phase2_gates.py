@@ -11,10 +11,9 @@ GateService evaluates them with the merge request as the subject.
   reviewer (`register_rule_spec`). A check without a usable spec is a suite gap, which fails ARC-1.
 * Commands run in the verifier's isolated executor on the exported tree; only the exit code and the duration the
   controller measured are used, never a number the candidate printed.
-* Quality targets (S2.2.3): the APPROVED NON_FUNCTIONAL requirements (asmh.verify.test_plan.nfrs_of). Two kinds of check
-  exist in phase 2: a metric the controller computes from the tree (asmh.verify.quality_route MEASURED), and a response time, measured by
-  the verifier's driver while the protected tests of the target's own criteria ran against the exact merge tree
-  (:func:`latency`). A target nothing can measure in phase 2 is listed as UNVERIFIABLE with that reason: it is no pass, and
+* Quality targets (S2.2.3): the APPROVED NON_FUNCTIONAL requirements (asmh.verify.test_plan.nfrs_of). The checks of phase 2
+  (asmh.verify.quality_route): what the controller counts in the tree, and what the verifier observed while the protected tests of the
+  target's own criteria ran against the exact merge tree: response time, memory of the product's sandbox, throughput. A target nothing can measure in phase 2 is listed as UNVERIFIABLE with that reason: it is no pass, and
   as QLT-1 is mandatory it holds the QUALITY gate until the target changes or the owner waives the item. A target set after
   coding of this change started FAILS (FR-AC-03 "before coding"). The merge decision reads the same rows (`unmet`): a tree
   whose measured target is missed does not merge. Every target is a row of the signed evidence's evaluation
@@ -33,14 +32,14 @@ from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest,
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, content_digest
 from asmh.sched.phase2_constraints import VERIFIER, derived
-from asmh.verify.api import MEASURED, Reason, latency, measures
+from asmh.verify.api import MEASURED, SIZES, Reason, measures, of_run, of_tree
 
 RULE_SPEC, EVALUATION = "architecture_rule_spec", "quality_evaluation"
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
 COMMAND_TIMEOUT_S = 600
-NOTHING_MEASURES = ("nothing in phase 2 measures this metric (measured are the response time over the tests of its criteria, "
-                    "and per tree: " + ", ".join(MEASURED) + ")")
+NOTHING_MEASURES = ("nothing in phase 2 measures this metric (measured are, over the tests of its criteria, a bound on the response time or "
+                    "memory from above and on the throughput from below, and per tree: " + ", ".join((*MEASURED, *SIZES)) + ")")
 
 
 def tree_digest(tree: str) -> str:
@@ -61,6 +60,13 @@ def static_metrics(files: Mapping[str, str]) -> dict[str, int]:
     out = {"python modules": len(py), "python lines": sum(len(t.splitlines()) for t in py.values()),
            "max module lines": max(len(t.splitlines()) for t in py.values()), "unparsable files": len(bad)}
     return out if bad else out | {"max function lines": longest, "import cycles": _cycles(graph)}
+
+
+def tree_sizes(host: Any, tree: str) -> dict[str, int]:
+    """Count and bytes of the files of a tree, from Git's own object sizes (every file, whatever its language)."""
+    rows = [r.split("\t", 1)[0].split() for r in host._git("ls-tree", "-r", "-l", "-z", tree).stdout.split("\0") if r]
+    sizes = [int(r[3]) for r in rows if r[1] == "blob"]
+    return {"files": len(sizes), "source size": sum(sizes), "largest file size": max(sizes)} if sizes else {}
 
 
 def _cycles(graph: Mapping[str, set[str]]) -> int:
@@ -258,28 +264,30 @@ class GateControl:
 
     def measure(self, project_id: str, mr: Any, targets: Sequence[Mapping[str, Any]], files: Mapping[str, str]) -> dict[str, dict]:
         """{target id: {value, by, ref, why}} the controller measured, or {why} when nothing measures the target."""
-        tree, metrics, out = mr.integration.record["tree"], static_metrics(files), {}
+        tree, host, out = mr.integration.record["tree"], self.composed[project_id]["host"], {}
+        metrics = {**static_metrics(files), **tree_sizes(host, tree)}
         comp = self.cp._compilation(project_id) or {}
-        run = self.cp.phase2.trace.run_of(project_id, {"tree": tree, "merge_request": mr.id}, self.composed[project_id]["host"])
+        run = self.cp.phase2.trace.run_of(project_id, {"tree": tree, "merge_request": mr.id}, host)
         with self.cp.store.read() as u:
             view = ReadView(u)
+            kinds = {t["id"]: measures(thaw(view.projection("requirement", t["id"]).data)) for t in targets}
             criteria = {t["id"]: {c if isinstance(c, str) else c.get("id") for c in thaw(view.projection(
                 "requirement", t["id"]).data).get("criteria") or []} for t in targets}
         for t in targets:
-            name = str(t["metric"] or "").strip().lower()
-            if name in metrics and t["unit"] == MEASURED[name]:
-                out[t["id"]] = {"value": metrics[name], "by": VERIFIER["id"], "ref": f"tree {tree}"}
+            how = kinds[t["id"]]
+            if how is None:
+                out[t["id"]] = {"why": NOTHING_MEASURES}
+                continue
+            if how == "TREE":
+                value = of_tree(t["metric"], t["unit"], metrics)
+                out[t["id"]] = {"why": "the tree has nothing this metric counts"} if value is None else {
+                    "value": value, "by": VERIFIER["id"], "ref": f"tree {tree}"}
                 continue
             obls = sorted(o["id"] for o in comp.get("test_obligations") or [] if set(o.get("criteria") or ()) & criteria[t["id"]])
             ran = [x for o in obls for x in run["tests"].get(o) or ()]
-            rows = [(x.get("behaviour") or {}).get("latency_ms") for x in ran]
-            got = latency(t["metric"], t["unit"], [v for r in rows if r for v in r])
-            if got is None or t["operator"] not in ("<", "<="):
-                out[t["id"]] = {"why": NOTHING_MEASURES}
-            elif got[0] is None or None in rows:
-                out[t["id"]] = {"why": got[1] if got[0] is None else "a test of this target's criteria has no recorded answer times"}
-            else:
-                out[t["id"]] = {"value": got[0], "by": VERIFIER["id"], "ref": f"attempt {run['attempt']} obligations {obls}", "why": got[1]}
+            value, why = of_run(t["metric"], t["operator"], t["unit"], [x.get("behaviour") for x in ran])
+            out[t["id"]] = {"why": why} if value is None else {
+                "value": value, "by": VERIFIER["id"], "ref": f"attempt {run['attempt']} obligations {obls}", "why": why}
         return out
 
     def unmet(self, project_id: str, tree: str) -> list[Reason]:

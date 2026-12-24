@@ -300,6 +300,7 @@ class ExecResult:
     disk_listing: Mapping | None = None
     # S2.7.5: the driver's own record of its exchanges with the candidate (asmh.verify.behaviour), as text; None: none
     exchanges: str | None = None
+    peak_memory: int | None = None       # S2.2.3: peak bytes of the candidate's sandbox, read by the host; None: not observed
     executed: str | None = None          # S2.5.1: what each own test executed (asmh.verify.own_coverage), as text
 
 
@@ -436,6 +437,21 @@ class DockerExecutor:
             raise ExecutorUnavailable("listing the working directory failed: " + r.stderr.decode(errors="replace")[-300:])
         return json.loads(r.stdout.decode())
 
+    @staticmethod
+    def _peak_memory(container: str, env: Mapping[str, str]) -> int | None:
+        """The kernel's peak of the candidate container's memory group (S2.2.3), while it still runs. The reader is the image's
+        `cat` under another user than the candidate's, on a file system the candidate can only read, so the candidate
+        cannot lower the number; the group counts all its processes and temporary files. Anything unreadable: None."""
+        for f in ("/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"):       # cgroup 2, 1
+            try:
+                r = subprocess.run(["docker", "exec", "--user", "10002:10002", container, "/bin/cat", f], capture_output=True,
+                                   text=True, env=env, timeout=30)
+            except subprocess.TimeoutExpired:
+                return None
+            if r.returncode == 0 and r.stdout.strip().isdigit():
+                return int(r.stdout) or None
+        return None
+
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
                  timeout_s: int, launch_env: Mapping[str, str] | None = None,
                  disk: Mapping | None = None, observe: bool = False) -> ExecResult:
@@ -513,6 +529,7 @@ class DockerExecutor:
                 r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 90, env=env)
             except subprocess.TimeoutExpired:
                 return ExecResult(None, True, None, "host timeout")
+            peak = self._peak_memory(cand, env) if observe else None
             if vol:
                 # CR-0022: stop the candidate (SIGTERM through timeout(1), 5 s grace), then list what it left behind
                 subprocess.run(["docker", "stop", "-t", "5", cand], capture_output=True, env=env, timeout=60)
@@ -528,7 +545,7 @@ class DockerExecutor:
                 tail = "candidate service never became ready on its test interface\n" + tail
             return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail, not_ready,
                               (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "",
-                              listing, _recorded(out) if observe else None)
+                              listing, _recorded(out) if observe else None, peak)
         finally:
             subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
             subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
@@ -1345,8 +1362,10 @@ class VerifierService:
         wrong = [f"{k}: {c['why']}" for k, c in (seen or {}).get("checks", {}).items() if c["verdict"] == "FAIL"]
         if wrong and o in ("PASS", "UNVERIFIABLE"):
             o, fcls, d = "FAIL", "TEST_FAILED", ("the observed behaviour is not the design's: " + "; ".join(wrong))[:500]
-        if exchanges:                      # S2.2.3: the answer times a latency target is measured with
-            seen = {**(seen or {}), "latency_ms": BEHAVIOUR.latencies(exchanges)}
+        if exchanges:                      # S2.2.3: what a response-time or throughput target is measured with
+            seen = {**(seen or {}), **BEHAVIOUR.measured(exchanges)}
+        if watch and res.peak_memory:
+            seen = {**(seen or {}), "peak_memory_bytes": int(res.peak_memory)}
         facts = None
         if fcls == SERVICE_NOT_READY:
             facts = {"service_command": list(plan.service_command), "port": port,
@@ -1370,7 +1389,8 @@ class VerifierService:
                 continue
             if is_testhost(rec) or plan.native is not None:
                 o, fcls, d = self._native_test(self._session, rec, body)
-                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_test_host"))
+                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_test_host",
+                                       behaviour=getattr(self._session, "observed", None) if is_testhost(rec) else None))
                 continue
             prot = base / f"prot-{h}"
             prot.mkdir()

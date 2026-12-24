@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -349,6 +350,17 @@ def _pump(a: socket.socket, b: socket.socket) -> None:
                 pass
 
 
+def peak_memory_of(proc: subprocess.Popen) -> int | None:
+    """S2.2.3: the peak resident bytes of a RUNNING candidate VM's process, from the host's /proc. It counts the whole guest (its
+    kernel and page cache too), so it is never below the product's own peak. An ended process: None."""
+    try:
+        status = Path(f"/proc/{proc.pid}/status").read_text() if proc.poll() is None else ""
+    except OSError:
+        return None
+    m = re.search(r"^VmHWM:\s+(\d+) kB$", status, re.M)
+    return int(m[1]) * 1024 if m else None
+
+
 @dataclass
 class _Vm:
     dir: Path
@@ -573,6 +585,7 @@ class FirecrackerExecutor:
             self._end(drv)
             res = self._result(drv, to, "/.asmh/out/io/junit.xml", False)
             seen = debugfs_cat(drv.job, f"/.asmh/out/io/{BEHAVIOUR.RECORD_FILE}") if observe else None
+            peak = peak_memory_of(cand.proc) if observe else None
             listing = self._stop_and_list(cand) if dreq else None
             self._end(cand)
             with self._lock:
@@ -583,7 +596,7 @@ class FirecrackerExecutor:
             if not_ready:
                 tail = "candidate service never became ready on its test interface\n" + tail
             return ExecResult(res.exit_code, res.timed_out, res.junit, tail, not_ready, clog if not_ready else "",
-                              listing, seen)
+                              listing, seen, peak)
         finally:
             if relay is not None:
                 relay.close()

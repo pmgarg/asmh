@@ -267,6 +267,18 @@ def latencies(exchanges: Sequence[Mapping[str, Any]]) -> list[float] | None:
     return sorted(out)
 
 
+def measured(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """What a quality target is measured with (S2.2.3): ``latency_ms``, and ``load``: how many requests the candidate answered
+    without a server error, over which time (from the first request to the last answer) and the slowest answer. No measured end
+    of an exchange: neither."""
+    ms = latencies(exchanges)
+    good = [x for x in exchanges if type(x.get("status")) is int and x["status"] < 500]
+    if ms is None or not good or not all(isinstance(x.get("start_ms"), (int, float)) for x in exchanges):
+        return {"latency_ms": ms, "load": None}
+    span = max(x["start_ms"] + x["ms"] for x in exchanges) - min(x["start_ms"] for x in exchanges)
+    return {"latency_ms": ms, "load": {"answered": len(good), "span_ms": round(span, 3), "max_ms": ms[-1]}}
+
+
 def _timing(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
     on = spec.get("on")
     samples = [x.get("ms") for x in exchanges if on is None or _matches(on, x)]

@@ -109,6 +109,8 @@ def test_two_eligible_sources_that_disagree_reach_the_builder_as_a_contested_cla
     x = chain()
     f, w = x.f, x.f.bodies()
     both = w.pg_claim(subtasks=["Q"], supporting=[w.passage("SRC-1", YES)], contradicting=[w.passage("SRC-2", NO)])
+    for p in (*both["supporting"], *both["contradicting"]):                      # a model computes no digest: the controller does
+        p["quote_digest"] = "sha256:" + "0" * 64
     run, got = research(x, both, ("pg", "lab"))
     assert all(g.startswith("<untrusted-source") for g in got[:2]) and NO in got[1] and '"ACCEPTED"' in got[2], got
     assert {thaw(r.data)["run_id"] for r in records(f, "research_fetch")} == {run}

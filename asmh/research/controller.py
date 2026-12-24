@@ -290,12 +290,16 @@ class ResearchController:
         self._validate("claim-ledger", led)
         if led.get("project_id") != project_id:
             raise ValidationError("the claim ledger names another project")
+        for cl in led.get("claims") or []:              # derived like the quality: a model cannot compute a digest
+            for p in (*(cl.get("supporting") or ()), *(cl.get("contradicting") or ())):
+                p["quote_digest"] = bytes_digest(str(p.get("quote") or "").encode("utf-8"))
         c = self.control(project_id, task_id)
         prior, _ = self.ledger(c["ledger_id"])
         E = S.ledger_shape_problems(led) + S.dropped_contradictions(prior, led)
         if E:
             raise ValidationError("claim ledger refused: " + "; ".join(E), issues=E)
-        fetched = {r["url"]: r["digest"] for r in fetch_log(self.engine, project_id, task_id, run_id)}
+        log = {r["url"]: r for r in fetch_log(self.engine, project_id, task_id, run_id)}
+        fetched = {u: r["digest"] for u, r in log.items()}
         replayed = self._replayed_origins(c)
         derivations = {}
         sources = []
@@ -306,10 +310,14 @@ class ResearchController:
                                                              "declared_quality", "declared_fresh")}
             sources.append(dict(s, quality=d["quality"], fresh=d["fresh"]))
         led["sources"] = sources
+        at_url = {s["source_id"]: (s.get("identity") or {}).get("url") for s in sources}
         for cl in led.get("claims") or []:
             for k in AGENT_CLAIM_FIELDS:
                 cl.pop(k, None)
             cl["applicability"] = dict(cl.get("applicability") or {}, match="UNKNOWN")
+            for p in (*(cl.get("supporting") or ()), *(cl.get("contradicting") or ())):
+                if (r := log.get(at_url.get(p["source_id"]))) is not None:
+                    p["retrieved_at"] = r["at"]
             if c["plan_id"] is None:                 # level 1: every claim is judged against the task's own question
                 cl["subtask_ids"] = [LEVEL1_NODE]
         self._validate("claim-ledger", led)

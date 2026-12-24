@@ -209,12 +209,13 @@ from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
                                       unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
                                       criterion_text_entry)
-from asmh.verify.quality_route import (MEASURED, latency, measured_by, measures, open_route, route_open)  # noqa: E402
+from asmh.verify.quality_route import (MEASURED, SIZES, latency, measured_by, measures, of_run, of_tree, open_route,  # noqa: E402
+                                       route_open)  # noqa: E402
 
 __all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable",
             "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry",
-            "MEASURED", "latency", "measured_by", "measures", "open_route", "route_open"]
+            "MEASURED", "SIZES", "latency", "measured_by", "measures", "of_run", "of_tree", "open_route", "route_open"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
 from asmh.verify.disk import (SCOPES as DISK_SCOPES, SIDE_EFFECT_CLASSES, STARTS as DISK_STARTS,  # noqa: E402
