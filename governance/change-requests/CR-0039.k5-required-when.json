@@ -1,0 +1,385 @@
+{
+  "cr": "CR-0039",
+  "status": "APPROVED by the owner 2026-12-23 (owner decision 4 of the decision list 1-11: approve the drafted fix candidates/integration/cp24-CR-DRAFT-DT-01.md item 1 option A plus item 2); CR record written by the governance branch (G1)",
+  "patches": [
+    {
+      "base_schema": "entities/execution-run.schema.json",
+      "base_id": "https://schemas.asmh.local/v1/entities/execution-run.schema.json",
+      "overlay_key": "entities/execution-run.cr-0039.schema.json",
+      "overlay_id": "https://schemas.asmh.local/v1/entities/execution-run.cr-0039.schema.json",
+      "operations": [
+        {
+          "op": "replace",
+          "path": "/required",
+          "from": [
+            "id",
+            "version",
+            "project_id",
+            "data_class",
+            "created_at",
+            "created_by",
+            "task_ref",
+            "state",
+            "mode",
+            "runtime",
+            "model",
+            "policy_bundle",
+            "config_digest",
+            "context_bundle_digest"
+          ],
+          "value": [
+            "id",
+            "version",
+            "project_id",
+            "data_class",
+            "created_at",
+            "created_by",
+            "task_ref",
+            "state",
+            "mode"
+          ]
+        },
+        {
+          "op": "replace",
+          "path": "/allOf",
+          "from": [
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "RESTART"
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              },
+              "then": {
+                "required": [
+                  "restart_of",
+                  "checkpoint_seq"
+                ]
+              }
+            }
+          ],
+          "value": [
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "RESTART"
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              },
+              "then": {
+                "required": [
+                  "restart_of",
+                  "checkpoint_seq"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "RUNNING",
+                      "SUSPENDED",
+                      "RESUMING",
+                      "COMPLETED"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ]
+              },
+              "then": {
+                "required": [
+                  "runtime",
+                  "model",
+                  "policy_bundle",
+                  "config_digest",
+                  "context_bundle_digest"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "base_schema": "entities/approval.schema.json",
+      "base_id": "https://schemas.asmh.local/v1/entities/approval.schema.json",
+      "overlay_key": "entities/approval.cr-0039.schema.json",
+      "overlay_id": "https://schemas.asmh.local/v1/entities/approval.cr-0039.schema.json",
+      "operations": [
+        {
+          "op": "add",
+          "path": "/properties/denial_rule",
+          "value": {
+            "type": "string",
+            "enum": [
+              "non_waivable"
+            ],
+            "description": "the fixed rule that denied a waiver (K2 W02 rule branch rule.non_waivable): recorded instead of an approver; only on a DENIED WAIVER"
+          }
+        },
+        {
+          "op": "replace",
+          "path": "/allOf",
+          "from": [
+            {
+              "if": {
+                "properties": {
+                  "record_type": {
+                    "const": "APPROVAL"
+                  }
+                },
+                "required": [
+                  "record_type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "REQUESTED",
+                      "GRANTED",
+                      "DENIED",
+                      "EXPIRED",
+                      "STALE",
+                      "REVOKED"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "SPEC",
+                      "DISCOVERY",
+                      "TEST_REVIEW",
+                      "ASK",
+                      "ESCALATION",
+                      "REVIEW",
+                      "STAGING_DEPLOY",
+                      "RELEASE",
+                      "POLICY_CHANGE",
+                      "HARNESS_PROMOTION",
+                      "RISK_ACCEPTANCE"
+                    ]
+                  }
+                },
+                "not": {
+                  "required": [
+                    "waiver"
+                  ]
+                }
+              },
+              "else": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "REQUESTED",
+                      "ACTIVE",
+                      "DENIED",
+                      "EXPIRED",
+                      "REVOKED",
+                      "STALE"
+                    ]
+                  },
+                  "kind": {
+                    "const": "WAIVER"
+                  }
+                },
+                "required": [
+                  "waiver"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "GRANTED",
+                      "ACTIVE",
+                      "DENIED",
+                      "REVOKED"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ]
+              },
+              "then": {
+                "required": [
+                  "approver",
+                  "decided_at"
+                ],
+                "properties": {
+                  "approver": {
+                    "properties": {
+                      "kind": {
+                        "const": "human"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "value": [
+            {
+              "if": {
+                "properties": {
+                  "record_type": {
+                    "const": "APPROVAL"
+                  }
+                },
+                "required": [
+                  "record_type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "REQUESTED",
+                      "GRANTED",
+                      "DENIED",
+                      "EXPIRED",
+                      "STALE",
+                      "REVOKED"
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "SPEC",
+                      "DISCOVERY",
+                      "TEST_REVIEW",
+                      "ASK",
+                      "ESCALATION",
+                      "REVIEW",
+                      "STAGING_DEPLOY",
+                      "RELEASE",
+                      "POLICY_CHANGE",
+                      "HARNESS_PROMOTION",
+                      "RISK_ACCEPTANCE"
+                    ]
+                  }
+                },
+                "not": {
+                  "required": [
+                    "waiver"
+                  ]
+                }
+              },
+              "else": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "REQUESTED",
+                      "ACTIVE",
+                      "DENIED",
+                      "EXPIRED",
+                      "REVOKED",
+                      "STALE"
+                    ]
+                  },
+                  "kind": {
+                    "const": "WAIVER"
+                  }
+                },
+                "required": [
+                  "waiver"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "GRANTED",
+                      "ACTIVE",
+                      "DENIED",
+                      "REVOKED"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ]
+              },
+              "then": {
+                "required": [
+                  "decided_at"
+                ],
+                "properties": {
+                  "approver": {
+                    "properties": {
+                      "kind": {
+                        "const": "human"
+                      }
+                    }
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "approver"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "denial_rule",
+                      "record_type",
+                      "state"
+                    ],
+                    "properties": {
+                      "record_type": {
+                        "const": "WAIVER"
+                      },
+                      "state": {
+                        "const": "DENIED"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "denial_rule"
+                ]
+              },
+              "then": {
+                "required": [
+                  "record_type",
+                  "state"
+                ],
+                "properties": {
+                  "record_type": {
+                    "const": "WAIVER"
+                  },
+                  "state": {
+                    "const": "DENIED"
+                  }
+                },
+                "not": {
+                  "required": [
+                    "approver"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

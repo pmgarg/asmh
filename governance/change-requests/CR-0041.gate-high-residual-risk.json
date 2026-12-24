@@ -1,0 +1,19 @@
+{
+  "cr": "CR-0041",
+  "status": "owner-APPROVED direction: owner decision 6 of the list 'Phase 1: your decisions and setup steps' (2026-12-23 04:33:54 UTC, decision card 'Approve my recommendations for decisions 2 to 11 in the list', option 'Approve all ten'); the CR wording is merged by the owner in ONE governance PR (CR number assigned by that PR)",
+  "decision": "6. High risks. Add a gate check that fails while any high risk has not been accepted by its owner. The check exists, but the approved gate list has no place for it. Covers FR-POL-13.",
+  "contract": "C14 core gate catalogue (gates.yaml, K5 artifacts/gate-catalogue.schema.json)",
+  "base": "asmh/gates/contracts/gates.yaml",
+  "base_version": "1.0.0-draft.2",
+  "base_sha256": "1c9802e5698c89bc9d90bf641eda0bb6275eedd8d18990dcc135fcca47b7f4ef",
+  "add_items": [
+    {
+      "gate": "SECURITY",
+      "id": "SEC-RSK-1",
+      "text": "No HIGH residual risk in the project's risk register without a current RISK_ACCEPTANCE by the risk's named human owner, bound to the assessed content and before its review date (FR-POL-13)",
+      "mandatory": true,
+      "waivable": false,
+      "check": "risk_register.high_residual_accepted"
+    }
+  ]
+}
