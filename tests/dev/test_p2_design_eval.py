@@ -16,6 +16,7 @@ import copy
 import json
 import re
 import shutil
+import time
 
 import pytest
 
@@ -24,6 +25,7 @@ from asmh.arch.design_content import field_problems, fits, names_of, role_of, sa
 from asmh.arch.design_facts import MAX_TEXT, reading, told
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.sched.phase2_gates import GateControl
+from tests.dev.design_eval_formulas import RIGHT_FORMULAS, WRONG_FORMULAS
 from tests.dev.design_eval_phrases import RIGHT as RIGHT_PHRASES, WRONG as WRONG_PHRASES
 from tests.dev.design_eval_scripts import RIGHT, Scripted
 from tests.dev.design_eval_world import SET, ModelDesigner, run_case
@@ -473,6 +475,30 @@ def test_a_condition_is_read_with_its_negations(text, about, given, want):
 def test_a_fact_is_shown_contradicted_or_undecided(text, fact, want):
     shown, against = told([text], fact, things=["expense"])
     assert (shown, bool(against)) == want, against
+
+
+def _numeric(name, text):
+    case = CASES["numeric-median"]["reference"]["interfaces"][name]
+    return told(text.split("\n"), case["says"][0], case["input"])
+
+
+@pytest.mark.parametrize("name,text", RIGHT_FORMULAS)
+def test_a_right_formula_is_calculated_and_shown(name, text):
+    assert _numeric(name, text) == (True, [])
+
+
+@pytest.mark.parametrize("name,text", WRONG_FORMULAS)
+def test_a_wrong_formula_is_never_accepted(name, text):
+    shown, against = _numeric(name, text)
+    assert not shown or against
+
+
+def test_a_formula_is_read_and_never_run():
+    """A name that is not the input, a call that is no function of a list, a power or a loop that costs: nothing is shown, at once."""
+    for text in ("__import__('os').getpid() / len(xs)", "xs.__class__(xs)[0]", "sum(xs) / len(xs) ** 99999999", "[x for x in xs for y in xs][0]", "(lambda: 1)()",
+                 "sum(sum(sum(x for x in xs) for x in xs) for x in xs) / 9 ** 9", "sum(" * 60 + "xs" + ")" * 60, "sum(xs" * 200, "eval(xs)", "open(xs)[0]"):
+        start = time.monotonic()
+        assert _numeric("mean", text)[0] is False and time.monotonic() - start < 2, text
 
 
 @pytest.mark.parametrize("text,fact,want", [
