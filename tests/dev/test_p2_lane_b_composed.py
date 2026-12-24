@@ -436,3 +436,19 @@ def test_phase_1_composes_none_of_it(flow):
 
 def test_design_first_is_on_from_phase_2(store):  # noqa: F811
     assert IF.Platform(store, phase=2).cp.design_first is True
+
+
+@needs_grader
+def test_a_constraint_contradicting_an_accepted_mandatory_one_escalates_and_binds_nothing(flow):
+    needs = {**NO_PICKLE, "statement": "Product code uses pickle.",
+             "checker": {"name": "import_check", "params": {"module": "pickle", "forbidden": False}}}
+    f = flow(constraints=[NO_PICKLE, needs])
+    f.maintain()
+    for a in f.reviews("constraint"):
+        f.p.grant(a.entity_id, OWNER)
+    f.maintain()
+    assert len(f.p.cp.phase2.constraints.applicable(f.p.prj, f.task)) == 1          # the owner's grant alone is not enough
+    asks = [thaw(a.data) for a in f.p.listing("approval") if a.data["kind"] == "ESCALATION"]
+    assert len(asks) == 1 and asks[0]["required_role"] == "owner", asks
+    f.maintain()
+    assert len([a for a in f.p.listing("approval") if a.data["kind"] == "ESCALATION"]) == 1       # asked once
