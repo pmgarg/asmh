@@ -166,6 +166,11 @@ class NativeSession:
         files = {p: (Path(self.fc.root) / p).read_text(errors="replace") for p in self.fc.files if not (Path(self.fc.root) / p).is_symlink()}
         return NC.collect(self._sb, self.native["test_command"], files, self.timeout_s)
 
+    def _performance(self, library: Mapping, call: Mapping) -> tuple[str, str | None, str]:
+        if self.mutant is not None:                           # level 3 asks whether wrong RESULTS are found; a mutant is not timed
+            return "PASS", None, ""
+        return self.tool.calibrations.judge(self.fc.commit, library, call, self._sb.act)
+
     def protected(self, body: bytes) -> tuple[str, str | None, str]:
         """Level 2 or 3: one protected test host test against the installed library. ``observed`` then holds what a quality target
         is measured with (S2.2.3): the controller's own measure of each call's process, start-up included, and its peak memory.
@@ -189,12 +194,7 @@ class NativeSession:
         def act(a: dict) -> Mapping:
             seen.append(self._sb.act(a))
             return seen[-1]
-
-        def performance(call: Mapping) -> tuple[str, str | None, str]:
-            if self.mutant is not None:                       # level 3 asks whether wrong RESULTS are found; a mutant is not timed
-                return "PASS", None, ""
-            return cal.judge(self.fc.commit, spec["library"], call, self._sb.act)
-        out = TT.judge(spec, act, performance if cal is not None else None)
+        out = TT.judge(spec, act, (lambda call: self._performance(spec["library"], call)) if cal is not None else None)
         ms, mem = [o.get("process_ms") for o in seen], [o.get("mem_mb") for o in seen]
         self.observed = {"latency_ms": sorted(ms) if ms and None not in ms else None,
                          **({"peak_memory_bytes": int(max(mem) * 1024 ** 2)} if mem and None not in mem else {})}
