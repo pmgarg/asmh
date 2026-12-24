@@ -596,8 +596,10 @@ class TraceControl:
         the projection holds), both endpoints current, once the validator reported on exactly this baseline's commit and tree
         with the requirements and the design in force. A PROPOSED link (a builder's word, a mapping nobody confirmed) names no
         requirement and makes its symbol unknown; a REJECTED, stale, altered or foreign one names nothing. No report
-        (absent, older, altered, another writer's): everything is unknown ("*"). A criterion the baseline's own run tested
-        and no validated symbol implements may be anywhere, so it makes everything unknown too."""
+        (absent, older, altered, another writer's): everything is unknown ("*"). What the design or a criterion asks for and no
+        validated code provides may be anywhere, so each of these makes everything unknown too: a criterion the baseline's own run
+        tested without a validated symbol, ANY interface of the current design without validated code (a requirement's first
+        interface says nothing about its second; a commit that names an interface is no code), and a report that is not COMPLETE."""
         with self.cp.store.read() as u:
             view = ReadView(u)
             latest = self._baseline(view, pid)
@@ -624,10 +626,19 @@ class TraceControl:
                 valid = x["validation"]["status"] == "VALIDATED" and self._link_intact(view, p)
                 to.setdefault((x["edge"], x["to"]["id"]), []).append({**x["from"], "valid": valid, "link": x["link_id"]})
             reqs = self.requirements(view, pid)
+            comp, no_design = compilation_of(current_design_record(view, pid))
 
         def back(edge: str, node: str, valid: bool = True) -> list[dict]:
             return [n for n in to.get((edge, node), ()) if n["valid"] or not valid]
         code, unknown = ("CODE_SYMBOL", "CODE_FILE"), {}
+        anywhere = [] if comp is not None else [f"the current design cannot be read: {no_design}"]
+        if d["report"]["verdict"] != "COMPLETE":
+            found = ("orphan_requirements", "unrealised_criteria", "unimplemented_interfaces", "unjustified_changes")
+            anywhere.append(f"the trace report of this baseline is {d['report']['verdict']}: " + ", ".join(
+                f"{len(d['report'][k])} {k.replace('_', ' ')}" for k in found if d["report"].get(k)))
+        if bare := sorted(i["id"] for i in (comp or {}).get("interfaces") or []
+                          if not any(s["type"] in code for s in back("implements", i["id"]))):
+            anywhere.append(f"no validated code implements interface {', '.join(bare)} of the current design")
         out = {r: {"implemented_by": set(), "verified_by": set()} for r in reqs}
         for r, meta in reqs.items():
             for c in (r, *meta["criteria"]):
@@ -645,9 +656,11 @@ class TraceControl:
                             unknown[s["id"]] = f"trace link {(i if s['valid'] else s)['link']} to {c} is not validated"
                 if tests and not impl and not any(s["type"] in code for i in back("realises", c, valid=False)
                                                   for s in back("implements", i["id"], valid=False)):
-                    unknown["*"] = f"no code is linked to {c}, which the baseline's run tested"
+                    anywhere.append(f"no code is linked to {c}, which the baseline's run tested")
                 out[r]["implemented_by"] |= impl
                 out[r]["verified_by"] |= tests
+        if anywhere:
+            unknown["*"] = "; ".join(dict.fromkeys(anywhere))
         for _ in out:                                    # a requirement is affected with the ones derived from it
             for r in out:
                 for up in back("derives", r):

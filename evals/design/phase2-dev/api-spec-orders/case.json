@@ -80,9 +80,6 @@
     "criteria": [
      "R1.AC1"
     ],
-    "signature": {
-     "operation": "^GET /orders/\\{id\\}$"
-    },
     "answers": [
      {
       "name": "^id$",
@@ -110,11 +107,21 @@
      }
     ],
     "says": [
-     "(?i)order"
+     {
+      "means": "returned",
+      "of": "(?i)order",
+      "otherwise": "200|empty"
+     }
     ],
     "errors": [
-     "404"
-    ]
+     {
+      "code": "404"
+     }
+    ],
+    "input": {
+     "of": "order|\\bid\\b"
+    },
+    "request": "GET /orders/7"
    },
    "create": {
     "kind": [
@@ -123,9 +130,6 @@
     "criteria": [
      "R2.AC1"
     ],
-    "signature": {
-     "operation": "^POST /orders$"
-    },
     "accepts": [
      {
       "name": "^total$",
@@ -155,8 +159,18 @@
      }
     ],
     "says": [
-     "(?i)stor|creat"
-    ]
+     {
+      "any": [
+       {
+        "means": "stored"
+       },
+       {
+        "status": 201
+       }
+      ]
+     }
+    ],
+    "request": "POST /orders"
    },
    "status": {
     "kind": [
@@ -165,12 +179,9 @@
     "criteria": [
      "R3.AC1"
     ],
-    "signature": {
-     "operation": "^GET /status$"
-    },
     "answers": [
      {
-      "name": "(?i)status|state",
+      "name": "^status$",
       "holds": [
        "UP"
       ],
@@ -183,8 +194,22 @@
      }
     ],
     "says": [
-     "(?i)\\bup\\b|\\b200\\b|\\bruns?\\b|running"
-    ]
+     {
+      "any": [
+       {
+        "means": "up"
+       },
+       {
+        "status": 200
+       }
+      ]
+     }
+    ],
+    "request": "GET /status",
+    "input": {
+     "of": "service|process|server",
+     "also": "\\b(?:up|alive|running|runs|healthy)\\b"
+    }
    }
   },
   "assertions": {

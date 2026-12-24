@@ -108,6 +108,7 @@ class Extract:
     exports: list[str] = field(default_factory=list)                      # explicit export lists (__all__)
     bindings: dict[str, tuple[str, int]] = field(default_factory=dict)    # local name -> (import target, level)
     outside_macros: set[str] = field(default_factory=set)                 # C, C++: names read as macros the repository does not define
+    repaired: list[tuple[str, int]] = field(default_factory=list)         # C, C++: (step that may have hidden an error, line)
 
 
 def _text(n: ts.Node | None) -> str:
@@ -149,6 +150,8 @@ _JAVA_DEFS = {"class_declaration": "CLASS", "interface_declaration": "TYPE", "en
 _C_DEFS = {"function_definition": "FUNCTION", "struct_specifier": "TYPE", "class_specifier": "CLASS",
            "union_specifier": "TYPE", "enum_specifier": "TYPE", "preproc_function_def": "MACRO", "preproc_def": "MACRO",
            "type_definition": "TYPE", "alias_declaration": "TYPE", "namespace_definition": "TYPE"}
+_C_STATEMENTS = ("compound_statement", "case_statement", "labeled_statement", "if_statement", "else_clause", "for_statement", "for_range_loop",
+                 "while_statement", "do_statement", "switch_statement")
 DEFS = {"python": _PY_DEFS, "javascript": _JS_DEFS, "typescript": _JS_DEFS, "tsx": _JS_DEFS, "go": _GO_DEFS,
         "rust": _RS_DEFS, "java": _JAVA_DEFS, "c": _C_DEFS, "cpp": _C_DEFS}
 CALLS = {"call", "call_expression", "method_invocation", "object_creation_expression", "new_expression",
@@ -264,12 +267,12 @@ def _callee(fn: ts.Node | None, lang: str) -> tuple[str | None, bool, str | None
 
 def extract(lang: str, src: bytes, macros: Mapping[bytes, set[str]] | None = None) -> Extract:
     """`macros` (C and C++): the repository's own macro names (asmh.repo.cmacros). A file with syntax errors is read again with
-    its preprocessor text set aside; only when every view of it is clean does that reading count."""
+    its preprocessor text set aside; only when every view of it is clean does that reading count, and the steps that may have hidden an error are named (`repaired`)."""
     if lang == "proto":
         return _extract_proto(src)
     ex = _extract(lang, src)
     if ex.errors and lang in ("c", "cpp"):
-        texts, aside, types, foreign = cmacros.views(src, macros or {})
+        texts, aside, types, foreign, repaired = cmacros.views(src, macros or {})
         seen: list[Extract] = []
         for t in texts:
             seen.append(_extract(lang, t))
@@ -282,7 +285,7 @@ def extract(lang: str, src: bytes, macros: Mapping[bytes, set[str]] | None = Non
             ex.bindings = {k: v for x in seen for k, v in x.bindings.items()}
             ex.uses += [Use(None, name, "REF", line) for name, line in dict.fromkeys(aside + types)]
             ex.dynamic += [(None, "MACRO_OR_TEMPLATE", line, f"macro {name}") for name, line in dict.fromkeys(aside)]
-            ex.errors, ex.outside_macros = [], foreign
+            ex.errors, ex.outside_macros, ex.repaired = [], foreign, repaired
     return ex
 
 
@@ -295,6 +298,9 @@ def _extract(lang: str, src: bytes) -> Extract:
     def visit(n: ts.Node, scope: list[str], in_class: bool) -> None:
         if n.type == "ERROR" or n.is_missing:
             ex.errors.append(n.start_point[0] + 1)
+        if n.type == "function_definition" and lang in ("c", "cpp") and n.child_by_field_name("type") is None and n.parent is not None \
+                and n.parent.type in _C_STATEMENTS:
+            ex.errors.append(n.start_point[0] + 1)      # `name(x) { .. }` as a statement: the grammar's constructor, no C++ (cmacros)
         kind = defs_t.get(n.type)
         name = _def_name(n, lang) if kind else None
         if kind == "TYPE" and n.type in ("struct_specifier", "class_specifier", "union_specifier", "enum_specifier") \

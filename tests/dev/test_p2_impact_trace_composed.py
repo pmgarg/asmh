@@ -148,4 +148,54 @@ def test_an_altered_or_stale_link_is_no_knowledge(flow, how):  # noqa: F811
     f.p.eng.put_record("trace_link", link.entity_id, {**data, "version": data["version"] + 1}, project_id=f.p.prj,
                        actor={"id": "asmh-trace-deriver", "kind": "service"}, idempotency_key="alter", expected_version=link.version)
     after = trace.links_of(f.p.prj, base)
-    assert after["trace"] == {} and set(after["unknown"]) == ({"app/service.py::process"} if how == "writer" else {"*"}), after
+    assert after["trace"] == {} and set(after["unknown"]) == {"*", *(["app/service.py::process"] if how == "writer" else [])}, after
+
+
+EXTRA = {"calc/extra.py": "def sub(a: int, b: int) -> str:\n    return str(a - b)\n",
+         "tests/test_extra.py": "from calc.extra import sub\n\n\ndef test_x():\n    assert str(sub(3, 1)) == \"2\"\n"}
+SECOND = ("calc/extra.py", "a - b", "a - b - 0")
+
+
+@needs_grader
+@pytest.mark.parametrize("linked", [True, False])
+def test_every_interface_of_the_design_needs_validated_code_before_the_trace_is_complete_knowledge(flow, monkeypatch, tmp_path, linked):  # noqa: F811
+    """One criterion, realised by two interfaces. `linked`: calc.extra.sub has the second one's signature, so both have validated code.
+    Else it returns another type (a stored REJECTED link): the first interface's code says nothing about where the second is served, and the
+    protected test is not known to be affected, so the result says why it is not COMPLETE."""
+    real = IF.manual_design
+
+    def two(p, comp, **k):
+        if k.get("rid"):
+            i = {**comp["interfaces"][0], "name": "sub", "signature": {
+                "symbol": "calc.extra.sub", "parameters": {"a": "integer", "b": "integer"}, "returns": "string" if linked else "integer"}}
+            comp["interfaces"].append({**i, "id": i["id"] + "-B"})
+        return real(p, comp, **k)
+    monkeypatch.setattr(IF, "manual_design", two)
+    f = flow(extra=EXTRA)
+    f.verify()
+    f.merge()
+    f.worker("phase2")
+    for r in f.reviews("design_mapping"):
+        f.p.grant(r.entity_id, IF.REVIEWER)
+    f.worker("phase2")
+    base, trace, ru = f.rows("verified_baseline")[-1], f.p.cp.phase2.trace, f.plane.repository
+    report = f.rows("trace_validation_report")[-1]["report"]
+    links = trace.links_of(f.p.prj, base)
+    ru.repo_of = lambda _p: f.host.repo
+    ru.step(f.p.prj)
+    work = tmp_path / "next"
+    subprocess.run(["git", "clone", "-q", str(f.host.repo), str(work)], check=True)
+    git(work, "config", "user.name", "n"), git(work, "config", "user.email", "n@x")
+    rep, _comps, why = ru.impact_of("tsk_next", _changed(work, base["commit"], *SECOND), work)
+    assert why is None
+    protected = {t for t in links["trace"][f.rid]["verified_by"] if not t.startswith("tests/")}
+    assert protected and "tests/test_extra.py::test_x" in rep["affected"]["tests"]
+    if linked:
+        assert report["verdict"] == "COMPLETE" and links["unknown"] == {}, (report, links)
+        assert rep["completeness"] == "COMPLETE" and rep["verification_scope"] == "SELECTED", rep["uncertainty"]
+        assert rep["affected"]["requirements"] == [f.rid] and protected <= set(rep["affected"]["tests"])
+        return
+    assert report["verdict"] == "INCOMPLETE" and set(links["unknown"]) == {"*"}, links
+    assert "-B of the current design" in links["unknown"]["*"] and "INCOMPLETE" in links["unknown"]["*"]
+    assert rep["completeness"] == "APPROXIMATE" and rep["verification_scope"] == "EXPANDED"
+    assert [u["expansion"] for u in rep["uncertainty"] if u["location"] == "trace links"][0].startswith("the trace report of this baseline is INCOMPLETE")

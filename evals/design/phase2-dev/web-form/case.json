@@ -58,12 +58,9 @@
     "criteria": [
      "R2.AC1"
     ],
-    "signature": {
-     "operation": "^POST /expenses$"
-    },
     "accepts": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"
@@ -78,7 +75,7 @@
     ],
     "answers": [
      {
-      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "role": "identifier",
       "holds": [
        "EXP-2"
       ],
@@ -92,8 +89,25 @@
      }
     ],
     "says": [
-     "(?i)\\b201\\b|creat|stor|persist|sav|record|new|kept|keep"
-    ]
+     {
+      "any": [
+       {
+        "means": "stored"
+       },
+       {
+        "status": 201
+       }
+      ],
+      "otherwise": "stored|saved|created|recorded|accepted|20[01]"
+     }
+    ],
+    "request": "POST /expenses",
+    "input": {
+     "role": "amount",
+     "of": "amount|value|total|sum|price|cost",
+     "in": "expense|request|body|submission|form",
+     "given": 80
+    }
    },
    "record": {
     "kind": [
@@ -107,7 +121,7 @@
     },
     "holds": [
      {
-      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "role": "identifier",
       "holds": [
        "EXP-2"
       ],
@@ -119,7 +133,7 @@
       ]
      },
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"
@@ -133,8 +147,21 @@
      }
     ],
     "says": [
-     "(?i)stor|persist|sav|kept|keep|read|same|amount|\\b80\\b"
-    ]
+     {
+      "any": [
+       {
+        "means": "kept"
+       },
+       {
+        "means": "identified"
+       }
+      ]
+     }
+    ],
+    "input": {
+     "of": "\\bid\\b|identifier|expense",
+     "in": "record"
+    }
    },
    "form": {
     "kind": [
@@ -144,8 +171,17 @@
      "R3.AC1"
     ],
     "says": [
-     "(?i)\\bid\\b|identif|number"
-    ]
+     {
+      "means": "shown",
+      "of": "(?i)\\bid\\b|identif|number"
+     }
+    ],
+    "input": {
+     "role": "amount",
+     "of": "amount|value|total|sum|price|cost",
+     "in": "expense|request|body|submission|form",
+     "given": 80
+    }
    }
   },
   "flows": [
@@ -156,7 +192,7 @@
     ],
     "fields": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"
@@ -177,7 +213,7 @@
     ],
     "fields": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"

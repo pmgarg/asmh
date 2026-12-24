@@ -58,6 +58,7 @@ class RunOutcome:
     isolation: str                    # the isolation class the runner actually used (reported by C19)
     timed_out: bool = False
     log_tail: str = ""                # the end of a failed command's output: why it failed
+    toolchain: str = ""               # the content id of the image or rootfs the command ran in
 
 
 class CommandRunner(Protocol):
@@ -387,7 +388,7 @@ def validate(discovery: Discovery, runner: CommandRunner, root: str | Path, *, t
         got = (runner.run(c.argv, cwd=str(rootp), commit=discovery.commit, timeout_s=timeout_s) for c in todo)
     for c, r in zip(todo, got):
         ev = {"exit_code": r.exit_code, "duration_s": r.duration_s, "output_digest": r.output_digest,
-              "isolation": r.isolation, "timed_out": r.timed_out, **({"log_tail": r.log_tail} if r.log_tail else {})}
+              "isolation": r.isolation, "timed_out": r.timed_out, **({"toolchain": r.toolchain} if r.toolchain else {}), **({"log_tail": r.log_tail} if r.log_tail else {})}
         if r.isolation not in SANDBOX_ISOLATION:
             c.status, c.evidence = "REFUSED", {**ev, "reason": f"isolation {r.isolation!r} is not a sandbox"}
             continue

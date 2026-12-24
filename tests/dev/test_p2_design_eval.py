@@ -5,7 +5,8 @@ scorer (asmh/arch/design_eval.py) reads the plane's records against the case's r
 full marks; each wrong one fails on the metric it breaks. The same set runs with a real model through design_eval_model.py.
 
 A vacuous design (emptied payloads, a record of one odd field, swapped types, "answered as specified") fails with the reason named; so
-does a quality gate that lists too little. The same contract under other names and in another notation passes.
+does a quality gate that lists too little. The same contract under other names and in another notation passes. A design that contradicts
+the case in the case's own words ("never the median", an error for the complete expense) fails, and so does one nobody can decide.
 
 What a pass proves: the plane handles these designs as the acceptance tests ask. It says nothing about how well a model designs.
 The people of the scenario are played: owner answers, reviews, the expert's decisions and the protected tests."""
@@ -18,10 +19,12 @@ import shutil
 
 import pytest
 
-from asmh.arch.design_eval import METRICS, load_set, main, score_case, score_set
-from asmh.arch.design_content import field_problems, fits, says_nothing, schema_of, states_nothing, type_schema
+from asmh.arch.design_eval import METRICS, load_set, main, reference_problems, score_case, score_set
+from asmh.arch.design_content import field_problems, fits, names_of, says_nothing, schema_of, serves, states_nothing, type_schema
+from asmh.arch.design_facts import MAX_TEXT, reading, told
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.sched.phase2_gates import GateControl
+from tests.dev.design_eval_phrases import RIGHT as RIGHT_PHRASES, WRONG as WRONG_PHRASES
 from tests.dev.design_eval_scripts import RIGHT, Scripted
 from tests.dev.design_eval_world import SET, ModelDesigner, run_case
 
@@ -144,6 +147,54 @@ def test_the_same_contract_in_other_words_passes(tmp_path, base_registry):
     assert failed("web-expenses", obs) == {}, obs.get("refusals")
 
 
+def posts(**said):
+    """The postconditions of some interfaces (IF_LIST=[...]) replaced."""
+    by = {k.replace("_", "-"): v for k, v in said.items()}
+    return each(lambda i: i["semantics"].update(postconditions=by.get(i["id"], i["semantics"]["postconditions"])))
+
+
+def errors(iid, *rows):
+    return on(iid, lambda i: i["semantics"].update(errors=[{"code": c, "condition": w} for c, w in rows]))
+
+
+def replaced(old, new):
+    return lambda d, ifs, s: (d, json.loads(json.dumps(ifs).replace(old, new)), s)
+
+
+def moves(*rows):
+    return on("IF-SUBSCRIBER", lambda i: i["signature"].update(transitions=[dict(zip(("from", "on", "to"), r)) for r in rows]))
+
+
+@pytest.mark.parametrize("case_id,design", [
+    ("web-expenses", replaced('"amount"', '"cost"')), ("web-expenses", replaced('"amount"', '"outlay"')),                     # the name is free
+    ("web-expenses", replaced('"operation": "GET /expenses"', '"operation": "GET /expenses?page={n}"')),                      # so is paging
+    ("web-expenses", replaced("GET /expenses/EXP-2", "GET /expenses/:id")),
+    ("numeric-median", each(lambda i: i["signature"].update(units="any"))),
+    ("numeric-median", each(lambda i: i["signature"].update(units={"xs": "arbitrary", "result": "same as xs"}))),
+    ("telecom-attach", replaced("DETACHED", "NOT_ATTACHED")), ("telecom-attach", replaced("DETACHED", "IDLE"))])
+def test_what_the_case_leaves_free_is_free(case_id, design, tmp_path, base_registry):
+    obs = run_case(CASES[case_id], Scripted(case_id, design), tmp_path, base_registry, attempts=1)
+    assert failed(case_id, obs) == {}, obs.get("refusals")
+
+
+def test_statements_are_judged_by_what_they_say(seen):
+    """Every row of design_eval_phrases on the recorded design of its case: the wrong ones fail on the reference and on nothing else, the
+    right ones pass. All misjudged rows are listed at once."""
+    if len(seen) < len(CASES):
+        pytest.fail("runs with the whole file: the cases before it make the observations")
+    bad = []
+    for rows, right in ((WRONG_PHRASES, False), (RIGHT_PHRASES, True)):
+        for cid, said in rows:
+            o = copy.deepcopy(seen[cid])
+            for i in o["compilation"]["interfaces"]:
+                for key, texts in said.get(i["id"], {}).items():
+                    i["semantics"][key] = [{"code": c, "condition": w} for c, w in texts] if key == "errors" else list(texts)
+            got = failed(cid, o)
+            if set(got) != (set() if right else {"reference"}):
+                bad.append((cid, said, got))
+    assert not bad, json.dumps(bad, indent=1, ensure_ascii=False)
+
+
 def backwards(tasks):
     first, a, b = tasks
     return [first, dict(b, depends_on=["first"]), dict(a, depends_on=[b["client_ref"]])]
@@ -176,6 +227,17 @@ def incomplete(tasks):
     ("telecom-attach", on("IF-SUBSCRIBER", lambda i: i["signature"]["transitions"][1].update({"on": "RESET"})), None,
      {"task_order", "reference"}, "no run of the machine"),                       # P07 finds it too: nothing served drives that transition
     ("numeric-median", each(lambda i: i["signature"].update(units="metres")), None, {"reference"}, "units 'metres'"),
+    # contradictions in the case's own words, in the transitions, the effects, the errors and the units
+    ("numeric-median", posts(IF_MEDIAN=["the largest value of xs, never the median"]), None, {"reference"}, "is 10 of [1, 2, 10], not 2"),
+    ("telecom-attach", posts(IF_ATTACH=["the server never answers ACCEPT; it closes the connection"]), None, {"reference"}, "says the contrary of 'ACCEPT'"),
+    ("web-expenses", errors("IF-SUBMIT", ("400", "the expense has an amount")), None, {"reference"}, "raised on the case's own input"),
+    ("web-expenses", errors("IF-SUBMIT", ("422", "the expense has no amount")), None, {"reference"}, "the criterion says 400"),
+    ("web-expenses", on("IF-SUBMIT", lambda i: i["semantics"].update(state_effects=["the submitted expense is deleted"])), None, {"reference"}, "against the case"),
+    ("web-expenses", on("IF-RECORD", lambda i: i["signature"].update(attributes={"id": "string", "outlay": "integer"})), None, {"reference"},
+     "have no field for the amount"),                                              # its own name, but the rest of the design says amount
+    ("telecom-attach", moves(("DETACHED", "ATTACH", "ATTACHED"), ("ATTACHED", "DETACH", "DETACHED"), ("ATTACHED", "ATTACH", "DETACHED")), None,
+     {"reference"}, "transition ATTACHED on ATTACH leads to DETACHED"),
+    ("numeric-median", each(lambda i: i["signature"].update(units={"xs": "m", "result": "square of xs"})), None, {"reference"}, "is not the unit of the input"),
     ("numeric-median", each(lambda i: i["signature"].update(outputs=["whatever"])), None, {"reference"}, "the result's fields"),
     # C10.14 asks for an expected value and for a tolerance: these two the plane refuses itself
     ("numeric-median", each(lambda i: i["signature"].update(tolerance="as good as possible")), None, {"schema_valid"}, "C10.14"),
@@ -386,3 +448,54 @@ def test_a_schema_that_carries_nothing_on_purpose_is_a_statement():
     assert all(states_nothing(x) for x in ({}, True, {"type": "object"}, {"type": "object", "properties": {}}, {"a": {}}, ["a"], "Thing", {"type": "Thing"}))
     assert says_nothing("IF-LIST answered as specified", ("IF-LIST",)) and says_nothing(" ") and says_nothing("It works correctly.")
     assert not says_nothing("it returns 2.0") and not says_nothing("HTTP 201")
+
+
+@pytest.mark.parametrize("text,about,given,want", [
+    ("the expense has no amount", "amount", 80, {"ABSENT"}), ("the expense has an amount", "amount", 80, {"PRESENT"}), ("amount is not missing", "amount", 80, {"PRESENT"}),
+    ("amount is required", "amount", 80, {"ABSENT"}), ("amount must not be empty", "amount", 80, {"ABSENT"}), ("amount is above 50 EUR", "amount", 80, {"PRESENT"}),
+    ("amount is above 100 EUR", "amount", 80, set()), ("the expense has no title", "amount", 80, set()), ("every request", "amount", 80, {"PRESENT"}),
+    ("the body does not match the schema", "amount", 80, {"INVALID"}), ("xs.size() == 0", "xs", [1], {"ABSENT"}), ("xs.size() > 0", "xs", [1], {"PRESENT"}),
+    ("no order has this id", "order", None, {"ABSENT"}), ("it is unknown: it is not attached", "attached", None, {"ABSENT"}), ("", "amount", 80, set()),
+    ("no amount " * MAX_TEXT, "amount", 80, {"PRESENT", "ABSENT", "INVALID"})])
+def test_a_condition_is_read_with_its_negations(text, about, given, want):
+    assert reading(text, about, "expense|request", given) == want
+
+
+@pytest.mark.parametrize("text,fact,want", [
+    ("the expense is stored", {"means": "stored"}, (True, False)), ("the expense is not stored", {"means": "stored"}, (False, True)),
+    ("no expense is lost", {"means": "stored"}, (True, False)), ("it may be stored", {"means": "stored"}, (False, False)),
+    ("the expense is stored. It is deleted after an hour.", {"means": "stored"}, (True, True)), ("blue", {"means": "stored"}, (False, False)),
+    ("two above 500 EUR, else one", {"rule": [[600, 2], [500, {"not": 2}]]}, (True, False)), ("two for every amount", {"rule": [[600, 2], [500, {"not": 2}]]}, (True, True)),
+    ("the sum of xs divided by their count", {"computes": [[[1, 5], 3]]}, (True, False)), ("the sum of xs", {"computes": [[[1, 5], 3]]}, (False, True)),
+    ("the frobnicated xs", {"computes": [[[1, 5], 3]]}, (False, False)), ("HTTP 201 or HTTP 500", {"status": 201}, (True, True)),
+    ("stored " * MAX_TEXT, {"means": "stored"}, (False, True))])
+def test_a_fact_is_shown_contradicted_or_undecided(text, fact, want):
+    shown, against = told([text], fact)
+    assert (shown, bool(against)) == want, against
+
+
+def test_an_operation_serves_the_request_of_the_criterion():
+    right = ("GET /e/7", "GET /e/{id}", "GET /e/:id", "get /e/<id>/", "GET /e/{id}?page={n}", "GET /e/{id}?full")
+    assert all(serves(o, "GET /e/7") for o in right) and serves("GET /a?x={x}", "GET /a?x=5") and serves("GET /a?x=5", "GET /a?x=5")
+    for o in ("POST /e/7", "GET /e", "GET /e/8", "GET /e/7/x", "GET /e/{id}?state=open", "GET /e.csv", "", None):
+        assert not serves(o, "GET /e/7"), o
+
+
+def test_the_designs_own_name_for_a_role_is_one_name_used_everywhere():
+    def named(*schemas):
+        return names_of("amount", [(n, [schema_of(s)], AMOUNT) for n, s in enumerate(schemas)])
+    assert named({"outlay": "int", "remark": "string"}, {"outlay": "number"}) == ["outlay"]
+    for bad in ([{"outlay": "int"}], [{"outlay": "int"}, {"spent": "int"}], [{"outlay": "int", "spent": "int"}] * 2, [{"outlay": "int"}, {"amount": "int"}],
+                [{"year": "int"}] * 2, [{"quantity": "int"}] * 2, [{"outlay": "string"}] * 2, [{"outlay": "int?"}] * 2, [], [{}, {}]):
+        assert named(*bad) == [], bad
+
+
+def test_a_reference_states_facts_the_scorer_can_decide():
+    case = CASES["numeric-median"]
+    assert reference_problems(case) == []
+    for change in (lambda w: w.update(says=["(?i)median"]), lambda w: w.update(says=[{"means": "nice"}]), lambda w: w.update(says=[{"computes": []}]),
+                   lambda w: w.update(uncontradicted=[{"any": []}]), lambda w: w.update(says=[{"status": 200, "means": "stored"}]), lambda w: w.pop("input"),
+                   lambda w: w.update(units="(?i)metres"), lambda w: w.update(answers=[{"role": "colour", "holds": [1]}]), lambda w: w.update(run=["attach"])):
+        bad = copy.deepcopy(case)
+        change(bad["reference"]["interfaces"]["mean"])
+        assert reference_problems(bad), bad["reference"]["interfaces"]["mean"]

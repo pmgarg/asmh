@@ -168,12 +168,9 @@
      "N1.AC1",
      "N2.AC1"
     ],
-    "signature": {
-     "operation": "^GET /expenses$"
-    },
     "answers": [
      {
-      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "role": "identifier",
       "holds": [
        "EXP-1"
       ],
@@ -186,7 +183,7 @@
       "list": true
      },
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        120,
        "120"
@@ -201,7 +198,22 @@
      }
     ],
     "says": [
-     "(?i)\\b200\\b|each|every|all|stored|amount"
+     {
+      "means": "complete"
+     }
+    ],
+    "request": "GET /expenses",
+    "input": {
+     "of": "expense|\\bstored?\\b|list",
+     "in": "request"
+    },
+    "uncontradicted": [
+     {
+      "means": "stored"
+     },
+     {
+      "status": 200
+     }
     ]
    },
    "submit": {
@@ -212,12 +224,9 @@
      "R2.AC1",
      "R2.AC2"
     ],
-    "signature": {
-     "operation": "^POST /expenses$"
-    },
     "accepts": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"
@@ -232,7 +241,7 @@
     ],
     "answers": [
      {
-      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "role": "identifier",
       "holds": [
        "EXP-2"
       ],
@@ -246,11 +255,30 @@
      }
     ],
     "says": [
-     "(?i)\\b201\\b|creat|stor|persist|sav|record|new|kept|keep"
+     {
+      "any": [
+       {
+        "means": "stored"
+       },
+       {
+        "status": 201
+       }
+      ],
+      "otherwise": "stored|saved|created|recorded|accepted|20[01]"
+     }
     ],
     "errors": [
-     "(?is)^(?=.*\\b400\\b)(?=.*(amount|incomplete|missing|required|invalid|without|absent))"
-    ]
+     {
+      "code": "400"
+     }
+    ],
+    "request": "POST /expenses",
+    "input": {
+     "role": "amount",
+     "of": "amount|value|total|sum|price|cost",
+     "in": "expense|request|body|submission|form",
+     "given": 80
+    }
    },
    "record": {
     "kind": [
@@ -267,7 +295,7 @@
     },
     "holds": [
      {
-      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "role": "identifier",
       "holds": [
        "EXP-2"
       ],
@@ -279,7 +307,7 @@
       ]
      },
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"
@@ -293,8 +321,21 @@
      }
     ],
     "says": [
-     "(?i)stor|persist|sav|kept|keep|read|same|amount|\\b80\\b"
-    ]
+     {
+      "any": [
+       {
+        "means": "kept"
+       },
+       {
+        "means": "identified"
+       }
+      ]
+     }
+    ],
+    "input": {
+     "of": "\\bid\\b|identifier|expense",
+     "in": "record"
+    }
    },
    "read": {
     "kind": [
@@ -304,12 +345,9 @@
     "criteria": [
      "R3.AC1"
     ],
-    "signature": {
-     "operation": "^GET /expenses/\\S+"
-    },
     "answers": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"
@@ -320,6 +358,19 @@
        {},
        []
       ]
+     }
+    ],
+    "request": "GET /expenses/EXP-2",
+    "input": {
+     "of": "\\bid\\b|identifier|expense",
+     "in": "record"
+    },
+    "uncontradicted": [
+     {
+      "status": 200
+     },
+     {
+      "means": "kept"
      }
     ]
    }
@@ -332,7 +383,7 @@
     ],
     "fields": [
      {
-      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "role": "amount",
       "holds": [
        80,
        "80"

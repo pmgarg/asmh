@@ -5,18 +5,28 @@ without a semicolon or a conditional inside an expression is then a syntax error
 449 files of simdjson v3.9.4) counted as unparsed. `views` gives the same text, byte for byte in place, with such text set aside:
 
 * macros the repository itself defines as nothing but attributes and specifiers (`#define X __attribute__((..))`), and string
-  macros beside a string literal, are blanked; a macro for `if constexpr` reads as `if`; a macro call that stands as a statement of
-  its own keeps its arguments;
+  macros beside a string literal, are blanked; a macro for `if constexpr` reads as `if`; the call of a macro whose own text ends a
+  statement (`#define X(a) f(a);`) needs no semicolon after it and keeps its arguments;
 * one view per branch of the conditionals (`#if A / #elif B / #else`: view k keeps branch k, or the last one there is), so every
   line of code is in at least one view and no view holds two branches of one conditional;
 * valid text the Tree-sitter C++ grammar has no rule for is replaced, in its own bytes, by an equivalent it has one for (the rules
   below): the vector keyword of GCC and Clang, `= delete` and `= default` outside the class (an empty body), the base of an unnamed
   enumeration, a braced default argument, a macro that stands for a type, and macro arguments that are no expression;
-* `name(..) {` inside a function body: no call is followed by a block, so `name` is a macro of a header outside the repository
-  (`yyjson_arr_foreach`) and the block its body. `not_outside` says for which names that is not so: a function of the repository, or
-  a name without the prefix of a library whose header some file includes (a misspelt keyword). The caller refuses those files.
+* `name(..) {` inside a function body: no call is followed by a block, so `name` is a macro of the repository whose text ends with
+  the head of a loop or a branch, or a macro of a header outside the repository (`yyjson_arr_foreach`), and the block its body.
+  `not_outside` says for which names that is not so: a function of the repository, or a name without the prefix of a library whose
+  header some file includes (a misspelt keyword). The caller refuses those files.
 
-Nothing here repairs an error: a missing parenthesis, a stray word or an unclosed brace stays one in every view.
+Not read is the configuration that leaves out every branch of an `#if` without `#else`.
+
+A missing parenthesis, a stray word or an unclosed brace stays an error in every view. But a view is no compiler: without expanding a
+macro nobody can tell whether it may stand where it stands (`return x API + 1` reads as `return x + 1`). Such a step can hide an error,
+so it is returned as REPAIRED, by line, and the index records the file as read by a repairing step: change impact is never COMPLETE
+for it. The branches of conditionals, the vector keyword, the empty bodies, the enumeration bases, the braced default arguments, `if
+constexpr` and string macros beside a literal are equivalent text and are not marked.
+
+No step moves a line: `_put` is the only function that writes into a view, it never writes over CR or LF, and `views` gives nothing
+(the file counts as not parsed) when the length or one line end of a view is not the source's.
 
 The caller accepts the views only when EVERY one parses without an error; else the file stays unparsed, with the lines. What was set
 aside is returned by name and line, so the index keeps the reference to the macro."""
@@ -42,22 +52,33 @@ _NAMES = re.compile(rb"([A-Za-z_]\w*)\s*(?:" + _PARENS + rb")?\s*")
 _BUILTIN = rb"(?:unsigned|signed|char|short|int|long|float|double|bool|void|wchar_t|char8_t|char16_t|char32_t)"
 _VECTOR = re.compile(rb"\b__vector\b(?:\s+__bool\b)?(?=\s+" + _BUILTIN + rb"\b)")
 _NO_BODY = re.compile(rb"\)\s*(?:(?:const|volatile)\b\s*)*&{0,2}\s*(?:noexcept\b\s*(?:" + _PARENS + rb")?\s*)?(=\s*(?:delete|default)\s*;)")
-_ENUM_BASE = re.compile(rb"\benum\s*(:\s*(\w[\w:]*(?:\s+\w+)*)\s*)(?=\{)")
+_INTEGER = rb"(?:(?:unsigned|signed|short|long|int|char|bool|wchar_t|char8_t|char16_t|char32_t)\b\s*)+"
+_ENUM_BASE = re.compile(rb"\benum\s*(:\s*(" + _INTEGER + rb"|(?:typename\s+)?(?:::\s*)?\w+(?:\s*::\s*\w+)*)\s*)(?=\{)")
 _BRACED_DEFAULT = re.compile(rb"=\s*(\{([^{};]*)\})(?=\s*[,)])")
+_NO_VALUE = re.compile(rb"\b(?:return|if|else|for|while|do|switch|case|default|break|continue|goto|try|catch|throw|class|struct|union|enum|"
+                       rb"namespace|template|typename|typedef|using|public|private|protected|operator|static|extern|inline|friend|virtual)\b")
 _TYPE_BODY = re.compile(rb"typename\s[^(){};]+")
 _TYPE_ARGUMENT = re.compile(rb"(?:const\s+)?" + _BUILTIN + rb"(?:\s+" + _BUILTIN + rb")*(?:\s*[*&])*")
 _NO_EXPRESSION = re.compile(rb"\.\s*[A-Za-z_]|\[[^\[\]]*\]\s*$")
 _BLOCK_CALL = re.compile(rb"([A-Za-z_]\w*)[ \t]*" + _PARENS + rb"([ \t]+)(?=\{)")
+_HEAD = rb"(?:(?:for|if|if\s+constexpr|while|switch)\s*" + _PARENS + rb"|else\b|do\b|try\b)"
+_OPENS_BLOCK = re.compile(rb"(?:^|[;{}])\s*(?:" + _HEAD + rb"\s*)+$")        # a macro's text that ends with the head of a block
+_NO_STATEMENT = re.compile(rb"\b(?:class|struct|union|enum)\b[^()]*$|(?<![=!<>])=(?!=)|\[")
+_LAST_CALL = re.compile(rb"(?:^|[;{})])\s*([A-Za-z_]\w*)\s*(?:" + _PARENS + rb")?\s*$")
+_BEFORE_STATEMENT = re.compile(rb"(?:[;{}:)]|\b(?:else|do))$")                # `)`: `if (x)`, or a macro that ends a statement
 _NOT_A_BODY = re.compile(rb"\b(?:class|struct|union|enum|namespace|extern)\b")
 _CONTROL = frozenset({b"if", b"for", b"while", b"switch", b"catch", b"constexpr", b"requires", b"return", b"sizeof", b"decltype", b"noexcept",
                       b"alignas", b"__attribute__", b"new", b"delete", b"throw", b"co_await", b"co_return", b"co_yield"})
 MAX_VIEWS = 24
+_LINE_ENDS = bytes(c if c in b"\r\n" else 0 for c in range(256))
 
 
 def macros(sources: Iterable[bytes]) -> dict[bytes, set[str]]:
     """{macro name: kinds} over the repository's own #define lines: CALL (it takes arguments), ATTRIBUTE (nothing but attributes and
-    specifiers, or other such macros), IF (`if constexpr` where the compiler has it), STRING (string literals), TYPE (`typename ..`). A name with an
-    attribute-only definition in one configuration counts as one: its other definitions are the same thing for another compiler."""
+    specifiers, or other such macros), IF (`if constexpr` where the compiler has it), STRING (string literals), TYPE (`typename ..`),
+    STATEMENT (its text ends a statement: `;`, a block, or the call of such a macro), BLOCK (its text ends with the head of a loop or a
+    branch). A name with an attribute-only definition in one configuration counts as one: its other definitions are the same thing for
+    another compiler."""
     out: dict[bytes, set[str]] = {}
     bodies: list[tuple[bytes, bytes]] = []
     for src in sources:
@@ -76,6 +97,10 @@ def macros(sources: Iterable[bytes]) -> dict[bytes, set[str]]:
                 kinds.add("TYPE")
             else:
                 bodies.append((m[1], body))
+                if m[2] and _ends_statement(body):
+                    kinds.add("STATEMENT")
+                if m[2] and _OPENS_BLOCK.search(body):
+                    kinds.add("BLOCK")
     grown = True
     while grown:                                  # a macro of attribute macros
         grown = False
@@ -85,7 +110,25 @@ def macros(sources: Iterable[bytes]) -> dict[bytes, set[str]]:
                     and all("ATTRIBUTE" in out.get(w, ()) for w in words):
                 out[name].add("ATTRIBUTE")
                 grown = True
+            last = _LAST_CALL.search(body)
+            for kind in ("STATEMENT", "BLOCK") if last and "CALL" in out[name] else ():
+                if kind not in out[name] and out.get(last[1], set()) & {kind, *(("ATTRIBUTE",) if kind == "STATEMENT" else ())}:
+                    out[name].add(kind)
+                    grown = True
     return out
+
+
+def _ends_statement(body: bytes) -> bool:
+    """A macro text after which no semicolon is missing: it ends with one, or with the block of a statement or a function (never
+    with that of a type, an initialiser or a lambda)."""
+    if body[-1:] == b";":
+        return True
+    depth, at = 0, len(body)
+    for at in range(len(body) - 1, -1, -1) if body[-1:] == b"}" else ():
+        depth += (body[at] == 125) - (body[at] == 123)
+        if depth == 0:
+            return not _NO_STATEMENT.search(re.split(rb"[;{}]", body[:at])[-1])
+    return False
 
 
 def not_outside(names: Iterable[str], sources: Mapping[str, bytes], tracked: Iterable[str]) -> set[str]:
@@ -106,10 +149,20 @@ def not_outside(names: Iterable[str], sources: Mapping[str, bytes], tracked: Ite
     return out | {n.decode() for n in todo if not any(n.decode().lower().startswith(x + "_") for x in libraries if x)}
 
 
-def _blank(buf: bytearray, a: int, b: int) -> None:
-    for j in range(a, b):
+def _put(buf: bytearray, a: int, text: bytes) -> None:
+    """The only write into a view: ``text`` over the bytes from ``a``, line ends left where they are."""
+    for j, c in enumerate(text, a):
         if buf[j] not in b"\r\n":
-            buf[j] = 32
+            buf[j] = c
+
+
+def _blank(buf: bytearray, a: int, b: int) -> None:
+    _put(buf, a, b" " * (b - a))
+
+
+def _lines(buf: bytes | bytearray) -> bytes:
+    """The line ends of ``buf`` at their offsets, everything else zero."""
+    return bytes(buf).translate(_LINE_ENDS)
 
 
 def _close(src: bytes, i: int) -> int:
@@ -169,9 +222,7 @@ def _code(src: bytes) -> bytes:
         if m[0][:2] in (b"//", b"/*") or m[0].lstrip()[:1] == b"#":
             _blank(out, m.start(), m.end())
         elif m[0][:1] in (b'"', b"'") or m[0][:2] == b'R"':
-            for j in range(m.start(), m.end()):
-                if out[j] not in b"\r\n":
-                    out[j] = 34
+            _put(out, m.start(), b'"' * (m.end() - m.start()))
     return bytes(out)
 
 
@@ -188,7 +239,7 @@ def _arguments(code: bytes, open_: int, end: int) -> list[tuple[int, int]]:
 def _body_calls(code: bytes) -> list[tuple[bytes, int, int]]:
     """[(name, its offset, offset of the space before the block)] of each `name(..) {` that is a statement of a function body."""
     found = [(m, m[1]) for m in _BLOCK_CALL.finditer(code) if m[1] not in _CONTROL
-             and code[:m.start()].rstrip()[-1:] in (b";", b"{", b"}", b":")] if b"{" in code else []
+             and _BEFORE_STATEMENT.search(code[max(0, m.start() - 400):m.start()].rstrip())] if b"{" in code else []
     if not found:
         return []
     out, stack, at, head = [], [], 0, 0                    # stack: whether each open brace belongs to a function body
@@ -209,44 +260,44 @@ def _body_calls(code: bytes) -> list[tuple[bytes, int, int]]:
     return out
 
 
-def views(src: bytes, known: Mapping[bytes, set[str]]) -> tuple[list[bytes], list[tuple[str, int]], list[tuple[str, int]], set[str]]:
-    """(the views, [(macro set aside, line)], [(type set aside, line)], macros assumed to be defined outside the repository); no
-    views when the conditionals cannot be told apart."""
-    out, aside, types, foreign = _views(src), [], [], set()
+def views(src: bytes, known: Mapping[bytes, set[str]]
+          ) -> tuple[list[bytes], list[tuple[str, int]], list[tuple[str, int]], set[str], list[tuple[str, int]]]:
+    """(the views, [(macro set aside, line)], [(type set aside, line)], macros assumed to be defined outside the repository,
+    [(repairing step, line)]); no views when the conditionals cannot be told apart, or when a step moved a line."""
+    out, aside, types, foreign, repaired = _views(src), [], [], set(), []
     if not out:
-        return [], [], [], set()
+        return [], [], [], set(), []
     code = _code(src)
-
-    def put(a: int, text: bytes) -> None:
-        for v in out:
-            if v[a:a + len(text)].strip():        # not in a branch this view leaves out
-                v[a:a + len(text)] = text
 
     def line(at: int) -> int:
         return src.count(b"\n", 0, at) + 1
+
+    def put(a: int, text: bytes, repair: str | None = None) -> None:
+        for v in out:
+            if v[a:a + len(text)].strip():        # not in a branch this view leaves out
+                _put(v, a, text)
+        if repair:
+            repaired.append((repair, line(a)))
     if b"__vector" not in known:
         for m in _VECTOR.finditer(code):                            # `__vector unsigned char` -> `         unsigned char`
-            for v in out:
-                _blank(v, m.start(), m.end())
-    for m in _NO_BODY.finditer(code):                               # `X<T>::get() & noexcept = delete;` -> `.. noexcept {}`
-        for v in out:
-            if v[m.start(1):m.start(1) + 1] == b"=":
-                _blank(v, *m.span(1))
-                v[m.start(1):m.start(1) + 2] = b"{}"
+            put(m.start(), b" " * len(m[0]))
+    for m in _NO_BODY.finditer(code):                               # `X<T>::get() & noexcept = delete;` -> `.. noexcept {       }`
+        put(m.start(1), b"{" + b" " * (len(m[1]) - 2) + b"}")
     for m in _ENUM_BASE.finditer(code):                             # `enum : size_type {`
-        types += [(w.decode(), line(m.start())) for w in re.findall(rb"\w+", m[2]) if not re.fullmatch(_BUILTIN, w)]
-        for v in out:
-            _blank(v, *m.span(1))
+        types += [(w.decode(), line(m.start())) for w in re.findall(rb"\w+", m[2]) if not re.fullmatch(_BUILTIN + rb"|typename", w)]
+        put(m.start(1), b" " * len(m[1]))
     for m in _BRACED_DEFAULT.finditer(code):                        # `T x = {}` -> `T x = 0 `, `T x = {a, b}` -> `T x = (a, b)`
-        put(m.start(1), b"(" if m[2].strip() else b"0")
-        put(m.end(1) - 1, b")" if m[2].strip() else b" ")
+        if not _NO_VALUE.search(m[2]):
+            put(m.start(1), b"(" if m[2].strip() else b"0")
+            put(m.end(1) - 1, b")" if m[2].strip() else b" ")
     for name, start, gap in _body_calls(code):
-        if "CALL" in known.get(name, ()) or name not in known:
+        if "BLOCK" in known.get(name, ()) or name not in known:
             aside.append((name.decode(), line(start)))
             foreign |= {name.decode()} - {n.decode() for n in known}
+            repaired.append((f"block after {name.decode()}", line(start)))
             for v in out:
                 if v[start:start + len(name)] == name:
-                    v[gap:gap + 1] = b";"
+                    _put(v, gap, b";")
     ends_statement = re.compile(rb"[ \t]*(?://[^\n]*)?\r?\n")
     for m in _TOKEN.finditer(src):
         name = m[0]
@@ -254,37 +305,39 @@ def views(src: bytes, known: Mapping[bytes, set[str]]) -> tuple[list[bytes], lis
         fmt = _FORMAT.fullmatch(name) is not None
         if not kinds and not fmt:
             continue
-        end = m.end()
+        end, called = m.end(), name.decode()
         beside = src[:m.start()].rstrip()[-1:] == b'"' or src[end:end + 200].lstrip()[:1] == b'"'
         close = _close(src, end) if "CALL" in kinds and "ATTRIBUTE" not in kinds else end
         if close > end and src[close - 1:close] == b")":
             open_ = src.index(b"(", end)
             if "TYPE" in kinds:                                     # `VIEW_I(CharT, Traits) rhs` -> `VIEW_I<CharT, Traits> rhs`
-                put(open_, b"<")
+                put(open_, b"<", f"type macro {called}")
                 put(close - 1, b">")
                 continue
             for a, b in _arguments(code, open_, close):
                 lead = a + len(code[a:b]) - len(code[a:b].lstrip())
                 arg = code[a:b].strip()
                 if _TYPE_ARGUMENT.fullmatch(arg):                   # `CAST_ERROR(x, bool, E)` -> `CAST_ERROR(x, 0   , E)`
-                    put(lead, b"0".ljust(len(arg)))
+                    put(lead, b"0".ljust(len(arg)), f"argument of {called}")
                 elif a > open_ + 1 and _NO_EXPRESSION.match(arg):    # `CASE(1, .at(x))` -> `CASE(1  .at(x))`
-                    put(a - 1, b" ")
+                    put(a - 1, b" ", f"argument of {called}")
         if "IF" in kinds and "ATTRIBUTE" not in kinds:
             put(m.start(), b"if".ljust(end - m.start()))
         elif "ATTRIBUTE" in kinds or (fmt or "STRING" in kinds) and beside:
             if "CALL" in kinds:
                 end = _close(src, end)
-            for v in out:
-                _blank(v, m.start(), end)
-        elif "CALL" in kinds and not src[src.rfind(b"\n", 0, m.start()) + 1:m.start()].strip() \
-                and close > m.end() and ends_statement.match(src, close):
+            put(m.start(), b" " * (end - m.start()), f"attribute macro {called}" if "ATTRIBUTE" in kinds else None)
+        elif "STATEMENT" in kinds and not src[src.rfind(b"\n", 0, m.start()) + 1:m.start()].strip() \
+                and close > m.end() and ends_statement.match(src, close) and code[:m.start()].rstrip()[-1:] in b";{}:)>":
             open_ = src.index(b"(", m.end())
+            repaired.append((f"statement macro {called}", line(m.start())))
             for v in out:                         # `CHECK( a, b )` alone on its line -> `       a, b ;`
                 if v[close - 1:close] == b")":
                     _blank(v, m.start(), open_ + 1)
-                    v[close - 1:close] = b";"
+                    _put(v, close - 1, b";")
         else:
             continue
-        aside.append((name.decode(), line(m.start())))
-    return [bytes(v) for v in out], aside, types, foreign
+        aside.append((called, line(m.start())))
+    if any(_lines(v) != _lines(src) for v in out):
+        return [], [], [], set(), []
+    return [bytes(v) for v in out], aside, types, foreign, repaired

@@ -18,11 +18,13 @@ and never reads what a designer says about its own result. The metrics are the o
   adr_checks        each accepted ADR with a checkable rule has an executable check in the verifier's suite (AT-FR-AC-01)
   quality_targets   the quality gate's own record lists every target with its check result (AT-FR-AC-03)
   reference         the design has the interfaces, with the content the request asks of them (fields and their types, results, errors,
-                    units, tolerance; asmh.arch.design_content), the sources' readings and the order the case's author expects
+                    units, tolerance; asmh.arch.design_content), says nothing against them, and has the sources' readings and the order the case's author expects
 
 A reference is written from the request and the requirements of its case, never from a design. It says for every criterion what an
 assertion must observe (``assertions``), and for every expected interface and exchanged event which content it needs; `load_set`
-refuses a case that leaves one out, so a case cannot be passed by names alone. It allows other names, notations and structures.
+refuses a case that leaves one out, so a case cannot be passed by names alone. It allows other names, notations and structures: what a
+criterion fixes (a path, a query, a JSON key, a status, an exception) is written as such, what is free as a role, a type or a meaning. A
+statement that contradicts the case fails it even when another one agrees; one nobody can decide by rule is not shown (design_facts).
 
 A case passes when every metric that applies to it passes; the set passes when every case does and each metric was measured by at
 least one. A case without an observation, an observation of another version of a case, and an empty set fail.
@@ -42,7 +44,8 @@ from typing import Any, Iterable, Mapping
 from asmh.arch.adr_checks import compile_checks, run_check, suite_problems
 from asmh.arch.compiler import criterion_realisers, order_problems
 from asmh.arch.coverage import cli_only_criteria
-from asmh.arch.design_content import CONTENT_KEYS, assertion_problems, content_problems, field_problems, schema_of, vacuous
+from asmh.arch.design_content import (CONTENT_KEYS, FACETS, assertion_problems, content_problems, declared, field_problems, names_of, schema_of, serves, vacuous,
+                                      want_problems)
 from asmh.arch.semantic import SIGNATURE_KEYS, sr08_interface
 from asmh.core.api import ValidationError, bytes_digest, record_digest
 
@@ -72,6 +75,7 @@ def reference_problems(case: Mapping[str, Any]) -> list[str]:
     out = [f"criterion {c}: not said what its assertions observe" for c in crit if not any(said.get(c) or ())]
     out += [f"unknown criterion {c}" for c in sorted(set(said) - set(crit) | {c for w in ifaces.values() for c in w["criteria"]} - set(crit))]
     out += [f"interface {n}: no content is asked of it" for n, w in ifaces.items() if not any(w.get(k) for k in CONTENT_KEYS)]
+    out += [f"interface {n}: {p}" for n, w in ifaces.items() for p in want_problems(w)]
     out += [f"flow {f.get('between')}: needs two expected interfaces and fields" for f in ref.get("flows") or ()
             if len(set(f.get("between") or ()) & set(ifaces)) != 2 or not f.get("fields")]
     out += [f"criterion {c}: no expected interface realises it" for c in crit if not any(c in w["criteria"] for w in ifaces.values())]
@@ -111,14 +115,25 @@ def _matches(iface: Mapping[str, Any], want: Mapping[str, Any], keys: Mapping[st
         return v if isinstance(v, str) else json.dumps(v, sort_keys=True)
     crit, mine = {keys[c] for c in want["criteria"]}, set(iface.get("realises") or ())
     return iface.get("kind") in want["kind"] and bool(crit & mine if want.get("any_criterion") else crit <= mine) \
-        and all(k in sig and re.search(rx, text(sig[k])) for k, rx in (want.get("signature") or {}).items())
+        and all(k in sig and re.search(rx, text(sig[k])) for k, rx in (want.get("signature") or {}).items()) \
+        and (not want.get("request") or serves(sig.get("operation"), want["request"]))
+
+
+def _own_names(comp: Mapping[str, Any], ref: Mapping[str, Any], meant: Mapping[str, Iterable[Mapping[str, Any]]]) -> dict[str, list[str]]:
+    """{role: the design's own name for it}, over every place where the reference needs a field of that role."""
+    uses: dict[str, list[Any]] = {}
+    for name, w in (ref.get("interfaces") or {}).items():
+        for facet, f in ((facet, f) for facet in FACETS for f in w.get(facet) or () if f.get("role")):
+            uses.setdefault(f["role"], []).extend((i["id"], declared(i, facet, comp), f) for i in meant[name])
+    return {r: names_of(r, us) for r, us in uses.items()}
 
 
 def _expected_interfaces(comp: Mapping[str, Any], ref: Mapping[str, Any], keys: Mapping[str, str]) -> tuple[dict[str, list[str]], list[str]]:
     """({expected name: the interfaces that are it}, problems) over the reference's interfaces and the events they exchange."""
     ifaces, found, problems = {i["id"]: i for i in comp.get("interfaces") or ()}, {}, []
+    own = _own_names(comp, ref, {n: [v for v in ifaces.values() if _matches(v, w, keys)] for n, w in (ref.get("interfaces") or {}).items()})
     for name, w in (ref.get("interfaces") or {}).items():
-        near = {i: content_problems(v, w, comp) for i, v in ifaces.items() if _matches(v, w, keys)}
+        near = {i: content_problems(v, w, comp, own) for i, v in ifaces.items() if _matches(v, w, keys)}
         found[name] = [i for i, ps in near.items() if not ps] or list(near)
         if not near:
             problems.append(f"no interface is the expected {name} ({'/'.join(w['kind'])} for {w['criteria']})")
@@ -129,7 +144,7 @@ def _expected_interfaces(comp: Mapping[str, Any], ref: Mapping[str, Any], keys: 
     for f in ref.get("flows") or ():
         a, b = (set(found.get(x, ())) for x in f["between"])
         events = sorted({d["event"] for d in comp.get("data_flows") or () if {d["producer"], d["consumer"]} & a and {d["producer"], d["consumer"]} & b})
-        left = {e: [p for w in f["fields"] for p in field_problems("the payload's fields", [payload.get(e, {})], w)] for e in events}
+        left = {e: [p for w in f["fields"] for p in field_problems("the payload's fields", [payload.get(e, {})], w, own.get(w.get("role", ""), ()))] for e in events}
         if not events:
             problems.append(f"no event passes between {f['between'][0]} and {f['between'][1]}")
         elif all(left.values()):

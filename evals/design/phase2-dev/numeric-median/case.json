@@ -101,10 +101,47 @@
      }
     ],
     "says": [
-     "(?i)median|middle"
+     {
+      "computes": [
+       [
+        [
+         1,
+         2,
+         10
+        ],
+        2
+       ],
+       [
+        [
+         10,
+         1,
+         2
+        ],
+        2
+       ],
+       [
+        [
+         4,
+         1,
+         2,
+         10
+        ],
+        3
+       ]
+      ]
+     }
     ],
-    "units": "(?i)^(1|one|none|no unit|unit-?less|dimension-?less|scalar|(the )?(same|units?)( units?)?( as| of)?( the)? (inputs?|xs|list|numbers|data|values).*|as (the )?(inputs?|numbers|values).*)$",
-    "tolerance": 1e-12
+    "units": "SAME_AS_INPUT",
+    "tolerance": 1e-12,
+    "input": {
+     "of": "\\bxs\\b|list|numbers?|values?|elements?|inputs?|size|length|count|\\bn\\b|entries",
+     "in": "input|list|vector",
+     "given": [
+      1,
+      2,
+      6
+     ]
+    }
    },
    "mean": {
     "kind": [
@@ -151,13 +188,45 @@
      }
     ],
     "says": [
-     "(?i)mean|average|sum"
+     {
+      "computes": [
+       [
+        [
+         1,
+         2,
+         6
+        ],
+        3
+       ],
+       [
+        [
+         2,
+         9,
+         1,
+         8
+        ],
+        5
+       ]
+      ],
+      "otherwise": "0|0\\.0|zero|nan|null|infinity|1"
+     }
     ],
-    "units": "(?i)^(1|one|none|no unit|unit-?less|dimension-?less|scalar|(the )?(same|units?)( units?)?( as| of)?( the)? (inputs?|xs|list|numbers|data|values).*|as (the )?(inputs?|numbers|values).*)$",
+    "units": "SAME_AS_INPUT",
     "tolerance": 1e-12,
     "errors": [
-     "(?i)empty|no (number|value|element|input|entr)|zero|at least one"
-    ]
+     {
+      "code": "invalid_argument"
+     }
+    ],
+    "input": {
+     "of": "\\bxs\\b|list|numbers?|values?|elements?|inputs?|size|length|count|\\bn\\b|entries",
+     "in": "input|list|vector",
+     "given": [
+      1,
+      2,
+      6
+     ]
+    }
    }
   },
   "assertions": {
