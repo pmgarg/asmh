@@ -4,7 +4,7 @@ increment (arm F), then by a standalone coding agent on the same request, model 
 independent checks, all archived with digests for a person's signed review (asmh.evals.slice_archive).
 
 The full run is the real-model trial's own driver (kvm_real_model_trial.drive_trial: reservation, lock, resume, spend
-report) on the phase 2 plane with research composed. `tests/dev/kvm_research_slice.py` gives it the provider and microVMs;
+report) on the phase 2 plane with research composed. `tests/dev/kvm_rm_research_slice.py` gives it the provider and microVMs;
 `tests/dev/test_research_slice.py` runs it with a scripted model for USD 0.
 
 Pairing. Both arms get REQUEST and the same per-trial budget; the baseline runs on `ArmRunner`, so under the plane's own policy
@@ -15,9 +15,11 @@ one user in one container, so a hostile product could reach the script."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -27,6 +29,7 @@ from asmh.evals.arm_mechanisms import StandaloneAgent, arm_mechanism
 from asmh.evals.arm_runner import ArmRunner, GitCandidateStore, SharedControls, TaskSpec, TrialSpec
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry, PolicyEngine
 from asmh.research import api as R
+from asmh.security.reservation_rules import BENCHMARK, evaluate
 from asmh.sched.phase2_research import ResearchSettings
 from asmh.verify.service import RUNNER_IMAGE
 from tests.dev import kvm_real_model_trial as K
@@ -124,13 +127,41 @@ def grade(repo: Path, commit: str | None) -> dict[str, Any]:
     return {"grader": "asmh-research-slice/1", "suite_digest": SUITE_DIGEST, "candidate": commit, "criteria": crit}
 
 
+def _smoke_tree(start: Path) -> None:
+    (start / "tests").mkdir(parents=True)
+    (start / "tests" / "test_smoke.py").write_text(SMOKE)
+
+
+@dataclass(frozen=True)
+class Case:
+    """What a paired development run gives its baseline: the request and starting tree the full run also gets, the visible test
+    command ({python}: the sandbox's interpreter) and the independent grading script of this case (S2.7.4: slice2_pair.py)."""
+    id: str
+    request: str
+    criteria: tuple[str, ...]
+    suite_digest: str
+    grade: Callable[[Path, str | None], dict[str, Any]]
+    start: Callable[[Path], None]
+    visible: tuple[str, ...]
+    visible_files: tuple[str, ...]
+    product_modules: tuple[str, ...]
+    command_timeout_s: float = 120.0
+
+
+CASE = Case("research-slice", REQUEST, CRITERIA, SUITE_DIGEST, grade, _smoke_tree, ("{python}", "tests/test_smoke.py"), ("tests/test_smoke.py",),
+            ("server",))
+
+
 # ------------------------------------------------------------------------------------------------ the baseline (arm A)
 class Baseline:
-    """Arm A on a plane of its own (its own store, the same signed policy bundle). `controls(root)` gives the ArmRunner ports
-    that differ between a scripted and a paid run: routes, transports, ledger, isolation, protected roots, secrets, model."""
+    """Arm A on a plane of its own (its own store, the same signed policy bundle). `controls(root, plane)` gives the ArmRunner
+    ports that differ between a scripted and a paid run: routes, transports, ledger, isolation, protected roots, secrets, model.
+    `python`: the interpreter of the session's sandbox (its image's own, where the isolation boots an image)."""
 
-    def __init__(self, root: Path, policy_bundle: tuple[Any, Path], controls: Callable[[Path], Mapping[str, Any]]):
+    def __init__(self, root: Path, policy_bundle: tuple[Any, Path], controls: Callable[[Path, Any], Mapping[str, Any]],
+                 python: str = sys.executable, case: Case = CASE):
         root.mkdir(mode=0o700)
+        self.python, self.case = python, case
         self.root, self.store = root, SqliteStateStore(root / "baseline.db")
         try:
             self.reg = PolicyBundleRegistry(policy_bundle[0])
@@ -140,33 +171,39 @@ class Baseline:
             self.reg.load(policy_bundle[1])
             self.candidates = root / "candidates.git"
             self.controls = SharedControls.from_plane(self.cp, run_keys=F.RUN_KEYS, run_kid="k1", candidates=GitCandidateStore(self.candidates),
-                                                      grader=self._grade, **controls(root))
+                                                      grader=self._grade, **controls(root, self.cp))
         except BaseException:
             self.close()
             raise
 
     def _grade(self, task: str, commit: str | None, _suite: Mapping[str, Any]) -> dict[str, Any]:
-        return {**grade(self.candidates, commit), "task": task}
+        return {**self.case.grade(self.candidates, commit), "task": task}
 
-    def problems(self) -> list[str]:
-        """Why a baseline on these controls would be refused. Asked before the full run spends anything."""
-        return self.controls.paid_route_problems()
+    def problems(self, budget: float) -> list[str]:
+        """Why a baseline of `budget` on these controls would be refused. Asked before the full run spends anything: its
+        isolation, and its own reservation in the authoritative ledger under the benchmark rules (the gateway asks again)."""
+        out = self.controls.paid_route_problems()
+        if self.controls.paid():
+            v = evaluate(self.controls.ledger, self.controls.ledger_run, budget, BENCHMARK)
+            out += [] if v.ok else [f"the baseline's reservation: {v.code}: {v.reason}"]
+        return out
 
     def run(self, budget: float) -> dict[str, Any]:
         self.eng.create("project", self.prj, project_id=self.prj, actor=TRIAL_RUNNER, idempotency_key="baseline",
                         data=k5_project(project_id=self.prj, risk_class="LOW", owner="olivia", evaluation={
                             "trial_id": "slice-A", "arm": "A", "protocol_digest": record_digest(PROTOCOL)}))
         admit_synthetic(self.cp, self.prj)
-        start = self.root / "start"
-        (start / "tests").mkdir(parents=True)
-        (start / "tests" / "test_smoke.py").write_text(SMOKE)
+        start, c = self.root / "start", self.case
+        start.mkdir()
+        c.start(start)
         git = ["git", "-C", str(start), "-c", "user.name=slice", "-c", "user.email=slice@asmh.invalid"]
-        for a in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
+        for a in (["init", "-q"], ["add", "-A", "-f"], ["commit", "-q", "-m", "start"]):
             subprocess.run([*git, *a], check=True)
-        task = TaskSpec("research-slice", REQUEST, start, (sys.executable, "tests/test_smoke.py"), {"suite_digest": SUITE_DIGEST,
-                        "criteria": list(CRITERIA)}, visible_test_files=("tests/test_smoke.py",), product_modules=("server",))
+        task = TaskSpec(c.id, c.request, start, tuple(self.python if x == "{python}" else x for x in c.visible),
+                        {"suite_digest": c.suite_digest, "criteria": list(c.criteria)}, visible_test_files=c.visible_files,
+                        product_modules=c.product_modules)
         m = arm_mechanism(StandaloneAgent(), self.controls.model)
-        return ArmRunner(self.controls).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m, protocol=PROTOCOL,
+        return ArmRunner(self.controls, command_timeout_s=c.command_timeout_s).run(TrialSpec("slice-A", "A", self.prj, task, budget, budget), m, protocol=PROTOCOL,
                                             preregistered={"config_digest": m.config_digest(), "settings": m.identity()})
 
     def close(self) -> None:
@@ -195,13 +232,15 @@ def _merged(records: Mapping[str, Any]) -> str | None:
 
 
 def drive(*, ledger_run: str, budget: float, state: Path, archive_root: Path, provenance: str, baseline_controls, plane, policy_bundle,
-          monkeypatch, research: ResearchSettings, script=None, extra_workers=None, **drive_kw: Any) -> tuple[Path | None, dict]:
+          monkeypatch, research: ResearchSettings, script=None, extra_workers=None, baseline_python: str = sys.executable, **drive_kw: Any) -> tuple[Path | None, dict]:
     """The slice: the baseline's controls are checked, the full run is driven, and once it has ended for good the baseline
     runs and both are archived. Returns (archive, report); no archive while the full run waits for a person (it is resumed on
     its continuation reservation, and the baseline is not run yet)."""
-    base = Baseline(state.parent / f"{state.name}-baseline-{TRN(ledger_run)}", policy_bundle, baseline_controls)
+    base = Baseline(state.parent / f"{state.name}-baseline-{TRN(ledger_run)}", policy_bundle, baseline_controls, baseline_python)
     try:
-        refused = base.problems()
+        # a continuation's own budget is what the trial has left; the baseline is matched to the trial's
+        kept = K.TR.read_record(state) if K.is_resume(ledger_run) else None
+        refused = base.problems(float(kept["budget_usd"]) if kept else budget)
         if refused:
             raise RuntimeError("the paired baseline cannot run, so the full run is not started: " + "; ".join(refused))
         monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": REQUEST})
@@ -239,9 +278,15 @@ def drive(*, ledger_run: str, budget: float, state: Path, archive_root: Path, pr
                  "baseline/events.jsonl": SA.events_of(base.store), "baseline/records.json": SA.records_of(base.store, base.prj),
                  "baseline/product.bundle": _bundle(base.candidates, arm["candidate"])}
         parts.update({f"full/evidence/{f.name}": f.read_bytes() for f in (state / "evidence").iterdir() if f.is_file()})
-        return SA.write(archive_root, ledger_run, parts), {**rep, "slice": facts, "baseline": arm}
+        return SA.write(archive_root, archive_name(ledger_run), parts), {**rep, "slice": facts, "baseline": arm}
     finally:
         base.close()
+
+
+def archive_name(ledger_run: str) -> str:
+    """Reservations are named like `reservation:exit-...`; an archive's name takes no colon (it was refused only after both arms
+    had spent)."""
+    return re.sub(r"[^A-Za-z0-9._-]", "-", ledger_run)
 
 
 def TRN(ledger_run: str) -> str:

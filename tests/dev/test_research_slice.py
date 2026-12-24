@@ -98,10 +98,10 @@ def qa_stand_in(p):
     return {"claim check decision (DEVELOPMENT stand-in)": step}
 
 
-def baseline_agent(root, *, paid=False):
+def baseline_agent(root, _plane=None, *, paid=False, steps=None):
     """The baseline's ports with a scripted provider that writes the product in one file."""
     server = F.TRIAL_SERVER.replace("from calc import add\n", "add = lambda a, b: a + b\n")
-    provider = ScriptedProvider(from_steps([write("server.py", server), write("build.sh", F.TRIAL_FILES["build.sh"].replace(" calc", "")),
+    provider = ScriptedProvider(from_steps(steps or [write("server.py", server), write("build.sh", F.TRIAL_FILES["build.sh"].replace(" calc", "")),
                                             tool("run_tests"), {"text": "done"}]))                       # it forgets install.sh
     provider.paid = paid
     secrets, protected = root / "secrets", root / "protected"
@@ -233,7 +233,7 @@ def test_the_scripted_slice_runs_both_arms_and_its_archive_claims_nothing_it_doe
 def test_a_paid_baseline_without_qualified_isolation_stops_the_slice_before_anything_runs(drive, tmp_path):
     started = []
     with pytest.raises(RuntimeError, match="the full run is not started.*microVM"):
-        drive(controls=lambda root: baseline_agent(root, paid=True), plane=lambda *a: started.append(a) or {})
+        drive(controls=lambda root, cp: baseline_agent(root, paid=True), plane=lambda *a: started.append(a) or {})
     assert not started and not (tmp_path / "archive").exists() and not (tmp_path / "s" / "trial.db").exists()
 
 
