@@ -408,6 +408,21 @@ def _target_environment(python: str | None) -> dict[str, str]:
     return default_environment(f"{ma}.{mi}", f"{ma}.{mi}.{mc}")
 
 
+MAX_METADATA = 16 * 1024 * 1024
+
+
+def wheel_metadata(wheel: Path) -> str | None:
+    """The text of the wheel's one METADATA file. None: it does not have exactly one. InstallRefused: it is larger than the limit when
+    unpacked (the size is the archive's own statement, and zipfile unpacks no more than that)."""
+    with zipfile.ZipFile(wheel) as z:
+        metas = [i for i in z.infolist() if i.filename.endswith(".dist-info/METADATA") and i.filename.count("/") == 1]
+        if len(metas) != 1:
+            return None
+        if metas[0].file_size > MAX_METADATA:
+            raise InstallRefused(f"{Path(wheel).name}: its METADATA is larger than the limit")
+        return z.read(metas[0]).decode("utf-8", "replace")
+
+
 def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
                           env: Mapping[str, str] | None = None) -> list[str]:
     """Problems before anything runs: an admitted artifact missing from the wheelhouse, or one that requires a
@@ -422,12 +437,10 @@ def _wheelhouse_artifacts(wheelhouse: Path, arts: Sequence[AdmittedArtifact],
         if f is None:
             problems.append(f"{a.name}=={a.version}: no artifact with the admitted hash in the wheelhouse")
             continue
-        with zipfile.ZipFile(f) as z:
-            metas = [n for n in z.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
-            if len(metas) != 1:
-                problems.append(f"{f.name}: not one METADATA")
-                continue
-            text = z.read(metas[0]).decode("utf-8", "replace")
+        text = wheel_metadata(f)
+        if text is None:
+            problems.append(f"{f.name}: not one METADATA")
+            continue
         meta = Parser().parsestr(text)
         if (_norm(meta["Name"] or ""), str(meta["Version"])) != (a.name, a.version):
             problems.append(f"{f.name}: is {meta['Name']} {meta['Version']}, not the admitted {a.name} {a.version}")

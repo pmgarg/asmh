@@ -32,7 +32,6 @@ import hashlib
 import json
 import re
 import urllib.parse
-import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.parser import Parser
@@ -43,7 +42,7 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.security.admission import NA, OrgContext, admit_closure
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
-                                       _EXACT, _norm, bind_closure, install_admitted)
+                                       _EXACT, _norm, bind_closure, install_admitted, wheel_metadata)
 from asmh.security.pep740 import verify_provenance
 from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, satisfies,  # noqa: F401
                                   version_key)
@@ -185,11 +184,10 @@ class PypiRegistry:
                                       "install_scripts": False}
         requires: tuple[str, ...] = ()
         if got == digest:
-            with zipfile.ZipFile(dest) as z:
-                metas = [n for n in z.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
-                if len(metas) != 1:
-                    raise PolicyDenied(f"{w['filename']}: not exactly one METADATA")
-                meta = Parser().parsestr(z.read(metas[0]).decode("utf-8", "replace"))
+            text = wheel_metadata(dest)
+            if text is None:
+                raise PolicyDenied(f"{w['filename']}: not exactly one METADATA")
+            meta = Parser().parsestr(text)
             if (_norm(meta["Name"] or ""), str(meta["Version"])) != (_norm(name), version):
                 raise PolicyDenied(f"{w['filename']} is {meta['Name']} {meta['Version']}, not {name} {version}")
             requires = tuple(meta.get_all("Requires-Dist") or ())
@@ -464,7 +462,7 @@ class DependencyController:
         ca = self.admissions.load(admission_id)
         with self.engine.store.read() as u:
             view = thaw(u.projections.get("record:dependency_admission", admission_id).data.get("view") or {})
-        lock = [{"name": a.name, "version": a.version} for a in ca.artifacts]
+        lock = [{"name": a.name, "version": a.version, "sha256": a.sha256} for a in ca.artifacts]
         root = view.get("root") or self._root_of(ca)
         resolved, admissions, worst, now_view = self._decide(lock, root, ca.scope)
         self._trail()

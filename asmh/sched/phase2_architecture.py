@@ -220,7 +220,7 @@ class ArchitectureStage:
             gaps = DS.capability_gaps(comp, criteria_texts=DS.approved_criterion_texts(view, pid), phase=2,
                                       timing=self.compiler.timing_of(pid))
             basis = self.compiler._basis(view, pid)
-        found = {"VERIFIER-ROUTES": not gaps, "ACYCLIC-CALLS": not derive_coverage(comp, ())["order_violations"]}
+        found = {"VERIFIER-ROUTES": not gaps, "ACYCLIC-CALLS": not derive_coverage(comp, (), phase=2)["order_violations"]}
         feas = []
         for c in basis["constraints"]:
             cid = c["id"]

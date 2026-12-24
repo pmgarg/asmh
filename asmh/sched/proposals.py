@@ -348,7 +348,7 @@ def design_committers(engine: Any, clock: Callable[[], datetime], *, research_co
                         "accepted (requirements must be approved or the owner must resolve the part first): "
                         + "; ".join(uncovered[:8]))
         from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
-        errs += validate_design_compilation(content) or DS.configuration_problems(content)
+        errs += validate_design_compilation(content) or DS.configuration_problems(content, phase=engine.deployed_phase)
         if errs:                                     # told in run: only the author can fix what the design binds
             raise ValidationError("; ".join(errs))
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned

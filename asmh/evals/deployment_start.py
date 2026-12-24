@@ -137,4 +137,25 @@ def start_control_plane(store: Any, directory: Any, clock: Any, *, checkout: Pat
     return out
 
 
-__all__ = ["Deployment", "FORMAT", "PLANE_ENV", "start_control_plane"]
+def main() -> int:
+    """``python -m asmh.evals.deployment_start``: the owner's check of the two files, for USD 0. The same start on an empty store in memory:
+    it says what a real start would refuse. Exit status 1 when it does not start."""
+    from asmh.core.api import InMemoryStateStore
+    from asmh.policy.api import Directory
+    from asmh.sched.api import wall_clock
+    try:
+        d = start_control_plane(InMemoryStateStore(), Directory({}), wall_clock(), checkout=Path(__file__).resolve().parents[2])
+    except AsmhError as e:
+        print(f"REFUSED: {e}")
+        return 1
+    print(f"the control plane starts; policy bundle in force: {d.registry.active()[0].version}")
+    for why in d.problems:
+        print(f"missing: {why}")
+    d.registry.close()
+    return 0
+
+
+__all__ = ["Deployment", "FORMAT", "PLANE_ENV", "main", "start_control_plane"]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

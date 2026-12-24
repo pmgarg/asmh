@@ -13,7 +13,7 @@ import pytest
 
 from asmh.core.api import AsmhError, InMemoryStateStore, PolicyDenied, SqliteStateStore
 from asmh.evals import deployment as D
-from asmh.evals.deployment_start import FORMAT, PLANE_ENV, start_control_plane
+from asmh.evals.deployment_start import FORMAT, PLANE_ENV, main, start_control_plane
 from asmh.policy.api import BASE_BUNDLE, EngineBundleHighWater, PolicyBundleRegistry
 from asmh.sched.composition import ControlPlane
 from tests.dev import test_integration_flow as IF
@@ -106,6 +106,18 @@ def test_what_is_missing_or_wrong_refuses_the_start_and_is_named(start, register
         start_control_plane(InMemoryStateStore(), DIRECTORY, IF.Clock(), checkout=ROOT, policy_engine=None)
     with pytest.raises(PolicyDenied, match=PLANE_ENV):
         start_control_plane(InMemoryStateStore(), DIRECTORY, IF.Clock(), checkout=ROOT)
+
+
+def test_the_owners_check_of_the_files_says_what_a_real_start_would(start, tmp_path, monkeypatch, capsys):
+    start()                                                                       # writes the deployment's file
+    monkeypatch.setenv(PLANE_ENV, str(tmp_path / "plane.json"))
+    assert main() == 0
+    out = capsys.readouterr().out
+    assert json.loads((BASE_BUNDLE / "bundle.json").read_text())["version"] in out and "missing: OWNER" in out and "dependency" in out
+    start.signers.chmod(0o666)
+    assert main() == 1 and "REFUSED" in capsys.readouterr().out
+    monkeypatch.delenv(PLANE_ENV)
+    assert main() == 1 and PLANE_ENV in capsys.readouterr().out
 
 
 def test_a_registry_that_was_loaded_before_or_belongs_elsewhere_gets_no_rollback_state(policy_trust, signed_base, base_registry, policy_keys):

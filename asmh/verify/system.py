@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
 from asmh.verify.attempts import (attempt_mutation, attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
                                    start_attempt)
 from asmh.verify.build_jobs import SUITE_ID, stated_contracts
@@ -76,7 +76,7 @@ def integrated_baseline(view: Any, project_id: str) -> tuple[str | None, str | N
     return (max(jobs, key=lambda j: j["verified_at"])["candidate"] if jobs else None), None
 
 
-def system_scope(compilation: Mapping, criteria: tuple[str, ...]) -> dict:
+def system_scope(compilation: Mapping, criteria: tuple[str, ...], *, phase: int = RUNTIME_PHASE) -> dict:
     """Run 37: what a system run must show for the in-scope ``criteria`` under the CURRENT design compilation.
 
     * cli_criteria: CLI-only criteria (CR-0018). They have no protected test, so level 2 never observes them; the
@@ -87,7 +87,7 @@ def system_scope(compilation: Mapping, criteria: tuple[str, ...]) -> dict:
       obligation, so every served criterion of an expected obligation is run);
     * uncovered: in-scope criteria that are neither CLI-only nor covered by any obligation (design incomplete: never PASS);
     * obligation_criteria: per expected obligation, the in-scope served criteria its evidence is signed for."""
-    cli = cli_only_criteria(compilation.get("interfaces"))
+    cli = cli_only_criteria(compilation.get("interfaces"), phase=phase)
     cli_obs = {o["id"] for o in compilation.get("test_obligations") or [] if cli_only_obligation(o, cli)}
     served = tuple(c for c in criteria if c not in cli)
     expected = [e for e in expected_obligations(compilation, served) if e["id"] not in cli_obs]
@@ -108,7 +108,7 @@ def committed_system_expected(engine: Any, project_id: str) -> list[str] | None:
         comp, _why = _compilation(current_design_record(view, project_id))
     if comp is None:
         return None
-    return sorted(e["id"] for e in system_scope(comp, criteria)["expected"])
+    return sorted(e["id"] for e in system_scope(comp, criteria, phase=engine.deployed_phase)["expected"])
 
 
 def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Callable[[str], Mapping | None],
@@ -126,7 +126,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         if not criteria or not candidate or repo is None or not product or not product.get("build_command") \
                 or store is None or comp is None:
             return None
-        scope = system_scope(comp, criteria)
+        scope = system_scope(comp, criteria, phase=engine.deployed_phase)
         # CP22-05: every expected obligation still has a route under the CURRENT approved criteria
         from asmh.verify.capabilities import unrouted_obligations
         from asmh.verify.native_verify import native_plan

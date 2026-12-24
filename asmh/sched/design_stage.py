@@ -73,12 +73,13 @@ TASK_ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
 # derive_coverage and derive_flow_compat (C10.5, SR-01) come from asmh.arch.api: one copy, owned by C10 (phase 2 w1).
 
 
-def criteria_by_product_validation(comp: Mapping[str, Any], approved_criteria: Iterable[str]) -> list[str]:
+def criteria_by_product_validation(comp: Mapping[str, Any], approved_criteria: Iterable[str], *,
+                                   phase: int = RUNTIME_PHASE) -> list[str]:
     """CR-0018: the APPROVED criteria of a compilation that no tier 2 obligation covers because only CLI_COMMAND
     interfaces realise them; the mandatory product-validation journey verifies them. Informational, so it is not a
     key of derive_coverage (run 28: an informational key there was rendered as a finding and refused the design)."""
     t2 = {c for o in comp.get("test_obligations", []) or () if o.get("tier") == 2 for c in o.get("criteria", []) or ()}
-    return sorted(set(approved_criteria) & cli_only_criteria(comp) - t2)
+    return sorted(set(approved_criteria) & cli_only_criteria(comp, phase=phase) - t2)
 
 
 # ------------------------------------------------------------------------------------------------ SR-04 ADR
@@ -188,7 +189,7 @@ def requirement_version_problems(view, project_id: str, compilation: Mapping[str
     return out
 
 
-def configuration_problems(comp: Mapping[str, Any]) -> list[str]:
+def configuration_problems(comp: Mapping[str, Any], *, phase: int = RUNTIME_PHASE) -> list[str]:
     """CR-0020: a criterion about behaviour under a startup setting is verified by a protected test that launches the
     candidate with that setting, so the design must declare the setting (`configuration`) and give the criterion an
     obligation that names it (`launch_settings`). Refused when: a setting is declared twice or names no criterion; an
@@ -211,7 +212,7 @@ def configuration_problems(comp: Mapping[str, Any]) -> list[str]:
         for n in o.get("launch_settings") or ():
             if n not in decl:
                 out.append(f"obligation {o.get('id')} names launch setting {n}, which the design's configuration does not declare")
-    cli_only = cli_only_criteria(comp)
+    cli_only = cli_only_criteria(comp, phase=phase)
     for n, e in sorted(decl.items()):
         for c in e.get("criteria") or ():
             if c in cli_only:
@@ -278,10 +279,10 @@ def setting_reference_problems(view, project_id: str, comp: Mapping[str, Any]) -
     return out
 
 
-def current_cli_only_criteria(view, project_id: str) -> set[str]:
+def current_cli_only_criteria(view, project_id: str, *, phase: int = RUNTIME_PHASE) -> set[str]:
     """cli_only_criteria of the project's current design compilation (empty without a valid one)."""
     comp, _ = compilation_of(current_design_record(view, project_id))
-    return cli_only_criteria(comp) if comp else set()
+    return cli_only_criteria(comp, phase=phase) if comp else set()
 
 
 def compilation_of(rec) -> tuple[dict | None, str]:
@@ -548,7 +549,7 @@ class DesignStagePredicates:
         stale = requirement_version_problems(ctx.view, pid, comp)
         if stale:
             return False, "design compiled against other requirement versions: " + "; ".join(stale)
-        conf = configuration_problems(comp) + setting_reference_problems(ctx.view, pid, comp)
+        conf = configuration_problems(comp, phase=self.phase) + setting_reference_problems(ctx.view, pid, comp)
         if conf:
             return False, "startup settings not verifiable (CR-0020): " + "; ".join(conf)
         gaps = capability_gaps(comp, criteria_texts=approved_criterion_texts(ctx.view, pid), phase=self.phase,
@@ -557,7 +558,7 @@ class DesignStagePredicates:
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
         alt_ok = self.alternatives_approved(ctx.view, pid, rec, comp, crit)
-        d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
+        d = derive_coverage(comp, crit, alternatives_approved=alt_ok, phase=self.phase)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
             k for k, v in d.items() if v and k != "verdict")
 
@@ -580,7 +581,7 @@ class DesignStagePredicates:
         # a design the phase 2 compiler wrote has a protected test of each tier 1 obligation too (asmh.verify.test_jobs
         # _ordered_tiers), and T12 needs its evidence: a build started before those tests are reviewed is a paid run that
         # can only end "missing obligations", terminally, while the person has not even read the test
-        cli = cli_only_criteria(comp) if rec.data.get("compiled") else None
+        cli = cli_only_criteria(comp, phase=self.phase) if rec.data.get("compiled") else None
         needed = [o["id"] for o in comp["test_obligations"] if o.get("tier") == 2 or (
             cli is not None and o.get("tier") == 1 and not set(o.get("criteria") or ()) <= set(cli))]
         ready = self.protected_readiness(pid, needed) if self.protected_readiness else None
@@ -648,7 +649,7 @@ class DesignStagePredicates:
             oc, _ = compilation_of(other)
             if oc is None or design_record_digest(other.data) != ref.get("digest"):
                 continue                                     # an alternative that is not a stored compilation
-            cov = derive_coverage(oc, criteria, alternatives_approved=True)      # what its REVIEW would approve
+            cov = derive_coverage(oc, criteria, alternatives_approved=True, phase=self.phase)      # what its REVIEW would approve
             sat[a["name"]] = round(1 - len(cov["criteria_without_interface"]) / max(len(criteria), 1), 6)
             if cov["verdict"] == "COMPLETE":                 # incomplete coverage is INELIGIBLE whatever its score
                 complete.append(a)
@@ -999,7 +1000,7 @@ class DesignStageController:
                     comp, why = compilation_of(rec)
                     crit = approved_criteria(view, project_id)
                     # an ALTERNATIVE waiting for its architecture review is no finding of the author's
-                    cov = derive_coverage(comp, crit, alternatives_approved=True) if comp is not None and crit \
+                    cov = derive_coverage(comp, crit, alternatives_approved=True, phase=self.phase) if comp is not None and crit \
                         else {"verdict": why or "NO_CRITERIA"}
                     findings = {k: v for k, v in cov.items() if v}
                 cands.append((kind, rec.entity_id, dig, rec.version, apr, findings, "REVIEW_DENIED"))
@@ -1330,9 +1331,11 @@ class DesignStageController:
             disp = "REVISION_TASK" if st == "DENIED" else "OWNER_CHANGE"
             reason = [{"type": "VERIFIER_CAPABILITY_GAP_DENIED", "record": gid, "digest": d.get("digest"),
                        "findings": {"gaps": list(d.get("gaps") or ()),
-                                    "why": "phase 1 has no verifier route for these obligations (non-functional "
-                                           "targets such as latency, throughput, availability or load are not "
-                                           "verified in phase 1); the owner DENIED carrying the gap"}}]
+                                    "why": ("no verifier route measures what these obligations ask for on this control "
+                                            "plane; the owner DENIED carrying the gap") if self.engine.deployed_phase >= 2 else
+                                           ("phase 1 has no verifier route for these obligations (non-functional "
+                                            "targets such as latency, throughput, availability or load are not "
+                                            "verified in phase 1); the owner DENIED carrying the gap")}}]
             made: list = []
 
             def then(ctx, reason=reason, made=made, disp=disp) -> None:
@@ -1369,8 +1372,10 @@ class DesignStageController:
                     out.append({"kind": "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "record": p.entity_id,
                                 "gaps": list(p.data.get("gaps") or ())[:6],
                                 "action": "withdraw or defer the requirement(s) behind the unroutable obligations "
-                                          "through the requirement change path (phase 1 cannot verify non-functional "
-                                          "targets; P07 refuses)"})
+                                          "through the requirement change path "
+                                          + ("(no verifier route of this control plane measures them; P07 refuses)"
+                                             if self.engine.deployed_phase >= 2 else
+                                             "(phase 1 cannot verify non-functional targets; P07 refuses)")})
                 elif p.data.get("disposition") == "UNDECIDED":
                     out.append({"kind": "VERIFIER_CAPABILITY_GAP_UNDECIDED", "record": p.entity_id,
                                 "gaps": list(p.data.get("gaps") or ())[:6], "asks": p.data.get("asks"),

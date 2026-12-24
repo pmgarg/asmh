@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from asmh.arch.semantic import derive_flow_compat
-from asmh.core.api import ValidationError, record_digest
+from asmh.core.api import RUNTIME_PHASE, ValidationError, record_digest
 
 VERIFICATION_CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 SCHEMA = "artifacts/design-coverage-report.schema.json"
@@ -30,22 +30,23 @@ RELATIONAL_LISTS = ("criterion_test_interface_mismatch", "criterion_responsibili
 INTEGRATION_LEVELS = ("CONTRACT", "INTEGRATION", "END_TO_END", "E2E")
 
 
-def is_tested_command(interface: Mapping[str, Any]) -> bool:
+def is_tested_command(interface: Mapping[str, Any], *, phase: int = RUNTIME_PHASE) -> bool:
     """Owner decision 3 of 2026-12-24: a command the controller's test host runs in a protected test: a CLI_COMMAND the APPROVED design
     binds to C or C++ (what the phase 2 toolchain sandbox builds; phase 1 refuses such a design) and declares pure, without state
-    effects. A command that writes, installs or packages keeps CR-0018's journey."""
+    effects. A command that writes, installs or packages keeps CR-0018's journey. ``phase``: the phase
+    the control plane is deployed at; in phase 1 every command keeps that journey (there is no test host)."""
     binding = interface.get("binding") if isinstance(interface.get("binding"), Mapping) else {}
     sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
-    return (interface.get("kind") == "CLI_COMMAND" and str(binding.get("language")).lower() in ("c", "cpp")
+    return (phase >= 2 and interface.get("kind") == "CLI_COMMAND" and str(binding.get("language")).lower() in ("c", "cpp")
             and sem.get("pure") is True and sem.get("state_effects") == [])
 
 
-def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
+def cli_only_criteria(comp: Mapping[str, Any], *, phase: int = RUNTIME_PHASE) -> set[str]:
     """CR-0018: the criteria a design compilation realises only by CLI_COMMAND interfaces (packaging, build and install
     scripts the service does not expose). The mandatory product-validation journey observes them; no protected test
     and no build-task verification (T12) can. A criterion of which every command is a :func:`is_tested_command` is not one."""
     kind_of = {i["id"]: i.get("kind") for i in comp.get("interfaces", []) or ()}
-    tested = {i["id"] for i in comp.get("interfaces", []) or () if is_tested_command(i)}
+    tested = {i["id"] for i in comp.get("interfaces", []) or () if is_tested_command(i, phase=phase)}
     realisers: dict[str, set] = {}
     for i in comp.get("interfaces", []) or ():
         for c in i.get("realises", []) or ():
@@ -54,7 +55,7 @@ def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
 
 
 def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
-                    alternatives_approved: bool = False) -> dict[str, Any]:
+                    alternatives_approved: bool = False, *, phase: int = RUNTIME_PHASE) -> dict[str, Any]:
     approved_criteria = list(approved_criteria)
     ifs = comp["interfaces"]
     obls = comp["test_obligations"]
@@ -94,7 +95,7 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
     # CR-0018 (owner 2026-12-15 22:17 UTC): a criterion realised only by CLI_COMMAND interfaces (packaging, build and
     # install scripts the service does not expose) is covered by a tier 1 obligation; its controller observation is the
     # mandatory product-validation journey (CR-0017 cli step), never a protected test
-    cli_only = cli_only_criteria(comp)
+    cli_only = cli_only_criteria(comp, phase=phase)
 
     def _covers(c: str, rs: Iterable[str]) -> bool:
         rs = set(rs)
@@ -142,23 +143,23 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
     return d
 
 
-def satisfaction(comp: Mapping[str, Any], approved_criteria: Iterable[str]) -> float:
+def satisfaction(comp: Mapping[str, Any], approved_criteria: Iterable[str], *, phase: int = RUNTIME_PHASE) -> float:
     """SR-25 REQUIREMENT_SATISFACTION: the fraction of approved criteria an alternative's compilation covers with an
     interface (recomputed, never read from the agent)."""
     crit = list(approved_criteria)
-    cov = derive_coverage(comp, crit)
+    cov = derive_coverage(comp, crit, phase=phase)
     return round(1 - len(cov["criteria_without_interface"]) / max(len(crit), 1), 6)
 
 
 def coverage_report(comp: Mapping[str, Any], approved_criteria: Iterable[str], *, project_id: str, version: int,
                     compilation_ref: Mapping[str, Any], alternatives_approved: bool = False,
-                    now: datetime | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                    now: datetime | None = None, phase: int = RUNTIME_PHASE) -> tuple[dict[str, Any], dict[str, Any]]:
     """The controller's K5 design-coverage-report for `comp` and the relational `findings` the K5 schema has no
     field for. compilation_ref: {artifact_id, digest} of the record checked; the digest must be the digest of
     `comp` (a report always describes exactly the compilation it was computed from)."""
     if compilation_ref.get("digest") != record_digest(dict(comp)):
         raise ValidationError("the coverage report must name the digest of the compilation it checks")
-    d = derive_coverage(comp, approved_criteria, alternatives_approved)
+    d = derive_coverage(comp, approved_criteria, alternatives_approved, phase=phase)
     n = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     report = {"artifact_type": "DesignCoverageReport", "schema_version": "1.0.0-draft.3", "project_id": project_id,
               "version": version, "created_at": n.strftime("%Y-%m-%dT%H:%M:%S.") + f"{n.microsecond // 1000:03d}Z",
@@ -170,14 +171,14 @@ def coverage_report(comp: Mapping[str, Any], approved_criteria: Iterable[str], *
 
 
 def check_submitted_report(report: Mapping[str, Any], comp: Mapping[str, Any], approved_criteria: Iterable[str],
-                           alternatives_approved: bool = False) -> list[str]:
+                           alternatives_approved: bool = False, *, phase: int = RUNTIME_PHASE) -> list[str]:
     """SR-01 status-claim check (reference sr01_coverage_report): a submitted report that claims COMPLETE with open
     lists, or whose lists differ from the recomputation, is refused."""
     E: list[str] = []
     lists = [k for k in K5_LISTS if k != "dataflow_unknown"] + list(RELATIONAL_LISTS)
     if report.get("verdict") == "COMPLETE" and any(report.get(k) for k in lists):
         E.append("SR-01: COMPLETE with non-empty " + ", ".join(k for k in lists if report.get(k)))
-    d = derive_coverage(comp, approved_criteria, alternatives_approved)
+    d = derive_coverage(comp, approved_criteria, alternatives_approved, phase=phase)
     for k, v in d.items():
         if k in report and report[k] != v:
             E.append(f"SR-01: {k} differs from recomputation")

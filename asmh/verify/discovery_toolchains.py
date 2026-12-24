@@ -4,7 +4,12 @@ The verifier's own image has neither a build front end nor a compiler, so a repo
 pinned image asmh/verify/images/repo-python, C and C++ projects in the pinned C++ verifier image (asmh/verify/images/cxx-verifier). A plane
 whose verifier runs in microVMs runs them in microVMs too, booted from the rootfs of the same recipe (their ``rootfs.sh``); only that
 can make a discovered command VALIDATED. What the deployment did not provide is an ExecutorUnavailable that says what is missing: it
-is raised when the toolchain is needed and recorded with the discovery, and no other image or weaker isolation takes its place."""
+is raised when the toolchain is needed and recorded with the discovery, and no other image or weaker isolation takes its place.
+
+Supported, without a network in every case: Python packages with a build system (pip, python -m build, pytest; also those that use uv, by
+these same commands) and C and C++ projects. NOT supported: the uv commands themselves (``uv sync`` downloads the lock's files). A uv
+workspace, a project with uv sources and a uv project without a build system have only those commands, so none of their commands becomes
+VALIDATED. Other languages have no toolchain here."""
 from __future__ import annotations
 
 import os

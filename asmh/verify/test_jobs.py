@@ -256,7 +256,7 @@ class ProtectedTestJobs:
         comp, why = _compilation(rec)
         if comp is None:
             return [{"action": "NO_COMPILATION", "reason": why}]
-        cli_only = cli_only_criteria(comp.get("interfaces"))          # CR-0018: covered by a product-validation journey
+        cli_only = cli_only_criteria(comp.get("interfaces"), phase=self.engine.deployed_phase)          # CR-0018: covered by a product-validation journey
         tier2 = [o for o in comp["test_obligations"]
                  if o.get("tier") in _ordered_tiers(rec) and not cli_only_obligation(o, cli_only)]
         if self.design_unsettled is not None:

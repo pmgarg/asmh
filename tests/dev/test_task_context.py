@@ -1226,3 +1226,50 @@ def test_a_compiled_design_refers_to_the_criteria_instead_of_repeating_their_wor
     # what the design owner writes (tier 1 obligations, interfaces) is shown exactly as committed
     assert t1 == d["test_obligations"][1] and v["interfaces"] == d["interfaces"] and "criterion_text" in v
     assert design_view(d, {}) == d
+
+
+def test_the_instructions_follow_the_planes_deployed_phase_and_not_this_codes(p, monkeypatch):
+    """Review 4, D-7. The deployed phase is the plane's; nothing an agent writes reaches it."""
+    from asmh.context import task_context as T
+    rules = {"ELICITATION": [T.NFR_PHASE2_RULE, T.STATUS_CRITERION_RULE, T.CONSTRAINT_RULE_PHASE2], "PLANNING": [T.COMPILED_ORDER_RULE],
+             "DESIGN": [T.NFR_PHASE2_RULE, T.CLI_OUTPUT_RULE, T.REALISATION_RULE, T.PROTOCOL_RULE, T.BEHAVIOUR_RULE]}
+    for kind in DELIVERABLES:
+        t = {"kind": kind, "role": "planner", "objective": "o"}
+        one, two = (objective_text(t, [], phase=n) for n in (1, 2))
+        assert all(r in two and r not in one for r in rules.get(kind, ())), kind
+        assert (one == two) is (kind not in rules), kind
+    elic = {"kind": "ELICITATION", "role": "planner", "objective": "o"}
+    assert T.CONSTRAINT_RULE_PHASE1 in objective_text(elic, [], phase=1) and "no constraint.add in phase 1" in objective_text(elic, [], phase=1)
+    assert T.NFR_PHASE1_RULE in objective_text(elic, [], phase=1) and T.NFR_PHASE1_RULE not in objective_text(elic, [], phase=2)
+    run, task = {"id": "run_1"}, {"id": "tsk_1"}
+    assert T.PROVENANCE_RULE in T._merge_rule(run, task, 2).text and T.PROVENANCE_RULE not in T._merge_rule(run, task, 1).text
+
+    def context(phase):
+        return TaskContext(None, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None, deployed_phase=phase,
+                           test_environment=lambda t: {"runner": "pytest", "target_env": {"host_env": "H", "port_env": "P"}},
+                           verification_environment=lambda t: {"service_command": ["x"], "host": "candidate", "service_port": 8080, "workspace": "/ws"})
+    for phase in (1, 2):
+        c = context(phase)
+        assert (T.TEST_BEHAVIOUR_RULE in c._test_environment({"kind": "VERIFICATION_JOB"})[0].text) is (phase == 2)
+        assert (T.BUILDER_PROTOCOL_RULE in c._verification_environment({"kind": "IMPLEMENTATION"})[0].text) is (phase == 2)
+
+
+def test_the_phase_2_text_on_quality_targets_says_what_the_gate_measures():
+    """The text is this code's constant; what is measured is read from the gate's own reader (quality_route.measures)."""
+    import re as _re
+    from asmh.context.task_context import NFR_PHASE2_RULE as text
+    from asmh.verify.quality_route import MEASURED, UNSEEN, measures
+
+    def how(target):
+        return measures({"kind": "NON_FUNCTIONAL", "quality_characteristic": "performance efficiency", "target": target})
+    quoted = _re.findall(r"`([^`]+)`", text)
+    examples = {q: how(q) for q in quoted if _re.search(r"[<>]=? \d", q)}
+    assert list(examples.values()) == ["RESPONSE_TIME", "MEMORY", "THROUGHPUT"], examples
+    for stat in ("median", "mean", "max"):
+        assert how(f"{stat} response time <= 200 ms") == how(f"{stat} latency < 200 ms") == "RESPONSE_TIME"
+    assert how("p95 response time >= 200 ms") is how("peak memory >= 256 MB") is how("throughput <= 50 requests/s") is None
+    counted = [q for q in quoted if q in MEASURED]
+    assert len(counted) == 6 and all(how(f"{q} <= 10 count") == "TREE" for q in counted)
+    assert all(how(f"{q} <= 10 {u}") == "TREE" for q in ("source size", "largest file size") if q in quoted for u in ("bytes", "KB", "MB"))
+    assert set(UNSEEN["PRODUCT_JOURNEY"]) == {"RESPONSE_TIME", "MEMORY", "THROUGHPUT"}               # a command line product shows none
+    assert how("availability >= 99.9 %") is how("throughput under load >= 50 requests/s") is how("p95 latency <= 200 ms at 50 users") is None

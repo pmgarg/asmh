@@ -50,7 +50,7 @@ PROVENANCE_RULE = ("- Before the `merge.request`, send one `implementation_prove
                    "`symbol` and `realises` = the interface id. Leave helpers out. It is a statement, not evidence.")
 
 
-def _merge_rule(run: Mapping[str, Any], task: Mapping[str, Any]) -> CandidateItem:
+def _merge_rule(run: Mapping[str, Any], task: Mapping[str, Any], phase: int = RUNTIME_PHASE) -> CandidateItem:
     """Real-model run 29: both builders committed on `main` and sent merge.request with source_branch == target_branch
     == main, which the integration controller refuses when it brings the candidate in, so nothing merged. The rule
     with this run's exact branch name, pinned for every build run."""
@@ -65,7 +65,7 @@ def _merge_rule(run: Mapping[str, Any], task: Mapping[str, Any]) -> CandidateIte
         f"`{branch}` at exactly that commit; a request whose source branch is `{MERGE_TARGET}` (or any branch other "
         "than this run's) is refused, and nothing merges.",
         "- A retry of this task is a new run with its own branch name; never reuse an earlier run's branch.",
-        *((PROVENANCE_RULE,) if RUNTIME_PHASE >= 2 else ())])
+        *((PROVENANCE_RULE,) if phase >= 2 else ())])
     return CandidateItem("CONSTRAINTS", "merge-request-rule", text, "SPEC", pinned=True)
 
 
@@ -267,22 +267,20 @@ FIRST_INCREMENT_RULE = (
 COMPILED_ORDER_RULE = (
     "\nBuild order: a design the compiler produced lists its `implementation_order` and `call_edges` ([caller, "
     "callee]). A build task depends (`depends_on`, directly or through others) on the task that builds each interface "
-    "its own interfaces call, unless it builds that interface itself or it is implemented already."
-    if RUNTIME_PHASE >= 2 else "")
+    "its own interfaces call, unless it builds that interface itself or it is implemented already.")
 
 # Phase 2: every criterion gets a protected test of its own (asmh.req.linter.status_only_problem refuses the others)
 STATUS_CRITERION_RULE = (
     "Every criterion is verified by its own test, which must fail on a product that does nothing. A Then that names only "
     "a status such a product also answers (\"HTTP 200\") is refused: name the body, a header or the stored state too, or "
-    "state in the Given what the product must already do or hold.\n" if RUNTIME_PHASE >= 2 else "")
+    "state in the Given what the product must already do or hold.\n")
 
 # Phase 2 (S2.7.8, LLD C10.19): a criterion several interfaces realise
 REALISATION_RULE = (
     "\nA criterion several interfaces realise is JOINT: each of them must provide it. When the design offers several ways "
     "to provide it and only some will be used, declare it in `compilation.realisation_modes` ({criterion, mode: "
     "\"ALTERNATIVE\", selected: [interface ids]}, every selected interface realising it): an architect reviews that "
-    "selection before the design is accepted, and until then it counts as JOINT."
-    if RUNTIME_PHASE >= 2 else "")
+    "selection before the design is accepted, and until then it counts as JOINT.")
 
 # Phase 2 (S2.4.4): a product that speaks its own protocol (asmh.verify.capabilities, route PROTOCOL_TEST)
 PROTOCOL_RULE = (
@@ -290,15 +288,14 @@ PROTOCOL_RULE = (
     "message, fields and encoding (state the exact framing and answer in its semantics); a STATE_MACHINE lists its "
     "transitions as {from, on, to, answer}, each `on` one of those messages and `answer` the word the answer line "
     "starts with, and its `initial` state; it realises only criteria that take one of its transitions. Without the transport nothing can verify it. The "
-    "verifier reaches one port of the product, so a design serves either its protocol or HTTP operations there, not both."
-    if RUNTIME_PHASE >= 2 else "")
+    "verifier reaches one port of the product, so a design serves either its protocol or HTTP operations there, not both.")
 # Phase 2 (S2.7.5): behaviour the controller observes itself, in the form asmh.verify.behaviour reads
 BEHAVIOUR_RULE = (
     "\nA criterion both ends of a data flow realise needs, in its tier 2 obligation, the contract.sequence step \"FLOW <VERB> "
     "<path>#<field> -> <VERB> <path>#<field>\" (what the first HTTP operation is given in the field is read back from the "
     "second). A criterion about simultaneous requests needs the step \"CONCURRENT <n> <VERB> <path> -> <k>x<status> ...\" (the "
     "answers every round of n overlapping requests to one path must get, e.g. \"CONCURRENT 2 POST /seats/{id}/book -> 1x201 "
-    "1x409\")." if RUNTIME_PHASE >= 2 else "")
+    "1x409\").")
 TEST_BEHAVIOUR_RULE = (
     "- The controller records the exchanges. For a contract.sequence step \"FLOW A#x -> B#y\", read B first (its answer must "
     "not show the value yet; where the path does not exist before, read it once and expect 404), give A a value of x that is new, then "
@@ -308,11 +305,11 @@ TEST_BEHAVIOUR_RULE = (
     "<message>\") are sent about one and the same thing: the same {name} in the paths is one value, and the messages' first argument is "
     "the same. Where the obligation's contract "
     "has a timing limit, the controller judges it from the answers: send its request at least 25 times one after the other, read each "
-    "whole, and assert what each answers; assert no time of your own." if RUNTIME_PHASE >= 2 else "")
+    "whole, and assert what each answers; assert no time of your own.")
 BUILDER_PROTOCOL_RULE = (
     "- A PROTOCOL_MESSAGE interface with transport TCP is served as a plain TCP connection on that same port, not as HTTP: "
     "read and answer exactly the framing its contract states.\n- A C or C++ CLI_COMMAND interface is installed by the install script "
-    "as the file `$PREFIX/bin/<command>`: protected tests run it from there." if RUNTIME_PHASE >= 2 else "")
+    "as the file `$PREFIX/bin/<command>`: protected tests run it from there.")
 TEST_PROTOCOL_RULE = (
     "- This obligation is about the product's own TCP protocol, not HTTP: open a connection with socket.create_connection "
     "to the host and port above (with a timeout), send the bytes the interface contract states, name the message in the "
@@ -337,7 +334,7 @@ CLI_OUTPUT_RULE = (
     "exit status in signature.exit_codes; one that writes, installs or packages anything states its state_effects and is "
     "verified by the files it leaves, whatever it prints. Exception to the tier 1 rule above: a criterion realised only by pure "
     "C or C++ commands (binding.language C or CPP) is verified by protected tests that run the command, so give it a tier 2 obligation with a CLI trigger; the "
-    "product installs the command as `bin/<command>` under $PREFIX, and signature.command is that file name." if RUNTIME_PHASE >= 2 else "")
+    "product installs the command as `bin/<command>` under $PREFIX, and signature.command is that file name.")
 
 # Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
 # REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
@@ -367,15 +364,39 @@ CONSTRAINT_RULE_PHASE2 = (
     "names the refused constraint's id: rewrite it ONCE as a requirement keeping its exact values, units, conditions "
     "and polarity, and add {\"source_id\": \"refused-constraint\", \"kind\": \"SECTION\", \"value\": <that id>} to its "
     "`source_refs` (CR-0024).")
-CONSTRAINT_RULE = CONSTRAINT_RULE_PHASE2 if RUNTIME_PHASE >= 2 else CONSTRAINT_RULE_PHASE1
 NFR_PHASE1_RULE = ("Phase 1 cannot verify non-functional targets: no phase 1 verifier measures latency, throughput, "
                    "load, availability, resource use or other quality targets, so a NON_FUNCTIONAL requirement (or a "
                    "target written into a functional one) makes the design stop at the design review as a verifier "
                    "capability gap for the owner to decide. Draft only what a protected test or the product journey "
                    "can observe (Given/When/Then); record a quality goal the request states as an open question or "
                    "assumption for the owner instead of a requirement.")
+# phase 2 measures some targets (S2.2.3, asmh.verify.quality_route, whose reading of a target this states); the others stay a gap
+NFR_PHASE2_RULE = ("The quality gate measures some non-functional targets; a NON_FUNCTIONAL requirement with any other target makes "
+                   "the design stop at the design review as a verifier capability gap for the owner to decide. A measured "
+                   "`target` is one bound written `<metric> <operator> <number> <unit>`: `p95 response time <= 200 ms` (or "
+                   "median, mean, max; `latency` too; only `<` or `<=`), `peak memory <= 256 MB` (only `<` or `<=`), "
+                   "`throughput >= 50 requests/s` (only `>` or `>=`), `source size`, `largest file size` in bytes, KB or MB, "
+                   "and with the unit `count`: `python modules`, `python lines`, `max module lines`, `max function lines`, "
+                   "`import cycles`, `files`. The first three are observed while the protected tests of the requirement's "
+                   "own criteria call the product with one client over HTTP; a command line product shows none of them, "
+                   "and a library or another protocol not all of them. So a target that names a load, concurrent users, "
+                   "availability or a network cannot be verified. Never weaken or reword a goal the request states to "
+                   "make it measurable: record one that is not as an open question for the owner instead of a requirement.")
 
-DELIVERABLES: dict[str, str] = {
+
+def nfr_rule(phase: int) -> str:
+    """What the verifiers of a control plane deployed at ``phase`` can say about a non-functional target."""
+    return NFR_PHASE2_RULE if phase >= 2 else NFR_PHASE1_RULE
+
+
+def deliverables(phase: int = RUNTIME_PHASE) -> dict[str, str]:
+    """The instruction of each task kind on a control plane deployed at ``phase``: from phase 2 the rules above that name phase 2."""
+    def from2(*rules: str) -> str:
+        return "".join(rules) if phase >= 2 else ""
+    return {k: v if isinstance(v, str) else v(from2) for k, v in _DELIVERABLES.items()}
+
+
+_DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
                  "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
                  "scope, success metrics, feasibility (risks go in its notes), assumptions and open questions, and "
@@ -385,7 +406,7 @@ DELIVERABLES: dict[str, str] = {
                  "journey whose `persona` is one of the report's `users[].persona`, and at least one "
                  "`requirement_seeds` entry whose `journey_ids` and `metric_ids` name the report's own journeys and "
                  "success metrics; a report without them is denied. Do not write code.",
-    "ELICITATION": "Turn the request and the discovery report into requirements. Send one `requirement.draft` per "
+    "ELICITATION": lambda from2: "Turn the request and the discovery report into requirements. Send one `requirement.draft` per "
                    "requirement, each with testable acceptance criteria, `consultation.request` only for a question "
                    "that blocks you, and finally exactly "
                    "one `elicitation_report.submit` that lists what you drafted. Do not write code.\n"
@@ -395,15 +416,15 @@ DELIVERABLES: dict[str, str] = {
                    "no clause or statement uses a vague word ('fast', 'secure', 'simple', 'many', ...) without a "
                    "number; a NON_FUNCTIONAL draft has `quality_characteristic` and `target`; no two drafts share a "
                    "Given/When with a different Then.\n"
-                   + NFR_PHASE1_RULE + "\n"
+                   + (from2(NFR_PHASE2_RULE) or NFR_PHASE1_RULE) + "\n"
                    "To revise one of your DRAFT requirements, send `requirement.draft` again with the SAME title: it "
                    "replaces that draft's content (a PROPOSED or APPROVED requirement is never changed this way).\n"
                    "Every draft cites `source_refs` or `assumption_ids`. An assumption id (ASM-n) must already be "
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
-                   + STATUS_CRITERION_RULE + CONSTRAINT_RULE,
-    "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
+                   + from2(STATUS_CRITERION_RULE) + (from2(CONSTRAINT_RULE_PHASE2) or CONSTRAINT_RULE_PHASE1),
+    "DESIGN": lambda from2: "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "
               "write product code.\n"
@@ -416,16 +437,16 @@ DELIVERABLES: dict[str, str] = {
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
-              + CLI_CRITERION_RULE + CLI_OUTPUT_RULE + "\n" + INTERFACE_RULE
-              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE + REALISATION_RULE + PROTOCOL_RULE + BEHAVIOUR_RULE,
-    "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
+              + CLI_CRITERION_RULE + from2(CLI_OUTPUT_RULE) + "\n" + INTERFACE_RULE
+              + "\n" + ADR_RULE + "\n" + (from2(NFR_PHASE2_RULE) or NFR_PHASE1_RULE) + from2(REALISATION_RULE, PROTOCOL_RULE, BEHAVIOUR_RULE),
+    "PLANNING": lambda from2: "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
                 "the approved requirement references of its capability and its dependencies (acyclic). When the "
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
                 "capability, signals) as its schema shows. Do not write code.\n" + FIRST_INCREMENT_RULE
-                + COMPILED_ORDER_RULE,
+                + from2(COMPILED_ORDER_RULE),
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
                 "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
@@ -443,6 +464,7 @@ DELIVERABLES: dict[str, str] = {
     "VERIFICATION_JOB": "Carry out the verification job in the objective and submit its result as the proposal "
                         "kind your assurance type allows.",
 }
+DELIVERABLES = deliverables()
 # phase 2 (C09): stage rows that only a deployed phase 2 plane creates (asmh.sched.phase2_research), whose committers it composes
 PHASE2_DELIVERABLES: dict[str, str] = {
     "RESEARCH/LEVEL1": "Answer the objective from primary documentation and code, read with `fetch_source` in this run (a "
@@ -828,17 +850,17 @@ def _phase2_key(task: Mapping[str, Any], key: str) -> str:
     return "RESEARCH/LEVEL2" if key == "RESEARCH" and int(task.get("research_level") or 0) >= 2 else key
 
 
-def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str]) -> str:
+def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str], *, phase: int = RUNTIME_PHASE) -> str:
     from asmh.adapters.api import stage_key
     kind, role = task.get("kind"), task.get("role")
     lines = [f"Task kind: {kind} (role: {role}).",
              f"Objective: {task.get('objective') or '(none recorded)'}",
              f"Completion check: {task.get('completion_check') or '(none recorded)'}", "",
-             "What to deliver: " + PHASE2_DELIVERABLES.get(_phase2_key(task, stage_key(task)), DELIVERABLES.get(str(kind), "Meet the objective."))]
+             "What to deliver: " + PHASE2_DELIVERABLES.get(_phase2_key(task, stage_key(task)), deliverables(phase).get(str(kind), "Meet the objective."))]
     if proposal_kinds:
         lines += ["", PROPOSE + "Kinds you may propose: " + ", ".join(proposal_kinds) + "."]
     from asmh.adapters.api import instruction_lines          # the stage-obligation table (CR-0016 revision 2)
-    lines += [""] + instruction_lines(task)
+    lines += [""] + instruction_lines(task, phase=phase)
     return "\n".join(lines)
 
 
@@ -860,7 +882,8 @@ class TaskContext:
                  launch_configuration: bool = False, candidate_disk: bool = False,
                  claim_check_items: Callable[[Mapping[str, Any]], Any] | None = None,
                  research_findings: Callable[[Mapping[str, Any]], Any] | None = None,
-                 source_texts: Callable[[str], Any] | None = None):
+                 source_texts: Callable[[str], Any] | None = None, deployed_phase: int = RUNTIME_PHASE):
+        self.phase = deployed_phase              # the control plane's: what its agents are told follows it, not this code's newest phase
         # phase 2: (CLAIM_CHECK job) -> [(ref, text)] of the ledger it was ordered for (asmh.sched.phase2_research)
         self.claim_check_items = claim_check_items
         # phase 2: (task) -> [(ref, text)] the checked claims of the research a task builds on (FR-RS-02, FR-RS-06)
@@ -911,7 +934,7 @@ class TaskContext:
         pid, kind, role = task.get("project_id"), str(task.get("kind")), str(task.get("role"))
         if not pid:
             raise ValidationError("task has no project_id: no context can be gathered")
-        items = [CandidateItem("OBJECTIVE", "objective", objective_text(task, list(self.kinds_of(role, kind))),
+        items = [CandidateItem("OBJECTIVE", "objective", objective_text(task, list(self.kinds_of(role, kind)), phase=self.phase),
                                "SPEC", pinned=True)]
         model, profile = self.model_of(task)
         with self.store.read() as u:
@@ -938,7 +961,7 @@ class TaskContext:
                           for f, modality, got in self.source_texts(pid)]
             if kind in DEFECT_REPORT_KINDS:
                 items += self._verification_environment(task)
-                items.append(_merge_rule(run, task))
+                items.append(_merge_rule(run, task, self.phase))
             if kind != "VERIFICATION_JOB":            # AUTH-4: a verification job sees only its assurance inputs
                 items += self._project_memory(u, pid, task, profile)
         # C4: a worker other than the assurance job never sees protected material. A TEST_AUTHORING rework job's
@@ -1171,7 +1194,7 @@ class TaskContext:
             return False
         want = set(order.get("interfaces") or ())
         ifs = [i for i in (compilation_of(rec)[0] or {}).get("interfaces") or () if i.get("id") in want or i.get("name") in want]
-        return bool(ifs) and all(is_tested_command(i) for i in ifs)
+        return bool(ifs) and all(is_tested_command(i, phase=self.phase) for i in ifs)
 
     def _command_howto(self) -> CandidateItem:
         from asmh.verify.api import TESTHOST_CLI_EXAMPLE, TESTHOST_LANGUAGE
@@ -1244,7 +1267,7 @@ class TaskContext:
             "failed assertion."]
         if protocol:
             lines.append(TEST_PROTOCOL_RULE)
-        elif TEST_BEHAVIOUR_RULE:
+        elif self.phase >= 2:
             lines.append(TEST_BEHAVIOUR_RULE)
         if self.launch_configuration:
             lines.append(TEST_LAUNCH_RULE)
@@ -1366,7 +1389,7 @@ class TaskContext:
             "artifact's declared path is relative to that folder.",
             "Your own checks against 127.0.0.1 inside this workspace do not show these conditions: start the service "
             "exactly as above (binding 0.0.0.0) when you run it yourself."]
-        if BUILDER_PROTOCOL_RULE:
+        if self.phase >= 2:
             lines.append(BUILDER_PROTOCOL_RULE)
         if self.launch_configuration:
             lines.append(BUILDER_LAUNCH_RULE)
@@ -1675,10 +1698,11 @@ class TaskContext:
             d = thaw(g.data) if g is not None else {}
             if d.get("project_id") != pid or d.get("disposition") != "REVISION_TASK" or d.get("digest") != r.get("digest"):
                 continue
+            verifies = 2 if self.phase >= 2 else 1
             text = "\n".join([
-                "Revision after the owner DENIED a verifier capability gap (phase 1 cannot verify these obligations):",
-                _json(list(d.get("gaps") or ())[:20]), NFR_PHASE1_RULE,
-                "Bring each requirement behind these obligations back to what phase 1 verifies: ask the owner with "
+                f"Revision after the owner DENIED a verifier capability gap (phase {verifies} cannot verify these obligations):",
+                _json(list(d.get("gaps") or ())[:20]), nfr_rule(self.phase),
+                f"Bring each requirement behind these obligations back to what phase {verifies} verifies: ask the owner with "
                 "`consultation.request` to withdraw or defer the unverifiable target, then apply the answer with "
                 "`requirement.clarify` (an APPROVED requirement changes only through that path)."])
             out.append(CandidateItem("DEFECT_REPORT", f"rework/capability-gap/{str(r.get('digest'))[-16:]}",

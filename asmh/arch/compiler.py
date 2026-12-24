@@ -627,7 +627,7 @@ def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]]
                 continue                               # SR-01 reports criteria_without_interface
             # CR-0018: no protected test can observe a criterion only CLI commands realise; its obligation is tier 1 and
             # the mandatory product-validation journey is its controller observation (coverage.cli_only_criteria)
-            tier = 1 if all(by_id[x]["kind"] == "CLI_COMMAND" for x in rs) and not all(is_tested_command(by_id[x]) for x in rs) else 2
+            tier = 1 if all(by_id[x]["kind"] == "CLI_COMMAND" for x in rs) and not all(is_tested_command(by_id[x], phase=2) for x in rs) else 2
             groups = [[x] for x in rs] + ([rs] if len(rs) > 1 else [])
             for g in groups:
                 kinds = [by_id[x]["kind"] for x in g]

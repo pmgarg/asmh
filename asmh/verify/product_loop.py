@@ -308,7 +308,7 @@ class ProductValidation:
             return [], [f"task {task_id}: no verification job of its current run for candidate {candidate[:12]}"]
         if comp is None:
             return [], ["no current design compilation"]
-        cli = cli_only_criteria(comp.get("interfaces"))
+        cli = cli_only_criteria(comp.get("interfaces"), phase=self.engine.deployed_phase)
         targets = sorted(set(task.get("acceptance_criteria_refs") or ()) & cli)
         if not targets:
             return [], []
@@ -337,7 +337,7 @@ class ProductValidation:
         """One signed PASS record per (CLI-only obligation, criterion) of ``targets`` whose mandatory journeys that run a
         declared CLI command and then check its file all PASSED in ``session``: [(obligation, criterion, evidence id)]
         and the reasons a criterion got none."""
-        cli = cli_only_criteria(comp.get("interfaces"))
+        cli = cli_only_criteria(comp.get("interfaces"), phase=self.engine.deployed_phase)
         m = ma.manifest
         ran = {(k, j.get("id")): j.get("verdict") for k in ("journeys", "checks") for j in session.record.get(k) or []}
         out, why = [], []
@@ -410,7 +410,7 @@ class ProductValidation:
         env = digest(dict(envmap))
         if env != session.environment:
             return {}, [f"session {session.id} ran in another product-validation environment"]
-        cli = cli_only_criteria(comp.get("interfaces"))
+        cli = cli_only_criteria(comp.get("interfaces"), phase=self.engine.deployed_phase)
         why = [f"{c}: not a CLI-only criterion of the current design" for c in targets if c not in cli]
         published, more = self._journey_records(
             session, comp, reqs, ma, env, [c for c in targets if c in cli], candidate=candidate,
