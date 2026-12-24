@@ -340,6 +340,24 @@ def test_an_adr_is_accepted_only_by_the_controller_against_reviewed_supported_cl
     assert not g(w.ctx())[0]                                         # an edit after acceptance
 
 
+def test_a_contradicted_claim_is_not_read_as_another_research_tasks_supported_claim_of_the_same_id():
+    """Claim ids are unique in one ledger only: the ledger the ADR names decides, and without one the worst status
+    (SR-04 itself lets an ADR cite a CONTESTED claim)."""
+    w = World()
+    leds, other = {}, DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p")
+    for status in ("SUPPORTED", "CONTRADICTED"):
+        leds[status] = DS.put_artifact(w.engine, DS.CLAIM_LEDGER, ledger(w, status), project_id=w.prj, actor=EXPERT, idempotency_key=status)
+        w.grant("REVIEW", leds[status].entity_id, DS.content_digest(leds[status].data))
+    refs = lambda *names: [{"id": leds[n].entity_id, "version": 1} for n in names] or [{"id": other.entity_id, "version": 1}]     # noqa: E731
+    for i, (names, ok) in enumerate((((), False), (("CONTRADICTED",), False), (("SUPPORTED", "CONTRADICTED"), False), (("SUPPORTED",), True))):
+        a = DS.submit_adr(w.engine, adr(w, evidence_refs=refs(*names)), project_id=w.prj, actor=EXPERT, idempotency_key=f"a{i}")
+        if ok:
+            DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key=f"acc{i}")
+            continue
+        with pytest.raises(PolicyDenied, match="not SUPPORTED"):
+            DS.accept_adr(w.engine, a.entity_id, now=NOW, idempotency_key=f"acc{i}")
+
+
 def test_unresolved_limitations_at_level_2_need_a_risk_acceptance_bound_to_the_adr():
     w = World()
     DS.put_artifact(w.engine, DS.RESEARCH_PLAN, plan(w), project_id=w.prj, actor=EXPERT, idempotency_key="p")

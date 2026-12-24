@@ -512,3 +512,28 @@ def test_contradicting_evidence_stays_recorded_whatever_digest_the_agent_writes(
     assert c["contradicting"][0]["quote_digest"] == w.passage("SRC-1", q)["quote_digest"]
     with pytest.raises(ValidationError, match="was dropped"):
         w.add_evidence(w.ledger([w.pg_claim(subtasks=["Q"], contradicting=[junk("another")])], [w.pg_source()]))
+
+
+@pytest.mark.parametrize("cited,labelled,resolution,verdict", [
+    (False, False, None, "FAIL"), (False, False, "  ", "FAIL"), (False, False, "Measured in one workload only; not relied on.", "PASS"),
+    (False, True, None, "PASS"), (True, False, "Measured in one workload only.", "FAIL"), (True, True, None, "PASS")])
+def test_a_report_that_is_silent_about_disagreeing_evidence_fails_its_audit(cited, labelled, resolution, verdict):
+    """FR-RS-06, C09.5. The status comes from the independent check; the resolution text and the citation are the research
+    agent's, the label is the independent checker's reading of the report."""
+    w = World(phase=5)
+    w.commit(w.std_plan())
+    w.fetch()
+    other = "Serializable isolation needs no retries"
+    con = w.passage("SRC-1", "The Serializable isolation level provides the strictest transaction isolation.")
+    w.add_evidence(w.ledger([w.pg_claim(), w.pg_claim("CLM-2", statement=other, contradicting=[con],
+                                                      **({"resolution": resolution} if resolution else {}))], [w.pg_source()]))
+    judge = ScriptedJudge(entail={(other, "strictest"): "CONTRADICTS"})
+    w.check(judge=judge)
+    assert {i: c["status"] for i, c in w.claims().items()} == {"CLM-1": "SUPPORTED", "CLM-2": "CONTESTED"}
+    w.report(cited=("CLM-1", "CLM-2") if cited else ("CLM-1",))
+    said = {"text": other, "material": True, "verdict": "LABELLED_CONTESTED" if labelled else "UNSUPPORTED", "matched_claim": "CLM-2",
+            "kind": "UNCERTAINTY", "labelled": True}
+    w.check(judge=judge, statements=w.GOOD_STATEMENTS + ([said] if labelled else [{**said, "material": False}] if cited else []))
+    audit = w.ctl._list("research_report", w.prj)[-1].data["audit"]
+    assert audit["status"] == verdict, audit
+    assert ("neither labels nor resolves" in str(audit)) == (verdict == "FAIL")
