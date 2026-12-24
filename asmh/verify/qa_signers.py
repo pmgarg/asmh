@@ -181,25 +181,25 @@ def attestation_body(template: Mapping, *, qa_identity: str, key_id: str, criter
             "scope": {"slice": scope, "projects": "EVALUATION"}, "use": use}
 
 
-def sign_attestation(body: Mapping, private_key: Path) -> dict:
+def sign_attestation(body: Mapping, private_key: Path, *, namespace: str = NAMESPACE) -> dict:
     """The QA human signs on their own machine (ssh-keygen reads the private key and asks for its passphrase)."""
     d = record_digest(thaw(dict(body)))
-    out = subprocess.run([_keygen(), "-q", "-Y", "sign", "-f", str(private_key), "-n", NAMESPACE], input=_signed(d),
+    out = subprocess.run([_keygen(), "-q", "-Y", "sign", "-f", str(private_key), "-n", namespace], input=_signed(d),
                          capture_output=True, timeout=TIMEOUT_S)
     if out.returncode != 0 or b"BEGIN SSH SIGNATURE" not in out.stdout:
         raise PolicyDenied("ssh-keygen could not sign: " + out.stderr.decode(errors="replace").strip()[:200])
     return {"body": thaw(dict(body)), "body_digest": d, "signature": out.stdout.decode()}
 
 
-def signature_valid(public_key: str, body_digest: str, signature: str) -> bool:
+def signature_valid(public_key: str, body_digest: str, signature: str, *, namespace: str = NAMESPACE) -> bool:
     if not isinstance(signature, str) or "BEGIN SSH SIGNATURE" not in signature:
         return False
     key, _ = parse_public_key(public_key)
     with tempfile.TemporaryDirectory() as tmp:
         allowed, sig = Path(tmp) / "allowed_signers", Path(tmp) / "sig"
-        allowed.write_text(f'asmh-qa namespaces="{NAMESPACE}" {key}\n', encoding="utf-8")
+        allowed.write_text(f'asmh-qa namespaces="{namespace}" {key}\n', encoding="utf-8")
         sig.write_text(signature, encoding="utf-8")
-        out = subprocess.run([_keygen(), "-Y", "verify", "-f", str(allowed), "-I", "asmh-qa", "-n", NAMESPACE,
+        out = subprocess.run([_keygen(), "-Y", "verify", "-f", str(allowed), "-I", "asmh-qa", "-n", namespace,
                               "-s", str(sig)], input=_signed(body_digest), capture_output=True, timeout=TIMEOUT_S)
     return out.returncode == 0
 

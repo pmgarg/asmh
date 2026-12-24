@@ -283,6 +283,9 @@ from asmh.verify.testhost_tests import (EXAMPLE as TESTHOST_EXAMPLE, LANGUAGE as
 
 __all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_EXAMPLE", "TESTHOST_LANGUAGE", "TESTHOST_MEMBER_EXAMPLE",
             "TEST_HOST_CHECK", "VerifierEnvironment", "native_library", "PROTOCOL_TEST", "protocol_obligation"]
+from asmh.verify.performance_calibration import PerformanceCalibrations  # noqa: E402  (owner decision 9, CR-0022)
+
+__all__ += ["PerformanceCalibrations"]
 from asmh.verify.behaviour import OBSERVER_DIGEST, expectation_digest, expectations  # noqa: E402  (S2.7.5)
 from asmh.verify.behaviour import stated as behaviour_stated  # noqa: E402
 from asmh.verify.behaviour import stated_on_wire, submitted_behaviour  # noqa: E402

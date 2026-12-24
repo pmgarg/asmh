@@ -769,6 +769,9 @@ class ControlPlane:
     # registered by that project's verification plane (`register_vacuity`); a project with none is not run, so its
     # vacuity stays NOT_RUN and the operator's rule v6 refuses the TEST_REVIEW (fail closed)
     vacuity_ports: dict = field(default_factory=dict)
+    # owner decision 9 (CR-0022): project id -> the performance calibrations of its verification plane, which registers them;
+    # a project with none has every PERFORMANCE oracle refused at protected_test.submit
+    calibration_ports: dict = field(default_factory=dict)
     # checkpoint 23 full review Fverify-03: project id -> (versions, system_evidence) of that project's verification
     # plane, its readers bound to the plane's live EnvironmentCurrency (register_currency). For a registered project
     # they replace the free `current_versions_of` / `system_evidence` kwargs at T12, T22, P10 and P12; the qualified
@@ -3663,7 +3666,7 @@ class ControlPlane:
                  # D's capability register at protected_test.submit (runs 40, 41, 43: a BLACK_BOX test was admitted for
                  # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
                  "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
-                 "phase": self.deployed_phase,
+                 "phase": self.deployed_phase, "calibrations_of": self.calibration_ports.get,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  # checkpoint 24 round 3 (FR-VR-17, S1.9.8): rubric_score.submit -> the project's RubricScorer over

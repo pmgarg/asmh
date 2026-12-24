@@ -57,6 +57,7 @@ class NativeToolchain:
     """The verifier's C++ toolchain sandbox."""
     image: str = NATIVE_IMAGE
     stop: Callable[[], bool] | None = None
+    calibrations: Any = None            # asmh.verify.performance_calibration; None: every PERFORMANCE oracle is refused (CR-0022)
 
     def identity(self) -> dict:
         from asmh.verify.service import ExecutorUnavailable
@@ -170,7 +171,8 @@ class NativeSession:
         is measured with (S2.2.3): the controller's own measure of each call's process, start-up included, and its peak memory.
         The time the host program states for a call is made in the library's own process and is not used."""
         self.observed = None
-        spec, probs = TT.parse(body)
+        cal = self.tool.calibrations
+        spec, probs = TT.parse(body, *([cal.problem] if cal is not None else []))
         if spec is None:
             return "UNVERIFIABLE", "TEST_REFUSED", "; ".join(probs)[:300]
         self._check()
@@ -187,7 +189,12 @@ class NativeSession:
         def act(a: dict) -> Mapping:
             seen.append(self._sb.act(a))
             return seen[-1]
-        out = TT.judge(spec, act)
+
+        def performance(call: Mapping) -> tuple[str, str | None, str]:
+            if self.mutant is not None:                       # level 3 asks whether wrong RESULTS are found; a mutant is not timed
+                return "PASS", None, ""
+            return cal.judge(self.fc.commit, spec["library"], call, self._sb.act)
+        out = TT.judge(spec, act, performance if cal is not None else None)
         ms, mem = [o.get("process_ms") for o in seen], [o.get("mem_mb") for o in seen]
         self.observed = {"latency_ms": sorted(ms) if ms and None not in ms else None,
                          **({"peak_memory_bytes": int(max(mem) * 1024 ** 2)} if mem and None not in mem else {})}

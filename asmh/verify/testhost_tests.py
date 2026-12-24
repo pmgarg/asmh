@@ -22,8 +22,10 @@ because the library throws is a FAIL, whatever the oracle expects: the call unde
 
 Fail closed: a body with a problem, a call the host did not run, and an oracle that cannot decide are UNVERIFIABLE; a crash, a
 timeout, a process that ended itself, and an exception where a result was expected are FAIL, whatever the oracle says (so an
-expected ``null`` never passes on a call that returned nothing because it died). Resource limits and PERFORMANCE oracles are
-refused: the test host's timing is not calibrated (CR-0022).
+expected ``null`` never passes on a call that returned nothing because it died). Resource limits and TEMPORAL oracles are refused:
+the test host's timing is not calibrated (CR-0022). A PERFORMANCE oracle over one call is refused too, unless a signed calibration of
+exactly this call is in force for this machine and image (:mod:`asmh.verify.performance_calibration`); the bound is the calibration's,
+never the test's.
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ from asmh.verify import oracles as O
 LANGUAGE = "asmh-testhost-checks+json"
 FORMAT = "asmh-testhost-checks/1"
 ORACLES = ("EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL")
+PERFORMANCE = {"type": "PERFORMANCE", "field": "latency_ms"}
 FIELDS = ("result", "exception")
 MAX_CHECKS, MAX_CALLS, MAX_BODY = 64, 256, 512 * 1024
 _CHECK_KEYS = {"id", "actions", "oracle"}
@@ -76,8 +79,13 @@ def _no_constant(name):
     raise ValueError(f"{name} is not JSON")
 
 
-def parse(body: bytes) -> tuple[dict | None, list[str]]:
-    """(the test's spec, []) or (None, problems): one strict reader for submission, analysis and every run."""
+def _not_calibrated(library: Mapping, action: Mapping) -> str:
+    return "no calibration is in force here"
+
+
+def parse(body: bytes, uncalibrated: Callable[[Mapping, Mapping], str | None] = _not_calibrated) -> tuple[dict | None, list[str]]:
+    """(the test's spec, []) or (None, problems): one strict reader for submission, analysis and every run. ``uncalibrated(library,
+    call)``: why a PERFORMANCE oracle over the call cannot be judged here (None: a current calibration covers it)."""
     from asmh.verify.testhost_runtime import call_problems, library_problems
     if len(body) > MAX_BODY:
         return None, [f"the test body is larger than {MAX_BODY} bytes"]
@@ -115,6 +123,11 @@ def parse(body: bytes) -> tuple[dict | None, list[str]]:
             why = call_problems(man, a)[2]
             if why:
                 probs.append(f"{where}: {why}")
+        if o == PERFORMANCE:
+            why = "it judges exactly one call" if len(acts) != 1 else None if probs else uncalibrated(spec["library"], acts[0])
+            if why:
+                probs.append(f"{where}: the PERFORMANCE oracle is refused (CR-0022): {why}")
+            continue
         if not isinstance(o, dict) or o.get("type") not in ORACLES or o.get("field") not in FIELDS:
             probs.append(f"{where}: the oracle type is one of {list(ORACLES)} over the field {' or '.join(FIELDS)}")
             continue
@@ -154,13 +167,18 @@ def manifest_of(spec: Mapping, native: Mapping) -> dict:
             "install": {"script": native["install_script"]}, "interfaces": {"library": spec["library"]}}
 
 
-def judge(spec: Mapping, act: Callable[[dict], Mapping]) -> tuple[str, str | None, str]:
+def judge(spec: Mapping, act: Callable[[dict], Mapping],
+          performance: Callable[[Mapping], tuple[str, str | None, str]] | None = None) -> tuple[str, str | None, str]:
     """(outcome, failure class, detail) of every check of ``spec`` with ``act`` performing its calls. All calls are made; the
-    worst check decides (FAIL over UNVERIFIABLE over PASS)."""
+    worst check decides (FAIL over UNVERIFIABLE over PASS). ``performance(call)`` measures and judges a PERFORMANCE check; without
+    it such a check is UNVERIFIABLE."""
     bad: list[tuple[str, str, str]] = []
     for c in spec["checks"]:
-        obs = [{"observation": dict(act(dict(a)))} for a in c["actions"]]
-        v, cls, why = _judge_check(c, obs)
+        if c["oracle"] == PERFORMANCE:
+            v, cls, why = performance(c["actions"][0]) if performance is not None else (
+                "UNVERIFIABLE", "NOT_RUN", "performance is not calibrated here (CR-0022)")
+        else:
+            v, cls, why = _judge_check(c, [{"observation": dict(act(dict(a)))} for a in c["actions"]])
         if v != "PASS":
             bad.append((v, cls, f"check {c['id']}: {why}"))
     if not bad:
@@ -205,14 +223,19 @@ NULL_LIBRARIES: dict[str, Callable[[dict], dict]] = {
     "returns_first_argument": _echoes, "always_throws": _throws}
 
 
+def _fast_enough(_call: Mapping) -> tuple[str, str | None, str]:
+    """What a performance check says of a library that does nothing: nothing against it. So a test needs other checks too."""
+    return "PASS", None, ""
+
+
 def null_library_runs(body: bytes) -> dict:
     """The CR-0024 vacuity result of a test host test: its checks judged against every null library. Needs no sandbox: the body is
     data and the host's report of a constant library is the constant. A test that passes against one is VACUOUS."""
     from asmh.verify.test_analysis import ANALYSIS_VERSION
-    spec, probs = parse(body)
+    spec, probs = parse(body, uncalibrated=lambda _library, _call: None)          # not an admission: the calibration is not its subject
     if spec is None:
         return {"version": ANALYSIS_VERSION, "status": "UNAVAILABLE", "passed_on": [], "runs": {}, "detail": "; ".join(probs)[:500]}
-    runs = {n: judge(spec, act)[0] for n, act in NULL_LIBRARIES.items()}
+    runs = {n: judge(spec, act, _fast_enough)[0] for n, act in NULL_LIBRARIES.items()}
     passed = [n for n, v in runs.items() if v == "PASS"]
     return {"version": ANALYSIS_VERSION, "status": "VACUOUS" if passed else "OK", "passed_on": passed, "runs": runs,
             "detail": f"the test PASSES against null libraries {passed}: it passes regardless of the candidate's behaviour"
@@ -275,7 +298,7 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
     """The CR-0024 checks of a test host test, but the route check (:func:`asmh.verify.test_analysis.analyse` adds it).
     ``negative``: the criterion needs an error or refusal case (None: not applicable)."""
     from asmh.verify.test_analysis import numbers_in
-    spec, probs = parse(body)
+    spec, probs = parse(body, uncalibrated=lambda _library, _call: None)          # as null_library_runs
     if spec is None:
         return {"parse": {"ok": False, "detail": "; ".join(probs)[:500]}}
     out: dict[str, dict] = {"assertion": {"ok": True, "detail": ""}}        # parse: every call of every check is judged

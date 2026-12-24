@@ -28,7 +28,7 @@ from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
+from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, PerformanceCalibrations, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_config, verification_versions)
 from asmh.verify.api import COLLECTOR_DIGEST, NATIVE_COLLECTOR_DIGEST, OBSERVER_DIGEST
@@ -55,6 +55,7 @@ class VerificationPlane:
     checks: Any = None
     # cp22 Fverify-07: the project's verification environment currency (live identity, pin, owner recovery)
     environment: Any = None
+    calibrations: Any = None            # owner decision 9: the signed performance calibrations (None: every such check is refused)
     integration: IntegrationController | None = None
     worker: IntegrationWorker | None = None
     phase2: Callable[[str], list] | None = None     # deployed phase >= 2: asmh.sched.phase2.Phase2.work
@@ -150,6 +151,12 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
     phase = deployed = int(phase if phase is not None else getattr(cp, "deployed_phase", RUNTIME_PHASE) or RUNTIME_PHASE)
     native = NativeToolchain() if phase >= NATIVE_PHASE else None        # S2.7.4: C and C++ products
+    calibrations = None
+    if native is not None and qa_signers is not None:           # owner decision 9: no signer register, no calibrated performance
+        calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: NativeToolchain().identity()["native_image_id"],
+                                               cp.clock.dt)
+        native = NativeToolchain(calibrations=calibrations)
+        cp.calibration_ports[project_id] = calibrations
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds
         config = verification_config_of or (lambda: verification_config(harness_version))
         verification_config_of = lambda: {**config(), "driver_observer": OBSERVER_DIGEST,                       # noqa: E731
@@ -199,7 +206,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
-                              composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env)
+                              composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env,
+                              calibrations=calibrations)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
                                            environment_digest_of=env_of)
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
