@@ -140,3 +140,30 @@ def test_files_cut_off_no_experiment_and_a_secret_does_not_stop_the_check(plane)
     f.research.experiments_of = lambda pid, task: [e, second]
     shown = bundle(f, f.check_job())
     assert "cp answers metrics.json" in shown and '\\"answers\\"' in shown and "an empty list proves nothing" in shown and key not in shown
+    # review 4: however much stands before them (a report kept from before the limit below), each command and copied file is shown
+    f.research.experiments_of = lambda pid, task: [{**e, "setup": "x " * 40_000}, second]
+    at = bundle(f, f.check_job())
+    assert "[truncated at" in at and "cp answers metrics.json" in at and '\\"answers\\"' in at
+
+
+@pytest.mark.parametrize("field", ["setup", "conclusion", "commands"])
+def test_an_experiment_report_nobody_could_read_whole_is_refused(plane, monkeypatch, field):  # noqa: F811
+    """Review 4: a long text of the run pushed its commands and `copied_from` out of what the checker is shown."""
+    from tests.dev import test_phase2_research as T
+    real, long = T.spike_report, "We measured carefully. " * 900
+
+    def report(*a, **k):
+        r = real(*a, **k)
+        return {**r, field: [long, *r["commands"]] if field == "commands" else long}
+    monkeypatch.setattr(T, "spike_report", report)
+    monkeypatch.setattr(L2, "spike_report", report, raising=False)
+    f = plane(settings(experiment_budget=EXPERIMENT_BUDGET))
+    f.files = {}
+    f.research.output_of = lambda run, digest: f.files.get((run, digest))
+    f.research.experiments = SimpleNamespace(replay=lambda *a: pytest.fail("a refused report is never replayed"), destroy=lambda tid: False)
+    acks, propose = [], f.propose
+    f.propose = lambda *a: acks.append(propose(*a)) or acks[-1]
+    with pytest.raises(AssertionError):
+        L2.main_scenario(f)
+    assert acks[-1]["status"] == "REJECTED" and "at most 20000, so that the claim check reads all of them" in json.dumps(acks[-1])
+    assert records(f, "spike_report") == []
