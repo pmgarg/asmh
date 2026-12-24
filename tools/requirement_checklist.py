@@ -44,8 +44,13 @@ Tiers, cumulative (a row reaches a tier only when it meets every lower one):
                    frozen clause, map entry, test/code file digests, candidate and CI records
                    (tools/requirement_verdict.py). DONE in the counts = INDEPENDENTLY_VERIFIED.
 Status = the tier reached, except BLOCKED (with blocked_on KVM, OWNER, CR, PHASE or REVIEW: the next step is not the
-builder's) and DEFERRED (an exact APPROVED CR names the requirement, its clause, the owner authorization and the
-milestone; a draft never qualifies; a mandatory-control row is never deferred here). A BUILDER_VALIDATED row is
+builder's), DEFERRED (an exact APPROVED CR names the requirement, its clause, the owner authorization and the
+milestone; a draft never qualifies; a mandatory-control row is never deferred here) and PART_DEFERRED (owner decision
+2, CR-0037: the row is EXECUTED and every AT either reaches BUILDER_VALIDATED or is PARTIAL with `deferred_parts`, each
+part backed by an APPROVED CR that names the requirement and carries the part's clause text, owner authorization and
+milestone, while the AT's phase part meets EVERY other BUILDER_VALIDATED check; no builder hold, no open integration
+item. Allowed on mandatory rows because only the named part is deferred. A PART_DEFERRED row never reaches
+BUILDER_VALIDATED or DONE; each deferred part is reported "deferred to <milestone> (<CR>), not tested"). A BUILDER_VALIDATED row is
 blocked on REVIEW (the independent verdict). ACCEPTED is never set: phase acceptance is the reviewer's and the owner's.
 
   python tools/requirement_checklist.py [--phase 1] [--out candidates/integration/phase1-requirement-checklist]
@@ -80,7 +85,7 @@ TIERS = ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED_LOCAL", "EXE
          "INDEPENDENTLY_VERIFIED")
 DONE = "INDEPENDENTLY_VERIFIED"
 BUILDER_TOP = "BUILDER_VALIDATED"
-STATUSES = TIERS + ("BLOCKED", "DEFERRED")
+STATUSES = TIERS + ("BLOCKED", "DEFERRED", "PART_DEFERRED")
 WAITING = ("KVM", "OWNER", "CR", "PHASE", "REVIEW")          # blocked on someone or something other than builder code
 IMPLEMENTED_CLASSES = ("CANDIDATE_READY", "IMPLEMENTED_CONNECTED", "IMPLEMENTED_NOT_COMPOSED", "UNVERIFIED")
 LEVEL_RANK = {lvl: i for i, lvl in enumerate(M.LEVELS)}
@@ -123,6 +128,40 @@ def deferral_check(rid: str, row: dict, frozen_clause: str, mandatory: bool) -> 
         if _norm(d[k]) not in body:
             return None, f"deferral {d['cr']}: its {k.replace('_', ' ')} {d[k]!r} is not in the approved text"
     return {k: d[k] for k in ("cr", "clause", "owner_authorization", "milestone")}, None
+
+
+def deferred_parts_check(rid: str, a: dict) -> tuple[list[dict], list[str]]:
+    """(the AT's deferred parts each backed by an APPROVED CR that names the requirement and carries the part's clause
+    text, owner authorization and milestone; problems). Same CR rules as deferral_check, per part (a draft never
+    qualifies). Unlike a row deferral this is allowed for a mandatory row: only the named part is deferred, the AT's
+    phase part must still meet every BUILDER_VALIDATED check (_assess_at PHASE_PART)."""
+    ok, bad = [], []
+    for d in a.get("deferred_parts") or []:
+        if not isinstance(d, dict) or not CR_ID.fullmatch(str(d.get("cr"))) or any(
+                not isinstance(d.get(k), str) or not d[k].strip() for k in ("clause_part", "owner_authorization",
+                                                                             "milestone")):
+            bad.append(f"deferred part {str(d)[:60]}: not a CR-NNNN change request with clause_part, owner "
+                       "authorization and milestone (a draft never qualifies)")
+            continue
+        p = CR_DIR / f"{d['cr']}.md"
+        if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(CR_DIR.resolve()):
+            bad.append(f"deferred part via {d['cr']}: no such change request in governance/change-requests")
+            continue
+        text = p.read_text(encoding="utf-8")
+        first = text.splitlines()[0] if text.strip() else ""
+        if not text.strip() or not APPROVED.search("\n".join(text.splitlines()[:15])) or "DRAFT" in first:
+            bad.append(f"deferred part via {d['cr']}: the change request is not APPROVED")
+            continue
+        if not re.search(rf"(?<![A-Z0-9-]){re.escape(rid)}(?![0-9])", text):
+            bad.append(f"deferred part via {d['cr']} does not name {rid}")
+            continue
+        body = _norm(text)
+        miss = [k for k in ("clause_part", "owner_authorization", "milestone") if _norm(d[k]) not in body]
+        if miss:
+            bad.append(f"deferred part via {d['cr']}: its {', '.join(miss)} not in the approved text")
+            continue
+        ok.append({k: d[k] for k in ("clause_part", "cr", "owner_authorization", "milestone")})
+    return ok, bad
 
 
 def _story_state(s: str, reg: dict, backlog: set[str], phase: str) -> str | None:
@@ -176,8 +215,11 @@ def checklist(phase: str = "1") -> list[dict]:
         tier_ok = {t: True for t in TIERS[1:]}
         tier_ok["IMPLEMENTED"] = not story_why and not other_errs and bool(mrow)
         blockers: list[str] = []
+        part_ok = True                   # every AT is BUILDER_VALIDATED or its phase part is (PART_DEFERRED)
         for a in (mrow.get("acceptance_tests") or []) if not other_errs else []:
             a_out, a_reasons, a_tiers, a_block = _assess_at(a, funcs, results, mandatory, requirement=req, **ctx)
+            phase_part = a_tiers.pop("PHASE_PART", False)       # not a tier: always taken out
+            part_ok = part_ok and (phase_part or a_tiers.get(BUILDER_TOP, False))
             ats_out.append(a_out)
             reasons += a_reasons
             blockers += a_block
@@ -215,6 +257,12 @@ def checklist(phase: str = "1") -> list[dict]:
         status = reached
         if reached not in (DONE, BUILDER_TOP):
             status = "DEFERRED" if deferral else ("BLOCKED" if blocked_on in WAITING else reached)
+            # PART_DEFERRED (owner decision 2, CR-0037): every AT is BUILDER_VALIDATED or is PARTIAL with validly
+            # deferred parts whose phase part meets every other BUILDER_VALIDATED check; never DONE, never "passed"
+            if not deferral and reached == "EXECUTED" and ats_out and not open_int and not h and part_ok \
+                    and any(a_t["deferred_parts"] for a_t in ats_out) \
+                    and all(a_t["builder_verdict"] == "PROVES" or a_t["deferred_parts"] for a_t in ats_out):
+                status = "PART_DEFERRED"
         verdicts = [a["independent_verdict"] for a in ats_out]
         out.append({
             "requirement": rid, "mc": req["mc"], "mandatory": mandatory, "clause": req["requirement"],
@@ -397,8 +445,14 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
             caps.append(f"{n}: {why}")
     required = a["required_level"]
     provided = max((eff[n] for n in executed if eff[n] in LEVEL_RANK), key=LEVEL_RANK.get, default=None)
-    if a.get("builder_verdict") != "PROVES":
-        ok[BUILDER_TOP] = False
+    parts, part_problems = deferred_parts_check(str((requirement or {}).get("req_id")), a) \
+        if a.get("deferred_parts") else ([], [])
+    reasons += [f"{aid}: {x}" for x in part_problems]
+    reasons += [f"{aid}: {x['clause_part']}: deferred to {x['milestone']} ({x['cr']}), not tested" for x in parts]
+    # the verdict check is applied after every other BUILDER_VALIDATED check (below), so the phase part of a PARTIAL
+    # AT with deferred parts is judged by exactly those checks (PHASE_PART)
+    not_proves = a.get("builder_verdict") != "PROVES"
+    if not_proves:
         reasons.append(f"{aid}: builder verdict {a.get('builder_verdict')}"
                        + (f" ({a['verdict_reason']})" if a.get("verdict_reason")
                           else " (not yet read against the pass condition)"))
@@ -479,6 +533,14 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
             reasons.append(f"{aid}: an Analysis AT needs a measured data artefact (kind MEASURED_DATA) produced by a "
                            "CI/KVM step of the candidate and digest-bound; a unit test of the calculation is not the "
                            "analysis" + (f" ({'; '.join(p for p in probs if p)})" if measured else ""))
+    # PHASE_PART (owner decision 2, CR-0037): a PARTIAL AT whose deferred parts are ALL backed by an APPROVED CR and
+    # whose phase part meets every BUILDER_VALIDATED check other than the verdict (CI execution, required level,
+    # identified positive and negative assertions at that level, scenario hits, code paths, measured data). The
+    # verdict check then keeps the AT below BUILDER_VALIDATED: a deferred part never counts as passed.
+    ok["PHASE_PART"] = bool(parts) and not part_problems and a.get("builder_verdict") == "PARTIAL" \
+        and a.get("blocked_on") == "PHASE" and ok[BUILDER_TOP]
+    if not_proves:
+        ok[BUILDER_TOP] = False
     # independent verdict (DONE): never the builder's
     verdict, vwhy, vreq = None, "no requirement context: no verdict checked", None
     if requirement is not None and catalogue is not None and aid in catalogue:
@@ -504,7 +566,8 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
            "local_only_nodes": sorted(local_only), "unexecuted_nodes": sorted(unexecuted),
            "execution": sorted(records.values(), key=lambda r: r["junit"]),
            "artefacts": a.get("artefacts") or [], "measured": measured, "code_paths": a.get("code_paths") or [],
-           "limitations": a.get("limitations") or [], "blocked_on": a.get("blocked_on")}
+           "limitations": a.get("limitations") or [], "blocked_on": a.get("blocked_on"),
+           "deferred_parts": parts, "deferred_part_problems": part_problems}
     return out, reasons, ok, blockers
 
 

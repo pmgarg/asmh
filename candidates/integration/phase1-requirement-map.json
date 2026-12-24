@@ -653,7 +653,7 @@
       "asmh/sched/project.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-ledger-reconciles-within-one-percent, negative altered-usage-record-fails-suite-reconciliation); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement; the per-run reconciliation within 1% is also shown on composed runs Checkpoint 27 cold review 2: the suite audit's ledger section reconciles every run (a gap-only run fails it) and every usage-record reader checks CR-0028 rule 2 against the plane's model-profile store (fail closed).",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-ledger-reconciles-within-one-percent, negative altered-usage-record-fails-suite-reconciliation); the paid-run part stays BLOCKED on OWNER until that run (owner set USD 10 on 2026-12-23; it runs last, after every check is verified and a full $0 run). the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement; the per-run reconciliation within 1% is also shown on composed runs Checkpoint 27 cold review 2: the suite audit's ledger section reconciles every run (a gap-only run fails it) and every usage-record reader checks CR-0028 rule 2 against the plane's model-profile store (fail closed).",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -8861,7 +8861,7 @@
       "asmh/api/telemetry.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-every-run-has-a-complete-trace, negative run-with-spans-dropped-has-incomplete-trace); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). the mapped test asserts a full trace for every run of the $0 scripted suite (one project, composed plane, real Pi runtime, scripted model) with probes; the AT asks it of every run in the phase 1 eval suite (registered corpus, real models), and FR-RT-09's span coverage of tool calls, policy decisions, cost and errors is checked only as far as the audit's required attributes go. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (the positive every-run-has-a-full-trace scenario and the negative spans-dropped scenario); the paid-run part stays BLOCKED on OWNER until that run (owner set USD 10 on 2026-12-23; it runs last, after every check is verified and a full $0 run). the mapped test asserts a full trace for every run of the $0 scripted suite (one project, composed plane, real Pi runtime, scripted model) with probes; the AT asks it of every run in the phase 1 eval suite (registered corpus, real models), and FR-RT-09's span coverage of tool calls, policy decisions, cost and errors is checked only as far as the audit's required attributes go. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -11705,10 +11705,10 @@
       "asmh/verify/system.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "release part deferred, never passed: the full-suite run per release candidate is deferred to phase 4 (no release candidate exists before the phase 4 release machine; owner decision 2 (2026-12-23), CR pending). Phase 1 part proven on the composed plane (ControlPlane.verification over the real isolated verifier and B's signed store): each verified build task's controller-written, hash-chained verification attempt shows its affected-set run (FULL_SUITE fallback: no impact analysis in phase 1, every selected candidate test run at level 1 and PASS; positive), a consistent copy of that attempt written by another actor shows no run, and a failing affected-set test refuses T12 (negatives)",
+     "verdict_reason": "release part deferred, never passed: the full-suite run per release candidate is deferred to phase 4 (no release candidate exists before the phase 4 release machine; owner decision 2 (2026-12-23), CR-0037). Phase 1 part proven on the composed plane (ControlPlane.verification over the real isolated verifier and B's signed store): each verified build task's controller-written, hash-chained verification attempt shows its affected-set run (FULL_SUITE fallback: no impact analysis in phase 1, every selected candidate test run at level 1 and PASS; positive), a consistent copy of that attempt written by another actor shows no run, and a failing affected-set test refuses T12 (negatives)",
      "independent_verdict": null,
      "limitations": [
-      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): 'a full-suite run per release candidate'; the phase 1 release-scope system run (K2 P10->P12) records a FULL_SUITE run in test_at_fr_vr_07_...[sqlite], asserted in a module helper (not a marked case)",
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR-0037): 'a full-suite run per release candidate'; the phase 1 release-scope system run (K2 P10->P12) records a FULL_SUITE run in test_at_fr_vr_07_...[sqlite], asserted in a module helper (not a marked case)",
       "no change-impact analysis exists in phase 1 (C08.3 is S2.1.2): the affected set of every task is the full suite (the FR-VR-07 fallback); SELECTED/EXPANDED scopes are not exercised"
      ],
      "blocked_on": "PHASE",
@@ -11759,6 +11759,14 @@
       "tests/dev/test_verify_worker.py::test_build_tasks_are_never_settled_empty_and_wait_for_a_build_job",
       "tests/dev/test_verify_worker.py::test_criteria_need_their_obligations_before_an_empty_settlement",
       "tests/dev/test_verify_worker.py::test_t12_still_needs_the_composed_guards"
+     ],
+     "deferred_parts": [
+      {
+       "clause_part": "every release shall run the full applicable suite",
+       "cr": "CR-0037",
+       "owner_authorization": "Approve my recommendations for decisions 2 to 11 in the list",
+       "milestone": "phase 4"
+      }
      ]
     }
    ],
@@ -14341,14 +14349,13 @@
       "asmh/req/records.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "release part deferred, never passed: 'gates apply the same semantics through typed pass rules' at the release gate is deferred to phase 4 (owner decision 2 (2026-12-23), CR pending). Phase 1 part on the composed plane: a positive score without evidence is rejected by the K5 schema and a score citing evidence is accepted; a candidate failing one mandatory item fails whatever its weighted score (UNVERIFIABLE while it waits for the human, FAIL after the human decision). derivation_scope rubric = owner decision 10 (approved 2026-12-23): four mandatory yes/no items (comes from the parent; adds nothing new; keeps every value and limit; testable), checked deterministically first on the composed plane: a child passing all four goes to its (advisory) scope review (derivation-scope-four-items-pass) and is approved after it (passing-child-approved-after-review); a child failing any one item is refused as a derived requirement whatever else passes (derivation-scope-failed-item-refused for RB-ADDS-NOTHING, RB-KEEPS-VALUES, RB-TESTABLE; derivation-scope-from-parent-item-refused for RB-FROM-PARENT); a human PASS cannot override a failed item and Q06 recomputes the items from the committed records (human-pass-cannot-override-failed-item). Builder verdict PARTIAL only because the release part is deferred and the checklist cannot yet express a partial deferral.",
+     "verdict_reason": "release part deferred, never passed: 'gates apply the same semantics through typed pass rules' at the release gate is deferred to phase 4 (owner decision 2 (2026-12-23), CR-0037). Phase 1 part on the composed plane: a positive score without evidence is rejected by the K5 schema and a score citing evidence is accepted; a candidate failing one mandatory item fails whatever its weighted score (UNVERIFIABLE while it waits for the human, FAIL after the human decision). derivation_scope rubric = owner decision 10 (approved 2026-12-23): four mandatory yes/no items (comes from the parent; adds nothing new; keeps every value and limit; testable), checked deterministically first on the composed plane: a child passing all four goes to its (advisory) scope review (derivation-scope-four-items-pass) and is approved after it (passing-child-approved-after-review); a child failing any one item is refused as a derived requirement whatever else passes (derivation-scope-failed-item-refused for RB-ADDS-NOTHING, RB-KEEPS-VALUES, RB-TESTABLE; derivation-scope-from-parent-item-refused for RB-FROM-PARENT); a human PASS cannot override a failed item and Q06 recomputes the items from the committed records (human-pass-cannot-override-failed-item). Builder verdict PARTIAL only because the release part is deferred.",
      "independent_verdict": null,
      "limitations": [
-      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending)",
-      "owner decision 10 (derivation_scope rubric: four yes/no questions) approved 2026-12-23, build pending (not in D1 scope)",
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR-0037)",
       "the positive counterpart (every mandatory item passing) is test_fr_vr_17_human_pass_of_a_passing_score_... (not marked)"
      ],
-     "blocked_on": "CODE",
+     "blocked_on": "PHASE",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_rubrics.py::test_a_human_cannot_pass_what_the_evidence_fails",
@@ -14366,6 +14373,14 @@
       "tests/dev/test_rubrics.py::test_unverifiable_mandatory_item_is_a_failure",
       "tests/dev/test_rubrics.py::test_weighted_score_counts_only_pass_items",
       "tests/dev/test_rubrics.py::test_wrong_candidate_evidence_sharing_the_criterion_is_not_citable"
+     ],
+     "deferred_parts": [
+      {
+       "clause_part": "the same semantics failing the gate of a release (L02)",
+       "cr": "CR-0037",
+       "owner_authorization": "Approve my recommendations for decisions 2 to 11 in the list",
+       "milestone": "phase 4"
+      }
      ]
     }
    ],
@@ -14959,10 +14974,10 @@
       "asmh/verify/test_plan.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "release part deferred, never passed: the Web/SaaS profile's WEB-* gate items failing at the release gate are deferred to phase 4 (owner decision 2 (2026-12-23), CR pending). Phase 1 part proven on the composed verification plane: the release-scope system run derives the risk-based test plan from B's risk register, the approved NFRs (ISO/IEC 25010 characteristic, measurable acceptance) and the active web-saas executable profile (positives); a missing E2E environment FAILs browser-e2e (never skipped) so the system evidence cannot pass, and an NFR without a measurable acceptance refuses the plan (negatives)",
+     "verdict_reason": "release part deferred, never passed: the Web/SaaS profile's WEB-* gate items failing at the release gate are deferred to phase 4 (owner decision 2 (2026-12-23), CR-0037). Phase 1 part proven on the composed verification plane: the release-scope system run derives the risk-based test plan from B's risk register, the approved NFRs (ISO/IEC 25010 characteristic, measurable acceptance) and the active web-saas executable profile (positives); a missing E2E environment FAILs browser-e2e (never skipped) so the system evidence cannot pass, and an NFR without a measurable acceptance refuses the plan (negatives)",
      "independent_verdict": null,
      "limitations": [
-      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): WEB-* gate items at the release gate",
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR-0037): WEB-* gate items at the release gate",
       "phase 2 for the second profile (frozen pass condition)",
       "no phase 1 verification runner reports the browser / load environments, so no Web/SaaS run passes its domain checks yet (every domain check is FAIL ENVIRONMENT_UNAVAILABLE or UNVERIFIABLE); the test_test_plan.py nodes are component tests of the plan rules, not marked cases"
      ],
@@ -14971,6 +14986,14 @@
      "unreviewed_candidates": [
       "tests/dev/test_test_plan.py::test_check_results_are_never_assumed",
       "tests/dev/test_test_plan.py::test_inputs_are_checked_and_the_plan_goes_stale_when_they_change"
+     ],
+     "deferred_parts": [
+      {
+       "clause_part": "the profile's WEB-* gate items failing the gate of a release",
+       "cr": "CR-0037",
+       "owner_authorization": "Approve my recommendations for decisions 2 to 11 in the list",
+       "milestone": "phase 4"
+      }
      ]
     }
    ],
@@ -15623,10 +15646,10 @@
       "asmh/verify/product_validation.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "release part deferred, never passed: K-10-canary (a failed production health check opens an incident and rolls back) and APV-15 (staging validation on a confirmed staging deployment) need staging, rollout and rollback, which exist only in phase 4 (owner decision 2 (2026-12-23), CR pending). Phase 1 part (blocking a bad merge) proven on the composed plane: every merged request binds the PASS MERGE_CANDIDATE session of exactly its merge tree and the composed check accepts it (positives); K-04 (no runtime manifest: the worker waits and authorise is refused), APV-09n (no validation of the merge tree once a manifest exists), APV-09 (a regressing merge tree), APV-01 (a product that cannot start) and a stale validation environment are refused (negatives)",
+     "verdict_reason": "release part deferred, never passed: K-10-canary (a failed production health check opens an incident and rolls back) and APV-15 (staging validation on a confirmed staging deployment) need staging, rollout and rollback, which exist only in phase 4 (owner decision 2 (2026-12-23), CR-0037). Phase 1 part (blocking a bad merge) proven on the composed plane: every merged request binds the PASS MERGE_CANDIDATE session of exactly its merge tree and the composed check accepts it (positives); K-04 (no runtime manifest: the worker waits and authorise is refused), APV-09n (no validation of the merge tree once a manifest exists), APV-09 (a regressing merge tree), APV-01 (a product that cannot start) and a stale validation environment are refused (negatives)",
      "independent_verdict": null,
      "limitations": [
-      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR pending): K-10-canary; APV-15's positive case (its refusal without a CONFIRMED deployment is a component test, test_at_fr_vr_37_apv15_..., not marked)",
+      "release part deferred to phase 4 (owner decision 2 (2026-12-23), CR-0037): K-10-canary; APV-15's positive case (its refusal without a CONFIRMED deployment is a component test, test_at_fr_vr_37_apv15_..., not marked)",
       "APV-02 to APV-08 are shown against the release-candidate FUNCTIONALITY gate at component level (test_at_fr_vr_37_apv01_to_08_..., parametrised, not marked); on the composed merge path only APV-01 and APV-09 are seeded"
      ],
      "blocked_on": "PHASE",
@@ -15655,6 +15678,20 @@
       "tests/dev/test_product_validation.py::test_merge_check_needs_current_pass_merge_tree_session",
       "tests/dev/test_product_validation.py::test_six_assurance_kinds_are_reported_separately",
       "tests/dev/test_product_validation.py::test_stale_manifest_requirements_or_environment_stop_counting"
+     ],
+     "deferred_parts": [
+      {
+       "clause_part": "product validation on the release candidate, after staging deployment and through authorised production health checks",
+       "cr": "CR-0037",
+       "owner_authorization": "Approve my recommendations for decisions 2 to 11 in the list",
+       "milestone": "phase 4"
+      },
+      {
+       "clause_part": "a failed production health check shall open an incident and apply the risk policy (roll back for CRITICAL and HIGH, suspend the rollout for MEDIUM, repair for LOW)",
+       "cr": "CR-0037",
+       "owner_authorization": "Approve my recommendations for decisions 2 to 11 in the list",
+       "milestone": "phase 4"
+      }
      ]
     }
    ],
@@ -16945,7 +16982,7 @@
       "asmh/thread/trace_report.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-backward-query-reaches-approved-requirements, negative revoked-spec-approval-breaks-backward-query); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). backward query from a digest reaches the approved requirement (component) and the scripted suite audit checks every delivered digest; the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-backward-query-reaches-approved-requirements, negative revoked-spec-approval-breaks-backward-query); the paid-run part stays BLOCKED on OWNER until that run (owner set USD 10 on 2026-12-23; it runs last, after every check is verified and a full $0 run). backward query from a digest reaches the approved requirement (component) and the scripted suite audit checks every delivered digest; the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -21247,7 +21284,7 @@
       "asmh/api/telemetry.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-control-plane-share-under-ten-percent, negative no-spans-control-plane-share-not-measurable); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). Analysis AT (trace analysis). The mapped test computes the control-plane share of run wall time on the $0 scripted suite (composed, real Pi runtime, scripted model) and asserts < 10%; that is a check of the analysis code on one scripted project, not a measured analysis of the phase 1 eval suite, and no measured-data artefact exists",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-control-plane-share-under-ten-percent, negative no-spans-control-plane-share-not-measurable); the paid-run part stays BLOCKED on OWNER until that run (owner set USD 10 on 2026-12-23; it runs last, after every check is verified and a full $0 run). Analysis AT (trace analysis). The mapped test computes the control-plane share of run wall time on the $0 scripted suite (composed, real Pi runtime, scripted model) and asserts < 10%; that is a check of the analysis code on one scripted project, not a measured analysis of the phase 1 eval suite, and no measured-data artefact exists",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
@@ -21392,7 +21429,7 @@
       "asmh/api/telemetry.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-trace-completeness-holds, negative dropped-run-spans-fail-trace-completeness); the paid-run part stays BLOCKED on OWNER until that run (not authorised yet, no amount set). trace check on the scripted suite only. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-trace-completeness-holds, negative dropped-run-spans-fail-trace-completeness); the paid-run part stays BLOCKED on OWNER until that run (owner set USD 10 on 2026-12-23; it runs last, after every check is verified and a full $0 run). trace check on the scripted suite only. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",
