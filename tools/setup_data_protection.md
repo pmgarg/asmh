@@ -29,6 +29,8 @@ separately: losing it loses the KMS key backup; losing both loses every backup.
 ```bash
 cd ~/actions-runner/_work/asmh/asmh          # or any checkout of pmgarg/asmh on the runner
 uname -r                                     # the script checks dm-crypt itself and stops with a message if absent
+sudo tools/setup_data_protection.sh selftest                       # optional: dm-crypt end to end on a throwaway
+                                             # 32M container (type any throwaway passphrase); deleted after
 sudo tools/setup_data_protection.sh setup --dry-run --user RUNNER   # shows every step, changes nothing
 sudo tools/setup_data_protection.sh setup --user RUNNER             # type YES and each passphrase when asked
 ```
