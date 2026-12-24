@@ -375,3 +375,35 @@ def test_the_experiment_run_is_shown_the_checked_ledger_its_report_cites(plane):
                             proposal_kinds_of=lambda _r, _k: [])._research_plan(u, f.prj, {}, t)
     refs = [i.ref for i in items]
     assert [r.split("/")[0] for r in refs] == ["claim-ledger", "research-plan"] and "SUPPORTED" in items[0].text
+
+
+@pytest.mark.parametrize("which", ("research", "claim_check"))
+def test_a_refused_budget_suspends_the_run_and_nothing_starts_it_again(plane, policy_trust, signed_base, which):  # noqa: F811
+    """Review 4 R4B-4, FR-CP-07: on a plane with the run admission barrier (every real one), a model call the run's budget
+    refuses suspends the task and asks the owner once; the scheduler starts no second run. Trusts the plane's own budget
+    ledger. The checkpoint port writes the real one's record for a run without a work tree (runflow.run_checkpointer)."""
+    from asmh.core.api import BudgetExhausted, InMemoryStateStore
+    store = InMemoryStateStore()
+    f = world(plane, store=store, policy_engine=IF._policy_engine(IF._loaded(policy_trust, signed_base), store))
+    assert f.cp.budget.admission is not None
+    f.cp.run_checkpoint = lambda r: f.cp.checkpoints.write(run_id=r, context_bundle_digest="sha256:" + "c" * 64, bundle_only=True)
+    if which == "research":
+        tid = f.new_product()
+        f.step()
+    else:
+        first_run(f, plan_of(f, node("ST-1")), [f.bodies().pg_claim(subtasks=["ST-1"])])
+        tid = f.check_job()
+    run, _tok = f.start(tid)
+
+    def seen():
+        return (f.p.state("task", tid), f.p.state("execution_run", run), len(f.p.listing("execution_run")),
+                len([a for a in f.p.listing("approval") if a.data.get("kind") == "ESCALATION"]))
+    runs, asks = seen()[2:]
+    with pytest.raises(BudgetExhausted) as e:
+        f.cp.budget.reserve_or_suspend(run, {"tokens": 10**7}, purpose="model", idempotency_key="over")
+    assert e.value.extensions["suspended"] is True, e.value.extensions
+    f.step()
+    assert seen() == ("SUSPENDED", "SUSPENDED", runs, asks + 1)
+    f.p.clock.advance(seconds=7200)                                  # past the lease that the defect waited for
+    f.step()
+    assert seen() == ("SUSPENDED", "SUSPENDED", runs, asks + 1)

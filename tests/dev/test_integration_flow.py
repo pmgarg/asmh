@@ -993,11 +993,15 @@ def _workspace(root):
     return ws
 
 
-def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path):
+@pytest.mark.parametrize("barrier", (False, True), ids=("no_policy_engine", "with_the_run_admission_barrier"))
+def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path, barrier, policy_trust, signed_base):
     """S1.3.4 + S1.3.1 through the composition: the gateway's reservation is refused, the control plane suspends the
-    task on its current checkpoint (T07 + R05), the owner gets an escalation, and nothing else changes."""
+    task on its current checkpoint (T07 + R05), the owner gets an escalation, and nothing else changes. Review 4 R4B-4: also
+    with the run admission barrier, which every real plane has. Trusts the budget ledger, written by the plane only."""
     ws = _workspace(tmp_path)
-    p = Platform(store, workspace_of=lambda run: ws)
+    p = Platform(store, workspace_of=lambda run: ws, **({"policy_engine": _policy_engine(_loaded(policy_trust, signed_base), store)}
+                                                        if barrier else {}))
+    assert (p.cp.budget.admission is not None) is barrier
     _, impl = to_implementation(p)
     p.tick()
     tok = run_task(p, impl)
@@ -3053,6 +3057,13 @@ def _latest_build_repo(p, pid):
         return None
     last = max(builds, key=lambda t: str((t.data.get("verification_job") or {}).get("verified_at") or ""))
     return p.repos.get(last.data.get("current_run_id"))
+
+
+def _loaded(trust, bundle):
+    from asmh.policy.api import PolicyBundleRegistry
+    registry = PolicyBundleRegistry(trust)
+    registry.load(bundle)
+    return registry
 
 
 def _policy_engine(registry, store):
