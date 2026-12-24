@@ -424,3 +424,37 @@ def test_unknown_job_is_not_decided(plane):
     f.brownfield()
     with pytest.raises(NotFound):
         f.cp.verification_decision("tsk_none", "PASS", "x", dict(QA))
+
+
+def test_the_runs_context_bundles_carry_the_level_1_task_and_the_claims_to_check(plane):
+    from asmh.adapters.api import proposal_kinds_for
+    from asmh.context.api import BundleStore, TaskContext
+    from tests.dev.test_task_context import MODEL, PROFILE_DOC, _protected_of
+    f = plane()
+    res, _ = f.brownfield()
+    f.step()
+    bundles = BundleStore()
+    ctx = TaskContext(f.p.store, bundles=bundles, model_of=lambda t: (MODEL, PROFILE_DOC), gateway_allows=lambda dc: True,
+                      proposal_kinds_of=proposal_kinds_for, claim_check_items=f.research.claim_check_items,
+                      protected_of=_protected_of(f.p, f.p.store))
+
+    def text(tid):
+        ref = ctx({"id": f.data(tid)["current_run_id"]}, {**f.data(tid), "id": tid})
+        return bundles.resolve(ref["ref"]).decode()
+    mine = text(res)
+    assert QUESTION in mine and "a short claim ledger" in mine and "claim ids this ledger defines" in mine
+    f.research_run(res)
+    f.step()
+    given = text(f.check_job())
+    assert "claim_verdict.submit" in given and "SNAPSHOT AROUND IT" in given and "Serializable isolation prevents lost updates" in given
+
+
+def test_a_claim_id_is_defined_by_the_ledger_and_only_cited_elsewhere():
+    from types import SimpleNamespace
+
+    from asmh.adapters.api import id_findings
+    view, task = SimpleNamespace(projections=lambda t: []), {"project_id": "p", "id": "t"}
+    led = lambda i: {"claim_ledger": {"claims": [{"id": i}]}}                     # noqa: E731
+    assert id_findings(view, task, "r", "research_evidence.add", led("CLM-1")) == []
+    assert id_findings(view, task, "r", "research_evidence.add", led("claim one"))
+    assert "There are none" in id_findings(view, task, "r", "research_report.submit", {"report": {"cited_claims": ["CLM-1"]}})[0]
