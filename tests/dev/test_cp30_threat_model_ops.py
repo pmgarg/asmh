@@ -224,7 +224,7 @@ def test_cp30_vr28_the_enforced_k4_document_passes_chk03_and_every_human_operati
 
     from asmh.api.cli import COMMANDS
     from asmh.api.server import human_operations
-    from asmh.policy.authz import api_request_schema_files, enforced_openapi, openapi, operations
+    from asmh.policy.authz import api_request_schema_files, enforced_openapi, openapi, operations, read_k4_overlay
     from tests.dev.test_api_authz import ROOT
     sys.path.insert(0, str(ROOT / "design/baseline/tools"))
     import validate_contracts as V
@@ -233,10 +233,11 @@ def test_cp30_vr28_the_enforced_k4_document_passes_chk03_and_every_human_operati
     m["schemas"] = {**m["schemas"], **copy.deepcopy(api_request_schema_files())}
     assert V.chk03(m) == []
     added = {(o.method, o.path) for o in operations()} - {(o.method, o.path) for o in operations(openapi())}
-    assert added == {("POST", "/v1/projects/{projectId}/threat-models"),
-                     ("POST", "/v1/projects/{projectId}/threat-models/{id}:review")}
+    cr54 = {(m.upper(), p) for p, items in read_k4_overlay("CR-0054.k4-owner-operations.json")["add_paths"].items() for m in items}
+    assert len(cr54) == 6 and added - cr54 == {("POST", "/v1/projects/{projectId}/threat-models"),
+                                               ("POST", "/v1/projects/{projectId}/threat-models/{id}:review")}
     assert {(o.method.upper(), o.path) for o in human_operations()} == set(COMMANDS.values())
-    review = next(o for o in operations() if o.path.endswith(":review"))
+    review = next(o for o in operations() if o.path.endswith("threat-models/{id}:review"))
     assert review.separation_of_duties and review.principal == "human" and review.mutating
     assert review.roles == frozenset({"security_approver", "reviewer", "owner"})
 
@@ -244,7 +245,7 @@ def test_cp30_vr28_the_enforced_k4_document_passes_chk03_and_every_human_operati
 def test_cp30_vr28_the_k4_overlay_is_applied_only_as_approved(monkeypatch):
     from asmh.core.api import ValidationError
     from asmh.policy import authz as A
-    assert A.K4_OVERLAYS == ("CR-0040.k4-threat-model-operations.json",)
+    assert A.K4_OVERLAYS == ("CR-0040.k4-threat-model-operations.json", "CR-0054.k4-owner-operations.json")
     ov = A.read_k4_overlay(A.K4_OVERLAYS[0])
     base = A.openapi()
     doc, schemas = A.apply_k4_overlay(base, ov)

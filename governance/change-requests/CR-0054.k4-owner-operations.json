@@ -1,6 +1,6 @@
 {
   "cr": "CR-0054",
-  "status": "PROPOSED. The owner approved the direction on 2026-12-24 (decision card 'Approve all 13 phase 2 decisions as recommended in the linked list?', decisions 12 and 13). Not in force until the owner merges the exact text; the CR number is provisional",
+  "status": "owner-APPROVED direction: owner decisions 12 and 13 of the decision card 'Approve all 13 phase 2 decisions as recommended in the linked list?' (2026-12-24 15:18 UTC, option 'Approve all 13'); effective when the owner merges CR-0054 on the phase 2 branch",
   "decision": "12. K4 operations for research sources and depth; signed file kept for machines without the API. 13. K4 operations for environments and regression scenario review with the right roles.",
   "contract": "K4 control-plane API (openapi.yaml)",
   "base": "asmh/policy/contracts/openapi.yaml",

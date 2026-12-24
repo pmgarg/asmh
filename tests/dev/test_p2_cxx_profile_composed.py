@@ -2,7 +2,7 @@
 the C++ profile, and a C++ product whose project did not choose that profile is refused.
 
 TRUST: the project's committed ``profile_ids``, the trusted product configuration (it makes the product a C++ one) and the profile
-bundle; none of them is written by the candidate. The bundle here is the PROPOSED one; the owner merges the real one. Probes per check:
+bundle (the packaged one, CR-0056); none of them is written by the candidate. Probes per check:
 tests/dev/test_p2_cxx_profile.py. Here: a defect only a sanitizer sees, ABSENT profile, ABSENT bundle and ANOTHER profile."""
 from __future__ import annotations
 
@@ -19,8 +19,6 @@ from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtu
 from tests.dev.test_native_verify import needs_native
 from tests.dev.test_p2_cxx_profile import DEFECTS, FILES, _defect
 from tests.dev.test_p2_native_trial import library  # noqa: F401 (fixture)
-
-BUNDLE_OF = gates.builtin_bundle_path
 
 
 def _trial(store, evidence, registry, tmp_path, extra, rounds):  # noqa: F811
@@ -60,13 +58,13 @@ def test_a_memory_error_only_the_sanitizer_sees_is_refused(store, evidence, base
 
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
-@pytest.mark.parametrize("profiles, merged, why", [
-    (None, True, "names no cpp-native profile"), ([C.PROFILE], False, "no built-in profile bundle")], ids=["not-chosen", "not-merged"])
+@pytest.mark.parametrize("profiles, present, why", [
+    (None, True, "names no cpp-native profile"), ([C.PROFILE], False, "no built-in profile bundle")], ids=["not-chosen", "absent"])
 def test_a_cpp_product_without_the_profile_in_force_is_refused_with_the_reason(  # noqa: F811
-        store, evidence, base_registry, tmp_path, monkeypatch, library, profiles, merged, why):
+        store, evidence, base_registry, tmp_path, monkeypatch, library, profiles, present, why):
     monkeypatch.setattr(IF, "TRIAL_PROFILES", profiles)
-    if not merged:
-        monkeypatch.setattr(gates, "builtin_bundle_path", BUNDLE_OF)
+    if not present:
+        monkeypatch.setattr(gates, "builtin_bundle_path", lambda n: tmp_path / "none" / n)
     _p, rec, recs = _trial(store, evidence, base_registry, tmp_path, FILES, 26)
     assert rec.outcome != "DONE" and all(r["outcome"] == "UNVERIFIABLE" for r in recs)
     assert why in recs[0]["test_plan"]["problem"] and any(why in x for x in recs[0]["problems"]), recs[0]["problems"]
@@ -75,8 +73,6 @@ def test_a_cpp_product_without_the_profile_in_force_is_refused_with_the_reason( 
 @pytest.mark.parametrize("profiles, phase, refused", [
     ((), 2, True), (("web-saas",), 2, True), ((C.PROFILE,), 2, False), ((), 1, False)])
 def test_only_the_cpp_profile_satisfies_a_cpp_product(monkeypatch, profiles, phase, refused):
-    from tests.dev.test_p2_cxx_profile import merge_profile
-    merge_profile(monkeypatch)
     monkeypatch.setattr(TP, "risks_of", lambda e, p: [])
     monkeypatch.setattr(TP, "nfrs_of", lambda v, p: [])
     pp = TP.project_test_plan(None, None, "prj_x", profiles, phase, native=True)

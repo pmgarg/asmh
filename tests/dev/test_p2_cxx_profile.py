@@ -6,16 +6,17 @@ the candidate's own build output (the candidate writes it; see asmh.verify.cxx_p
 Probes: a defect per check, switches the build tries to turn off, ABSENT (no result, no image, no profile bundle, no debug
 information), EMPTY (no unit, a suite without cases) and the ALTERNATE PATH (a phase 1 plane, a product that is not native).
 
-The profile definition used here is the PROPOSED one (tests/dev/product_profiles/cpp-native); the owner merges the real one."""
+The profile definition is the packaged one (asmh/gates/profiles/cpp-native, CR-0056)."""
 from __future__ import annotations
 
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import ValidationError
+from asmh.core.api import PolicyDenied, ValidationError
 from asmh.gates import api as gates
 from asmh.verify import cxx_profile as C
 from asmh.verify import test_plan as TP
@@ -25,20 +26,9 @@ from tests.dev import test_native_verify as NV
 from tests.dev import test_testhost_product as TTH
 from tests.dev.test_native_verify import needs_native
 
-PROPOSED = Path(__file__).parent / "product_profiles" / "cpp-native"
+PACKAGED = gates.builtin_bundle_path(C.PROFILE)
 ENV = {C.ENVIRONMENT: True}
 PASSED = {c: "PASS" for c in C.CHECKS}
-
-
-def merge_profile(monkeypatch):
-    """The proposed profile bundle as if the owner had merged it."""
-    plain = gates.builtin_bundle_path
-    monkeypatch.setattr(gates, "builtin_bundle_path", lambda n: PROPOSED if n == C.PROFILE else plain(n))
-
-
-@pytest.fixture
-def in_force(monkeypatch):
-    merge_profile(monkeypatch)
 
 
 def _outcome(env, results):
@@ -46,7 +36,7 @@ def _outcome(env, results):
     return TP.plan_problems(TP.ProjectPlan(plan, None, C.PROFILE), env, results)
 
 
-def test_a_missing_or_empty_result_fails_and_undefined_parts_have_no_outcome(in_force):
+def test_a_missing_or_empty_result_fails_and_undefined_parts_have_no_outcome():
     worst, _p, _f, rec = _outcome(ENV, PASSED)
     assert worst == "PASS" and set(rec["checks"]) == set(C.CHECKS)
     assert set(rec["not_defined"]) == {"cross-build", "timing"} and not set(rec["not_defined"]) & set(rec["checks"])
@@ -60,15 +50,22 @@ def test_a_missing_or_empty_result_fails_and_undefined_parts_have_no_outcome(in_
             assert worst == "FAIL" and fails == [{"obligation_id": f"TP-P-{c}", "failure_class": "NO_RESULT"}]
 
 
-def test_the_profile_is_refused_until_its_definition_is_in_force_and_does_not_exist_in_phase_1():
-    with pytest.raises(ValidationError, match="no built-in profile bundle"):
+def test_an_absent_or_altered_definition_is_refused_and_phase_1_has_no_such_profile(monkeypatch, tmp_path):
+    assert TP.profile_definition_of((C.PROFILE,), 2)["profile_id"] == C.PROFILE
+    assert TP.profile_definition_of((C.PROFILE,)) is None and set(TP.CHECK_ENV) == {"web-saas"}
+    monkeypatch.setattr(gates, "builtin_bundle_path", lambda n: tmp_path / n)
+    with pytest.raises(ValidationError):                                                    # absent
         TP.profile_definition_of((C.PROFILE,), 2)
-    assert TP.profile_definition_of((C.PROFILE,)) is None
+    shutil.copytree(PACKAGED, tmp_path / C.PROFILE)
+    p = tmp_path / C.PROFILE / "profile.json"
+    p.write_text(p.read_text().replace('"thread-sanitizer"', '"thread-sanitizer-later"'))
+    with pytest.raises(PolicyDenied, match="digest mismatch"):                              # a check renamed
+        TP.profile_definition_of((C.PROFILE,), 2)
 
 
-def test_the_profile_bundle_is_additive_and_names_every_check(in_force):
+def test_the_profile_bundle_is_additive_and_names_every_check():
     d = TP.profile_definition_of((C.PROFILE,), 2)
-    gates.apply_profiles(gates_config(), [gates.read_bundle(PROPOSED)])
+    gates.apply_profiles(gates_config(), [gates.read_bundle(PACKAGED)])
     assert set(d["extra_checks"]) == set(C.CHECKS) and {a["item"] for a in d["gate_additions"]} == set(C.CHECK_ITEMS.values())
     assert all(a["mandatory"] for a in d["gate_additions"])
 

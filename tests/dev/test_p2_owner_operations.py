@@ -1,9 +1,8 @@
 """Phase 2 owner decisions 12 and 13 (2026-12-24): the K4 operations for research sources, research depth, environments and the
 review of a regression scenario, through the HTTP API and the CLI of the composed phase 2 plane.
 
-The overlay is a PROPOSED text (tests/dev/data/proposed, copy of cr-drafts/proposed/12-13-CR-0054.k4-owner-operations.json). The
-shipped plane does not have it, so there the operations do not exist (first test). The other tests put it in force the way
-CR-0040 is: name and pinned bytes in asmh.policy.authz.
+The overlay CR-0054 is in force as CR-0040 is: name and pinned bytes in asmh.policy.authz. The first test withdraws it: then the
+operations do not exist. The last one runs a phase 1 plane, which has the paths and answers none of them.
 
 What the checks trust: the identity the API verified, the plane's own directory for the role, and for a stored catalogue the
 hash-chained event that wrote it. Only plane code writes that event. Probed: the operation absent; a token role the directory does
@@ -18,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.api.cli import OVERLAY_COMMANDS, main as cli
+from asmh.api.cli import COMMANDS, main as cli
 from asmh.api.http import serve_in_thread
 from asmh.core.api import InMemoryStateStore, ValidationError, new_id, thaw
 from asmh.policy import authz as A
@@ -31,10 +30,11 @@ from tests.dev.phase2_research_world import PG_DOC, settings
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_p2_statements_composed import maintain
 from tests.dev.test_phase2_research import plane  # noqa: F401
+from tests.dev.test_structural_conformance import state_digest
 from tests.dev.test_phase2_research_sources import ORG, OWN, desk, in_force  # noqa: F401
 
 NAME = "CR-0054.k4-owner-operations.json"
-RAW = (Path(__file__).parent / "data/proposed" / NAME).read_bytes()
+RAW = (Path(A.__file__).parents[1] / "core/overlays" / NAME).read_bytes()
 PATHS = {("GET", "/v1/projects/{projectId}/research/sources"), ("PUT", "/v1/projects/{projectId}/research/sources"),
          ("POST", "/v1/projects/{projectId}/tasks/{id}:research-depth"), ("PUT", "/v1/projects/{projectId}/environments"),
          ("GET", "/v1/projects/{projectId}/regression-scenarios"), ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:review")}
@@ -46,10 +46,8 @@ ROLES = {"olivia": {"owner"}, "rita": {"reviewer"}, "pat": {"product_owner"}, "s
 
 
 @pytest.fixture
-def overlay(monkeypatch):
-    real = A.read_k4_overlay
-    monkeypatch.setattr(A, "K4_OVERLAYS", (*A.K4_OVERLAYS, NAME))
-    monkeypatch.setattr(A, "read_k4_overlay", lambda n: json.loads(RAW) if n == NAME else real(n))
+def withdrawn(monkeypatch):
+    monkeypatch.setattr(A, "K4_OVERLAYS", tuple(n for n in A.K4_OVERLAYS if n != NAME))
     A.enforced_cache_clear()
     yield
     monkeypatch.undo()
@@ -89,9 +87,9 @@ def terminal():
 
 
 # ---------------------------------------------------------------------------------------------------- in force or not
-def test_without_the_overlay_no_operation_exists_and_a_catalogue_recorded_this_way_opens_nothing(desk, terminal):  # noqa: F811
+def test_without_the_overlay_no_operation_exists_and_a_catalogue_recorded_this_way_opens_nothing(withdrawn, desk, terminal):  # noqa: F811
     assert NAME not in A.K4_OVERLAYS and not PATHS & {(o.method, o.path) for o in A.operations()}
-    assert set(OVERLAY_COMMANDS.values()) == PATHS
+    assert PATHS <= set(COMMANDS.values())
     f, res, _ = desk()
     t = terminal(f.cp, f.prj)
     assert t("olivia", "research", "sources") == 404
@@ -107,7 +105,7 @@ def test_without_the_overlay_no_operation_exists_and_a_catalogue_recorded_this_w
     assert owner_catalog(f.cp, f.prj) == (True, None) and in_force(f) == {}
 
 
-def test_the_proposed_overlay_adds_only_these_six_human_operations(overlay):
+def test_the_overlay_adds_only_these_six_human_operations():
     ov = json.loads(RAW)
     doc, schemas = A.apply_k4_overlay(A.openapi(), ov)
     base = A.openapi()["paths"]
@@ -115,14 +113,14 @@ def test_the_proposed_overlay_adds_only_these_six_human_operations(overlay):
     got = {(o.method, o.path): o for o in A.operations(doc) if o.path in ov["add_paths"]}
     assert set(got) == PATHS and all(o.principal == "human" for o in got.values()) and len(schemas) == 4
     assert PATHS <= {(o.method, o.path) for o in A.operations()}
-    # the real reader takes the file only with its pin
-    with pytest.raises((ValidationError, FileNotFoundError)):
+    # only the pinned bytes, and only on the frozen document they name
+    assert hashlib.sha256(RAW).hexdigest() == A.K4_OVERLAY_SHA256[NAME] and A.read_k4_overlay(NAME) == ov
+    with pytest.raises(ValidationError):
         A.apply_k4_overlay(A.openapi(), {**ov, "base_sha256": "0" * 64})
-    assert hashlib.sha256(RAW).hexdigest() not in A.K4_OVERLAY_SHA256.values()                     # nobody pinned a proposal
 
 
 # ---------------------------------------------------------------------------------------------------- 12: research
-def test_the_owner_opens_the_web_with_the_operation_and_the_signed_file_still_works(overlay, desk, terminal):  # noqa: F811
+def test_the_owner_opens_the_web_with_the_operation_and_the_signed_file_still_works(desk, terminal):  # noqa: F811
     f, res, d = desk()
     t = terminal(f.cp, f.prj)
     run, tok = f.start(res)
@@ -152,7 +150,7 @@ def test_the_owner_opens_the_web_with_the_operation_and_the_signed_file_still_wo
     assert t("olivia", "research", "set-sources", body=OWN, if_match=now["etag"])["replaces"]["version"] == 3
 
 
-def test_a_stored_catalogue_that_is_not_the_owners_own_committed_write_opens_nothing(overlay, desk, terminal):  # noqa: F811
+def test_a_stored_catalogue_that_is_not_the_owners_own_committed_write_opens_nothing(desk, terminal):  # noqa: F811
     f, res, _ = desk(settings())                                            # a deployment catalogue exists: no fallback to it
     t = terminal(f.cp, f.prj)
     t("olivia", "research", "set-sources", body=OWN, if_match=t("olivia", "research", "sources")["etag"])
@@ -190,7 +188,7 @@ def test_a_stored_catalogue_that_is_not_the_owners_own_committed_write_opens_not
     assert set(in_force(f)) == {ORG}
 
 
-def test_the_depth_is_raised_at_once_and_lowered_only_after_the_review(overlay, plane, terminal):  # noqa: F811
+def test_the_depth_is_raised_at_once_and_lowered_only_after_the_review(plane, terminal):  # noqa: F811
     f = plane()
     res = f.new_product()
     f.step()
@@ -209,7 +207,7 @@ def test_the_depth_is_raised_at_once_and_lowered_only_after_the_review(overlay, 
 
 
 # ---------------------------------------------------------------------------------------------------- 13: environments, scenarios
-def test_the_owner_or_a_security_approver_states_the_environments(overlay, terminal):
+def test_the_owner_or_a_security_approver_states_the_environments(terminal):
     p = IF.Platform(InMemoryStateStore(), directory=Directory({k: dict(v) for k, v in IF.DIRECTORY.principals.items()}), deployed_phase=2)
     IF.to_requirements(p)
     t = terminal(p.cp, p.prj)
@@ -223,7 +221,7 @@ def test_the_owner_or_a_security_approver_states_the_environments(overlay, termi
     assert p.cp.phase2.trajectory.production_hosts(p.prj) == ["app.example.com"]
 
 
-def test_a_reviewer_lists_and_decides_regression_scenarios(overlay, terminal):
+def test_a_reviewer_lists_and_decides_regression_scenarios(terminal):
     from tests.dev import test_p2_product_defects as TD
     p = TD.world(InMemoryStateStore())
     for who, role in (("olivia", "owner"), ("rita", "reviewer"), ("pat", "product_owner")):
@@ -249,9 +247,17 @@ def test_a_reviewer_lists_and_decides_regression_scenarios(overlay, terminal):
     assert t("olivia", "regressions", "decide", second, body=ok) == 400                    # decided once
 
 
-def test_phase_1_answers_none_of_them_even_with_the_overlay(overlay, terminal):
+def test_phase_1_answers_none_of_them_and_nothing_changes(terminal):
     p = IF.Platform(InMemoryStateStore(), deployed_phase=1)
     IF.to_requirements(p)
     t = terminal(p.cp, p.prj)
-    assert t("olivia", "research", "sources") == 503 and t("olivia", "environments", "set", body={"environments": NO_PROD}) == 503
-    assert t("olivia", "regressions", "list") == 503
+    before = state_digest(p.store)
+    asked = [(("research", "sources"), {}), (("research", "set-sources"), {"body": OWN, "if_match": '"0"'}),
+             (("research", "depth", p.prj.replace("prj_", "tsk_")), {"body": {"level": 3}}),
+             (("environments", "set"), {"body": {"environments": NO_PROD}}), (("regressions", "list"), {}),
+             (("regressions", "decide", "x"), {"body": {"decision": "REJECT", "reason": "no"}})]
+    assert len(asked) == len(PATHS)
+    for argv, opts in asked:
+        assert t("olivia", *argv, **opts) == 503, argv
+        assert t("mallory" if argv[0] != "research" else "rita", *argv, **opts) in (403, 503), argv
+    assert state_digest(p.store) == before
