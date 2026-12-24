@@ -971,6 +971,8 @@ class VerifierService:
                     verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
                     protected_handles=protected_handles, release_scope=release_scope)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
+        if plan.native is not None:
+            ident = {**ident, **self.native.identity()}           # the toolchain that built and ran this candidate
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
         fc = freeze(repo, commit, base / "candidate")
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
