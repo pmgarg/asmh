@@ -247,6 +247,6 @@ def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | Non
         st = PRIMARY_STORE.get(prof)
         if st is not None and prof != EXPERIMENT_PROFILE:         # an experiment works in its scratch workspace
             return {"workspace_root": STORE_MOUNT[st], "outputs_root": OUTPUTS_ROOT}
-        return {"workspace_root": WORKSPACE_MOUNT}
+        return {"workspace_root": WORKSPACE_MOUNT, **({"outputs_root": OUTPUTS_ROOT} if prof == EXPERIMENT_PROFILE else {})}
 
     return of

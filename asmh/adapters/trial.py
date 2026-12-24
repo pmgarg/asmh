@@ -349,6 +349,7 @@ class PiTrial:
         research = getattr(cp, "phase2_research", None)       # S2.3.1 (FR-RS-04): research runs fetch through the broker
         if research is not None:
             self.adapter.source_fetch, self.adapter.source_hosts = research.fetch, research.source_hosts
+            research.output_of = self.output_of                                  # S2.7.3: the report body the audit reads
             self.experiments = research.experiments = ExperimentWorkspaces(     # S2.6.1: the experiment's stores and replay
                 cp.engine, self.adapter, root=self.root, repo_of=repo_of, datasets_of=research.s.datasets)
         # only kinds the bound pipeline commits are offered (run, prompt and context); no pipeline commits nothing

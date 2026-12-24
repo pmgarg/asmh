@@ -32,7 +32,8 @@ import copy
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import (RUNTIME_PHASE, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, bytes_digest, new_id,
+                           record_digest, thaw)
 from asmh.research import semantics as S
 from asmh.research import quantities as Q
 from asmh.research.broker import FETCH_RECORD, SourceCatalog, derive_source, fetch_log, snapshot_text
@@ -85,7 +86,8 @@ class ResearchController:
                  indexed_repositories: Callable[[str], Iterable[str]] = lambda _pid: (),
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE,
-                 selected_level: Callable[[Any, str, str], int | None] | None = None):
+                 selected_level: Callable[[Any, str, str], int | None] | None = None,
+                 report_body: Callable[[str, str], bytes | None] | None = None):
         self.engine, self.approvals = engine, approvals
         # project id -> its curated catalog, read at use (one catalog for every project when given as such)
         self.catalog_of = catalog if callable(catalog) else (lambda _pid: catalog)
@@ -96,6 +98,9 @@ class ResearchController:
         # C09.1: (view, project_id, task_id) -> the depth the CONTROLLER selected for the task, None = not selected yet.
         # Without the port nothing says a task is level 1, so a task without a plan is on the expert route.
         self.selected_level = selected_level
+        # (run id, digest) -> the report body the run uploaded. With the port, a report without its body is refused: the
+        # audit could not read what it audits.
+        self.report_body = report_body
 
     # ================================================================== store helpers
     _view: Any = None                         # a ReadView when bound by on_view (guards read the transaction's view)
@@ -353,6 +358,7 @@ class ResearchController:
         r = reps[-1]
         rep = thaw(r.data["report"])
         return {"report_id": r.entity_id, "report": rep, "report_version_digest": S.report_version_digest(rep),
+                "body": r.data.get("body"),
                 "audited": r.data.get("status") == "AUDITED"}
 
     def claim_check_job(self, project_id: str, task_id: str, job_id: str, run_id: str) -> dict:
@@ -549,12 +555,30 @@ class ResearchController:
         c = self.control(project_id, task_id)
         if rep["plan"]["artifact_id"] != c["plan_id"] or rep["claim_ledger"]["artifact_id"] != c["ledger_id"]:
             raise ValidationError("the research report must cite this task's own research plan and claim ledger")
+        body = {}
+        if self.report_body is not None:
+            # the versions it was written against, as the controller holds them (an agent cannot know a record's digest)
+            rep["plan"]["digest"] = plan_record_digest(self._get(RESEARCH_PLAN, c["plan_id"]).data)
+            rep["claim_ledger"]["digest"] = ledger_digest(self._get(CLAIM_LEDGER, c["ledger_id"]).data)
+            body = {"body": self._body_text(str(actor.get("id")).partition(":")[2], rep["body_digest"])}
         rid = new_id("art")
-        rec = self._put(REPORT, rid, {"report": rep, "status": "SUBMITTED", "task_id": task_id}, project_id, actor,
+        rec = self._put(REPORT, rid, {"report": rep, "status": "SUBMITTED", "task_id": task_id, **body}, project_id, actor,
                         idempotency_key)
         c["reports"] = list(c["reports"]) + [rid]
         self._put_control(project_id, task_id, c, f"report:{idempotency_key}")
         return rec
+
+    def _body_text(self, run_id: str, digest: str) -> str:
+        data = self.report_body(run_id, digest)
+        if data is None or bytes_digest(data) != digest:
+            raise ValidationError("SR-13: body_digest is not the digest of a file this run uploaded: a report is audited on its body")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValidationError("SR-13: the report body is not UTF-8 text") from None
+        if not text.strip() or len(text) > REPORT_BODY_MAX:
+            raise ValidationError(f"SR-13: the report body must have 1 to {REPORT_BODY_MAX} characters, so that the audit reads all of it")
+        return text
 
     def _audit_report(self, project_id, task_id, ledger, statements, extraction_digest, key):
         reps = [r for r in self._list(REPORT, project_id) if r.data.get("task_id") == task_id]
@@ -571,6 +595,7 @@ class ResearchController:
         if over:                                      # a number the claim does not state is not supported by it (R5)
             audit = {"status": "FAIL", "unsupported": list(audit["unsupported"]) + over}
         self._put(REPORT, r.entity_id, {"report": rep, "status": "AUDITED", "task_id": task_id,
+                                        **({"body": r.data["body"]} if "body" in r.data else {}),
                                         "extracted_statements": statements,
                                         "extraction_report_digest": extraction_digest,
                                         "audit": dict(audit, by=dict(CONTROLLER)),
@@ -653,6 +678,18 @@ class ResearchController:
         c = self.control(project_id, task_id)
         c["flags"] = dict(c["flags"], **{flag: True})
         self._put_control(project_id, task_id, c, f"flag:{flag}:{idempotency_key}")
+
+    def ready_experiments(self, project_id: str, task_id: str) -> list[str]:
+        """The SPIKE and REPRODUCTION subtasks of the committed plan that may run now (SR-09, C09.8 Eq. 3): PENDING, and every
+        dependency SUCCEEDED with accepted evidence (the independent check's answers, a consistent replay) or waived. None
+        while a claim check of the current ledger can still change that evidence."""
+        plan, c = self.plan(task_id), self.control(project_id, task_id)
+        if plan is None or (c["ledger_id"] is not None and not self._ended(project_id, task_id)):
+            return []
+        nodes = {x["id"]: x for x in plan.get("subtasks") or []}
+        led, _ = self.ledger(c["ledger_id"])
+        ready = S.ready_frontier(plan, S.accepted_subtasks(plan, led, self._replayed_spike_subtasks(c, nodes)))
+        return [i for i in ready if nodes[i].get("type") in ("SPIKE", "REPRODUCTION")]
 
     def _ended(self, project_id: str, task_id: str) -> bool:
         """The task ended and no claim check of its current ledger can still change the outcome (a ledger no job has
@@ -813,6 +850,9 @@ SOURCE_TYPE = {"PRIMARY_OFFICIAL": "OFFICIAL_DOCS", "PRIMARY_SOURCE_CODE": "SOUR
                "PRIMARY_PREPRINT": "PAPER"}
 CREDIBILITY = {"PRIMARY_OFFICIAL": "PRIMARY", "PRIMARY_SOURCE_CODE": "PRIMARY", "PRIMARY_PEER_REVIEWED": "PRIMARY",
                "PRIMARY_PREPRINT": "PRIMARY", "SECONDARY": "SECONDARY"}
+
+
+REPORT_BODY_MAX = 20_000                  # characters: the claim check is shown the whole body
 
 
 def control_id(task_id: str) -> str:

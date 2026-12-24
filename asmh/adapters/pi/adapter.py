@@ -304,7 +304,7 @@ class PiAdapter(ContainerAdapter):
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
                "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes)}
         if self.profile(request) == EXPERIMENT_PROFILE:        # S2.6.1: works and commits in its scratch workspace
-            cfg.update(workspace=WORKDIR, workspace_mode="rw", outputs=False)
+            cfg.update(workspace=WORKDIR, workspace_mode="rw", outputs=True)
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:

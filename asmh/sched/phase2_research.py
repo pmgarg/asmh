@@ -10,10 +10,11 @@ plane has none of this and behaves as before. The plane composes:
   and is idempotent, so a crash between two of them is repaired by the next step:
   1. the C09.1 depth selector: one `record:research_depth` per RESEARCH task, from controller-derived signals only;
      level and rule are written to the task (LLD C09.1) and the project's `research_depth`, the highest level;
-  2. a plan with SPIKE or REPRODUCTION nodes gets, when its run ended, ONE experiment task that runs under the
-     `research_experiment` profile with its own experiment budget; a spike report it submits is replayed;
-  3. the independent claim check: a CLAIM_CHECK job ordered by the verification controller for each ledger and report
+  2. the independent claim check: a CLAIM_CHECK job ordered by the verification controller for each ledger and report
      version that needs one;
+  3. when the run has ended and no claim check is open, the SPIKE and REPRODUCTION subtasks whose dependencies have accepted
+     evidence get ONE experiment task, which runs under the `research_experiment` profile with its own experiment budget; a
+     spike report it submits is replayed;
   4. the approval an unresolved outcome needs (level 1: RISK_ACCEPTANCE or REVIEW; plans get their REVIEW from the
      design-stage controller);
   5. the experiment budgets of ended runs are booked;
@@ -120,6 +121,8 @@ class ResearchPlane:
         self._brokers: dict[str, tuple[Any, R.ResearchBroker]] = {}
         # the runtime's experiment stores and replay (asmh.adapters.experiments), set when a runtime is bound to the plane
         self.experiments: Any = None
+        # (run id, digest) -> the bytes a run uploaded under that digest (the runtime's output store)
+        self.output_of: Callable[[str, str], bytes | None] = lambda _run_id, _digest: None
 
     # ================================================================== parts of the composition
     def controller(self, engine: Any) -> R.ResearchController:
@@ -128,7 +131,7 @@ class ResearchPlane:
             engine, catalog=lambda pid: self.sources(pid)[0], approvals=_StoreApprovals(self.cp),
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
-            selected_level=selected_level)
+            selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest))
 
     @property
     def ctl(self) -> R.ResearchController:
@@ -235,7 +238,7 @@ class ResearchPlane:
         for t in self._research_tasks(project_id):
             if t.data.get(R.RESEARCH_OF):
                 continue
-            for part in (self._depth, self._experiment, self._claim_check, self._approval):
+            for part in (self._depth, self._claim_check, self._experiment, self._approval):
                 with self.cp.store.read() as u:
                     cur = u.projections.get("task", t.entity_id)
                 done += part(project_id, cur)
@@ -360,14 +363,14 @@ class ResearchPlane:
 
     # ------------------------------------------------------------------ 2. experiments (G03, SR-16)
     def _experiment(self, project_id: str, task: Any) -> list[str]:
-        """One live experiment task per research task: when the task's own run ended (its plan is committed) and the plan
-        still has a SPIKE or REPRODUCTION node that is not finished. A failed experiment task is not repeated."""
-        plan = self.ctl.plan(task.entity_id)
-        if task.state != "SUCCEEDED" or plan is None or not R.needs_experiment_profile(plan) \
-                or not any(s.get("type") in ("SPIKE", "REPRODUCTION") and s.get("status") in ("PENDING", "RUNNING")
-                           for s in plan["subtasks"]):
+        """One live experiment task per research task: for the experiments that may run now (`ready_experiments`), each given
+        to one task only. A failed experiment is not repeated."""
+        exps = [t for t in self._research_tasks(project_id) if t.data.get(R.RESEARCH_OF) == task.entity_id]
+        if task.state != "SUCCEEDED" or any(t.state not in TERMINAL_TASK for t in exps):
             return []
-        if any(t.data.get(R.RESEARCH_OF) == task.entity_id for t in self._research_tasks(project_id)):
+        given = {i for t in exps for i in t.data.get("experiment_subtasks") or ()}
+        ready = [i for i in self.ctl.ready_experiments(project_id, task.entity_id) if i not in given]
+        if not ready:
             return []
         tid, d = new_id("tsk"), thaw(task.data)
         keep = ("kind", "role", "risk_class", "authorization_basis", "requirement_refs", "acceptance_criteria_refs",
@@ -375,12 +378,13 @@ class ResearchPlane:
                 "route")
         data = {**{k: d[k] for k in keep if d.get(k) is not None}, "created_by": dict(CONTROL_PLANE), "depends_on": [],
                 "attempt": 0, "created_at": self.cp.clock.iso(), R.RESEARCH_OF: task.entity_id,
-                "objective": f"Run the SPIKE experiments of the committed research plan of: {d.get('objective')}",
+                "experiment_subtasks": ready,
+                "objective": f"Run the experiments {', '.join(ready)} of the committed research plan of: {d.get('objective')}",
                 "completion_check": "a spike_report.submit or research_plan.update of this run is accepted"}
         if self.s.experiment_budget is not None:
             data["experiment_budget"] = dict(self.s.experiment_budget)
         self.cp.engine.create("task", tid, project_id=project_id, actor=CONTROL_PLANE,
-                              idempotency_key=f"experiment:{task.entity_id}", data=data)
+                              idempotency_key=f"experiment:{task.entity_id}:{len(exps)}", data=data)
         return [f"experiment task {tid} for {task.entity_id}"]
 
     def _replays(self, project_id: str) -> list[str]:
@@ -419,14 +423,16 @@ class ResearchPlane:
         """The default replayer: the reported commands on the committed tree of the experiment run, in a sandbox of the
         runtime. None: no runtime is bound, or the experiment has not ended. What was run and why it failed is kept in
         `record:spike_replay`; a replay without metrics is a failed replay (never a pass)."""
-        exp = [t for t in self._research_tasks(project_id) if t.data.get(R.RESEARCH_OF) == spike.data["task_id"]]
-        if self.experiments is None or not exp or exp[0].state not in TERMINAL_TASK:
+        run_id = str(((spike.data["report"].get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
+        with self.cp.store.read() as u:                  # the committer accepts a report only from the run it names
+            r = u.projections.get("execution_run", run_id)
+            exp = u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
+        if self.experiments is None or exp is None or exp.state not in TERMINAL_TASK:
             return None
-        run_id = exp[0].data.get("current_run_id")
         with self.cp.store.read() as u:
-            res = run_result_of(ReadView(u), dict(thaw(exp[0].data), id=exp[0].entity_id), run_id)
-        got = self.experiments.replay(exp[0].entity_id, (res or {}).get("commit"), thaw(spike.data["report"]))
-        self._put(SPIKE_REPLAY, spike.entity_id, {"spike_id": spike.entity_id, "task_id": exp[0].entity_id, "run_id": run_id,
+            res = run_result_of(ReadView(u), dict(thaw(exp.data), id=exp.entity_id), run_id)
+        got = self.experiments.replay(exp.entity_id, (res or {}).get("commit"), thaw(spike.data["report"]))
+        self._put(SPIKE_REPLAY, spike.entity_id, {"spike_id": spike.entity_id, "task_id": exp.entity_id, "run_id": run_id,
                                                   **got}, project_id, self._record(SPIKE_REPLAY, spike.entity_id))
         return {"rel_tol": self.ctl.spike_rel_tol_max, "metrics": got["metrics"]}
 
@@ -519,10 +525,15 @@ class ResearchPlane:
                  "relevance": "per claim and question it names: ANSWERS or DOES_NOT_ANSWER, with unknown_ids it resolves"}
         if rep:
             howto["report_digest"] = rep["report_version_digest"]
-            howto["report_statements"] = "every statement of the report, with material, verdict, matched_claim and kind"
+            howto["report_statements"] = ("every statement of the report's body (the context item claim-check-report) and its "
+                                          "recommendation word for word, with material, verdict, matched_claim, kind, and "
+                                          "labelled for a hypothesis or uncertainty the report itself marks as such")
         body = {"how_to_deliver": howto, "questions": b["subtasks"], "claims": claims,
                 **({"report": rep["report"]} if rep else {})}
-        return [("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]
+        text = (rep or {}).get("body")
+        extra = [("claim-check-report", R.as_model_input(R.FetchedSource(
+            rep["report"]["body_digest"], "", "", rep["report"]["body_digest"], "", "text/plain", text)))] if text else []
+        return [*extra, ("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]
 
     def committers(self) -> dict[str, Callable]:
         def claim_verdict(ctx: Any) -> dict[str, Any]:
