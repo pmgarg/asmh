@@ -292,6 +292,17 @@ PROTOCOL_RULE = (
     "starts with, and its `initial` state; it realises only criteria that take one of its transitions. Without the transport nothing can verify it. The "
     "verifier reaches one port of the product, so a design serves either its protocol or HTTP operations there, not both."
     if RUNTIME_PHASE >= 2 else "")
+# Phase 2 (S2.7.5): behaviour the controller observes itself, in the form asmh.verify.behaviour reads
+BEHAVIOUR_RULE = (
+    "\nA criterion both ends of a data flow realise needs, in its tier 2 obligation, the contract.sequence step \"FLOW <VERB> "
+    "<path>#<field> -> <VERB> <path>#<field>\" (what the first HTTP operation is given in the field is read back from the "
+    "second). A criterion about simultaneous requests needs the step \"CONCURRENT <n> <VERB> <path> -> <k>x<status> ...\" (the "
+    "answers every round of n overlapping requests to one path must get, e.g. \"CONCURRENT 2 POST /seats/{id}/book -> 1x201 "
+    "1x409\")." if RUNTIME_PHASE >= 2 else "")
+TEST_BEHAVIOUR_RULE = (
+    "- The controller records the exchanges. For a contract.sequence step \"FLOW A#x -> B#y\", give A a value of x that is new, "
+    "then read B in the same test. For \"CONCURRENT n A -> ...\", send at least 5 rounds of n requests from n threads at once "
+    "(threading.Barrier), each round to one path of its own, and assert the answers of each round." if RUNTIME_PHASE >= 2 else "")
 BUILDER_PROTOCOL_RULE = (
     "- A PROTOCOL_MESSAGE interface with transport TCP is served as a plain TCP connection on that same port, not as HTTP: "
     "read and answer exactly the framing its contract states.\n- A C or C++ CLI_COMMAND interface is installed by the install script "
@@ -400,7 +411,7 @@ DELIVERABLES: dict[str, str] = {
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
               + CLI_CRITERION_RULE + CLI_OUTPUT_RULE + "\n" + INTERFACE_RULE
-              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE + REALISATION_RULE + PROTOCOL_RULE,
+              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE + REALISATION_RULE + PROTOCOL_RULE + BEHAVIOUR_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
@@ -1212,6 +1223,8 @@ class TaskContext:
             "failed assertion."]
         if protocol:
             lines.append(TEST_PROTOCOL_RULE)
+        elif TEST_BEHAVIOUR_RULE:
+            lines.append(TEST_BEHAVIOUR_RULE)
         if self.launch_configuration:
             lines.append(TEST_LAUNCH_RULE)
         if self.candidate_disk:

@@ -56,6 +56,7 @@ import builtins
 import re
 from typing import Any, Callable, Mapping
 
+from asmh.verify.behaviour import concurrent_steps, other_steps
 from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network, is_tested_command
@@ -545,6 +546,24 @@ def timing_covered(route: str, obligation: Mapping, criteria_texts: Mapping | No
             and bool(contract.get("timing")) and timing(obligation, criteria_texts or {}) is None)
 
 
+def overlap_stated(route: str, obligation: Mapping, phase: int) -> bool:
+    """Whether the obligation states its overlapping requests in the form the controller observes (S2.7.5: the exchange recorder of the
+    black-box driver sees which requests overlapped and how each was answered). Without the statement the NEED_CONCURRENCY
+    refusal stands: a text that asks for concurrency is never covered by requests sent one after the other."""
+    contract = obligation.get("contract")
+    return phase >= NATIVE_PHASE and route == BLACK_BOX_TEST and isinstance(contract, Mapping) and bool(
+        concurrent_steps(contract.get("sequence")))
+
+
+def _prose(obligation: Mapping, phase: int) -> Mapping:
+    """The obligation without the FLOW and CONCURRENT steps the controller checks itself (from phase 2): they are no text whose
+    needs are still to be read."""
+    contract = obligation.get("contract")
+    if phase < NATIVE_PHASE or not isinstance(contract, Mapping) or not isinstance(contract.get("sequence"), (list, tuple)):
+        return obligation
+    return {**obligation, "contract": {**contract, "sequence": other_steps(contract["sequence"])}}
+
+
 def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                    criteria_texts: Mapping | None = None, phase: int = 1, calibrated: bool = False) -> str | None:
     """Why ``route`` cannot honour this obligation under its register entry (None: it can): a timing bound, concurrent
@@ -562,12 +581,15 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
         return _r("NEED_TIMING", f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified "
                                  "harness; the verifier's test traffic crosses a container network or vsock relay "
                                  "whose timing is not calibrated")
+    together, obligation = overlap_stated(route, obligation, phase), _prose(obligation, phase)
     segments = _need_segments(obligation, criteria_texts)
     text = " ".join(" ".join(segments).lower().split())
-    if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
-                                       or _OVERLAP_RE.search(text)):      # CP22-05: overlap phrased as an order
+    if not together and not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
+                                                        or _OVERLAP_RE.search(text)):      # CP22-05: overlap phrased as an order
         return _r("NEED_CONCURRENCY", f"{oid}: concurrent requests ({m.group(0)!r} in its steps, effects or criterion "
-                                      f"text) need a concurrency harness the {route} route does not have")
+                                      f"text) need a concurrency harness the {route} route does not have" + (
+                                          "; state them as the contract.sequence step \"CONCURRENT <n> <VERB> <path> -> <k>x<status> "
+                                          "...\" on an HTTP operation of the criterion" if phase >= NATIVE_PHASE else ""))
     if not cap.get("dependency_services"):
         local = _LOCAL_STORE_RE.sub(" local-store ", text)
         m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local)
@@ -1047,12 +1069,12 @@ def _clarify(oid: Any, where: str, cls: str, m: re.Match) -> Reason:
                                     "measurably (bounded escalation as a verifier capability gap)")
 
 
-def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = False) -> Reason | None:
+def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = False, together: bool = False) -> Reason | None:
     """The first unsupported or unresolved need in one field's text (lower-cased, whitespace collapsed)."""
     cap = CAPABILITIES[route]
     if not text:
         return None
-    if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
+    if not together and not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
                                        or _OVERLAP_RE.search(text)):
         return _r("NEED_CONCURRENCY", f"{oid}: {where} needs overlapping or concurrent requests ({m.group(0)!r}), "
                                       f"which the {route} route cannot issue or observe")
@@ -1081,7 +1103,8 @@ def _norm_text(parts: Any) -> str:
     return " ".join(" ".join(s for s in _strings(parts) if s).lower().split())
 
 
-def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calibrated: bool = False) -> list[tuple[str, Reason | None]]:
+def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calibrated: bool = False, together: bool = False
+                 ) -> list[tuple[str, Reason | None]]:
     """(need class, problem) per field: every text an obligation or its criteria can state a need in, each on its
     own, including the data fields (inputs, trigger payload, assertions) earlier rounds treated as needless data."""
     oid = obligation.get("id")
@@ -1110,7 +1133,7 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calib
         ("assertion", "its assertions", _data_text([[a.get("subject"), a.get("expected")] for a in assertions])),
         ("cleanup", "its cleanup", _norm_text(contract.get("cleanup"))),
     ]
-    out = [(cls, _text_need(route, oid, where, text, calibrated)) for cls, where, text in fields]
+    out = [(cls, _text_need(route, oid, where, text, calibrated, together)) for cls, where, text in fields]
     # Fverify-01 (FR-VR-29): an NFR's acceptance is a measurable bound (latency, load, availability, ...); no phase 1
     # route measures one, so it is never routed as covered: a capability gap (P07 escalates it to the owner)
     out.append(("criteria", _r("NEED_NFR_ACCEPTANCE", f"{oid}: it verifies {'; '.join(nfr)}, whose measurable "
@@ -1184,7 +1207,7 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     asserted = [a for a in contract.get("assertions") or () if isinstance(a, Mapping) and a.get("operator")]
     out.append(("assertion", None if asserted else _r("NEED_ASSERTION", f"{oid}: it states no assertion, so nothing "
                                                        "shows what the route must observe")))
-    out += _field_needs(route, obligation, criteria_texts, calibrated)
+    out += _field_needs(route, _prose(obligation, phase), criteria_texts, calibrated, overlap_stated(route, obligation, phase))
     return out
 
 

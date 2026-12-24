@@ -244,9 +244,12 @@ INSTALL = {**CMD, "id": "IF-2", "name": "install.sh", "semantics": {"state_effec
     (lambda m, c: c["oracle"].update(field="stdout", expected=""), False),
     (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "stderr"}), False),         # names no property
     (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "stdout", "property": "equal"}), False),     # of one value
-    (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "stdout", "property": "equal"}, actions=c["actions"] * 2), True),
+    (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "stdout", "property": "equal"}, actions=c["actions"] * 2), False),  # silence is equal
+    (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "json.mean", "property": "non_decreasing"}, actions=c["actions"] * 2), True),
+    (lambda m, c: c["oracle"].update(field="stdout", expected=" \n", normalise=["strip"]), False),
+    (lambda m, c: c.update(oracle={"type": "DIFFERENTIAL", "field": "stdout", "recording": [""]}), False),
 ], ids=["ok", "optional", "no-criterion", "no-action", "undeclared", "timing", "judged", "service", "exit-zero", "undeclared-code",
-        "stdout", "empty-stdout", "no-property", "property-of-one", "property-of-two"])
+        "stdout", "empty-stdout", "no-property", "property-of-one", "equal-of-two", "ordered-of-two", "blank-stdout", "empty-recording"])
 def test_only_an_attested_check_of_a_declared_commands_output_covers_a_cli_only_criterion(change, ok):
     m = manifest()
     m["checks"] = m["checks"][2:3]                                                          # invalid-input-exit
@@ -266,3 +269,25 @@ def test_output_never_covers_a_criterion_the_approved_design_does_not_declare_pu
     m["checks"] = m["checks"][:1] + m["checks"][2:3]
     assert not cli_only_errors(m, (CMD,), lambda o: True, cli_checks=True)
     assert cli_only_errors(m, interfaces, lambda o: True, cli_checks=True)
+
+
+HIDER = """#include <stdlib.h>
+#include <unistd.h>
+/* 300 MB used by a child nobody waits for; its answer comes back through a pipe */
+int main() {
+  int p[2]; char b[8];
+  if (pipe(p)) return 1;
+  if (fork() == 0) { volatile char *m = (char *)malloc(300 << 20); for (long i = 0; i < 300 << 20; i += 4096) m[i] = 1; return write(p[1], "42\\n", 3) == 3 ? 0 : 1; }
+  return write(1, b, read(p[0], b, 8)) > 0 ? 0 : 1;
+}
+"""
+
+
+@needs_cxx
+def test_memory_of_a_child_the_command_does_not_wait_for_is_measured(tmp_path, monkeypatch):
+    """Phase 2 review 3, F6: the peak is the kernel's figure of the whole container, not of the processes that were waited for."""
+    monkeypatch.setitem(SEEDED, "HIDER", ("src/main.cpp", (SAMPLE / "src" / "main.cpp").read_text(), HIDER))
+    with CliSandbox(snapshot(tmp_path, "HIDER"), manifest(), packaged=True) as sb:
+        assert sb.act({"op": "build"})["status"] == "PASS" and sb.act({"op": "install"})["status"] == "PASS"
+        o = sb.act(cli("1"))
+        assert o["stdout"] == "42\n" and o["mem_mb"] >= 300, o

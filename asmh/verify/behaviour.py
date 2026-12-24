@@ -9,14 +9,23 @@ the working directory joins the test's result).
 What a design states, and where (test obligation contract of the design compilation, K5):
 
 * ``expected.state_changes`` ["DRAFT -> SUBMITTED -> APPROVED"]: a TRANSITION_SEQUENCE. States are read from the ``state``
-  or ``status`` (or ``*_state`` / ``*_status``) fields of successful JSON answers, per entity (its ``id``, else the known
-  id its path names);
+  or ``status`` (or ``*_state`` / ``*_status``) fields of successful JSON answers, per entity (:func:`observed_paths`): its
+  ``id`` or ``uuid``, or ``order_id`` below a path that names orders; without one, the known id its path names, or the one
+  resource a GET reads. One answer gives one entity one state, so a transition always needs two exchanges, and the state of an
+  object nobody can name is no observation;
 * ``sequence`` of two or more steps that all read "VERB /path" (with "-> 201" for the answer's status), or that all read
   "SEND <message>" (with "-> <answer>": the product's own TCP protocol, S2.4.4): a MESSAGE_SEQUENCE. A sequence in prose
   is not executable and is no expectation;
 * both a state path and one "SEND <message> -> <answer>" per transition of it: the transitions of a machine that is driven
   over the wire. The wire shows no state: a transition is seen when its message was answered as the design says;
-* ``timing.max_ms``: a TIMING_BOUND over the exchanges of the sequence's last step (all exchanges when none is stated).
+* ``sequence`` steps "FLOW POST /orders#amount -> GET /ledger#amount": a DATA_FLOW_ASSERTION. What the first operation was
+  given (or answered) in the field is read back from the field of a later answer of the second one, in the same test, and was
+  not there before;
+* ``sequence`` steps "CONCURRENT 2 POST /seats/{id}/book -> 1x201 1x409": an INTERLEAVING. In every round of so many
+  requests to one path that all overlap in time, exactly these answers come back. At least MIN_ROUNDS rounds must be seen. A
+  round is one schedule as the machine happened to run it; the schedules are sampled, not enumerated;
+* ``timing.max_ms``: a TIMING_BOUND over the answers of the sequence's last step that have its status. A limit whose message
+  the design does not name is not checked.
 
 :func:`judge` gives PASS, FAIL or UNKNOWN for each. UNKNOWN is never evidence of behaviour: no recording (an executor
 without an observer, a driver that was killed, a test that talks neither HTTP nor text lines on the candidate's port), a state or a message that was never seen,
@@ -45,34 +54,50 @@ MAX_RECORD = 8 * 1024 * 1024
 MAX_FRAMES = 4000                       # reads and writes on the candidate's port that are not HTTP
 MAX_WIRE = 512 * 1024
 RECORD_FILE = "observed.json"
-KINDS = ("TRANSITION_SEQUENCE", "MESSAGE_SEQUENCE", "TIMING_BOUND")
+KINDS = ("TRANSITION_SEQUENCE", "MESSAGE_SEQUENCE", "DATA_FLOW_ASSERTION", "INTERLEAVING", "TIMING_BOUND")
+MIN_ROUNDS = 5                          # rounds of overlapping requests an INTERLEAVING needs
 _STEP = re.compile(r"^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/\S*)(?:\s*->\s*(\d{3}))?\s*$")
 _SEND = re.compile(r"^\s*SEND\s+(\S+(?: \S+)*?)(?:\s*->\s*(\S+(?: \S+)*))?\s*$")
+_VERB = r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)"
+_FLOW = re.compile(rf"^\s*FLOW\s+{_VERB}\s+(/[^\s#]*)#([\w.-]+)\s*->\s*{_VERB}\s+(/[^\s#]*)#([\w.-]+)\s*$")
+_CONCURRENT = re.compile(rf"^\s*CONCURRENT\s+(\d+)\s+{_VERB}\s+(/\S*)\s*->\s*(\d+x\d{{3}}(?:[\s,]+\d+x\d{{3}})*)\s*$")
 _STATE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 # The recorder: patches http.client in the driver (urllib.request and every stdlib client use it), only for the
 # candidate's host. It writes the record after the test session ended, over whatever stands at that path.
 RECORDER = r'''
-import http.client as _hc, io as _io, json as _json, os as _os, time as _time
+import http.client as _hc, io as _io, json as _json, os as _os, threading as _th, time as _time
 _ex, _t0, _host = [], _time.monotonic(), _os.environ['ASMH_TARGET_HOST']
-_pr, _gr = _hc.HTTPConnection.putrequest, _hc.HTTPConnection.getresponse
+_pr, _gr, _rq, _lock = _hc.HTTPConnection.putrequest, _hc.HTTPConnection.getresponse, _hc.HTTPConnection.request, _th.Lock()
+def _request(self, method, url, body=None, *a, **k):
+    self._asmh_sent = None
+    if isinstance(body, (str, bytes, bytearray)) and len(body) <= %(body)d:
+        try:
+            self._asmh_sent = _json.loads(body)
+        except ValueError:
+            pass
+    return _rq(self, method, url, body, *a, **k)
 def _putrequest(self, method, url, *a, **k):
     self._asmh = (str(method).upper(), str(url), _time.monotonic())
     return _pr(self, method, url, *a, **k)
 def _getresponse(self, *a, **k):
     m = getattr(self, '_asmh', None)
     self._asmh = None
+    sent, self._asmh_sent = getattr(self, '_asmh_sent', None), None
     row = None
     if m and self.host == _host:
         path = m[1].split('://', 1)[-1] if '://' in m[1] else m[1]
         path = '/' + path.split('/', 1)[-1] if '://' in m[1] else path
-        row = {'n': len(_ex), 'test': _os.environ.get('PYTEST_CURRENT_TEST', '').split(' ')[0][-200:], 'method': m[0],
-               'path': path[:2000], 'start_ms': round((m[2] - _t0) * 1000, 3), 'status': None, 'ms': None, 'body': None}
-        if len(_ex) < %(max)d:
-            _ex.append(row)
-        else:
-            row = None
-            _over.append(1)
+        row = {'n': 0, 'test': _os.environ.get('PYTEST_CURRENT_TEST', '').split(' ')[0][-200:], 'method': m[0],
+               'path': path[:2000], 'start_ms': round((m[2] - _t0) * 1000, 3), 'status': None, 'ms': None, 'body': None,
+               'sent': sent}
+        with _lock:                                  # a test may send from several threads
+            row['n'] = len(_ex)
+            if len(_ex) < %(max)d:
+                _ex.append(row)
+            else:
+                row = None
+                _over.append(1)
     r = _gr(self, *a, **k)
     if row is not None:
         row['status'] = r.status
@@ -139,7 +164,7 @@ def _p_recv_into(self, buffer, nbytes=0, flags=0):
         _frame(self, 'R', memoryview(buffer).cast('B')[:n])
     return n
 _K.send, _K.sendall, _K.recv, _K.recv_into = _p_send, _p_sendall, _p_recv, _p_recv_into
-_hc.HTTPConnection.putrequest, _hc.HTTPConnection.getresponse = _putrequest, _getresponse
+_hc.HTTPConnection.putrequest, _hc.HTTPConnection.getresponse, _hc.HTTPConnection.request = _putrequest, _getresponse, _request
 def _asmh_write():
     p = '/out/observed.json'
     if _os.path.lexists(p):
@@ -214,6 +239,29 @@ def wire_steps(sequence: Any) -> list[dict] | None:
     return [{"send": m[1]} | ({"answer": m[2]} if m[2] else {}) for m in ms] if ms and all(ms) else None
 
 
+def flow_steps(sequence: Any) -> list[dict]:
+    """The "FLOW <operation>#<field> -> <operation>#<field>" steps."""
+    ms = [_FLOW.match(str(s)) for s in sequence] if isinstance(sequence, (list, tuple)) else []
+    return [{"from": {"method": m[1], "path": m[2], "field": m[3]}, "to": {"method": m[4], "path": m[5], "field": m[6]}}
+            for m in ms if m]
+
+
+def concurrent_steps(sequence: Any) -> list[dict]:
+    """The "CONCURRENT <n> <operation> -> <k>x<status> ..." steps whose answers add up to n, of two or more requests."""
+    out = []
+    for s in sequence if isinstance(sequence, (list, tuple)) else ():
+        if m := _CONCURRENT.match(str(s)):
+            answers = sorted(st for k, st in re.findall(r"(\d+)x(\d{3})", m[4]) for _ in range(min(int(k), MAX_EXCHANGES)))
+            if len(answers) == int(m[1]) >= 2:
+                out.append({"method": m[2], "path": m[3], "answers": answers})
+    return out
+
+
+def other_steps(sequence: Any) -> list:
+    """The steps that are neither a FLOW nor a CONCURRENT step in checkable form."""
+    return [s for s in sequence if not flow_steps([s]) and not concurrent_steps([s])] if isinstance(sequence, (list, tuple)) else []
+
+
 def expectations(contract: Mapping[str, Any] | None) -> dict[str, dict]:
     """{obligation kind: what must be seen} as the contract states it in executable form."""
     c = contract or {}
@@ -222,16 +270,21 @@ def expectations(contract: Mapping[str, Any] | None) -> dict[str, dict]:
     paths = [state_path(x) for x in changes]
     if paths and all(paths):
         out["TRANSITION_SEQUENCE"] = {"paths": paths}
-    wire = wire_steps(c.get("sequence"))
+    sequence = other_steps(c.get("sequence"))
+    if flows := flow_steps(c.get("sequence")):
+        out["DATA_FLOW_ASSERTION"] = {"flows": flows}
+    if together := concurrent_steps(c.get("sequence")):
+        out["INTERLEAVING"] = {"rounds": together, "min_rounds": MIN_ROUNDS}
+    wire = wire_steps(sequence)
     if wire and "TRANSITION_SEQUENCE" in out and all("answer" in s for s in wire) and [len(p) for p in paths] == [len(wire) + 1]:
         out["TRANSITION_SEQUENCE"]["taken_on"] = wire
-    steps = wire if wire and len(wire) >= 2 else message_steps(c.get("sequence"))
+    steps = wire if wire and len(wire) >= 2 else message_steps(sequence)
     if steps:
         out["MESSAGE_SEQUENCE"] = {"steps": steps}
     limit = (c.get("timing") or {}).get("max_ms")
     if isinstance(limit, (int, float)) and not isinstance(limit, bool) and math.isfinite(limit) and limit > 0:
-        last = [_STEP.match(str(s)) for s in list(c.get("sequence") or ())[-1:]]
-        on = {"method": last[0][1], "path": last[0][2]} if last and last[0] else None
+        last = [_STEP.match(str(s)) for s in sequence[-1:]]
+        on = {"method": last[0][1], "path": last[0][2]} | ({"status": last[0][3]} if last[0][3] else {}) if last and last[0] else None
         out["TIMING_BOUND"] = {"max_ms": limit, "on": on}
     return out
 
@@ -251,42 +304,78 @@ def _matches(step: Mapping[str, Any], x: Mapping[str, Any]) -> bool:
     return x["method"] == step["method"] and _path_matches(step["path"], x["path"])
 
 
-def _entities(body: Any, depth: int = 0) -> Iterable[tuple[str | None, str]]:
-    """(id or None, state) of every object of a JSON answer that carries one state field."""
+def _answered_as(step: Mapping[str, Any], x: Mapping[str, Any]) -> bool:
+    """The status the step states, or a success when it states none."""
+    st = x.get("status")
+    return isinstance(st, int) and (str(st) == step["status"] if "status" in step else 200 <= st < 300)
+
+
+def _singular(segment: str) -> str:
+    w = re.sub(r"[^a-z0-9]", "", segment.lower())
+    return w[:-3] + "y" if w.endswith("ies") else w[:-1] if w.endswith("s") and not w.endswith("ss") else w
+
+
+def _entity_id(o: Mapping[str, Any], nouns: Sequence[str]) -> str | None:
+    """The id of the object itself: ``id`` or ``uuid``, or ``<noun>_id`` of the last thing its path names (never another id field:
+    a customer's id is not the order's)."""
+    keys = {re.sub(r"[^a-z0-9]", "", str(k).lower()): v for k, v in o.items()}
+    for k in ("id", "uuid", *(n + "id" for n in reversed(nouns))):
+        v = keys.get(k)
+        if isinstance(v, (str, int)) and not isinstance(v, bool) and v != "":
+            return str(v)
+    return None
+
+
+def _entities(body: Any, nouns: Sequence[str], depth: int = 0) -> Iterable[tuple[str | None, str, bool]]:
+    """(id or None, state, whether the object is the whole answer and names no id at all) of every object of a JSON answer
+    that carries one state field."""
     if depth > 6:
         return
     if isinstance(body, dict):
         found = {str(v) for k, v in body.items() if isinstance(v, str)
                  and re.fullmatch(r"(?:.*_)?(state|status)", str(k), re.I)}
         if len(found) == 1:                           # two different state fields: which one is meant is not known
-            i = body.get("id")
-            yield (str(i) if isinstance(i, (str, int)) and not isinstance(i, bool) else None), found.pop()
+            nameless = not any(re.search(r"(?:^|_)(?:uu)?id$|I[dD]$", str(k)) for k in body)
+            yield _entity_id(body, nouns), found.pop(), depth == 0 and nameless
         for v in body.values():
-            yield from _entities(v, depth + 1)
+            yield from _entities(v, nouns, depth + 1)
     elif isinstance(body, list):
         for v in body[:500]:
-            yield from _entities(v, depth + 1)
+            yield from _entities(v, nouns, depth + 1)
 
 
 def observed_paths(exchanges: Sequence[Mapping[str, Any]], states: Iterable[str]) -> list[list[str]]:
-    """Per test and entity, the states its successful answers showed, in order, without repetitions."""
+    """Per test and entity, the states its successful answers showed, in order, without repetitions. An answer counts for an entity
+    only when it shows it in exactly one state. An id two kinds of things carry (order 1 and invoice 1, by the collections
+    their paths name) names neither."""
     names = {s.upper(): s for s in states}
     runs: dict[tuple[str, str], list[str]] = {}
-    known: dict[str, set[str]] = {}
+    known: dict[str, dict[str, set[str]]] = {}               # test -> id -> the collections it was seen in
     for x in exchanges:
         if not isinstance(x.get("status"), int) or not 200 <= x["status"] < 300:
             continue
-        for i, state in _entities(x.get("body")):
-            ids = known.setdefault(x["test"], set())
-            if i is None:
-                i = next((s for s in reversed(x["path"].split("?")[0].split("/")) if s in ids), "")
-            else:
-                ids.add(i)
-            seen = runs.setdefault((x["test"], i), [])
-            state = names.get(state.upper(), state)
-            if not seen or seen[-1] != state:
-                seen.append(state)
-    return [p for p in runs.values() if any(s in names.values() for s in p)]
+        ids = known.setdefault(x["test"], {})
+        segments = [p for p in x["path"].split("?")[0].split("/") if p]
+        nouns = [_singular(p) for p in segments]
+        shown: dict[str, set[str]] = {}
+        for i, state, whole in _entities(x.get("body"), nouns):
+            if i is not None:
+                ids.setdefault(i, set())
+                if x["status"] == 201 and i not in segments and segments:
+                    ids[i].add(segments[-1])
+            elif whole:                                      # the answer is one object: the thing its path names
+                i = next((p for p in reversed(segments) if p in ids), None) or (
+                    "/" + "/".join(segments) if x["method"] == "GET" and "?" not in x["path"] else None)
+            if i is not None:
+                shown.setdefault(i, set()).add(names.get(state.upper(), state))
+        for a, b in zip(segments, segments[1:]):
+            if b in ids:
+                ids[b].add(a)
+        for i, seen in shown.items():
+            run = runs.setdefault((x["test"], i), [])
+            if len(seen) == 1 and run[-1:] != list(seen):
+                run.append(next(iter(seen)))
+    return [p for (t, i), p in runs.items() if any(s in names.values() for s in p) and len(known[t].get(i, ())) < 2]
 
 
 def _subsequence(a: Sequence[str], b: Sequence[str]) -> bool:
@@ -321,8 +410,8 @@ def _messages(steps: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[st
     runs: dict[str, list[dict]] = {}
     for x in exchanges:
         s = next((s for s in literal if _matches(s, x)), None)
-        if s is not None and isinstance(x.get("status"), int):
-            runs.setdefault(x["test"], []).append({"name": name(s), "status": str(x["status"])})
+        if s is not None and isinstance(x.get("status"), int) and ("status" in s or _answered_as(s, x)):     # a refused message without a
+            runs.setdefault(x["test"], []).append({"name": name(s), "status": str(x["status"])})             # stated status shows nothing
     verdicts = []
     for run in runs.values():
         sent = TB.check_message_sequence([{"name": name(s)} for s in steps], run)["verdict"] == "PASS"
@@ -425,13 +514,80 @@ def measured(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 def _timing(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
     on = spec.get("on")
-    samples = [x.get("ms") for x in exchanges if on is None or _matches(on, x)]
+    if on is None:
+        return "UNKNOWN", "the design does not name the message the limit is for"
+    samples = [x.get("ms") for x in exchanges if _matches(on, x) and _answered_as(on, x)]
     if any(s is None for s in samples):
         return "UNKNOWN", "an exchange has no measured end"
     r = TB.check_timing(samples, spec["max_ms"], 1)
-    if r["verdict"] == "FAIL" and on is None:
-        return "UNKNOWN", r["why"] + "; the design does not name the message the limit is for"
     return r["verdict"], r["why"]
+
+
+def _values(body: Any, name: str, depth: int = 0) -> set[str]:
+    """The digests of every value a JSON document gives the field; a value that proves nothing (true, null, "") is left out."""
+    out: set[str] = set()
+    if depth > 6:
+        return out
+    if isinstance(body, dict):
+        for k, v in body.items():
+            if k == name and v not in (None, "", [], {}) and not isinstance(v, bool):
+                out.add(record_digest({"value": v}))
+            out |= _values(v, name, depth + 1)
+    elif isinstance(body, list):
+        for v in body[:500]:
+            out |= _values(v, name, depth + 1)
+    return out
+
+
+def _flows(flows: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
+    """Each flow within one test. What was never read back is UNKNOWN: the test, not the candidate, decides what is read."""
+    label = lambda s: f"{s['method']} {s['path']}#{s['field']}"                                       # noqa: E731
+    missing = []
+    for f in flows:
+        want = [{"producer": label(f["from"]), "event": f["from"]["field"], "consumer": label(f["to"])}]
+        runs: dict[str, tuple[list[dict], set[str]]] = {}
+        for x in exchanges:
+            if not isinstance(x.get("status"), int) or not 200 <= x["status"] < 300:
+                continue
+            ops, before = runs.setdefault(x["test"], ([], set()))
+            if _matches(f["to"], x):
+                got = _values(x.get("body"), f["to"]["field"])
+                ops += [{"op": "CONSUME", "component": want[0]["consumer"], "event": want[0]["event"], "digest": d} for d in sorted(got)]
+                before |= got
+            if _matches(f["from"], x):                       # after the reading: an operation never proves its own flow
+                put = _values(x.get("sent"), f["from"]["field"]) or _values(x.get("body"), f["from"]["field"])
+                ops += [{"op": "PRODUCE", "component": want[0]["producer"], "event": want[0]["event"], "digest": d}
+                        for d in sorted(put - before)]
+        if not any(TB.check_data_flow(want, ops)["verdict"] == "PASS" for ops, _ in runs.values()):
+            missing.append(f"{want[0]['producer']} -> {want[0]['consumer']}")
+    return ("UNKNOWN", f"not read back: {missing}") if missing else ("PASS", f"{len(flows)} flows observed")
+
+
+def _rounds(step: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> list[dict]:
+    """The rounds of the step's number of requests to one path, all of which overlap in time, as interleaving results."""
+    size, groups, out = len(step["answers"]), {}, []
+    for x in exchanges:
+        if _matches(step, x) and isinstance(x.get("start_ms"), (int, float)) and isinstance(x.get("ms"), (int, float)):
+            groups.setdefault((x["test"], x["path"]), []).append(x)
+    for (test, path), xs in sorted(groups.items()):
+        xs.sort(key=lambda x: x["start_ms"])
+        rounds: list[list[dict]] = []
+        for x in xs:
+            if rounds and x["start_ms"] < min(y["start_ms"] + y["ms"] for y in rounds[-1]):
+                rounds[-1].append(x)
+            else:
+                rounds.append([x])
+        out += [{"schedule": f"{test} {path} {n}", "invariant_held": sorted(str(x.get("status")) for x in r) == step["answers"]}
+                for n, r in enumerate(rounds) if len(r) == size]
+    return out
+
+
+def _concurrent(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
+    got = [TB.check_interleaving(_rounds(s, exchanges), spec["min_rounds"]) for s in spec["rounds"]]
+    for verdict in ("FAIL", "UNKNOWN"):
+        if bad := [g for g in got if g["verdict"] == verdict]:
+            return verdict, bad[0]["why"]
+    return "PASS", "; ".join(g["why"] for g in got)
 
 
 def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, Any]] | None,
@@ -452,6 +608,10 @@ def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, A
             v = _transitions(spec["paths"], exchanges)
         elif kind == "MESSAGE_SEQUENCE":
             v = _messages(spec["steps"], exchanges)
+        elif kind == "DATA_FLOW_ASSERTION":
+            v = _flows(spec["flows"], exchanges)
+        elif kind == "INTERLEAVING":
+            v = _concurrent(spec, exchanges)
         else:
             v = _timing(spec, exchanges)
         checks[kind] = {"verdict": v[0], "why": v[1][:500]}
@@ -596,6 +756,15 @@ def submitted_behaviour(say: Mapping[str, Any], interfaces: Sequence[Mapping[str
     return {"sequence": [f"SEND {x['send']} -> {x['answer']}" for x in steps], "state_changes": [" -> ".join(paths[0])]}
 
 
+def submitted_steps(say: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The FLOW and CONCURRENT steps of the design's author that name only HTTP operations of the design, as they stand."""
+    served = [(m[1], m[2]) for i in interfaces for k in ("signature", "semantics")
+              for m in [_STEP.match(str((i.get(k) or {}).get("operation") or ""))] if m]
+    known = lambda s: any(s["method"] == v and _path_matches(p, s["path"]) for v, p in served)             # noqa: E731
+    return [str(x) for x in say.get("sequence") or () if all(known(s[k]) for s in flow_steps([x]) for k in ("from", "to"))
+            and all(known(s) for s in concurrent_steps([x])) and (flow_steps([x]) or concurrent_steps([x]))]
+
+
 def machine_transitions(signature: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The (from, to) pairs a STATE_MACHINE signature states: "A -> B", ["A", "B"] or {from, to}."""
     out = []
@@ -621,7 +790,7 @@ def _only_path(edges: Sequence[tuple[str, str]], src: str, dst: str) -> list[str
     return None
 
 
-__all__ = ["KINDS", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge", "latencies",
+__all__ = ["KINDS", "concurrent_steps", "flow_steps", "other_steps", "submitted_steps", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge", "latencies",
            "machine_transitions", "message_steps", "observed_paths", "observing_boot", "read_record", "read_wire", "state_path",
            "stated", "stated_on_wire", "submitted_behaviour",
            "wire_steps"]

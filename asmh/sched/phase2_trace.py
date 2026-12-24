@@ -60,7 +60,7 @@ GAP, GAP_REASON = "trace_gap", "TRACE_GAP"
 # the task kind that gives a gap to its owning role: a design gap is designed, any other is planned as work of its role
 GAP_TASKS = {"DESIGN": "DESIGN", "IMPLEMENTATION": "PLANNING", "VERIFICATION_JOB": "PLANNING"}
 ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
-PRIORITY = ("STATE_MACHINE", "TIMING", "INTERACTION")
+PRIORITY = ("STATE_MACHINE", "CONCURRENCY", "CROSS_COMPONENT_INVARIANT", "DATA_FLOW", "TIMING", "INTERACTION")
 DERIVER = trace_builder.DERIVER
 
 
@@ -68,9 +68,18 @@ def behaviour_kinds(comp: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, 
     """({criterion: behaviour kind}, {criterion: [{id, kind}] obligations}) as the design states them: a criterion
     realised by a STATE_MACHINE interface is STATE_MACHINE behaviour, whether or not an obligation states its transitions
     (none: the validator's DESIGN gap); an obligation that states a state path, a time limit or an ordered message
-    sequence in executable form (asmh.verify.behaviour.expectations) makes its criteria that kind. A sequence in prose
-    states nothing that can be checked, so it makes no kind and no obligation of one. Any other criterion has none."""
+    sequence, a data flow or overlapping requests in executable form (asmh.verify.behaviour.expectations) makes its criteria
+    that kind. A criterion that both ends of a data flow of the design realise is carried by it: DATA_FLOW, or
+    CROSS_COMPONENT_INVARIANT when more than one flow carries it. A sequence in prose states nothing that can be checked, so it
+    makes no kind and no obligation of one. Any other criterion has none. That a criterion's TEXT asks for concurrency or a
+    time limit is decided before, by the route of its obligation (asmh.verify.capabilities: NEED_CONCURRENCY, NEED_TIMING),
+    which refuses an obligation that does not state it."""
     machine = {c for i in comp.get("interfaces") or [] if i.get("kind") == "STATE_MACHINE" for c in i.get("realises") or []}
+    realises = {i["id"]: set(i.get("realises") or ()) for i in comp.get("interfaces") or [] if i.get("id")}
+    carried: dict[str, int] = {}
+    for f in comp.get("data_flows") or []:
+        for c in realises.get(f["producer"], set()) & realises.get(f["consumer"], set()) if f["producer"] != f["consumer"] else ():
+            carried[c] = carried.get(c, 0) + 1
     kinds: dict[str, str] = {}
     obls: dict[str, list[dict]] = {}
     for o in comp.get("test_obligations") or []:
@@ -80,6 +89,7 @@ def behaviour_kinds(comp: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, 
             mine = [k for k in PRIORITY if OBLIGATION_FOR[k] in own or k == kinds.get(c)]
             if mine:
                 kinds[c] = mine[0]
+    kinds.update({c: "DATA_FLOW" if n == 1 else "CROSS_COMPONENT_INVARIANT" for c, n in carried.items()})
     kinds.update({c: "STATE_MACHINE" for c in machine})
     return kinds, obls
 

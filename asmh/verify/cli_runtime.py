@@ -68,11 +68,22 @@ RUNNER_C = r"""
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 static double ms(struct timespec a, struct timespec b) { return (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; }
+/* the kernel's peak of this container's memory group: every process of the command, waited for or not */
+static long peak_kb(void) {
+  const char *at[] = {"/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"};
+  for (int k = 0; k < 2; k++) {
+    long long v = -1; FILE *f = fopen(at[k], "r");
+    if (!f) continue;
+    if (fscanf(f, "%lld", &v) != 1) v = -1;
+    fclose(f);
+    if (v > 0) return (long)(v / 1024);
+  }
+  return -1;
+}
 int main(int argc, char **argv) {
   if (argc < 6) return 120;
   long limit = atol(argv[1]); struct timespec a, b; int st = 0, timed = 0;
@@ -91,9 +102,8 @@ int main(int argc, char **argv) {
     usleep(500);
   }
   clock_gettime(CLOCK_MONOTONIC, &b);
-  struct rusage ru; getrusage(RUSAGE_CHILDREN, &ru);
-  printf("{\"wall_ms\": %.3f, \"maxrss_kb\": %ld, \"exited\": %d, \"exit_code\": %d, \"signal\": %d, \"timed_out\": %d}\n",
-         ms(a, b), ru.ru_maxrss, WIFEXITED(st), WIFEXITED(st) ? WEXITSTATUS(st) : -1, WIFSIGNALED(st) ? WTERMSIG(st) : 0, timed);
+  printf("{\"wall_ms\": %.3f, \"peak_kb\": %ld, \"exited\": %d, \"exit_code\": %d, \"signal\": %d, \"timed_out\": %d}\n",
+         ms(a, b), peak_kb(), WIFEXITED(st), WIFEXITED(st) ? WEXITSTATUS(st) : -1, WIFSIGNALED(st) ? WTERMSIG(st) : 0, timed);
   return 0;
 }
 """
@@ -321,7 +331,7 @@ class CliSandbox:
             (io / f"{f}-{tag}").unlink(missing_ok=True)
         crash = bool(meta["signal"]) and not meta["timed_out"]
         o = {"exit_code": meta["exit_code"], "signal": meta["signal"], "timed_out": bool(meta["timed_out"]), "crash": crash,
-             "latency_ms": meta["wall_ms"], "cost_ms": meta["wall_ms"], "mem_mb": round(meta["maxrss_kb"] / 1024, 3),
+             "latency_ms": meta["wall_ms"], "cost_ms": meta["wall_ms"], "mem_mb": round(meta["peak_kb"] / 1024, 3) if meta["peak_kb"] > 0 else None,
              "stdout_digest": "sha256:" + hashlib.sha256(raw_out).hexdigest(), "stderr": raw_err.decode(errors="replace")[-EXCERPT:]}
         o["status"] = "DOWN" if crash or o["timed_out"] else ("PASS" if meta["exit_code"] == 0 else "FAIL")
         if len(raw_out) > MAX_OUTPUT:

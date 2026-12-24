@@ -112,6 +112,53 @@ def test_a_click_recorded_without_its_page_reads_the_form_of_the_new_build_befor
     assert not [a for a in sent if a["op"] == "click"]
 
 
+class Shop:
+    """One form ("save" on page "new") and its operation, answered by ``handler(body)``."""
+    def __init__(self, fields, handler):
+        self.fields, self.handler = fields, handler
+        self.surfaces = {"pages": {"new": ["save"]}, "page_views": {}, "channels": ["BROWSER", "API"], "api": [
+            {"name": "create_order", "kind": "create", "entity": "order", "required": list(fields)}]}
+
+    def act(self, a):
+        if a["op"] == "page":
+            return {"status": "PASS", "code": 200, "rows": [], "controls": [
+                {"id": "save", "op": "create_order", "fields": list(self.fields)}]}
+        if a["op"] in ("click", "api"):
+            r = self.handler({k: v for k, v in (a.get("body") or {}).items() if k in self.fields})
+            return {"status": "PASS", "network": [{"op": "create_order", "code": r}], "response": {"code": r}} \
+                if a["op"] == "click" else {"code": r}
+        return {"status": "PASS"}
+
+
+def bad_amount(where, op):
+    body = {"amount": "12.5abc"}
+    step = {"op": "click", "control": "save", "body": body} if op == "click" else {"op": "api", "name": "create_order", "body": body}
+    return scenario_from_ticket({"class": "SERVER_ERROR", "where": where, "regression_test": "RT-1", "defect_key": "k",
+                                 "reproduction": [{"action": {"op": "page", "page": "new"}}, {"action": step}]})
+
+
+def answers(field, bad):
+    """201 for a number, ``bad`` for anything else in ``field``; 400 when the field is missing."""
+    return lambda b: 400 if field not in b else 201 if isinstance(b[field], (int, float)) else bad
+
+
+@pytest.mark.parametrize("where, op", [("save (invalid input)", "click"), ("create_order (invalid input)", "api")])
+def test_an_invalid_input_finding_can_be_repaired_and_a_renamed_field_does_not_hide_it(where, op):
+    """Phase 2 review 3, F2 and F3."""
+    sc, run = bad_amount(where, op), lambda *f, **h: replay(sc, (s := Shop(f, h["h"])).act, s.surfaces)["outcome"]
+    assert run("amount", h=answers("amount", 500)) == "RECURRED"
+    assert run("amount", h=answers("amount", 400)) == "NOT_RECURRED"                 # the repair: refused as a bad request
+    assert run("total", h=answers("total", 500)) == "RECURRED"                       # only the name of the field changed
+    assert run("total", h=answers("total", 400)) == "NOT_RECURRED"
+    assert run("note", "total", h=answers("total", 500)) == "RECURRED"               # whichever of the new fields it is
+
+
+def test_a_defects_own_input_that_can_no_longer_be_given_is_not_checked():
+    sc = bad_amount("save (invalid input)", "click")
+    s = Shop((), lambda b: 201)
+    assert replay(sc, s.act, s.surfaces)["outcome"] == "NOT_CHECKED"                 # no field left that could take it
+
+
 def test_a_write_the_new_build_refuses_is_not_checked():
     sc = scenario_from_ticket(sim_ticket("LOST_ON_RESTART"))
     p = sim("BROKEN_OP:create_expense")                         # every write now fails: persistence was never exercised

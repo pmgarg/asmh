@@ -50,7 +50,7 @@ from asmh.sched import design_stage as DS
 from asmh.sched.phase2_repo import _stable, provenance_problem
 from asmh.schemas.registry import k5
 from asmh.verify.api import open_route
-from asmh.verify.api import behaviour_stated, protocol_obligation, stated_on_wire, submitted_behaviour
+from asmh.verify.api import behaviour_stated, protocol_obligation, stated_on_wire, submitted_behaviour, submitted_steps
 
 CONTROLLER = DS.DESIGN_CONTROLLER
 VERIFICATION_CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -363,11 +363,22 @@ def state_behaviour(graph: Any, comp: dict, submitted: Mapping[str, Mapping[str,
             o["contract"]["expected"]["state_changes"] = changes
         if limits := [g["max_ms"] for g in got if "max_ms" in g]:
             o["contract"]["timing"] = {"max_ms": min(limits)}
+    # what the author states of a data flow or of overlapping requests goes to one tier 2 obligation of the criterion: every
+    # obligation that states a behaviour must be observed itself
+    for c, say in submitted.items():
+        mine = [o for o in comp["test_obligations"] if o["tier"] == 2 and c in o["criteria"] and not protocol_obligation(o, comp)]
+        o = mine[0] if mine else {}
+        own = [ifaces[i] for i in o.get("interfaces") or () if i in ifaces]
+        # overlapping requests are about an operation of the criterion itself; a flow may be read back anywhere in the design
+        if steps := [x for x in submitted_steps(say, comp["interfaces"]) if x.lstrip().startswith("FLOW")
+                     or submitted_steps({"sequence": [x]}, own)] if mine else []:
+            o["contract"]["sequence"] = list(dict.fromkeys([*(o["contract"].get("sequence") or ()), *steps]))
 
 
 def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
-    """Every criterion a STATE_MACHINE interface realises for which no obligation states a path the verifier can check: its
-    trace link could never be VALIDATED (FR-DT-07), so its author is told before anything is built on it."""
+    """Every criterion a STATE_MACHINE interface realises, or a data flow of the design carries, for which no obligation states a
+    path or a flow the verifier can check: its trace link could never be VALIDATED (FR-DT-07), so its author is told before
+    anything is built on it."""
     from asmh.sched.phase2_trace import behaviour_kinds
     kinds, obls = behaviour_kinds(comp)
     return [f"criterion {c} is realised by a STATE_MACHINE interface, but the states it goes through are not certain: let "
@@ -376,7 +387,13 @@ def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
             "[\"A -> B\"] (on TCP with contract.sequence [\"SEND <message> -> <answer>\"], one step per transition, from the "
             "machine's `initial` state); a criterion that takes no transition is not realised by the machine"
             for c, k in sorted(kinds.items()) if k == "STATE_MACHINE"
-            and not any(o["kind"] == "TRANSITION_SEQUENCE" for o in obls.get(c, ()))]
+            and not any(o["kind"] == "TRANSITION_SEQUENCE" for o in obls.get(c, ()))] + [
+        f"criterion {c} is realised by both ends of a data flow of this design, but no obligation states how the flow is seen: add "
+        "to this criterion's tier 2 obligation the contract.sequence step \"FLOW <VERB> <path>#<field> -> <VERB> <path>#<field>\" "
+        "with two HTTP operations of the design (what the first was given in the field is read back from the second, for example "
+        "\"FLOW POST /orders#amount -> GET /ledger#amount\"); a criterion that is not about the flow is realised by one end only"
+        for c, k in sorted(kinds.items()) if k in ("DATA_FLOW", "CROSS_COMPONENT_INVARIANT")
+        and not any(o["kind"] == "DATA_FLOW_ASSERTION" for o in obls.get(c, ()))]
 
 
 class DesignCompiler:
@@ -453,8 +470,13 @@ class DesignCompiler:
         for o in submitted.get("test_obligations") or ():
             k = o.get("contract") or {}
             say = {"state_changes": list((k.get("expected") or {}).get("state_changes") or ()), "sequence": list(k.get("sequence") or ())}
-            for c in o.get("criteria") or () if o.get("tier") == 2 and say["state_changes"] else ():
-                behaviour.setdefault(c, say)
+            for c in o.get("criteria") or () if o.get("tier") == 2 and (say["state_changes"] or submitted_steps(
+                    say, submitted["interfaces"])) else ():
+                known = behaviour.setdefault(c, {"state_changes": [], "sequence": []})
+                if not known["state_changes"] and say["state_changes"]:
+                    known.update(state_changes=say["state_changes"], sequence=say["sequence"] + known["sequence"])
+                else:
+                    known["sequence"] = known["sequence"] + submitted_steps(say, submitted["interfaces"])
         interfaces = [copy.deepcopy(dict(i)) for i in submitted["interfaces"]]
         for i in interfaces:
             i.pop("verification", None)

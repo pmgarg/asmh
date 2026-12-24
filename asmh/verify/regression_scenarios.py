@@ -11,7 +11,9 @@ reproduction steps"). This module closes that residual:
 * :func:`replay` runs the scenario on a new build through ``act()`` and answers RECURRED, NOT_RECURRED or NOT_CHECKED. A step whose
   surface no longer exists, a write the new build refused, or a missing restart means the check that found the defect did not run:
   NOT_CHECKED, never "fixed". A click re-fills the control's CURRENT fields the way a user would (recorded values for fields that
-  still exist, synthetic values for new ones), so a renamed field cannot make a fixed build look broken or a broken one look fixed.
+  still exist, synthetic values for new ones), so a renamed field cannot make a fixed build look broken. A recorded
+  value that is not the synthetic one is the defect's own input: a renamed field gets it too, and when it could not be given the
+  answer is NOT_CHECKED unless the defect shows anyway (:func:`_refill`).
 * :class:`RegressionSuite` keeps one scenario per ticket (id = the ticket's ``regression_test``). A scenario counts only after a
   human with the QA, reviewer or owner role REVIEWED it, bound it to a criterion of an APPROVED requirement and its obligation, and
   it was admitted to the protected test store with a GRANTED TEST_REVIEW approval (:meth:`RegressionSuite.admit_reviewed`). A
@@ -36,7 +38,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
-from asmh.verify.explorer_job import CONFIRMABLE, Recorder, confirm
+from asmh.verify.explorer_job import CONFIRMABLE, Recorder, confirm, plain_name
 from asmh.verify.journeys import synth
 from asmh.verify.native_explorer import CLASSES as NATIVE_CLASSES, REPEATS, confirm_native, decode, encode
 from asmh.verify.protected_store import CONTROLLER, SCENARIO_LANGUAGE
@@ -125,9 +127,21 @@ def _fields_now(rec: Recorder, control: str) -> list[str] | None:
     return None
 
 
+def _refill(old: Mapping, now: Iterable[str]) -> tuple[dict, list[str]]:
+    """(the body for the fields a build shows now, the recorded inputs it could not give). A recorded value a user would not
+    type by default is the defect's own input: when its field is gone and it is the only such value, every new field gets
+    it (one of them may be the renamed field); with several, or without a new field, it stays ungiven."""
+    now = list(now)
+    gone = [f for f in old if f not in now and str(old[f]) != str(synth(f))]
+    new = [f for f in now if f not in old]
+    body = {f: old[f] if f in old else old[gone[0]] if len(gone) == 1 else synth(f) for f in now}
+    return body, [] if len(gone) == 1 and new else gone
+
+
 def _exercised(cls: str, where: str, rec: Recorder, ran: list[int]) -> bool:
     """Did the replay run the check that found the defect (on the new build's own answers)?"""
     es = [rec.entries[i] for i in ran]
+    where = plain_name(where)                     # "create_order (invalid input)" is a finding on create_order
     tgt = [e for e in es if where in (e["action"].get("control"), e["action"].get("name"), e["action"].get("page"))]
     if not tgt:
         return False
@@ -152,7 +166,7 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
     if _digest({k: v for k, v in scenario.items() if k != "digest"}) != scenario.get("digest"):
         raise ValidationError("regression scenario was changed after it was derived")
     rec = Recorder(act)
-    ran = []
+    ran, lost = [], []
     for st in scenario["steps"]:
         a = copy.deepcopy(st)
         if a["op"] == "click":
@@ -165,9 +179,16 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
                     now = _fields_now(rec, a.get("control"))
             if now is not None:
                 old = a.get("body") if isinstance(a.get("body"), Mapping) else {}
-                a["body"] = {f: (old[f] if f in old else synth(f)) for f in now} if old else {}
+                a["body"], gone = _refill(old, now) if old else ({}, [])
+                lost += gone
             elif a.get("body"):     # the form this build shows was not read: the old body says nothing about it (NOT_CHECKED)
                 continue
+        elif a["op"] == "api" and isinstance(a.get("body"), Mapping) and a["body"]:
+            needs = next((o.get("required") for o in surfaces.get("api") or () if o.get("name") == a.get("name")), None) or ()
+            if any(f not in a["body"] for f in needs):       # maybe renamed: fields beside the required ones are kept as recorded
+                full, gone = _refill(a["body"], needs)
+                a["body"] = {**a["body"], **full}
+                lost += gone
         obs = rec.act(a, "replay")
         ran.append(len(rec.entries) - 1)
         if a["op"] in ("click", "api"):
@@ -178,7 +199,7 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
     found, _ = confirm([{"class": cls, "where": where, "source": "replay"}], rec, surfaces)
     if found:
         outcome = "RECURRED"
-    elif _exercised(cls, where, rec, ran):
+    elif not lost and _exercised(cls, where, rec, ran):
         outcome = "NOT_RECURRED"
     else:
         outcome = "NOT_CHECKED"

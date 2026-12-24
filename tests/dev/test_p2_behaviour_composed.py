@@ -252,3 +252,176 @@ def test_gap_rework_is_bounded_and_ends_as_the_owners_question(flow):  # noqa: F
     f.worker("phase2")
     assert len(gap_tasks(f)) == 3 and not _escalations(f)                        # denied: it stays held
     assert sorted(g["attempt"] for g in f.rows("trace_gap")) == [1, 2, 3]
+
+
+# ------------------------------------------------------------------------------------------------ review 3: F1, F4, F5
+PATH3 = {"expected": {"state_changes": ["DRAFT -> SUBMITTED -> APPROVED"]}}
+THREE = ["DRAFT", "SUBMITTED", "APPROVED"]
+
+
+def row(n, method, path, body, status=200, **more):
+    return {"n": n, "test": "t", "method": method, "path": path, "status": status, "start_ms": n * 10.0, "ms": 5.0, "body": body, **more}
+
+
+@pytest.mark.parametrize("exchanges,verdict", [
+    # three orders of one answer, whatever their id field is called, and three creations
+    ([row(0, "GET", "/orders", [{"order_id": n, "status": s} for n, s in enumerate(THREE)])], "UNKNOWN"),
+    ([row(0, "GET", "/orders", [{"number": n, "status": s} for n, s in enumerate(THREE)])], "UNKNOWN"),
+    ([row(n, "POST", "/orders", {"order_id": n, "status": s}, 201) for n, s in enumerate(THREE)], "UNKNOWN"),
+    ([row(n, "POST", "/orders", {"status": s}, 201) for n, s in enumerate(THREE)], "UNKNOWN"),
+    ([row(n, "POST", "/orders", {"customer_id": 7, "status": s}, 201) for n, s in enumerate(THREE)], "UNKNOWN"),
+    ([row(n, "GET", "/orders/next", {"number_id": n, "status": s}) for n, s in enumerate(THREE)], "UNKNOWN"),
+    ([row(0, "GET", "/workflow", {"steps": [{"state": s} for s in THREE]})], "UNKNOWN"),
+    # one order's whole history in one answer: the states were told, not seen
+    ([row(0, "GET", "/orders/1", {"id": 1, "history": [{"id": 1, "state": s} for s in THREE]})], "UNKNOWN"),
+    # an order, an invoice and a parcel that happen to share the number 1
+    ([row(n, "POST", p, {"id": 1, "status": s}, 201) for n, (p, s) in enumerate(zip(("/orders", "/invoices", "/parcels"), THREE))],
+     "UNKNOWN"),
+    # what does show a transition: the order's own id field, an id its path names, one resource read again
+    ([row(0, "POST", "/orders", {"order_id": 4, "status": "DRAFT"}, 201), row(1, "POST", "/orders/4/submit", {"orderId": 4, "status": "SUBMITTED"}),
+      row(2, "GET", "/orders", [{"order_id": 3, "status": "DRAFT"}, {"order_id": 4, "status": "APPROVED"}])], "PASS"),
+    ([row(0, "POST", "/orders", {"id": "a", "status": "DRAFT"}, 201), row(1, "POST", "/orders/a/submit", {"status": "SUBMITTED"}),
+      row(2, "GET", "/orders/a", {"status": "APPROVED"})], "PASS"),
+    ([row(n, "GET", "/door", {"state": s}) for n, s in enumerate(THREE)], "PASS"),
+])
+def test_a_transition_is_seen_only_on_one_known_thing_in_two_answers(exchanges, verdict):
+    got = B.judge(PATH3, exchanges)
+    assert got["checks"]["TRANSITION_SEQUENCE"]["verdict"] == verdict, got
+
+
+def test_a_limit_needs_its_message_and_a_step_without_a_status_needs_a_success():
+    v = lambda c, ex, wire=None: {k: r["verdict"] for k, r in B.judge(c, ex, wire)["checks"].items()}          # noqa: E731
+    health = [row(0, "GET", "/health", {"ok": True})]
+    assert v({"timing": {"max_ms": 200}}, health) == {"TIMING_BOUND": "UNKNOWN"}
+    assert v({"timing": {"max_ms": 200}, "sequence": ["SEND A -> B", "SEND C -> D"]}, health, [])["TIMING_BOUND"] == "UNKNOWN"
+    two = {"timing": {"max_ms": 200}, "sequence": ["POST /a", "GET /b"]}
+    assert v(two, [row(0, "POST", "/a", {}), row(1, "GET", "/b", {}, 500)]) == {"MESSAGE_SEQUENCE": "UNKNOWN", "TIMING_BOUND": "UNKNOWN"}
+    assert v(two, [row(0, "POST", "/a", {}), row(1, "GET", "/b", {})]) == {"MESSAGE_SEQUENCE": "PASS", "TIMING_BOUND": "PASS"}
+    refused = {"timing": {"max_ms": 200}, "sequence": ["POST /a", "GET /b -> 404"]}
+    assert v(refused, [row(0, "POST", "/a", {}), row(1, "GET", "/b", {}, 404)]) == {"MESSAGE_SEQUENCE": "PASS", "TIMING_BOUND": "PASS"}
+
+
+FLOW = {"sequence": ["FLOW POST /orders#amount -> GET /ledger#total"], "expected": {}}
+
+
+@pytest.mark.parametrize("exchanges,verdict", [
+    ([row(0, "POST", "/orders", {"id": 1}, 201, sent={"amount": 41.5}), row(1, "GET", "/ledger", {"rows": [{"total": 41.5}]})], "PASS"),
+    ([row(0, "POST", "/orders", {"amount": 41.5}, 201), row(1, "GET", "/ledger", [{"total": 41.5}])], "PASS"),            # answered
+    ([row(0, "POST", "/orders", {}, 201, sent={"amount": 41.5}), row(1, "GET", "/ledger", [{"total": 40.5}])], "UNKNOWN"),  # changed
+    ([row(0, "POST", "/orders", {}, 201, sent={"amount": 41.5}), row(1, "GET", "/ledger", [{"other": 41.5}])], "UNKNOWN"),
+    ([row(0, "GET", "/ledger", [{"total": 41.5}]), row(1, "POST", "/orders", {}, 201, sent={"amount": 41.5})], "UNKNOWN"),
+    ([row(0, "GET", "/ledger", [{"total": 41.5}]), row(1, "POST", "/orders", {}, 201, sent={"amount": 41.5}),
+      row(2, "GET", "/ledger", [{"total": 41.5}])], "UNKNOWN"),                                                       # it was there before
+    ([row(0, "POST", "/orders", {}, 400, sent={"amount": 41.5}), row(1, "GET", "/ledger", [{"total": 41.5}])], "UNKNOWN"),  # refused
+    ([row(0, "POST", "/orders", {}, 201, sent={"amount": True}), row(1, "GET", "/ledger", [{"total": True}])], "UNKNOWN"),
+])
+def test_a_data_flow_is_what_was_given_read_back_later(exchanges, verdict):
+    assert B.judge(FLOW, exchanges)["checks"]["DATA_FLOW_ASSERTION"]["verdict"] == verdict
+
+
+def test_overlapping_requests_are_judged_round_by_round():
+    c = {"sequence": ["CONCURRENT 2 POST /seats/{id}/book -> 1x201 1x409"], "expected": {}}
+    pair = lambda k, st, gap=1.0: [{**row(0, "POST", f"/seats/{k}/book", {}, s), "start_ms": k * 100 + n * gap}             # noqa: E731
+                                   for n, s in enumerate(st)]
+    rounds = lambda *rs: [dict(x, n=n) for n, x in enumerate(x for r in rs for x in r)]                                # noqa: E731
+    v = lambda ex: B.judge(c, ex)["checks"]["INTERLEAVING"]["verdict"]                                               # noqa: E731
+    good = [pair(k, (201, 409)) for k in range(B.MIN_ROUNDS)]
+    assert v(rounds(*good)) == "PASS" and v(rounds(*good[1:])) == "UNKNOWN"
+    assert v(rounds(*good, pair(9, (201, 201)))) == "FAIL"                                       # one seat sold twice
+    assert v(rounds(*(pair(k, (201, 409), gap=50.0) for k in range(9)))) == "UNKNOWN"            # one after the other
+    assert v(rounds(*(pair(k, (201,)) for k in range(9)))) == "UNKNOWN"
+    assert B.judge({"sequence": ["CONCURRENT 2 POST /x -> 1x201"], "expected": {}}, []) is None       # the answers do not add up
+
+
+def test_the_kind_of_a_criterion_comes_from_the_design_and_a_plain_pass_does_not_prove_it():
+    from asmh.sched.phase2_design import unstated_behaviour
+    from asmh.sched.phase2_trace import behaviour_kinds
+    from asmh.thread.trace_behaviour import assess
+    ifs = [{"id": "IF-A", "kind": "API_OPERATION", "realises": ["R.1", "R.2"], "signature": {"operation": "POST /orders"}},
+           {"id": "IF-B", "kind": "API_OPERATION", "realises": ["R.1"], "signature": {"operation": "GET /ledger"}}]
+    flow_ = {"event": "order.paid", "producer": "IF-A", "consumer": "IF-B"}
+    comp = lambda seq, *flows: {"interfaces": ifs, "data_flows": list(flows), "test_obligations": [               # noqa: E731
+        {"id": "TO-1", "tier": 2, "criteria": ["R.1", "R.2"], "interfaces": ["IF-A"], "contract": {"sequence": seq}}]}
+    kinds, obls = behaviour_kinds(comp(["pay it"], flow_))
+    assert kinds == {"R.1": "DATA_FLOW"} and len(unstated_behaviour(comp(["pay it"], flow_))) == 1
+    seen = [{"obligation": "TO-1", "kind": "TEST", "verdict": "PASS", "observed_by": "asmh-verification-controller",
+             "artifact_versions": {"E": "1"}, "release": None}]
+    got = assess(kinds["R.1"], obls["R.1"], seen, artifact_versions={"E": "1"}, release=None)
+    assert got["behavioural"] == "NOT_ASSESSED" and got["gap"]["role"] == "DESIGN"
+    stated = comp(FLOW["sequence"], flow_)
+    assert behaviour_kinds(stated)[0]["R.1"] == "DATA_FLOW" and unstated_behaviour(stated) == []
+    assert behaviour_kinds(comp([], flow_, {**flow_, "event": "order.sent"}))[0]["R.1"] == "CROSS_COMPONENT_INVARIANT"
+    assert behaviour_kinds(comp(["CONCURRENT 2 POST /orders -> 1x201 1x409"]))[0] == {"R.1": "CONCURRENCY", "R.2": "CONCURRENCY"}
+    say = {"sequence": ["FLOW POST /orders#a -> GET /ledger#b", "FLOW POST /orders#a -> GET /elsewhere#b", "pay it"]}
+    assert B.submitted_steps(say, ifs) == say["sequence"][:1]                                    # only operations of the design
+
+
+def test_a_concurrency_text_is_routed_only_with_the_overlap_stated():
+    from asmh.verify.capabilities import register_limit
+    texts = {"R.1": {"given": "a free seat", "when": "two concurrent bookings arrive", "then": "one is refused with 409"}}
+    ob = lambda *seq: {"id": "TO-1", "level": "INTEGRATION", "criteria": ["R.1"], "contract": {"sequence": list(seq)}}       # noqa: E731
+    step = "CONCURRENT 2 POST /seats/{id}/book -> 1x201 1x409"
+    limit = lambda o, route="BLACK_BOX_TEST", phase=2: register_limit(o, {"interfaces": []}, route, criteria_texts=texts, phase=phase)  # noqa: E731
+    assert limit(ob(step)) is None
+    assert "CONCURRENT <n>" in limit(ob("book it twice")) and "concurrency harness" in limit(ob(step), phase=1)
+    assert "concurrency harness" in limit(ob(step), route="IN_PROCESS_TEST")
+
+
+CONCURRENT_SERVER = '''
+import http.server, json, threading, time
+SEATS, LOCK = {}, threading.Lock()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        seat = self.path.split("/")[2]
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        time.sleep(0.05)
+        with LOCK:
+            code = 409 if seat in SEATS else 201
+            SEATS.setdefault(seat, body["who"])
+        self.out(code, {"seat": seat})
+    def do_GET(self):
+        self.out(200, {"holder": SEATS.get(self.path.split("/")[2])})
+    def out(self, code, body):
+        body = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+'''
+
+
+def test_the_recorder_sees_threads_and_what_was_sent(tmp_path):
+    """The real recorder in a driver-like process, against a real server: rounds sent from two threads, a value read back."""
+    import http.server
+    import os
+    import subprocess
+    import sys
+    import threading
+    ns: dict = {}
+    exec(CONCURRENT_SERVER, ns)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ns["H"])
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    drive = '''
+import threading, urllib.error, urllib.request
+base = "http://127.0.0.1:%s" % _os.environ["ASMH_TARGET_PORT"]
+def book(seat, who):
+    r = urllib.request.Request(base + "/seats/%s/book" % seat, data=_json.dumps({"who": who}).encode(), method="POST")
+    try:
+        urllib.request.urlopen(r).read()
+    except urllib.error.HTTPError as e:
+        e.read()
+for n in range(6):
+    ts = [threading.Thread(target=book, args=(n, "%s%d" % (w, n))) for w in "ab"]
+    [t.start() for t in ts]; [t.join() for t in ts]
+for n in range(6):
+    urllib.request.urlopen(base + "/seats/%d/holder" % n).read()
+_asmh_write()
+'''
+    out = tmp_path / "observed.json"
+    env = {**os.environ, "ASMH_TARGET_HOST": "127.0.0.1", "ASMH_TARGET_PORT": str(srv.server_port)}
+    r = subprocess.run([sys.executable, "-c", B.RECORDER.replace("/out/observed.json", str(out)) + drive], env=env, capture_output=True, text=True)
+    srv.shutdown()
+    assert r.returncode == 0, r.stderr
+    seen = B.read_record(out.read_text())
+    got = B.judge({"sequence": ["CONCURRENT 2 POST /seats/{id}/book -> 1x201 1x409", "FLOW POST /seats/{id}/book#who -> GET /seats/{id}/holder#holder"],
+                   "expected": {}}, seen)
+    assert {k: c["verdict"] for k, c in got["checks"].items()} == {"INTERLEAVING": "PASS", "DATA_FLOW_ASSERTION": "PASS"}, got

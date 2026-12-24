@@ -216,13 +216,13 @@ def _target(a: Mapping) -> str | None:
     return {"api": a.get("name"), "click": a.get("control"), "page": a.get("page")}.get(a.get("op"))
 
 
-def _base(where: str) -> str:
+def plain_name(where: str) -> str:
     return re.sub(r" \(invalid input\)$", "", str(where))
 
 
 def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | None:
     """Indices of recorded entries on which the generic oracle of ``cls`` confirms a defect at ``where``; None if it does not."""
-    w = _base(where)
+    w = plain_name(where)
     acts = [e for e in log if _target(e["action"]) == w]
     nxt = {e["i"]: log[e["i"] + 1] if e["i"] + 1 < len(log) else None for e in log}
     if cls == "SERVER_ERROR":

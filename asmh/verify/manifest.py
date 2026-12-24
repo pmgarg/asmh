@@ -159,8 +159,9 @@ def judges_cli_output(check: Mapping, manifest, realisers: Iterable[Mapping]) ->
     """A CLI channel check of a command-line product (category CLI_TOOL) whose deterministic oracle judges what a declared command
     says. What kind of criterion it is comes from the approved design, never from the manifest: every interface that realises
     it (``realisers``) is declared PURE there. A command that writes, installs or packages keeps CR-0018's journey, since it
-    could do nothing and still print or exit as expected. An oracle a silent command would satisfy does not count: an empty
-    expected output, a property of one value, or an exit status other than an error code the design declares."""
+    could do nothing and still print or exit as expected. An oracle a silent command would satisfy does not count: each is
+    evaluated against a command that prints nothing and exits 0, and a property needs two values. An exit status counts only
+    as an error code the design declares."""
     realisers = list(realisers)
     if not realisers or any(interface_state(i) != "PURE" for i in realisers):
         return False
@@ -175,11 +176,14 @@ def judges_cli_output(check: Mapping, manifest, realisers: Iterable[Mapping]) ->
         return kind == "EXPECTED_OUTPUT" and type(o.get("expected")) is int and o["expected"] in declared
     if field not in ("stdout", "stderr", "json"):
         return False
-    if kind == "EXPECTED_OUTPUT":
-        return o.get("expected") not in (None, "", b"")
     if kind == "PROPERTY":
-        return o.get("property") in OR.PROPERTIES and len(acts) > 1
-    return kind in ("NUMERICAL", "DIFFERENTIAL")
+        if o.get("property") not in OR.PROPERTIES or len(acts) < 2:
+            return False
+        o = {"observations": list(range(len(acts))), **o}
+    elif kind == "EXPECTED_OUTPUT" and o.get("expected") is None:
+        return False
+    silent = {"observation": {"status": "PASS", "exit_code": 0, "stdout": "", "stderr": ""}}
+    return kind in ("EXPECTED_OUTPUT", "PROPERTY", "NUMERICAL", "DIFFERENTIAL") and OR.evaluate(dict(o), [silent] * len(acts))[0] != "PASS"
 
 
 def cli_observations(manifest, criterion: str, *, checks: bool, interfaces=None) -> tuple[list[Mapping], list[Mapping]]:
