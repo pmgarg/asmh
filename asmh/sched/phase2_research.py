@@ -459,7 +459,7 @@ class ResearchPlane:
                 if asked == "DENIED":
                     raise PolicyDenied(f"the REVIEW of lowering the research depth of {task_id} was denied (C09.1)")
                 if asked != "REQUESTED":                 # none, or a grant that has expired: ask (again), once
-                    self._request(pid, "REVIEW", q.entity_id, content_digest(q.data), [f"human:{actor['id']}"])
+                    self._request(pid, "REVIEW", q.entity_id, content_digest(q.data), [str(actor["id"])])
                 return {"status": "REVIEW_REQUESTED", "level": p.data["level"]}
             raise
         self._put(DEPTH, rid, {**{k: v for k, v in thaw(p.data).items() if k != "project_id"}, "level": new.level,

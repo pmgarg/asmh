@@ -327,14 +327,20 @@ class Directory:
 SOD_UNKNOWN = "the record does not name its requester and authors: separation of duties cannot be checked (fail closed)"
 
 
+PRINCIPAL_KINDS = ("human", "agent_role", "service")
+
+
 def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
     """Everyone separation of duties excludes: the requester (`created_by.id`) and every listed author. None when the
-    record lacks either (review P01 sweep: a missing authority field is never read as "nobody")."""
+    record lacks either (review P01 sweep: a missing authority field is never read as "nobody"). An author written with
+    the kind of principal ("human:olivia") excludes that principal too: the approver is compared by the bare id, and a
+    requester that writes its author another way must not open the guard (review 4 R4B-1)."""
     by, authors = data.get("created_by"), data.get("authors")
     if not isinstance(by, Mapping) or not isinstance(by.get("id"), str) or not by["id"] \
             or not isinstance(authors, (list, tuple)) or not all(isinstance(a, str) for a in authors):
         return None
-    return frozenset({by["id"], *authors})
+    parties = {by["id"], *authors}
+    return frozenset(parties | {p.partition(":")[2] for p in parties if p.partition(":")[0] in PRINCIPAL_KINDS})
 
 
 @dataclass

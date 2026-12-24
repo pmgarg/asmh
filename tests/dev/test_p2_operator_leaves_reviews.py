@@ -130,7 +130,7 @@ def test_a_refused_decision_of_the_operator_goes_to_the_person_and_blocks_no_oth
     f = x.f
     res = f.new_product()
     f.step()
-    f.research.set_depth(res, 1, {"id": TP.RR.OWNER_ID, "kind": "human"})
+    f.research.set_depth(res, 1, dict(IF.OWNER))                 # another person than the one who signs the decision below
     (depth,) = reviews(f)
     run, tok = f.start(res)
     assert f.propose(res, run, tok, "research_plan.update", {"plan": f.by_run(run, f.bodies().std_plan())})["status"] == "ACCEPTED"
