@@ -221,6 +221,19 @@ class ExecutorCommandRunner:
                           bool(r.timed_out) or code == "137", (log or r.log_tail)[-600:] if failed else "")
 
 
+def accepted_repository(engine: Any, project_id: str) -> str | None:
+    """The commit of the existing repository the owner accepted at the project's intake (CR-0010): its baseline 0 as the integration
+    controller wrote it. None: ASMH created the repository, or the record is another writer's."""
+    with engine.store.read() as u:
+        v = ReadView(u)
+        for p in u.projections.list(f"record:{BASELINE_RECORD}"):
+            if (p.data.get("project_id") == project_id and p.data.get("sequence") == 0
+                    and p.data.get("intake") == "BROWNFIELD_BASELINE_INDEX"
+                    and provenance_problem(v, BASELINE_RECORD, p.entity_id, INTEGRATION_CONTROLLER) is None):
+                return p.data.get("commit")
+    return None
+
+
 class RepositoryUnderstanding:
     def __init__(self, engine: Any, project_id: str, *, repo_of: Callable[[str], Any], workdir: Path,
                  clock: Callable[[], str], runner: CommandRunner | None = None, command_timeout_s: int = 1800,
@@ -490,12 +503,7 @@ class RepositoryUnderstanding:
     def existing_repository(self) -> bool:
         """The project works on a repository that existed before it: its baseline 0, as the integration controller wrote it,
         is the commit the owner accepted at intake (CR-0010), not ASMH's own empty initial commit."""
-        with self.engine.store.read() as u:
-            v = ReadView(u)
-            return any(p.data.get("project_id") == self.project_id and p.data.get("sequence") == 0
-                       and p.data.get("intake") == "BROWNFIELD_BASELINE_INDEX"
-                       and provenance_problem(v, BASELINE_RECORD, p.entity_id, INTEGRATION_CONTROLLER) is None
-                       for p in u.projections.list(f"record:{BASELINE_RECORD}"))
+        return accepted_repository(self.engine, self.project_id) is not None
 
     def mutation_scope(self, task_id: str, candidate: str, repo: Any) -> dict | None:
         """Owner decision 8 of 2026-12-24: what level 3 mutates in ``candidate``; None on a repository ASMH created. It trusts this

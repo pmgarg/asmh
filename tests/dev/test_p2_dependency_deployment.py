@@ -13,22 +13,26 @@ import json
 
 import pytest
 
-from asmh.core.api import InMemoryStateStore, thaw
+from asmh.core.api import InMemoryStateStore, new_id, thaw
 from asmh.evals import deployment as D
 from asmh.evals import deployment_dependencies as DD
 from asmh.security import admission
 from asmh.security.api import GuardedFetcher
 from asmh.security.source_archives import GITHUB
 from asmh.sched.integration import plane as PLANE
+from asmh.sched.integration.githost import GitHost
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p2_native_trial as T
 from tests.dev.discovery_world import ROOT
 from tests.dev.policy_fixtures import PROPOSED
+from tests.dev.repo_fixture import git, make_repo
 from tests.dev.test_at_production_root import _register
 from tests.dev.test_dep_controller import SOURCE, Registry as Pypi
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_intake_baseline import checks
 from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtures)
 from tests.dev.test_native_verify import NATIVE, needs_native
+from tests.dev.test_p2_mutation_scope import _intake
 from tests.dev.test_p2_native_trial import library  # noqa: F401 (fixture)
 from tests.dev.test_p2_source_archives import REPO, host, proposed_registry  # noqa: F401 (fixtures)
 from tests.dev.test_p2_source_archives_composed import FILES
@@ -231,3 +235,43 @@ def test_phase_1_composes_no_dependency_path(world, approve, base_registry, monk
                                               **ports)(p.prj) == "plane"
     assert seen["product_of"] is ports["product_of"] and "dependencies" not in seen and "merge_ports" not in seen
     assert p.cp.dependency_check_of(p.prj) is None
+
+
+def test_what_the_owner_accepted_with_an_existing_repository_is_no_new_dependency(world, proposed_registry, tmp_path):  # noqa: F811
+    """FR-RL-01 is about every new or changed dependency. simdjson carries scripts/javascript/package.json: unchanged since the accepted
+    intake it is neither. Probes: no intake, another writer's intake, changed, moved, added, a link, asmh.deps.json, phase 1."""
+    config, fetchers, _ = world
+    repo = make_repo(tmp_path / "r", {"lib.c": "int f;\n", "scripts/javascript/package.json": '{"dependencies": {"a": "1"}}\n',
+                                      "asmh.deps.json": "{}\n", "tools/requirements.txt": "b==1\n"}) and tmp_path / "r"
+    accepted = git(repo, "rev-parse", "HEAD")
+    p = _platform(proposed_registry)
+    assert _compose(p, config(admission_policy=str(V4), source_archives=[]), fetchers).controller is not None
+    p.cp.integration_controller(GitHost(repo), checks(), project_id=p.prj)
+    subject = {"principal": "asmh-integration-controller", "kind": "service", "role": "controller"}
+
+    def problems():
+        host, out = GitHost(repo), tmp_path / new_id("art")
+        git(repo, "add", "-A")
+        return sorted(x.split(":")[0] for x in p.cp.dependency_check_of(p.prj)(host.export_tree(git(repo, "write-tree"), out), subject=subject))
+    every = ["asmh.deps.json", "scripts/javascript/package.json", "tools/requirements.txt"]
+    assert problems() == every                                                                       # no accepted repository
+    _intake(p, repo, accepted, "BROWNFIELD_BASELINE_INDEX", actor=IF.SVC, key="other")
+    assert problems() == every                                                                       # not the controller's record
+    _intake(p, repo, accepted, "BROWNFIELD_BASELINE_INDEX")
+    assert problems() == ["asmh.deps.json"]                                                          # always checked
+    (repo / "asmh.deps.json").unlink()
+    (repo / "lib.c").write_text("int g;\n")
+    assert problems() == []
+    js = repo / "scripts/javascript/package.json"
+    text = js.read_text()
+    js.write_text(text.replace('"1"', '"2"'))
+    assert problems() == ["scripts/javascript/package.json"]
+    js.rename(repo / "package.json")
+    (repo / "package.json").write_text(text)
+    assert problems() == ["package.json"]                                                            # the same bytes at a new path
+    (repo / "package.json").unlink()
+    (repo / "copy").write_text(text)
+    js.symlink_to("../../copy")
+    assert problems() == ["scripts/javascript/package.json"]
+    p.cp.deployed_phase = 1
+    assert problems() == ["scripts/javascript/package.json", "tools/requirements.txt"]

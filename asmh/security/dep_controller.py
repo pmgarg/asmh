@@ -511,13 +511,18 @@ class DependencyController:
         policy or fact change). It never installs or passes a merge check again."""
         self.admissions.revoke(admission_id, reason=reason, by=by)
 
-    def merge_check(self, tree: Path, *, subject: Mapping[str, Any]) -> list[str]:
+    def merge_check(self, tree: Path, *, subject: Mapping[str, Any],
+                    accepted: Mapping[str, str] | None = None) -> list[str]:
         """The merge-boundary re-check (re-review CP16-04; D's integration controller calls it on the exact merge
         tree). The tree declares its third-party dependencies only in `asmh.deps.json`. Every entry must be covered,
         with the same name, version and sha256, by a product-scope admission of this project that is current now
         (`current`). A tree that declares dependencies any other way (a manifest of another tool or ecosystem) is
-        refused: unsupported ecosystems fail closed. Returns the problems; empty means the dependencies may merge."""
-        return merge_dependency_problems(Path(tree), self, subject=subject)
+        refused: unsupported ecosystems fail closed. Returns the problems; empty means the dependencies may merge.
+
+        ``accepted`` {path: git blob id}: the regular files of the existing repository the owner accepted at intake (phase 2). FR-RL-01
+        admits every NEW OR CHANGED dependency; a manifest that is byte for byte the accepted one at the same path is neither. Any other
+        manifest is refused as before, and `asmh.deps.json` is always checked."""
+        return merge_dependency_problems(Path(tree), self, subject=subject, accepted=accepted)
 
     def _root_of(self, ca) -> str:
         with self.engine.store.read() as u:
@@ -561,12 +566,23 @@ def _pyproject_problems(path: Path) -> list[str]:
     return out
 
 
-def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subject: Mapping[str, Any]) -> list[str]:
+def _is_accepted(p: Path, blob: str | None) -> bool:
+    """p is a regular file with exactly the content of the git blob (sha1 or sha256 object ids)."""
+    if not blob or p.is_symlink():
+        return False
+    data = p.read_bytes()
+    return hashlib.new("sha256" if len(blob) == 64 else "sha1", b"blob %d\0" % len(data) + data).hexdigest() == blob
+
+
+def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subject: Mapping[str, Any],
+                              accepted: Mapping[str, str] | None = None) -> list[str]:
     problems: list[str] = []
     for p in sorted(tree.rglob("*")):
         rel = p.relative_to(tree)
         if ".git" in rel.parts or not p.is_file():
             continue
+        if accepted and p.name != DEPS_FILE and _is_accepted(p, accepted.get(rel.as_posix())):
+            continue                                             # not new and not changed since the owner accepted the repository
         if p.name in FOREIGN_MANIFESTS or _FOREIGN_RE.search(p.name):
             problems.append(f"{rel}: a dependency manifest the controller does not mediate (unsupported ecosystem "
                             f"or installer): refused")

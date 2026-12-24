@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError
+from asmh.core.api import AsmhError, ValidationError
 from asmh.security.api import GithubArchives, GuardedFetcher, OrgContext, PypiRegistry, RegistrySource, verified_policy
 
 DEPENDENCY_ENV = "ASMH_DEPENDENCY_CONFIG"

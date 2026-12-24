@@ -85,7 +85,7 @@ from asmh.sched.phase2_owner_ops import OwnerOperations
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
 from asmh.sched.phase2_design import DesignCompiler
-from asmh.sched.phase2_repo import RepositoryUnderstanding, brownfield_index_verified
+from asmh.sched.phase2_repo import RepositoryUnderstanding, accepted_repository, brownfield_index_verified
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
@@ -3292,7 +3292,15 @@ class ControlPlane:
         the project's composed dependency controller, or None when the project has none (D's check then refuses the
         merge tree: fail closed, never an unchecked merge)."""
         ctl = self._dependencies.get(project_id)
-        return ctl.merge_check if ctl is not None else None
+        if ctl is None or self.deployed_phase < 2:
+            return ctl.merge_check if ctl is not None else None
+
+        def check(tree: Any, *, subject: Mapping[str, Any]) -> list:
+            # phase 2 works on existing repositories: what the owner accepted at intake is no new or changed dependency (FR-RL-01)
+            commit, integration = accepted_repository(self.engine, project_id), self._integration.get(project_id)
+            accepted = integration.host.regular_files(commit) if commit and integration is not None else None
+            return ctl.merge_check(tree, subject=subject, accepted=accepted)
+        return check
 
     def source_archives(self, project_id: str, *, registry: Any, org: Any, wheelhouse: Any) -> Any:
         """Owner decision 6 (phase 2): the project's controller for source archives its test command reads (B's

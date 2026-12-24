@@ -145,6 +145,12 @@ class GitHost:
         out = self._git("ls-tree", "-r", "-z", "--name-only", _sha(tree, "tree")).stdout
         return sorted(x for x in out.split("\0") if x)
 
+    def regular_files(self, commit: str) -> dict[str, str]:
+        """{path: blob id} of every regular file of ``commit`` (no links, no submodules)."""
+        out = self._git("ls-tree", "-r", "-z", _sha(commit, "commit")).stdout
+        rows = (x.split("\t", 1) for x in out.split("\0") if x)
+        return {path: meta.split()[2] for meta, path in rows if meta.startswith("100")}
+
     def export_tree(self, tree: str, dest: Path) -> Path:
         """Write the files of ``tree`` (the exact merge tree) into ``dest`` (new or empty directory) for a check that
         reads a directory, such as B's dependency merge check. Checkpoint 22 FEVALS-01: the exact tree
