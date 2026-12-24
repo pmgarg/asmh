@@ -153,6 +153,21 @@ def test_a_defect_goes_from_session_to_a_closed_route_through_review_and_a_later
     assert "REOPENED" in {r["status"] for r in d.routes().values()} and len(defect_tasks(p)) > n
 
 
+def test_a_removed_control_leaves_the_admitted_test_open_and_the_reason_names_what_a_person_must_do(sq):
+    """Review 4, CV8: a build without the recorded control neither passes nor hides why."""
+    p = world(sq)
+    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})
+    d, sid, _f, _l = cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    product = TPV.RPV.SimProduct(TPV.RPV.SAMPLE_PRODUCT, set(), packaged=False)
+    gone = lambda a: {"status": "FAIL", "error": "no such control"} if a.get("control") == "add-expense" else product.act(a)  # noqa: E731
+    replays = d.phase2._replays(p.prj, set(), gone, TPV.SIM_MANIFEST)
+    assert replays[sid]["outcome"] == "NOT_CHECKED" and replays[sid]["admitted"]
+    v = d.phase2.verdict({"phases": {"START": "PASS"}, "replays": replays, "exploration": {}}, {"verdict": "PASS", "reasons": []})
+    (why,) = [r for r in v["reasons"] if r.startswith("regression replay")]
+    assert v["verdict"] == "UNVERIFIABLE" and "add-expense" in why and "A person must act" in why and "under the recorded name" in why
+    assert d.phase2.regressions({sid: "NOT_CHECKED"}, {"replays": replays}) == {sid: "NOT_CHECKED"}
+
+
 def test_the_maintenance_round_runs_the_defect_work_and_the_task_is_scheduled(sq):
     p = world(sq)
     s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})

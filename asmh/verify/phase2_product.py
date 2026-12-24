@@ -129,7 +129,10 @@ class Phase2Product:
                 _fresh(act)
                 r = replay_native(sc, act) if sc.get("form") == "NATIVE_REPLAY" else replay(sc, act, job_inputs(manifest))
             if admitted and r["outcome"] == "NOT_CHECKED" and problem is None:
-                problem = "the admitted regression test could not be exercised on this build"
+                # nothing in the control plane withdraws an admitted scenario, so the reason names what does end this state
+                problem = (f"the admitted regression test of {sc['class']} at {str(sc.get('where'))[:80]!r} could not be exercised on this "
+                           "build: its page, control, operation or field is missing or did not answer. A person must act: have the build "
+                           "offer it again under the recorded name, or decide with the owner that this test no longer applies")
             out[sid] = {**r, "scenario": sid, "class": sc["class"], "where": sc.get("where"), "reproduction": sc["steps"],
                         "admitted": admitted, "problem": problem}
         return out
