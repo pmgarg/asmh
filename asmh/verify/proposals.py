@@ -88,14 +88,15 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                         judge_job_of: Callable[[Mapping], tuple] | None = None,
                         configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None,
                         compilation_of: Callable[[str], Mapping | None] | None = None,
-                        criteria_texts_of: Callable[[str], Mapping] | None = None, phase: int = 1
-                        ) -> dict[str, Callable]:
+                        criteria_texts_of: Callable[[str], Mapping] | None = None, phase: int = 1,
+                        calibrations_of: Callable[[str], Any] | None = None) -> dict[str, Callable]:
     """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
     so A's pipeline rejects it as having no committer). ``criteria_texts_of(project_id)``: the approved criteria's
     given/when/then (asmh.verify.api.criteria_texts over committed state), which the capability check at submit routes
     with (cold review 4 N4-04); with ``compilation_of`` composed and no texts port, every submit is refused (fail
     closed). ``phase``: the control plane's deployed phase (from 2 on a library obligation is tested by the controller's
-    test host: a body that is data, asmh.verify.testhost_tests)."""
+    test host: a body that is data, asmh.verify.testhost_tests). ``calibrations_of(project_id)``: the performance calibrations of the
+    project's verification plane; without them a PERFORMANCE oracle is refused (CR-0022)."""
     out: dict[str, Callable] = {}
 
     if all((protected_store_of, obligation_of, approved_criteria_of, critical_of, test_body_of, request_test_review)):
@@ -158,7 +159,8 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                 if comp is None or phase < NATIVE_PHASE:
                     raise PolicyDenied("a test host test is admitted only from phase 2, for a library obligation of the "
                                        "current design")
-                bad = parse_testhost(bytes(content))[1]
+                cal = calibrations_of(pid) if calibrations_of is not None else None
+                bad = parse_testhost(bytes(content), *([cal.problem] if cal is not None else []))[1]
                 if bad:
                     raise PolicyDenied("test host test refused: " + "; ".join(bad)[:1500])
             elif test.get("mode") == "BLACK_BOX":

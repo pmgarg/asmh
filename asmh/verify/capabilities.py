@@ -36,7 +36,8 @@ Routes (the integration code as of CR-0020):
   expect_listed and expect_stored steps; in phase 1 it is the verifying route only for CLI-only criteria (CR-0018).
 * ``TEST_HOST_CHECK`` (phase 2, S2.7.4; CONTROLLER_OBSERVED, tier 1 or 2): a protected test whose body is data (declared
   library API, calls and oracles, asmh.verify.testhost_tests), run by the controller's generated test host against the
-  INSTALLED library of a C or C++ ``LIBRARY_API`` interface. Every call runs in a fresh process without network, so it
+  INSTALLED library of a C or C++ ``LIBRARY_API`` interface. Every call runs in a fresh process without network, with
+  the objects it is made on constructed there from declared data (a member function of a class is a call like any other), so it
   observes results and exceptions, never state kept between calls, side effects or timing. ``phase`` (the control
   plane's deployed phase) opens it; every router defaults to phase 1, where it does not exist (fail closed). From phase
   2 a journey also runs a C or C++ command (the native CLI sandbox).

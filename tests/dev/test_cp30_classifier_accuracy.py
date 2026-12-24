@@ -55,7 +55,8 @@ class _Store:
 
     @contextmanager
     def read(self):
-        yield SimpleNamespace(projections=SimpleNamespace(list=lambda: list(self.rows)))
+        yield SimpleNamespace(projections=SimpleNamespace(list=lambda: list(self.rows)),
+                              events=SimpleNamespace(since=lambda *_a, **_k: []))
 
     def iter_events(self):
         return iter(())

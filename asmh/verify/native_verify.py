@@ -64,6 +64,7 @@ class NativeToolchain:
     stop: Callable[[], bool] | None = None
     # owner decision 6: place(admission_id, target, subject=) of the project's source archive controller (None: none composed)
     place_archive: Callable[..., Any] | None = None
+    calibrations: Any = None            # asmh.verify.performance_calibration; None: every PERFORMANCE oracle is refused (CR-0022)
 
     def identity(self) -> dict:
         from asmh.verify.service import ExecutorUnavailable
@@ -116,7 +117,8 @@ class NativeSession:
     def __enter__(self) -> "NativeSession":
         man = {"build": {"command": list(self.native["build_command"]), "artifact": self.native["artifact"]},
                "install": {"script": self.native["install_script"]}}
-        self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant, instrument=self.instrument)
+        self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant,
+                                   instrument=self.instrument, members=True)
         self._sb.__enter__()
         return self
 
@@ -196,12 +198,18 @@ class NativeSession:
         files = {p: (Path(self.fc.root) / p).read_text(errors="replace") for p in self.fc.files if not (Path(self.fc.root) / p).is_symlink()}
         return NC.collect(self._sb, self.native["test_command"], files, self.timeout_s, data=self._test_archives())
 
+    def _performance(self, library: Mapping, call: Mapping) -> tuple[str, str | None, str]:
+        if self.mutant is not None:                           # level 3 asks whether wrong RESULTS are found; a mutant is not timed
+            return "PASS", None, ""
+        return self.tool.calibrations.judge(self.fc.commit, library, call, self._sb.act)
+
     def protected(self, body: bytes) -> tuple[str, str | None, str]:
         """Level 2 or 3: one protected test host test against the installed library. ``observed`` then holds what a quality target
         is measured with (S2.2.3): the controller's own measure of each call's process, start-up included, and its peak memory.
         The time the host program states for a call is made in the library's own process and is not used."""
         self.observed = None
-        spec, probs = TT.parse(body)
+        cal = self.tool.calibrations
+        spec, probs = TT.parse(body, *([cal.problem] if cal is not None else []))
         if spec is None:
             return "UNVERIFIABLE", "TEST_REFUSED", "; ".join(probs)[:300]
         self._check()
@@ -220,7 +228,7 @@ class NativeSession:
         def act(a: dict) -> Mapping:
             seen.append(self._sb.act(a))
             return seen[-1]
-        out = TT.judge(spec, act)
+        out = TT.judge(spec, act, (lambda call: self._performance(spec["library"], call)) if cal is not None else None)
         ms, mem = [o.get("process_ms") for o in seen], [o.get("mem_mb") for o in seen]
         self.observed = {"latency_ms": sorted(ms) if ms and None not in ms else None,
                          **({"peak_memory_bytes": int(max(mem) * 1024 ** 2)} if mem and None not in mem else {})}

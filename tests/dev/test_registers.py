@@ -828,7 +828,25 @@ def _probe_native_own_tests():
     return bad
 
 
+def _probe_performance_calibration():
+    """Owner decision 9: a candidate passes only on enough timed returns within the bound of a current calibration bound to it."""
+    from asmh.verify.performance_calibration import PerformanceCalibrations
+    env = {"body_digest": "d", "body": {"runs": [[10.0] * 20] * 3, "median_ms": 10.0, "bound": {"max_ms": 8.0}}}
+
+    def outcome(ms=7.0, out="RETURNED", current=(env, ""), bound=True):
+        cal = PerformanceCalibrations(None, "prj", None, None, None)
+        cal.current, cal._bind = (lambda w: current), (lambda *a: bound)
+        n = iter(range(1000))
+        return cal.judge("c", {}, {}, lambda a: {"outcome": out, "process_ms": ms(next(n)) if callable(ms) else ms})[0]
+    assert outcome() == "PASS"
+    cases = {"no calibration": {"current": (None, "none")}, "bound to another": {"bound": False}, "slow": {"ms": 8.1}, "no time": {"ms": None},
+             "NaN": {"ms": float("nan")}, "zero": {"ms": 0}, "noisy": {"ms": lambda i: 1.0 if i % 2 else 7.9},
+             **{o: {"out": o} for o in ("CRASH", "TIMEOUT", "EXITED", "EXCEPTION", "SETUP_EXCEPTION", "NOT_RUN", None)}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
 PROBES = {
+    "verify.performance_calibration:PerformanceCalibrations.judge": _probe_performance_calibration,
     "verify.behaviour:judge": _probe_behaviour_judge,
     "verify.testhost_tests:judge": _probe_testhost_judge,
     "verify.native_verify:NativeSession.own_tests": _probe_native_own_tests,

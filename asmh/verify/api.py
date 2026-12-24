@@ -279,10 +279,13 @@ __all__ += ["ABI_CLASS", "ABI_TOOL", "AbiAnalyzer", "analyze_library_change", "r
 from asmh.verify.capabilities import PROTOCOL_TEST, TEST_HOST_CHECK, native_library, protocol_obligation  # noqa: E402
 from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnvironment  # noqa: E402
 from asmh.verify.obligations import is_tested_command  # noqa: E402
-from asmh.verify.testhost_tests import CLI_EXAMPLE as TESTHOST_CLI_EXAMPLE, EXAMPLE as TESTHOST_EXAMPLE, LANGUAGE as TESTHOST_LANGUAGE  # noqa: E402
+from asmh.verify.performance_calibration import PerformanceCalibrations  # noqa: E402  (owner decision 9, CR-0022)
+from asmh.verify.testhost_tests import (CLI_EXAMPLE as TESTHOST_CLI_EXAMPLE, EXAMPLE as TESTHOST_EXAMPLE,  # noqa: E402
+                                         LANGUAGE as TESTHOST_LANGUAGE, MEMBER_EXAMPLE as TESTHOST_MEMBER_EXAMPLE)
 
-__all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_CLI_EXAMPLE", "is_tested_command", "TESTHOST_EXAMPLE", "TESTHOST_LANGUAGE", "TEST_HOST_CHECK", "VerifierEnvironment",
-            "native_library", "PROTOCOL_TEST", "protocol_obligation"]
+__all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_CLI_EXAMPLE", "is_tested_command", "TESTHOST_EXAMPLE", "TESTHOST_LANGUAGE",
+            "TESTHOST_MEMBER_EXAMPLE", "TEST_HOST_CHECK", "VerifierEnvironment", "native_library", "PROTOCOL_TEST",
+            "protocol_obligation", "PerformanceCalibrations"]
 from asmh.verify.behaviour import OBSERVER_DIGEST, expectation_digest, expectations  # noqa: E402  (S2.7.5)
 from asmh.verify.behaviour import stated as behaviour_stated  # noqa: E402
 from asmh.verify.behaviour import stated_on_wire, submitted_behaviour  # noqa: E402

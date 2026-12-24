@@ -27,6 +27,20 @@ pattern first (:func:`library_problems`), so the manifest cannot inject code int
 declared types before any container starts. Return values may be any boolean, integer, floating-point, string or (nested) vector of
 those; a double result keeps its type in JSON (``5.0``, never ``5``) and a non-finite one is ``NaN``/``Infinity``, which a NUMERICAL
 oracle treats as UNVERIFIABLE, never PASS.
+
+Member functions (owner decision 4 of 2026-12-24, slice 2 task S2-T1). A protected test may also declare ``objects``, made in this
+order in every call that needs them, and functions called ``on`` one of them::
+
+    "objects": [{"name": "parser", "type": "json::parser", "params": []},
+                {"name": "text", "type": "json::padded", "params": ["string"]},
+                {"name": "doc", "on": "parser", "member": "iterate", "params": ["object:text"]}],
+    "functions": [{"name": "error", "on": "doc", "member": "error", "params": [], "enumerators": ["json::OK", "json::BAD_PATH"]}]
+
+An object is constructed from declared data, or is what a member function of an earlier object returned; ``object:<name>`` passes an
+earlier object. The call gives the data: ``{"op": "call", "fn": "error", "args": [], "objects": {"text": ["{}"]}}``, one entry for
+exactly the objects that take data. ``enumerators`` names the values of an enum result (the last part of the symbol is reported, any
+other value as its number in a string). An exception while an object is made is the outcome SETUP_EXCEPTION, never the call's own. Only
+a protected test declares objects (``members=True``); the runtime manifest of a product may not, because exploration cannot fill them.
 """
 from __future__ import annotations
 
@@ -53,6 +67,8 @@ _HEADER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*(/[A-Za-z0-9_][A-Za-z0-9_.+-
 _LIB = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_+.-]{0,63}$")
 INT64 = (-(2 ** 63), 2 ** 63 - 1)
 HOST_TIMEOUT_S = 600
+MAX_OBJECTS = 32
+_REF = "object:"
 
 _HOST_PRELUDE = r"""
 #include <chrono>
@@ -103,6 +119,9 @@ template <class T> static typename std::enable_if<std::is_floating_point<T>::val
 template <class T> static typename std::enable_if<std::is_integral<T>::value && !std::is_same<T, bool>::value>::type emit(std::string& o, T v) {
   o += std::is_signed<T>::value ? std::to_string(static_cast<long long>(v)) : std::to_string(static_cast<unsigned long long>(v));
 }
+template <class T> static typename std::enable_if<std::is_enum<T>::value>::type emit(std::string& o, T v) {
+  o += std::to_string(static_cast<long long>(v));
+}
 template <class T> static void emit(std::string& o, const std::vector<T>& v) {
   o += '['; for (std::size_t i = 0; i < v.size(); ++i) { if (i) o += ", "; emit(o, static_cast<const T&>(v[i])); } o += ']';
 }
@@ -120,8 +139,11 @@ template <class F> static int run(F f) {
   std::fwrite(o.data(), 1, o.size(), stdout);
   return 0;
 }
+static const char* making = nullptr;                 // the declared object being made, null once the call itself runs
 static int thrown(const char* what) {
-  std::string o = "{\"outcome\": \"EXCEPTION\", \"exception\": ";
+  std::string o = "{\"outcome\": ";
+  if (making) { o += "\"SETUP_EXCEPTION\", \"object\": "; esc(o, making); } else o += "\"EXCEPTION\"";
+  o += ", \"exception\": ";
   std::type_info* t = abi::__cxa_current_exception_type();
   int st = 0; char* dm = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &st) : nullptr;
   esc(o, dm ? dm : (t ? t->name() : "unknown")); std::free(dm);
@@ -150,49 +172,125 @@ def library_spec(manifest: Mapping) -> Mapping:
     return lib if isinstance(lib, Mapping) else {}
 
 
-def library_problems(manifest: Mapping) -> list[str]:
-    """Problems with ``interfaces.library`` (empty: the host can be generated from it without any manifest text becoming code)."""
+def library_problems(manifest: Mapping, *, members: bool = False) -> list[str]:
+    """Problems with ``interfaces.library`` (empty: the host can be generated from it without any manifest text becoming code).
+    ``members``: objects and member functions may be declared (a protected test's body only)."""
     lib = library_spec(manifest)
     if not lib:
         return ["interfaces.library is not declared"]
     p = []
     headers, link, fns = lib.get("headers"), lib.get("link", []), lib.get("functions")
-    if not isinstance(headers, list) or not headers or not all(isinstance(h, str) and _HEADER.match(h) and ".." not in h for h in headers):
+    if not isinstance(headers, list) or not headers or not all(_match(_HEADER, h) and ".." not in h for h in headers):
         p.append("library.headers must be a non-empty list of relative header paths under include/")
-    if not isinstance(link, list) or not all(isinstance(x, str) and _LIB.match(x) for x in link):
+    if not isinstance(link, list) or not all(_match(_LIB, x) for x in link):
         p.append("library.link must be a list of library names")
     if lib.get("std", "c++17") not in STANDARDS:
         p.append(f"library.std must be one of {STANDARDS}")
+    objects = lib.get("objects", [])
+    if not members and ("objects" in lib or any(isinstance(f, Mapping) and set(f) & {"on", "member", "enumerators"}
+                                                for f in (fns if isinstance(fns, list) else ()))):
+        return p + ["objects and member functions are declared only by a protected test"]
+    if not isinstance(objects, list) or len(objects) > MAX_OBJECTS:
+        return p + [f"library.objects must be a list of at most {MAX_OBJECTS} objects"]
+    made: set[str] = set()
+    for o in objects:
+        p += _declaration_problems("object", o, made)
+        if isinstance(o, Mapping) and isinstance(o.get("name"), str):
+            made.add(o["name"])
     if not isinstance(fns, list) or not fns:
         return p + ["library.functions must declare at least one function"]
-    seen = set()
+    seen: set[str] = set()
     for f in fns:
-        if not isinstance(f, Mapping) or not isinstance(f.get("name"), str) or not _NAME.match(f["name"]):
-            p.append(f"library function {f!r}: name must be an identifier")
-            continue
-        if f["name"] in seen:
-            p.append(f"library function {f['name']}: declared twice")
-        seen.add(f["name"])
-        if not isinstance(f.get("symbol"), str) or not _SYMBOL.match(f["symbol"]):
-            p.append(f"library function {f['name']}: symbol must be a (qualified) C++ identifier")
-        ps = f.get("params")
-        if not isinstance(ps, list) or not all(isinstance(t, str) and t in PARAM_TYPES for t in ps):
-            p.append(f"library function {f['name']}: params must be types from {sorted(PARAM_TYPES)}")
+        p += _declaration_problems("function", f, made, seen)
+        if isinstance(f, Mapping) and isinstance(f.get("name"), str):
+            seen.add(f["name"])
     return p
 
 
-def host_source(manifest: Mapping) -> str:
+def _match(rx: re.Pattern, v) -> bool:
+    return isinstance(v, str) and rx.fullmatch(v) is not None
+
+
+def _declaration_problems(kind: str, d, made: set[str], seen: set[str] | None = None) -> list[str]:
+    """Problems of one declared object or function; ``made``: the objects declared before it."""
+    if not isinstance(d, Mapping) or not _match(_NAME, d.get("name")):
+        return [f"library {kind} {d!r}: name must be an identifier"]
+    where, p, member = f"library {kind} {d['name']}", [], "on" in d or "member" in d
+    if d["name"] in (made if seen is None else seen):
+        p.append(f"{where}: declared twice")
+    if member:
+        if not isinstance(d.get("on"), str) or d["on"] not in made:
+            p.append(f"{where}: on must name an object declared before it")
+        if not _match(_NAME, d.get("member")):
+            p.append(f"{where}: member must be an identifier")
+        if "symbol" in d or "type" in d:
+            p.append(f"{where}: a member function has no symbol or type of its own")
+    else:
+        key = "type" if kind == "object" else "symbol"
+        if not _match(_SYMBOL, d.get(key)):
+            p.append(f"{where}: {key} must be a (qualified) C++ identifier")
+    refs = {_REF + n for n in made} if member or kind == "object" else set()
+    ps = d.get("params")
+    if not isinstance(ps, list) or not all(isinstance(t, str) and (t in PARAM_TYPES or t in refs) for t in ps):
+        p.append(f"{where}: params must be types from {sorted(PARAM_TYPES)}" + (
+            " or object:<an object declared before it>" if refs else ""))
+    en = d.get("enumerators", [])
+    if en and kind == "object" or not isinstance(en, list) or not all(_match(_SYMBOL, x) for x in en) \
+            or len({x.split("::")[-1] for x in en}) != len(en):
+        p.append(f"{where}: enumerators of a function are distinct (qualified) C++ identifiers")
+    return p
+
+
+def object_chain(lib: Mapping, fn: Mapping) -> list[Mapping]:
+    """The declared objects a call of ``fn`` makes, in declaration order (empty for a free function)."""
+    want: set[str] = set()
+
+    def need(d: Mapping) -> None:
+        want.update([d["on"]] if "on" in d else [], (t[len(_REF):] for t in d["params"] if t.startswith(_REF)))
+    need(fn)
+    for o in reversed(lib.get("objects") or []):               # an object uses earlier ones only
+        if o["name"] in want:
+            need(o)
+    return [o for o in lib.get("objects") or [] if o["name"] in want]
+
+
+def _data(d: Mapping) -> list[str]:
+    """The parameters of a declaration that a call gives as data."""
+    return [t for t in d["params"] if not t.startswith(_REF)]
+
+
+def host_source(manifest: Mapping, *, members: bool = False) -> str:
     """The generated host program (call :func:`library_problems` first; this refuses a spec with problems)."""
-    probs = library_problems(manifest)
+    probs = library_problems(manifest, members=members)
     if probs:
         raise ValueError("; ".join(probs))
     lib = library_spec(manifest)
     includes = "\n".join(f'#include "{h}"' for h in lib["headers"])
+
+    def args(prefix: str, d: Mapping) -> str:
+        k = iter(range(len(d["params"])))
+        return ", ".join(f"obj_{t[len(_REF):]}" if t.startswith(_REF) else f"{prefix}{next(k)}" for t in d["params"])
+
+    def reads(prefix: str, d: Mapping) -> str:
+        return "".join(f"        auto {prefix}{k} = asmh_host::rd<{PARAM_TYPES[t]}>::get();\n" for k, t in enumerate(_data(d)))
     cases = []
     for i, f in enumerate(lib["functions"]):
-        reads = "".join(f"        auto a{k} = asmh_host::rd<{PARAM_TYPES[t]}>::get();\n" for k, t in enumerate(f["params"]))
-        args = ", ".join(f"a{k}" for k in range(len(f["params"])))
-        cases.append(f"      case {i}: {{\n{reads}        return asmh_host::run([&]() {{ return {f['symbol']}({args}); }});\n      }}")
+        chain = object_chain(lib, f)
+        body = "".join(reads(f"d_{o['name']}_", o) for o in chain) + reads("a", f)      # all data is read before library code runs
+        for o in chain:
+            given = args(f"d_{o['name']}_", o)
+            body += f'        asmh_host::making = "{o["name"]}";\n        ' + (
+                f"auto&& obj_{o['name']} = obj_{o['on']}.{o['member']}({given});\n" if "on" in o else
+                f"{o['type']} obj_{o['name']}" + (f"({given});\n" if given else "{};\n"))
+        if chain:
+            body += "        asmh_host::making = nullptr;\n"
+        call = (f"obj_{f['on']}.{f['member']}" if "on" in f else f["symbol"]) + f"({args('a', f)})"
+        if f.get("enumerators"):
+            named = " ".join(f'if (r == {e}) return std::string("{e.split("::")[-1]}");' for e in f["enumerators"])
+            run = f"auto r = {call}; {named} return std::to_string(static_cast<long long>(r));"
+        else:
+            run = f"return {call};"
+        cases.append(f"      case {i}: {{\n{body}        return asmh_host::run([&]() {{ {run} }});\n      }}")
     return _HOST_PRELUDE % {"includes": includes, "cases": "\n".join(cases)}
 
 
@@ -228,15 +326,21 @@ def call_problems(manifest: Mapping, action: Mapping) -> tuple[int | None, list[
     idx = next((i for i, f in enumerate(fns) if isinstance(f, Mapping) and f.get("name") == action.get("fn")), None)
     if idx is None:
         return None, None, f"function {action.get('fn')!r} is not declared in interfaces.library"
-    params, args = fns[idx]["params"], action.get("args", [])
-    if not isinstance(args, list) or len(args) != len(params):
-        return None, None, f"{action.get('fn')} takes {len(params)} arguments ({params})"
+    fn, given = fns[idx], action.get("objects", {})
+    chain = object_chain(library_spec(manifest), fn)
+    takes = {o["name"]: _data(o) for o in chain if _data(o)}
+    if not isinstance(given, Mapping) or set(given) != set(takes):
+        return None, None, f"{action.get('fn')} needs data for exactly the objects {sorted(takes)}"
     tokens: list[str] = []
-    for k, (t, v) in enumerate(zip(params, args)):
-        e = _encode(t, v)
-        if e is None:
-            return None, None, f"{action.get('fn')}: argument {k} is not a {t}"
-        tokens += e
+    for who, params, args in [*((f"object {n}", ts, given[n]) for n, ts in takes.items()),
+                              (action.get("fn"), _data(fn), action.get("args", []))]:
+        if not isinstance(args, list) or len(args) != len(params):
+            return None, None, f"{who} takes {len(params)} arguments ({params})"
+        for k, (t, v) in enumerate(zip(params, args)):
+            e = _encode(t, v)
+            if e is None:
+                return None, None, f"{who}: argument {k} is not a {t}"
+            tokens += e
     return idx, tokens, None
 
 
@@ -244,6 +348,7 @@ def call_problems(manifest: Mapping, action: Mapping) -> tuple[int | None, list[
 class TestHostSandbox(CliSandbox):
     """One product session of a library product driven through a generated test host (see the module docstring)."""
     __test__ = False                                   # not a pytest test class
+    members: bool = False                              # the API is a protected test's: objects and member functions allowed
     host: str | None = None                            # sha256 of the generated host source once compiled
     _host_problem: str | None = None
 
@@ -260,7 +365,7 @@ class TestHostSandbox(CliSandbox):
         if not self._installed:
             return {"status": "DOWN", "error": "product not installed"}
         try:
-            src = host_source(self.manifest)
+            src = host_source(self.manifest, members=self.members)
         except ValueError as e:
             self._host_problem = str(e)
             return {"status": "FAIL", "error": f"library API declaration refused: {e}"}
@@ -298,11 +403,11 @@ class TestHostSandbox(CliSandbox):
         return {"status": "PASS" if c.get("outcome") == "RETURNED" else "FAIL", "outcome": c.get("outcome")}
 
     def _call(self, a) -> dict:
+        if self.host is None:                                  # also: a refused declaration is never read as an API
+            return {"status": "DOWN", "error": self._host_problem or "test host not built", "outcome": "NOT_RUN"}
         idx, tokens, problem = call_problems(self.manifest, a)
         if problem:
             return {"status": "FAIL", "error": problem, "outcome": "REFUSED"}
-        if self.host is None:
-            return {"status": "DOWN", "error": self._host_problem or "test host not built", "outcome": "NOT_RUN"}
         tmo = a.get("timeout_ms") or (self.manifest.get("resource_budgets") or {}).get("call_timeout_ms")
         m = self._measure("/tool/host", [str(idx)], " ".join(tokens) + "\n", tmo)
         if "exit_code" not in m:
@@ -316,10 +421,13 @@ class TestHostSandbox(CliSandbox):
         if m["crash"]:
             return dict(o, status="DOWN", outcome="CRASH", latency_ms=m["latency_ms"], cost_ms=m["latency_ms"])
         rep = m.get("json") if isinstance(m.get("json"), dict) else None
-        if rep is None or rep.get("outcome") not in ("RETURNED", "EXCEPTION") or m["exit_code"] != 0:
+        if rep is None or rep.get("outcome") not in ("RETURNED", "EXCEPTION", "SETUP_EXCEPTION") or m["exit_code"] != 0:
             # the host produced no report: the process exited on its own (std::exit / abort without a signal) or broke its contract
             return dict(o, status="DOWN", outcome="EXITED", error="the call ended the host process without a result",
                         stdout=(m.get("stdout") or "")[-EXCERPT:])
+        if rep["outcome"] == "SETUP_EXCEPTION":                 # the call itself never ran
+            return dict(o, status="DOWN", outcome="SETUP_EXCEPTION", object=rep.get("object"),
+                        error=f"making object {rep.get('object')} threw {rep.get('exception')}")
         o.update(status="PASS", outcome=rep["outcome"])
         if rep["outcome"] == "RETURNED":
             o.update(result=rep.get("result"), latency_ms=rep.get("call_ms"), cost_ms=rep.get("call_ms"))
