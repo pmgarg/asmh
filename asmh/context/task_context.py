@@ -851,7 +851,9 @@ class TaskContext:
     def _constraints(self, u, pid, pdata, task) -> list[CandidateItem]:
         return [self._item("CONSTRAINTS", f"constraint/{p.entity_id}", "Constraint", p.state,
                            {k: v for k, v in dict(p.data).items() if k != "project_id"})
-                for p in self._records(u, "constraint", pid)]
+                # phase 2 register records: a proposal, denied or superseded constraint binds nothing and is not shown
+                for p in self._records(u, "constraint", pid)
+                if "versions" not in p.data or any(v.get("status") == "ACCEPTED" for v in p.data["versions"].values())]
 
     def _requirement_items(self, reqs) -> list[CandidateItem]:
         return [self._item("REQUIREMENT", f"requirement/{p.entity_id}@{p.data.get('version')}",

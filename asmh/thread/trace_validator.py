@@ -178,6 +178,8 @@ class TraceValidator:
         implemented = {x["to"]["id"] for x in implements}
         impl_symbols: dict[str, set[str]] = {}
         for x in implements:
+            if x["from"]["type"] not in ("CODE_SYMBOL", "CODE_FILE"):
+                continue                               # a commit implements an interface; it is no unit to cover by a test
             impl_symbols.setdefault(x["to"]["id"], set()).add(x["from"]["id"])
         tested_symbols = {x["to"]["id"] for x in tests if x["to"]["type"] in ("CODE_SYMBOL", "CODE_FILE")}
         behavioural = {x["to"]["id"] for x in verifies}

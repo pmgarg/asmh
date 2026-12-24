@@ -47,7 +47,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
-from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (RUNTIME_PHASE, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
                            AHEAD_OF_LOG, projection_divergence)
@@ -817,8 +817,12 @@ class ControlPlane:
     # (trajectory_open, through `trajectory_of`) refuse a task while an unreviewed MANDATORY trajectory FAIL stands.
     production_hosts_of: Callable[[str], Any] | None = None
     trajectory_constraints_of: Callable[[str], Any] | None = None
-    # S2.2.4 (FR-AC-04): planner admission check 10, design first for IMPLEMENTATION tasks
-    design_first: bool = False
+    # S2.2.4 (FR-AC-04): planner admission check 10, design first for IMPLEMENTATION tasks (None: on from phase 2)
+    design_first: bool | None = None
+    # The deployed phase (raised only by a reviewed change of RUNTIME_PHASE; a test passes 2): the phase 2 controllers
+    # (asmh.sched.phase2: constraints, trajectory reviews, trace validation, gate evidence, product package) are
+    # composed from 2; with 1 none of them exists and every path is phase 1's
+    phase: int = RUNTIME_PHASE
     # Phase 2 (C09): the research controller (asmh.research.api.ResearchController) and the run's sandbox profile
     # (run -> profile id, from the plan the run was launched with). None = research committers and the automated P05
     # route are not composed (phase 1 behaviour: expert-review route, fail closed above it).
@@ -871,6 +875,12 @@ class ControlPlane:
                               **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
                                  if self.policy_engine is not None else {}),
                               **dict(self.binds)}
+        self.phase2: Any = None                 # the phase 2 controllers (composed below, once the engine exists)
+        if self.design_first is None:
+            self.design_first = self.phase >= 2
+        if self.phase >= 2:
+            from asmh.sched.phase2 import subject_binds as phase2_binds
+            self.subject_binds = {**phase2_binds(self), **self.subject_binds}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
         self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=_run_profile,
@@ -922,7 +932,7 @@ class ControlPlane:
                                                                  if self.research_factory is not None else None)).predicates()),
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
-                 ("B", trace_guards(self._trace_versions)),
+                 ("B", trace_guards(self._trace_versions, **self._phase2_trace_guard())),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None), self._current_versions)),
                  ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
                  ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
@@ -1026,6 +1036,10 @@ class ControlPlane:
                                                 checkpoint=run_checkpointer(self.engine, self.checkpoints.write,
                                                                             workspace_path_of=self.run_work_tree_of)
                                                 if self.run_work_tree_of is not None else None)
+        if self.phase >= 2:
+            from asmh.sched.phase2 import Phase2
+            self.phase2 = Phase2(self)
+            self.requirements.constraint_intake = self.phase2.constraints.propose
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
@@ -2006,16 +2020,30 @@ class ControlPlane:
     def _trajectory(self, view: Any, task_id: str) -> list[str]:
         """S2.7.2 (SR-26): the unreviewed MANDATORY trajectory FAILs of the task over the controller event log, in
         the caller's view. Nothing composed (no production hosts, no registered constraints): [] (phase 1)."""
-        if self.production_hosts_of is None and self.trajectory_constraints_of is None:
+        if self.production_hosts_of is None and self.trajectory_constraints_of is None and self.phase2 is None:
             return []
         t = view.projection("task", task_id)
         pid = None if t is None else t.data.get("project_id")
-        hosts = list(self.production_hosts_of(pid) or ()) if self.production_hosts_of and pid else []
-        regs = list(self.trajectory_constraints_of(pid) or ()) if self.trajectory_constraints_of and pid else []
         try:
+            hosts, regs = self.trajectory_inputs(view, pid) if pid else ([], [])
             return task_trajectory_reasons(view, task_id, production_hosts=hosts, registered=regs)
         except ValidationError as e:                 # a malformed registered constraint never passes silently
             return [f"trajectory constraints unreadable: {e} (fail closed)"]
+
+    def trajectory_inputs(self, view: Any, pid: str) -> tuple[list, list]:
+        """(production hosts, registered trajectory constraints) of a project. From phase 2 the hosts come from its
+        environment registry when no other source is composed; no registry raises (never an empty list)."""
+        if self.production_hosts_of is not None:
+            hosts = list(self.production_hosts_of(pid) or ())
+        else:
+            hosts = self.phase2.trajectory.production_hosts(pid, view) if self.phase2 is not None else []
+        return hosts, list(self.trajectory_constraints_of(pid) or ()) if self.trajectory_constraints_of else []
+
+    def _phase2_trace_guard(self) -> dict[str, Any]:
+        """P10 from phase 2: semantic assurance is required and the validator's REQ-2 report of the integrated tree."""
+        if self.phase < 2:
+            return {}
+        return {"phase": self.phase, "report_of": lambda view, pid: self.phase2.trace.p10_problems(view, pid)}
 
     def trajectory_of(self, task_id: str) -> list[str]:
         """The merge path's port (``merge_checks(..., platform_trajectory_of=plane.trajectory_of)``): `_trajectory` on
@@ -2080,6 +2108,8 @@ class ControlPlane:
         def extra(t: str, i: str):
             if t == "EVIDENCE":
                 return evidence(t, i)
+            if self.phase2 is not None and (v := self.phase2.trace.node_version(view, project_id, t, i)) is not None:
+                return v
             return self.trace_extra(project_id, t, i) if self.trace_extra else None
         return trace_node_versions(view, project_id, extra=extra)
 
@@ -2117,7 +2147,7 @@ class ControlPlane:
         def current(node_type: str, node_id: str):
             with self.store.read() as u:
                 return self._trace_versions(ReadView(u), project_id)(node_type, node_id)
-        return TraceGraph(self.engine, current)
+        return TraceGraph(self.engine, current, phase=self.phase)
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
@@ -2126,6 +2156,8 @@ class ControlPlane:
         def design_of(view, pid):
             content, _ = compilation_of(current_design_record(view, pid))
             return content
+        if self.phase2 is not None:
+            return self.phase2.trace.maintainer(design_of)
         return TraceMaintainer(self.engine, current_of=self._trace_versions,
                                evidence_store_of=self.evidence_store_of or (lambda _pid: None),
                                current_versions=self._project_versions, design_of=design_of, clock=self.clock.iso)
@@ -3543,6 +3575,8 @@ class ControlPlane:
         # checkpoint 23 F-core-03: an escalated wait whose owner ask lapsed undecided is asked again (and its project
         # held again) even when no controller looks at its subject any more
         jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
+        if self.phase2 is not None:
+            self.phase2.register_jobs(jobs, project_id, HEARTBEAT)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         return jobs
 

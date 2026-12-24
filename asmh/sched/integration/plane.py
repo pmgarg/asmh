@@ -54,6 +54,7 @@ class VerificationPlane:
     environment: Any = None
     integration: IntegrationController | None = None
     worker: IntegrationWorker | None = None
+    phase2: Callable[[str], list] | None = None     # deployed phase >= 2: asmh.sched.phase2.Phase2.work
     composed: dict = field(default_factory=dict)
 
     def workers(self) -> dict[str, Callable[[str], list]]:
@@ -65,6 +66,8 @@ class VerificationPlane:
             "verification": sandbox_worker(lambda pid: list(self.controller.work(pid, build_job=self.build_job))),
             "system": sandbox_worker(lambda pid: list(self.system.work(pid, system_job=self.system_job))),
         }
+        if self.phase2 is not None:                       # its facts of a tested tree come before the merge decision
+            out["phase2"] = sandbox_worker(lambda pid: list(self.phase2(pid)))
         if self.worker is not None:
             out["integration"] = sandbox_worker(lambda pid: list(self.worker.work(pid)))
         return out
@@ -207,15 +210,24 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
                                            environment_digest_of=env_of, product_suite_of=pv.product_suite)
     versions = plane.versions
+    phase2 = getattr(cp, "phase2", None)                  # None with phase 1: every port below is phase 1's
+    graph_of = pv.prohibition_review
+    if phase2 is not None:
+        from asmh.sched.phase2_constraints import merge_port
+        graph_of = merge_port(phase2.constraints, pv.prohibition_review)
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
                                 policy_version=lambda: (bundle_of() or {}).get("version"), protected_store_of=store_of,
                                 host_of=lambda _pid: host, product_validation_of=pv.merge_check,
                                 platform_trajectory_of=cp.trajectory_of,        # S2.7.2 (SR-26): T12's facts
                                 # run 39 (CR-0017): prohibitions are decided by the human judged source review
-                                **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))
+                                **({"constraint_graph_of": graph_of} | dict(merge_ports or {})))
     ctl = cp.integration_controller(host, plane.checks, project_id=project_id)
     plane.integration = ctl
+    if phase2 is not None:
+        phase2.attach(project_id, host=host, executor=executor, publisher=publisher, environment=env, controller=ctl,
+                      product_of=product_of, branch=next(iter(protected_branches)))
+        plane.phase2 = phase2.work
     cp.external_operations({"MERGE": cp.merge_adapter(host, project_id=project_id, repo=repo_name,
                                                       protected=set(protected_branches))})
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,

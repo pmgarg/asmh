@@ -60,13 +60,26 @@ def _crit_version(comp: Mapping[str, Any], crit: str) -> str:
 
 
 def from_compilation(comp: Mapping[str, Any], comp_ref: Mapping[str, str], *, at: str, commit: str,
-                     interface_version: str | None = None) -> list[dict[str, Any]]:
+                     interface_version: str | None = None,
+                     version_of: Callable[[str, str], str | None] | None = None) -> list[dict[str, Any]]:
     """COMPILER_DERIVED links of one design compilation. Interfaces and test obligations are versioned by the
-    compilation's digest (the artifact that defines them) unless `interface_version` is given."""
+    compilation's digest (the artifact that defines them) unless `interface_version` is given. `version_of(type, id)`
+    (the plane's node resolver) gives every endpoint its current version instead; a link with an endpoint that is no
+    current node is left out."""
     comp = thaw(comp)
     pid, dg = comp["project_id"], comp_ref["digest"]
     iv = interface_version or dg
     ev = [{"method": "PROVENANCE_RECORD", "ref": f"compilation {comp_ref['artifact_id']} {dg}"}]
+    if version_of is not None:
+        links = from_compilation(comp, comp_ref, at=at, commit=commit)
+        out = []
+        for lk in links:
+            f, t = lk["from"], lk["to"]
+            fv, tv = version_of(f["type"], f["id"]), version_of(t["type"], t["id"])
+            if fv is not None and tv is not None:
+                out.append(link(pid, lk["edge"], (f["type"], f["id"], fv), (t["type"], t["id"], tv),
+                                origin="COMPILER_DERIVED", at=at, commit=commit, digest=dg, evidence=ev))
+        return _dedupe(out)
     out = []
     for i in comp.get("interfaces") or []:
         for c in i.get("realises") or []:

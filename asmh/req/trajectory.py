@@ -290,22 +290,35 @@ def trajectory_gate(events: Iterable[Any], production_hosts: Iterable[str],
     """Reasons to refuse T12 / merge authorisation: MANDATORY FAILs of the platform constraint set over the stored
     controller events (restricted to the tool calls of `run_id`, or of any run in `run_ids`, when given), unless a
     REVIEW of that result was GRANTED (`granted_reviews` holds the result digests the REVIEW bound)."""
+    keep = None if run_id is None and run_ids is None else ({run_id} if run_id is not None else set()) | set(run_ids or ())
+    ok = set(granted_reviews)
+    return [f"{f['id']}: MANDATORY trajectory constraint FAIL at seq {f['violations']} (review {f['digest']})"
+            for f in _failures(events, production_hosts, registered, keep) if f["digest"] not in ok]
+
+
+def _failures(events: Iterable[Any], production_hosts: Iterable[str], registered: Iterable[Mapping[str, Any]],
+              keep: set | None) -> list[dict[str, Any]]:
+    """The MANDATORY FAILs [{id, violations, digest}]; `digest` is what a REVIEW of the result binds."""
     evs = controller_events(events)
-    if run_id is not None or run_ids is not None:
-        keep = ({run_id} if run_id is not None else set()) | set(run_ids or ())
+    if keep is not None:
         evs = [e for e in evs if e["type"] != "tool.call" or e.get("run_id") in keep]
     cons = platform_constraints(production_hosts, registered)
     if not cons:
         return []
-    r = evaluate_trajectory(evs, cons)
-    ok = set(granted_reviews)
-    out = []
-    for c, x in zip(cons, r["results"]):
-        if x["priority"] == "MANDATORY" and x["verdict"] == "FAIL":
-            d = record_digest({"constraint": c, "violations": x["violations"]})
-            if d not in ok:
-                out.append(f"{c['id']}: MANDATORY trajectory constraint FAIL at seq {x['violations']} (review {d})")
-    return out
+    return [{"id": c["id"], "violations": x["violations"],
+             "digest": record_digest({"constraint": c, "violations": x["violations"]})}
+            for c, x in zip(cons, evaluate_trajectory(evs, cons)["results"])
+            if x["priority"] == "MANDATORY" and x["verdict"] == "FAIL"]
+
+
+def trajectory_failures(view: Any, task_id: str, *, production_hosts: Iterable[str],
+                        registered: Iterable[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """The task's MANDATORY FAILs over committed state, reviewed or not (the binds of their REVIEW)."""
+    t = view.projection("task", task_id)
+    if t is None:
+        return []
+    return _failures(view.project_event_envelopes(0, project_id=t.data.get("project_id")), production_hosts, registered,
+                     {r.entity_id for r in view.projections("execution_run") if r.data.get("task_id") == task_id})
 
 
 def task_trajectory_reasons(view: Any, task_id: str, *, production_hosts: Iterable[str],
