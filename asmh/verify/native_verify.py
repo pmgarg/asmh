@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError
+from asmh.core.api import AsmhError, ValidationError
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
 from asmh.verify.capabilities import NATIVE_PHASE
@@ -48,8 +49,12 @@ def native_plan(product: Mapping, phase: int) -> dict | None:
             or not (test is None or (isinstance(test, (list, tuple)) and test and all(isinstance(x, str) for x in test))):
         raise ValidationError("native product configuration needs a relative artifact and install_script, and test_command as an "
                               "argument list")
+    arch = n.get("test_archives") or ()
+    if not isinstance(arch, (list, tuple)) or not all(isinstance(a, str) and a for a in arch) or len(set(arch)) != len(arch) \
+            or (arch and not test):
+        raise ValidationError("native test_archives is a list of distinct source archive admissions, used by a test_command")
     return {"build_command": list(product["build_command"]), "artifact": n["artifact"], "install_script": n["install_script"],
-            "test_command": list(test) if test else None}
+            "test_command": list(test) if test else None, **({"test_archives": list(arch)} if arch else {})}
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,8 @@ class NativeToolchain:
     """The verifier's C++ toolchain sandbox."""
     image: str = NATIVE_IMAGE
     stop: Callable[[], bool] | None = None
+    # owner decision 6: place(admission_id, target, subject=) of the project's source archive controller (None: none composed)
+    place_archive: Callable[..., Any] | None = None
 
     def identity(self) -> dict:
         from asmh.verify.service import ExecutorUnavailable
@@ -72,8 +79,9 @@ class NativeToolchain:
     def stoppable(self, stop: Callable[[], bool]) -> "NativeToolchain":
         return replace(self, stop=stop)
 
-    def open(self, fc: Any, native: Mapping, *, mutant: Any = None, timeout_s: int = 900) -> "NativeSession":
-        return NativeSession(self, fc, native, mutant=mutant, timeout_s=timeout_s)
+    def open(self, fc: Any, native: Mapping, *, mutant: Any = None, timeout_s: int = 900,
+             instrument: Mapping | None = None) -> "NativeSession":
+        return NativeSession(self, fc, native, mutant=mutant, timeout_s=timeout_s, instrument=instrument)
 
 
 @dataclass(frozen=True)
@@ -101,13 +109,14 @@ class NativeSession:
     native: Mapping
     mutant: Any = None
     timeout_s: int = 900
+    instrument: Mapping | None = None            # decision 7: the C++ profile's compiler switches (asmh.verify.cxx_profile)
     _sb: Any = field(default=None, repr=False)
     _library: str | None = None
 
     def __enter__(self) -> "NativeSession":
         man = {"build": {"command": list(self.native["build_command"]), "artifact": self.native["artifact"]},
                "install": {"script": self.native["install_script"]}}
-        self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant)
+        self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant, instrument=self.instrument)
         self._sb.__enter__()
         return self
 
@@ -140,7 +149,11 @@ class NativeSession:
             rep.unlink()                                      # a report the build wrote is not a report of this run
         elif rep.exists():
             return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"the build left a {REPORT} that is not a file", {}
-        r = self._sb.run_on_source(cmd, timeout=self.timeout_s)
+        try:
+            data = self._test_archives()
+        except (AsmhError, OSError) as e:
+            return "UNVERIFIABLE", "NOT_RUN", f"a source archive the suite needs was not placed: {type(e).__name__}: {e}"[:500], {}
+        r = self._sb.run_on_source(cmd, timeout=self.timeout_s, data=data)
         tail = (r.stdout + r.stderr).decode(errors="replace")[-300:]
         if r.returncode == 124:
             return "FAIL", "TIMEOUT", "time limit reached", {}
@@ -148,7 +161,8 @@ class NativeSession:
         if cases is None:
             return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"no readable {REPORT}: {tail}", {}
         by = {s: sorted(c[1] for c in cases if c[2] == s) for s in ("PASS", "FAIL", "ERROR", "SKIPPED")}
-        facts = {"cases": len(cases), "passed": len(by["PASS"]), "failed": by["FAIL"] + by["ERROR"], "skipped": by["SKIPPED"]}
+        facts = {"cases": len(cases), "passed": len(by["PASS"]), "failed": by["FAIL"] + by["ERROR"], "skipped": by["SKIPPED"],
+                 **({"test_archives": list(self.native["test_archives"])} if data else {})}
         if facts["failed"]:
             return "FAIL", "TEST_FAILED", f"{len(facts['failed'])} of {len(cases)} failed: {facts['failed'][:10]}"[:500], facts
         if r.returncode != 0:
@@ -158,11 +172,29 @@ class NativeSession:
                                               f"{facts['skipped'][:10]}"[:500], facts
         return "PASS", None, f"{len(cases)} passed", facts
 
+    def _test_archives(self) -> str | None:
+        """The folder of the session that holds the admitted source archives (None: the product names none)."""
+        ids = self.native.get("test_archives") or []
+        if not ids:
+            return None
+        if self.tool.place_archive is None:
+            raise ValidationError("the product names source archives but no source archive controller is composed")
+        if not self._sb.output("../test-data").exists():
+            from asmh.verify.product_deps import INSTALL_SUBJECT
+            root = self._sb.output("../test-data")
+            try:
+                for n, aid in enumerate(ids):
+                    self.tool.place_archive(aid, root / str(n), subject=dict(INSTALL_SUBJECT))
+            except BaseException:
+                shutil.rmtree(root, ignore_errors=True)          # all of them or none
+                raise
+        return "test-data"
+
     def own_coverage(self) -> tuple[dict[str, list[str]], str]:
         """Which code each own test executed (:mod:`asmh.verify.native_coverage`), after :meth:`own_tests` passed."""
         self._check()
         files = {p: (Path(self.fc.root) / p).read_text(errors="replace") for p in self.fc.files if not (Path(self.fc.root) / p).is_symlink()}
-        return NC.collect(self._sb, self.native["test_command"], files, self.timeout_s)
+        return NC.collect(self._sb, self.native["test_command"], files, self.timeout_s, data=self._test_archives())
 
     def protected(self, body: bytes) -> tuple[str, str | None, str]:
         """Level 2 or 3: one protected test host test against the installed library. ``observed`` then holds what a quality target

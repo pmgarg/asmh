@@ -177,6 +177,9 @@ class SystemVerification:
     # = not composed (a plane always composes it)
     test_plan_of: Callable[[Any, str], Any] | None = None
     environments_of: Callable[[], Mapping[str, bool]] | None = None
+    # owner decision 7 (phase 2): profile id -> fn(repo, candidate, plan) -> {check: {outcome, failure_class, detail}}, the
+    # controller's own run of the profile's checks. A profile without one has no results (its checks are then never PASS)
+    profile_checks: Mapping[str, Callable[[Any, str, Any], Mapping[str, Mapping]]] = field(default_factory=dict)
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -265,7 +268,12 @@ class SystemVerification:
             with self.engine.store.read() as u:
                 pp = self.test_plan_of(ReadView(u), project_id)
             envs = dict(self.environments_of() or {}) if self.environments_of is not None else {}
-            worst, pprobs, pfails, plan_rec = plan_problems(pp, envs, {})
+            run_checks = self.profile_checks.get(pp.profile) if pp.plan is not None else None
+            found = dict(run_checks(repo, run.candidate.commit, plan)) if run_checks is not None else {}
+            worst, pprobs, pfails, plan_rec = plan_problems(pp, envs, {c: r["outcome"] for c, r in found.items()})
+            if found:
+                plan_rec = {**plan_rec, "results": {c: dict(r) for c, r in sorted(found.items())}}
+                pprobs = pprobs + [f"{c}: {r['detail']}"[:600] for c, r in sorted(found.items()) if r["outcome"] != "PASS"]
             if worst != "PASS":
                 problems = list(problems) + pprobs
                 outcome = "FAIL" if "FAIL" in (outcome, worst) else "UNVERIFIABLE"

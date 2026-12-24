@@ -126,6 +126,10 @@ class CliSandbox:
     log: list = field(default_factory=list)
     artifact: str | None = None
     mutant: object = None            # level 3 (asmh.verify.native_verify): the controller's one mutated file
+    # decision 7 (asmh.verify.cxx_profile): {"self_spec": compiler switches, "env": {...}}; every gcc driver of the session then
+    # adds the switches after the command's own ones, and sanitizer reports are written to the session's ``san`` folder
+    instrument: Mapping | None = None
+    _spec_path: str | None = None
     _work: Path | None = None
     _src_digests: dict | None = None
     _installed: bool = False
@@ -144,6 +148,8 @@ class CliSandbox:
         r = self._run(["gcc", "-O2", "-o", "/tool/runner", "/tool/runner.c"], [("tool", "/tool", False)], timeout=120)
         if r.returncode != 0 or not (self._work / "tool" / "runner").exists():
             raise ExecutorUnavailable(f"measuring runner did not compile: {r.stderr.decode(errors='replace')[-300:]}")
+        if self.instrument is not None:
+            self._instrument()
         # owner decision 8 (FR-VR-14): every container sees the candidate read-only; a build writes only into /out
         _src, self._src_digests = candidate_view(self.snapshot, self._work / "src", mutant=self.mutant)
         for d in ("out", "prefix", "io"):
@@ -154,11 +160,30 @@ class CliSandbox:
         if self._work is not None:
             shutil.rmtree(self._work, ignore_errors=True)
 
+    def _instrument(self) -> None:
+        """Make the image's own compiler specs with the controller's switches in ``self_spec`` (the driver appends them to every
+        command line, whatever path or build tool starts it). The candidate cannot write the file: it is mounted read-only."""
+        r = self._run(["sh", "-c", "gcc -print-libgcc-file-name && gcc -dumpspecs"], [], timeout=60)
+        head, _, specs = r.stdout.decode(errors="replace").partition("\n")
+        mark = "*self_spec:\n"
+        if r.returncode != 0 or not head.startswith("/usr/") or specs.count(mark) != 1:
+            raise ExecutorUnavailable("the toolchain image gives no compiler specs to instrument")
+        old = specs.split(mark, 1)[1].split("\n", 1)[0]
+        specs = specs.replace(mark + old, mark + f"{old} {self.instrument['self_spec']}".strip(), 1)
+        (self._work / "specs").write_text(specs)
+        os.chmod(self._work / "specs", 0o644)
+        (self._work / "san").mkdir()
+        os.chmod(self._work / "san", 0o777)
+        self._spec_path = head.rsplit("/", 1)[0] + "/specs"
+
     def _run(self, cmd: list[str], mounts: list[tuple[str, str, bool]], timeout: int = 120, env: Mapping | None = None,
              workdir: str | None = None) -> subprocess.CompletedProcess:
         args = ["run", "--rm", "--name", f"asmh-{self.session}-{uuid.uuid4().hex[:6]}", *HARDENING, *LIMITS, "--tmpfs", "/tmp"]
         for sub, dest, ro in mounts:
             args += ["-v", f"{self._work / sub}:{dest}{':ro' if ro else ''}"]
+        if self._spec_path is not None:
+            args += ["-v", f"{self._work / 'specs'}:{self._spec_path}:ro", "-v", f"{self._work / 'san'}:/san"]
+            env = {**(env or {}), **self.instrument.get("env", {})}
         for k, v in (env or {}).items():
             args += ["-e", f"{k}={v}"]
         if workdir:
@@ -183,15 +208,16 @@ class CliSandbox:
         return self._work / "out" / name
 
     def run_on_source(self, cmd: list[str], *, timeout: int, out: str = "out",
-                      env: Mapping | None = None) -> subprocess.CompletedProcess:
+                      env: Mapping | None = None, data: str | None = None) -> subprocess.CompletedProcess:
         """Run a command of the product on its READ-ONLY source (owner decision 8), writing only into ``$ASMH_BUILD_OUT``; the
         controller re-checks the tree and the frozen candidate afterwards. ``out``: another output folder of the session, so
-        a run beside the build leaves the build as it is."""
+        a run beside the build leaves the build as it is. ``data``: a folder of the session mounted read-only at /test-data."""
         if not (self._work / out).exists():
             (self._work / out).mkdir()
             os.chmod(self._work / out, 0o777)
-        r = self._run(list(cmd), [("src", "/src", True), (out, "/out", False)], timeout=timeout, workdir="/src",
-                      env={**(env or {}), "HOME": "/tmp", "ASMH_BUILD_OUT": "/out"})
+        mounts = [("src", "/src", True), (out, "/out", False), *([(data, "/test-data", True)] if data else [])]
+        r = self._run(list(cmd), mounts, timeout=timeout, workdir="/src",
+                      env={**(env or {}), "HOME": "/tmp", "ASMH_BUILD_OUT": "/out", **({"ASMH_TEST_DATA": "/test-data"} if data else {})})
         why = tree_view_problems(self._work / "src", self._src_digests) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])

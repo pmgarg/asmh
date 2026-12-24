@@ -30,7 +30,7 @@ from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
-                             system_jobs, test_plan, verification_config, verification_versions)
+                             system_jobs, cxx_profile, test_plan, verification_config, verification_versions)
 from asmh.verify.api import COLLECTOR_DIGEST, NATIVE_COLLECTOR_DIGEST, OBSERVER_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
@@ -149,7 +149,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
     phase = deployed = int(phase if phase is not None else getattr(cp, "deployed_phase", RUNTIME_PHASE) or RUNTIME_PHASE)
-    native = NativeToolchain() if phase >= NATIVE_PHASE else None        # S2.7.4: C and C++ products
+    archives = getattr(cp, "source_archive_place", None)
+    # S2.7.4: C and C++ products, with the project's admitted source archives for the test command (owner decision 6)
+    native = NativeToolchain(place_archive=archives(project_id) if callable(archives) else None) if phase >= NATIVE_PHASE else None
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds
         config = verification_config_of or (lambda: verification_config(harness_version))
         verification_config_of = lambda: {**config(), "driver_observer": OBSERVER_DIGEST,                       # noqa: E731
@@ -192,8 +194,12 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     profiles_of = getattr(cp, "active_profiles", None)
     if not callable(profiles_of):
         raise ValidationError("verification plane: the control plane offers no active_profiles reader (fail closed)")
-    system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid))
-    system.environments_of = lambda: test_plan.runner_environments(executor)
+    system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid),
+                                                                           phase=deployed)
+    system.environments_of = lambda: test_plan.runner_environments(executor, native)
+    if native is not None:                                               # owner decision 7: the C++ profile's mandatory checks
+        system.profile_checks = {cxx_profile.PROFILE: lambda repo, commit, plan: cxx_profile.profile_checks(
+            verifier, repo, commit, plan)}
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of,
                              phase=phase)
     policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind

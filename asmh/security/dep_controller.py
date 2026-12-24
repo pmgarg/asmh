@@ -212,6 +212,8 @@ class DependencyController:
     requester's subject, the project's context); `pep` the PolicyEnforcementPoint; `approvals` the ApprovalService;
     `admission_policy` the approved (verified) dependency admission policy document."""
 
+    review_role = "security_approver"          # who decides an ASK closure
+
     def __init__(self, engine: Any, *, project_id: str, pep: Any, approvals: Any, registry: PypiRegistry,
                  org: OrgContext, admission_policy: Mapping[str, Any], wheelhouse: Path,
                  policy_input: Callable[[Mapping[str, Any], str, str, Mapping[str, Any]], Mapping[str, Any]],
@@ -313,7 +315,7 @@ class DependencyController:
     # ---- policy
     def _policy(self, subject, root_entry) -> tuple[Mapping[str, Any] | None, str | None]:
         params = {"name": root_entry["name"], "version": root_entry["version"], "hash": root_entry["sha256"],
-                  "registry": "pypi"}
+                  "registry": self.registry.ecosystem}
         inp = self.policy_input(subject, "dep.add", root_entry["name"], params)
         box: list[Mapping[str, Any]] = []
         from asmh.policy.api import ApprovalRequired
@@ -339,7 +341,7 @@ class DependencyController:
         MODIFY only if the modified action is this exact `dep.add`; an ASK only with an approval already GRANTED for
         this exact scope and binds (it never requests one); DENY and DEFER refuse. Returns the refusal, or None."""
         params = {"name": root_entry["name"], "version": root_entry["version"], "hash": root_entry["sha256"],
-                  "registry": "pypi"}
+                  "registry": self.registry.ecosystem}
         inp = self.policy_input(subject, "dep.add", root_entry["name"], params)
         d = self.pep.engine.recheck(inp)
         a = inp["action"]
@@ -374,7 +376,7 @@ class DependencyController:
         if prior:
             return None, prior[0]
         rid = self.approvals.request(
-            project_id=self.project_id, kind="ASK", required_role="security_approver",
+            project_id=self.project_id, kind="ASK", required_role=self.review_role,
             scope={"action": ADMIT_SCOPE[0], "target": ADMIT_SCOPE[1], "params_digest": view_digest},
             binds=binds, subject=("policy_scope", view_digest), requested_by=dict(CONTROLLER_ACTOR),
             authors=[str(subject.get("principal") or "unknown")], expires_in_s=86400)
@@ -389,6 +391,9 @@ class DependencyController:
         before any decision is requested."""
         if scope not in ("product", "scratch_experiment"):
             raise ValidationError("scope is product or scratch_experiment (A-R3-4)")
+        return self._request(lock, root=root, subject=subject, scope=scope, expected_sha256=expected_sha256)
+
+    def _request(self, lock, *, root, subject, scope, expected_sha256) -> DependencyOutcome:
         resolved, admissions, worst, view = self._decide(lock, root, scope)
         if expected_sha256 is not None:
             want = {_norm(k): v for k, v in expected_sha256.items()}

@@ -116,13 +116,16 @@ def read_rows(text: str, files: Mapping[str, str]) -> tuple[dict[str, list[str]]
     return {}, "no CTest test has one main of its own in a test file of the tree, or the map is larger than an attempt records"
 
 
-def collect(sandbox: Any, test_command: list[str], files: Mapping[str, str], timeout_s: int) -> tuple[dict[str, list[str]], str]:
+def collect(sandbox: Any, test_command: list[str], files: Mapping[str, str], timeout_s: int,
+            data: str | None = None) -> tuple[dict[str, list[str]], str]:
     """({test id: [symbol ids]}, why there is none, or what it leaves out). ``sandbox``: the session's
-    :class:`asmh.verify.cli_runtime.CliSandbox`; its build and installation are not touched."""
-    r = sandbox.run_on_source(list(test_command), timeout=timeout_s, out="coverage", env={"CFLAGS": FLAGS, "CXXFLAGS": FLAGS})
+    :class:`asmh.verify.cli_runtime.CliSandbox`; its build and installation are not touched.
+    ``data``: the session's folder of admitted source archives, as the suite's own run had it."""
+    r = sandbox.run_on_source(list(test_command), timeout=timeout_s, out="coverage", env={"CFLAGS": FLAGS, "CXXFLAGS": FLAGS}, data=data)
     if r.returncode != 0:
         return {}, "the product's tests do not pass in the instrumented build"
-    r = sandbox.run_on_source(["python3", "-I", "-c", SCRIPT, str(timeout_s), str(MAX_TESTS)], timeout=timeout_s + 30, out="coverage")
+    r = sandbox.run_on_source(["python3", "-I", "-c", SCRIPT, str(timeout_s), str(MAX_TESTS)], timeout=timeout_s + 30, out="coverage",
+                              data=data)
     if r.returncode != 0:
         return {}, "the measuring run did not end"
     return read_rows(r.stdout.decode(errors="replace"), files)
