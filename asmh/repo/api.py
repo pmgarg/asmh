@@ -18,8 +18,9 @@ from asmh.repo.impact import COST_LIMIT, WHOLE_REPOSITORY, Change, analyse, comp
 from asmh.repo.index import (EDGE_KINDS, HUB_PREFIXES, TEST_FILE, RepoIndex, Symbol, build_index, checkout_state,  # noqa: F401
                              normalise_route)
 from asmh.repo.signatures import symbols as language_symbols  # noqa: F401
+from asmh.repo.sources import UNKNOWN as UNKNOWN_LANGUAGE, language as source_language  # noqa: F401
 
 __all__ = ["COST_LIMIT", "EDGE_KINDS", "HUB_PREFIXES", "SANDBOX_ISOLATION", "Change", "Command", "CommandRunner",
-           "CoverageMap", "Discovery", "RepoIndex", "RunOutcome", "Symbol", "TEST_FILE", "WHOLE_REPOSITORY", "analyse", "build_index", "changed_since",
-           "checkout_state", "component_of", "diff_change", "discover", "language_symbols", "mutation_scope", "normalise_route", "run_order", "validate",
+           "CoverageMap", "Discovery", "RepoIndex", "RunOutcome", "Symbol", "TEST_FILE", "UNKNOWN_LANGUAGE", "WHOLE_REPOSITORY", "analyse", "build_index", "changed_since",
+           "checkout_state", "component_of", "diff_change", "discover", "language_symbols", "mutation_scope", "normalise_route", "run_order", "source_language", "validate",
            "validated_commands"]

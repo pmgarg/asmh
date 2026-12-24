@@ -784,6 +784,9 @@ class VerificationPlan:
     # owner decision 8 of 2026-12-24: what level 3 mutates of a change to an EXISTING repository (asmh.repo.api.mutation_scope,
     # set by the controller from phase 2); None: a repository ASMH created, mutated whole
     mutation_scope: Mapping | None = None
+    # S2.2.3 (phase 2): (obligation id, its criteria) of the quality targets this merge completes, beside the task's own: level 2 runs
+    # their protected tests on the merge tree too, as a target is measured over ALL its obligations on one exact tree
+    target_obligations: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -1086,6 +1089,9 @@ class VerifierService:
                 results.append(CheckResult(1, t, o, fcls, d, executed=COVERAGE.read_record(res.executed) or None))
         if 2 in levels:
             results += me._level2(fc, base, plan, build_ok, set(protected_handles))
+            for ob, crits in plan.target_obligations:
+                if not any(r.obligation_id == ob for r in results):
+                    results += [r for c in crits for r in me._level2_criterion(fc, base, plan, build_ok, set(protected_handles), c, only=ob)]
         if 3 in levels:
             results += me._level3(fc, base, plan, build_ok, set(protected_handles))
         for lv in levels:

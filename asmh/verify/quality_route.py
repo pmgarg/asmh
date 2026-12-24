@@ -21,7 +21,11 @@ from asmh.core.api import record_digest
 ROUTE = "quality_route"
 WRITER = {"id": "asmh-verification-controller", "kind": "service"}
 MEASURED = {"python modules": "count", "python lines": "count", "max module lines": "count",
-            "max function lines": "count", "import cycles": "count", "unparsable files": "count", "files": "count"}
+            "max function lines": "count", "import cycles": "count", "unparsable files": "count", "files": "count",
+            "max python function lines": "count", "python import cycles": "count"}
+# what the verifier does not observe on a route: a target it would never have a measurement of is refused with the design, not at the merge
+UNSEEN = {"PRODUCT_JOURNEY": ("RESPONSE_TIME", "MEMORY", "THROUGHPUT"), "PROTOCOL_TEST": ("RESPONSE_TIME", "THROUGHPUT"),
+          "TEST_HOST_CHECK": ("THROUGHPUT",)}
 # the words before "latency" may name the operation, never a load, a percentile this does not read or another number
 LATENCY = re.compile(r"^(?:(?P<stat>p\d{2}|max|maximum|mean|average|median)\s+)?(?P<what>(?:[a-z][\w/-]*\s+)*)"
                      r"(?:latency|response time)$", re.I)
@@ -103,7 +107,7 @@ def of_run(metric: Any, operator: Any, unit: Any, seen: Sequence[Mapping[str, An
     how = _kind(metric, operator, unit)
     rows = [dict(x or {}) for x in seen]
     if how == "RESPONSE_TIME":
-        if any(r.get("latency_ms") is None for r in rows):
+        if any(not r.get("latency_ms") for r in rows):          # none, or a test that asked the product nothing
             return None, "a test of this target's criteria has no recorded answer times"
         return latency(metric, unit, [v for r in rows for v in r["latency_ms"]])
     if how == "MEMORY":
@@ -136,6 +140,11 @@ def route_open(view: Any, project_id: str) -> bool:
     return any(p.data.get("project_id") == project_id for p in view.projections(f"record:{ROUTE}"))
 
 
+def unseen(route: str, how: str | None) -> bool:
+    """Whether a target measured ``how`` has no observation on this verification route."""
+    return how in UNSEEN.get(route, ())
+
+
 def measured_by(view: Any, project_id: str, requirement: Mapping[str, Any]) -> str | None:
     how = measures(requirement)
     return how if how and route_open(view, project_id) else None
@@ -152,4 +161,4 @@ def open_route(engine: Any, project_id: str) -> None:
                       project_id=project_id, actor=WRITER, idempotency_key=f"quality-route:{project_id}", expected_version=0)
 
 
-__all__ = ["MEASURED", "ROUTE", "SIZES", "latency", "measured_by", "measures", "of_run", "of_tree", "open_route", "route_open"]
+__all__ = ["MEASURED", "ROUTE", "SIZES", "latency", "measured_by", "measures", "of_run", "of_tree", "open_route", "route_open", "unseen"]

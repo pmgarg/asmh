@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -215,6 +216,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                                         phase=deployed,
                                                                         native=(product_of(pid) or {}).get("native") is not None)
     system.environments_of = lambda: test_plan.runner_environments(executor, native)
+    if getattr(cp, "phase2", None) is not None:
+        system.quality_of = cp.phase2.gates.system_targets               # S2.2.3: QLT-1 over the release scope
     if native is not None:                                               # owner decision 7: the C++ profile's mandatory checks
         system.profile_checks = {cxx_profile.PROFILE: lambda repo, commit, plan: cxx_profile.profile_checks(
             verifier, repo, commit, plan)}
@@ -305,8 +308,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         vc.human_wait_of[project_id] = phase2.trajectory.human_wait
     cp.external_operations({"MERGE": cp.merge_adapter(host, project_id=project_id, repo=repo_name,
                                                       protected=set(protected_branches))})
+    job_with_targets = (lambda _t, job: job) if phase2 is None else partial(phase2.gates.with_targets, project_id)        # S2.2.3
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,
-                                     job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
+                                     job_of=lambda t: job_with_targets(t, build_job({"subject": {"id": t}})), clock=cp.clock.iso, product=pv,
                                      waits=getattr(cp, "waits", None),               # checkpoint 23 B7
                                      publisher=publisher,      # CR-0030: merge-tree attempts with per-test evidence
                                      mutation_scope_of=plane.repository.mutation_scope if plane.repository else None,

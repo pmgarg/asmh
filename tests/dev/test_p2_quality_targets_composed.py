@@ -53,7 +53,7 @@ def test_measured_targets_pass_the_design_the_verifier_and_the_merge_and_unmeasu
     (q,) = f.rows("quality_evaluation")
     assert ev["result"]["outcome"] == "UNVERIFIABLE" == q["verdict"]
     assert q["digest"] in ev["result"]["details"] and q["digest"] == record_digest(
-        {k: q[k] for k in ("project_id", "merge_request", "commit", "tree", "suite", "verdict", "targets")})
+        {k: q[k] for k in ("project_id", "merge_request", "attempt", "commit", "tree", "suite", "verdict", "targets")})
     rows = {r["target"]: r for r in q["targets"]}
     assert sorted(rows) == sorted(f.nfrs + f.late_nfrs)
     assert all(r["check"]["kind"] and r["check"]["ref"] and r["set_at"] for r in rows.values())
