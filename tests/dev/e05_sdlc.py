@@ -139,7 +139,30 @@ class E05Runtime(IF.PiRuntime):
         super().__init__(*a, **k)
         self.planned: dict = {}
 
+    agent_logs: dict = {}       # run id -> the last lines of an exited agent box whose run is still live (diagnostics)
+
+    def capture_exited(self) -> None:
+        """Diagnostics (local E05 on 78bd4801): a run's agent box exited 0.1 s after its last model call and its K1
+        result never reached the plane (asmh.adapters.pi.runtime `_submit` prints why to stderr and leaves the run to
+        lease expiry, which E05's fixed test clock never reaches). Keep the box's last output before it is removed."""
+        rt = getattr(getattr(getattr(self, "trial", None), "adapter", None), "rt", None)
+        if getattr(rt, "KIND", None) != "container":         # a microVM's console is in the KVM report already
+            return
+        for run in self.p.listing("execution_run"):
+            rid = run.entity_id
+            if run.state != "RUNNING" or rid in E05Runtime.agent_logs:
+                continue
+            try:
+                name = rt.name_for(rid)
+                if rt.exists(name) and not rt.running(name):
+                    from asmh.adapters.container.compat import _run
+                    r = _run(["logs", "--tail", "40", name], timeout=20)
+                    E05Runtime.agent_logs[rid] = ((r.stdout or "") + (r.stderr or ""))[-4000:]
+            except Exception as exc:                                      # noqa: BLE001 - diagnostics only
+                E05Runtime.agent_logs[rid] = f"capture failed: {exc!r}"
+
     def launch_all(self, pid):
+        self.capture_exited()
         if E05Runtime.observe is not None:
             E05Runtime.observe(self)
         why = E05Runtime.stop(self) if E05Runtime.stop is not None else None
@@ -312,6 +335,7 @@ def _diagnose(e05: dict, world: list, name: str) -> None:
         from tests.dev.kvm_eval_trial import _diagnostics
         p = world[-1][0]
         e05.setdefault("diagnostics", {})[name] = _diagnostics(p, [p.work])
+        e05["diagnostics"][name]["agent_logs"] = dict(E05Runtime.agent_logs)
     except Exception as exc:                                      # noqa: BLE001
         e05.setdefault("diagnostics", {})[name] = {"error": repr(exc)}
 
