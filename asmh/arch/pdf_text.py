@@ -29,7 +29,8 @@ NOT detected, so a certain reading rests on it:
 * what a doubtful part of a page, or another page, says ABOUT a statement found in a part without a doubt ("see the exceptions in figure 2"):
   the designer is shown every doubt of the file;
 * the order in which texts that stand apart are read (columns, table cells, more than half a letter height between them):
-  it is the file's order;
+  it is the file's order. A text BETWEEN two that follow each other in the file, on their line, is a doubt at any distance; one that stands
+  further than that beside the end of a line, before its next line, is taken for another column or cell;
 * what a script of the file would change, or a viewer adds that is not in the file.
 
 It reads untrusted bytes: nothing is executed; nesting, object count, decoded size and work are bounded (beyond: no text), and the control
@@ -306,6 +307,7 @@ class _Page:
         self._defaults(resources)
         self._content(b"\n".join(body), resources)
         self.flush()
+        self._between()
         self._annotations(node)
 
     def lines(self) -> list[tuple[str, float | None, float | None]]:
@@ -911,6 +913,35 @@ class _Page:
                 left = (end, other, not raised or _power(theirs[-1:], words[:1]))
         if left is not None and left[2] and left[1] is not self.latest:
             self._spot(ORDER, run)
+
+    def _between(self) -> None:
+        """Two texts of one line that follow each other in the file, with a third on that line between them, however wide the gaps are:
+        the file says "approval is needed" and the page "approval is not needed". Whether the third was shown before or after them."""
+        runs = [x for x in self.out if isinstance(x, _Run) and x.first is not None and x.parts != ["\n"]]
+        for a, b in zip(runs, runs[1:]):
+            (dx, dy), size = a.along, max(math.hypot(*a.up), math.hypot(*b.up))
+            if b.along[0] * dx + b.along[1] * dy < 0.99:
+                continue
+
+            def place(p: tuple) -> tuple[float, float]:
+                return (p[0] - a.last[0]) * dx + (p[1] - a.last[1]) * dy, (p[1] - a.last[1]) * dx - (p[0] - a.last[0]) * dy
+
+            gap, off = place(b.first)
+            if gap <= 0 or abs(off) > 0.7 * size:
+                continue
+            side = [(p[0] + f * a.up[0], p[1] + f * a.up[1]) for p in (a.last, b.first) for f in (-0.7, 0.9)]
+            for other, _box in self.shown.near(_bounds(side)):
+                self.doc.spend(1)
+                if other is a or other is b or other.along[0] * dx + other.along[1] * dy < 0.99:
+                    continue
+                (start, rise), (end, _) = place(other.first), place(other.last)
+                text = "".join(other.parts).strip()
+                raised = min(abs(rise), abs(rise - off)) > 0.25 * size
+                if min(end, gap) - max(start, 0.0) < 0.5 * (end - start) or abs(rise) > 0.7 * size or raised and len(text) < 3 and not (
+                        _power(a.edges[1], text[:1]) or _power(text[-1:], b.edges[0])):
+                    continue                                 # beside them, on another line, or the mark of a footnote
+                for x in (a, b, other):
+                    self._spot(ORDER, x)
 
     def _visible(self, s: _State, box: tuple, up: float) -> bool:
         """Whether the text has another colour than everything it can stand on: the page (white) and what was painted there before."""
