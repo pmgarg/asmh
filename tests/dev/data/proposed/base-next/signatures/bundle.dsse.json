@@ -5,6 +5,10 @@
   {
    "keyid": "sha256:dd6b8477eca85bdb388096bae6f9fa79a4489458661c278b7f3ea8c8da26da29",
    "sig": "MEUCIACkVPp2V6+P1NFzum1OAuCydVe/d48sjr3AtCXI0ZgsAiEAhJOgfV+fsy4/q3HVrUlon3UaGVxajeWLKK2bLEpV8fU="
+  },
+  {
+   "keyid": "sha256:303e3078db1a80031b58fc89daa1df8d2098188fd6e57125f324f03a813b065e",
+   "sig": "MEQCIGvnoOuEzQAQb6jeSH0q6x6jUo3lZys4894SS2HkLQOaAiBkM2zKMRjILRJ6Hd+sC2PQQfhqjxJoJxVIZjpiXckVJA=="
   }
  ]
 }
