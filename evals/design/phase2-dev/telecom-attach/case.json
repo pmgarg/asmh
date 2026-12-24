@@ -38,6 +38,12 @@
      "given": "a client attached with ATTACH 001",
      "when": "the client sends DETACH 001",
      "then": "the server answers RELEASED 001"
+    },
+    {
+     "key": "R2.AC2",
+     "given": "a running server that knows no subscriber",
+     "when": "the client sends DETACH 002",
+     "then": "the server answers ERROR unknown subscriber 002"
     }
    ],
    "sources": [
@@ -50,9 +56,6 @@
   }
  ],
  "reference": {
-  "domain": [
-   "TELECOM_PROTOCOL"
-  ],
   "interfaces": {
    "attach": {
     "kind": [
@@ -63,18 +66,56 @@
     ],
     "signature": {
      "message": "(?i)attach"
-    }
+    },
+    "holds": [
+     {
+      "name": "(?i)imsi|subscriber|msin|id$|identi|number",
+      "holds": [
+       "001"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)accept"
+    ]
    },
    "detach": {
     "kind": [
      "PROTOCOL_MESSAGE"
     ],
     "criteria": [
-     "R2.AC1"
+     "R2.AC1",
+     "R2.AC2"
     ],
     "signature": {
      "message": "(?i)detach"
-    }
+    },
+    "holds": [
+     {
+      "name": "(?i)imsi|subscriber|msin|id$|identi|number",
+      "holds": [
+       "001"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)released"
+    ],
+    "errors": [
+     "(?i)unknown|not attached|no such|never attached"
+    ]
    },
    "subscriber": {
     "kind": [
@@ -83,11 +124,26 @@
     "criteria": [
      "R2.AC1"
     ],
-    "signature": {
-     "states": "(?i)attached"
-    }
+    "run": [
+     "(?i)attach",
+     "(?i)detach"
+    ]
    }
   },
+  "assertions": {
+   "R1.AC1": [
+    "ACCEPT 001"
+   ],
+   "R2.AC1": [
+    "RELEASED 001"
+   ],
+   "R2.AC2": [
+    "unknown subscriber 002"
+   ]
+  },
+  "domain": [
+   "TELECOM_PROTOCOL"
+  ],
   "order": [
    [
     "detach",

@@ -8,7 +8,7 @@
   "/orders/{id}": {
    "get": {
     "operationId": "getOrder",
-    "summary": "the order",
+    "summary": "the answer holds the stored order with its id and total",
     "responses": {
      "200": {
       "description": "ok",
@@ -31,6 +31,9 @@
         }
        }
       }
+     },
+     "404": {
+      "description": "no order has this id"
      }
     }
    }
@@ -38,7 +41,7 @@
   "/orders": {
    "post": {
     "operationId": "createOrder",
-    "summary": "the order is stored",
+    "summary": "the order is stored and the answer holds its new id",
     "requestBody": {
      "content": {
       "application/json": {
@@ -58,7 +61,26 @@
     },
     "responses": {
      "201": {
-      "description": "stored"
+      "description": "stored",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "integer"
+          },
+          "total": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "id",
+          "total"
+         ]
+        }
+       }
+      }
      }
     }
    }

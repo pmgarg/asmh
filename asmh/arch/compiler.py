@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -386,6 +387,7 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
                  if c not in known_criteria]
     obligations = derive_obligations(graph, ifs, profile, order_nodes,
                                      criterion_realisers({"interfaces": ifs, "realisation_modes": modes}))
+    problems += contract_problems(ifs, obligations)
     order = implementation_order(ifs, edges, profile, order_nodes)
     n = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     comp = {
@@ -541,7 +543,46 @@ def _trigger(kind: str) -> str:
             "JOB": "SCHEDULE", "DATA_PIPELINE_STAGE": "SCHEDULE"}.get(kind, "CALL")
 
 
-def _assertion(then: str, kinds: Sequence[str]) -> dict[str, Any]:
+def tolerance_of(stated: Any) -> dict[str, float] | None:
+    """A stated tolerance in K5's form ({abs, rel}); a number, also written as text, is an absolute one. None: nothing a test could apply."""
+    if isinstance(stated, str):
+        try:
+            stated = float(stated)
+        except ValueError:
+            return None
+    if isinstance(stated, (int, float)) and not isinstance(stated, bool):
+        stated = {"abs": stated}
+    if not isinstance(stated, Mapping) or not stated or set(stated) - {"abs", "rel"} or not all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0 for x in stated.values()):
+        return None
+    return dict(stated)
+
+
+def _tolerance(ifs: Iterable[Mapping[str, Any]]) -> dict[str, float]:
+    """The tolerance of an assertion over numeric routines (C10.14): what their signatures state (SR-08), the smallest where they differ;
+    {} when one states none that can be applied (`contract_problems` refuses the design)."""
+    got = [tolerance_of((i.get("signature") or {}).get("tolerance")) for i in ifs if i["kind"] == "NUMERIC_ROUTINE"]
+    if not got or None in got:
+        return {}
+    return {k: min(g[k] for g in got) for k in ("abs", "rel") if all(k in g for g in got)}
+
+
+def contract_problems(ifs: Sequence[Mapping[str, Any]], obligations: Sequence[Mapping[str, Any]]) -> list[str]:
+    """C10.14: an assertion has an expected value, and a tolerance for WITHIN_TOLERANCE. The unit obligation of an interface asserts its
+    postconditions, so a blank one states no expected value; a tolerance in words states none either."""
+    out = [f"C10.14: {i['id']} has a blank postcondition, which no test can expect" for i in ifs
+           if any(not str(p).strip() for p in (i.get("semantics") or {}).get("postconditions") or ())]
+    numeric = {i["id"]: (i.get("signature") or {}).get("tolerance") for i in ifs if i["kind"] == "NUMERIC_ROUTINE"}
+    for o in obligations:
+        if any(a["operator"] == "WITHIN_TOLERANCE" and not a.get("tolerance") for a in o["contract"]["assertions"]):
+            said = {x: numeric[x] for x in o["interfaces"] if x in numeric}
+            out.append(f"C10.14: {o['id']} asserts a value within a tolerance the design does not state as a number (absolute) or "
+                       f"{{abs, rel}}, the same way for each routine: {json.dumps(said, default=str)}")
+    return out
+
+
+def _assertion(then: str, on: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    kinds = [i["kind"] for i in on]
     if _RAISES.search(then):
         op = "RAISES"
     elif "NUMERIC_ROUTINE" in kinds and _NUM.search(then):
@@ -554,7 +595,7 @@ def _assertion(then: str, kinds: Sequence[str]) -> dict[str, Any]:
         op = "EQUALS"
     a: dict[str, Any] = {"subject": "observable outcome of the trigger", "operator": op, "expected": then}
     if op == "WITHIN_TOLERANCE":
-        a["tolerance"] = {}
+        a["tolerance"] = _tolerance(on)
     return a
 
 
@@ -599,7 +640,7 @@ def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]]
                                              "ref": (by_id[lead].get("signature") or {}).get("operation")
                                              or by_id[lead]["id"]},
                                  "sequence": [c.get("when", "")], "expected": {},
-                                 "assertions": [_assertion(c.get("then", ""), kinds)],
+                                 "assertions": [_assertion(c.get("then", ""), [by_id[x] for x in g])],
                                  "polarity": "NEGATIVE" if _RAISES.search(c.get("then", "")) else "POSITIVE",
                                  "cleanup": []}})
                 node_obls.setdefault(r, []).append(oid)
@@ -726,7 +767,7 @@ def order_respected(compilation: Mapping[str, Any], task_steps: Iterable[int]) -
 
 
 __all__ = ["CompileResult", "CycleError", "LOW_CONFIDENCE", "MAX_INTERFACES_PER_NODE", "Node", "ProposedSynthesizer",
-           "RequirementGraph", "SpecSynthesizer", "Synthesizer", "compile_design", "criterion_realisers",
+           "RequirementGraph", "SpecSynthesizer", "Synthesizer", "compile_design", "contract_problems", "criterion_realisers",
            "derive_call_edges",
            "derive_events", "derive_obligations", "elicitation_questions", "implementation_order", "low_confidence",
-           "order_problems", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue"]
+           "order_problems", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue", "tolerance_of"]

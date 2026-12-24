@@ -560,6 +560,28 @@ def test_numeric_profile_compiles_with_numerical_obligations():
     assert COV.derive_coverage(r.compilation, [crit])["verdict"] == "COMPLETE"
 
 
+@pytest.mark.parametrize("stated,want", [
+    (1e-12, {"abs": 1e-12}), ("1e-12", {"abs": 1e-12}), ({"rel": 1e-9}, {"rel": 1e-9}), ({"abs": 1, "rel": 0}, {"abs": 1, "rel": 0}),
+    ("close enough", None), (True, None), (-1, None), (float("nan"), None), ("inf", None), ({"about": 1}, None), ({"abs": "x"}, None), ([1], None)])
+def test_an_assertion_within_a_tolerance_states_it_or_the_design_is_refused(stated, want):
+    """C10.14: "assertions (operator, expected value, and a tolerance for WITHIN_TOLERANCE)"; the routine's signature holds it (SR-08)."""
+    rid = new_id("req")
+    g = C.requirement_graph([{"id": rid, "version": 1, "state": "APPROVED", "acceptance_criteria": [
+        {"id": f"{rid}.AC1", "given": "1 and 3", "when": "mean is called", "then": "the result is 2 within the tolerance"}]}])
+    routine = {"id": "IF-MEAN", "kind": "NUMERIC_ROUTINE", "name": "mean", "location": "lib/mean", "realises": [f"{rid}.AC1"],
+               "signature": {"inputs": ["xs"], "outputs": ["m"], "units": "1", "tolerance": stated}, "semantics": sem(post="the mean")}
+    res = C.compile_design(g, profile("SCIENTIFIC_COMPUTING"), C.ProposedSynthesizer({"RN-1": [routine]}), project_id=new_id("prj"))
+    (o,) = [o for o in res.compilation["test_obligations"] if o["tier"] == 2]
+    assert o["contract"]["assertions"][0]["tolerance"] == (want or {})
+    assert [p for p in res.problems if p.startswith("C10.14")] == res.problems and bool(res.problems) is (want is None), res.problems
+
+
+def test_a_blank_postcondition_gives_no_expected_value():
+    n = Notes()
+    n.ui["semantics"]["postconditions"] = ["shown", " "]
+    assert "C10.14: IF-NOTE-VIEW has a blank postcondition, which no test can expect" in n.compile().problems
+
+
 def test_openapi_spec_synthesizer_and_fallback():
     n = Notes()
     doc = {"openapi": "3.1.0", "info": {"version": "1.2"}, "paths": {"/notes": {"post": {

@@ -38,6 +38,12 @@
      "given": "the numbers 1, 2 and 6",
      "when": "a program calls numlib::mean",
      "then": "the result is 3 within a tolerance of 1e-12"
+    },
+    {
+     "key": "R2.AC2",
+     "given": "no numbers",
+     "when": "a program calls numlib::mean with an empty list",
+     "then": "it throws std::invalid_argument, an error"
     }
    ],
    "sources": [
@@ -50,9 +56,6 @@
   }
  ],
  "reference": {
-  "domain": [
-   "SCIENTIFIC_COMPUTING"
-  ],
   "interfaces": {
    "median": {
     "kind": [
@@ -61,22 +64,118 @@
     "criteria": [
      "R1.AC1"
     ],
-    "signature": {
-     "tolerance": "^1e-12$"
-    }
+    "names": "(?i)median",
+    "accepts": [
+     {
+      "name": ".",
+      "whole": true,
+      "holds": [
+       [
+        1.5,
+        2,
+        10
+       ]
+      ],
+      "refuses": [
+       "x",
+       [
+        "x"
+       ],
+       {}
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": ".",
+      "whole": true,
+      "holds": [
+       2.5
+      ],
+      "refuses": [
+       "x",
+       true,
+       [],
+       {}
+      ]
+     }
+    ],
+    "says": [
+     "(?i)median|middle"
+    ],
+    "units": "(?i)^(1|one|none|no unit|unit-?less|dimension-?less|scalar|(the )?(same|units?)( units?)?( as| of)?( the)? (inputs?|xs|list|numbers|data|values).*|as (the )?(inputs?|numbers|values).*)$",
+    "tolerance": 1e-12
    },
    "mean": {
     "kind": [
      "NUMERIC_ROUTINE"
     ],
     "criteria": [
-     "R2.AC1"
+     "R2.AC1",
+     "R2.AC2"
     ],
-    "signature": {
-     "tolerance": "^1e-12$"
-    }
+    "names": "(?i)mean",
+    "accepts": [
+     {
+      "name": ".",
+      "whole": true,
+      "holds": [
+       [
+        1.5,
+        2,
+        10
+       ]
+      ],
+      "refuses": [
+       "x",
+       [
+        "x"
+       ],
+       {}
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": ".",
+      "whole": true,
+      "holds": [
+       2.5
+      ],
+      "refuses": [
+       "x",
+       true,
+       [],
+       {}
+      ]
+     }
+    ],
+    "says": [
+     "(?i)mean|average|sum"
+    ],
+    "units": "(?i)^(1|one|none|no unit|unit-?less|dimension-?less|scalar|(the )?(same|units?)( units?)?( as| of)?( the)? (inputs?|xs|list|numbers|data|values).*|as (the )?(inputs?|numbers|values).*)$",
+    "tolerance": 1e-12,
+    "errors": [
+     "(?i)empty|no (number|value|element|input|entr)|zero|at least one"
+    ]
    }
   },
+  "assertions": {
+   "R1.AC1": [
+    "\\b2\\b",
+    "1e-12"
+   ],
+   "R2.AC1": [
+    "\\b3\\b",
+    "1e-12"
+   ],
+   "R2.AC2": [
+    "std::invalid_argument"
+   ]
+  },
+  "domain": [
+   "SCIENTIFIC_COMPUTING"
+  ],
   "levels": {
    "R1.AC1": [
     "NUMERICAL"

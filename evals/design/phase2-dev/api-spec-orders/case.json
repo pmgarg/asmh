@@ -81,9 +81,40 @@
      "R1.AC1"
     ],
     "signature": {
-     "operation": "^GET /orders/\\{id\\}$",
-     "returns": "total"
-    }
+     "operation": "^GET /orders/\\{id\\}$"
+    },
+    "answers": [
+     {
+      "name": "^id$",
+      "holds": [
+       7
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     },
+     {
+      "name": "^total$",
+      "holds": [
+       5
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)order"
+    ],
+    "errors": [
+     "404"
+    ]
    },
    "create": {
     "kind": [
@@ -93,10 +124,82 @@
      "R2.AC1"
     ],
     "signature": {
-     "operation": "^POST /orders$",
-     "parameters": "total"
-    }
+     "operation": "^POST /orders$"
+    },
+    "accepts": [
+     {
+      "name": "^total$",
+      "holds": [
+       5
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": "^id$",
+      "holds": [
+       8
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)stor|creat"
+    ]
+   },
+   "status": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R3.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /status$"
+    },
+    "answers": [
+     {
+      "name": "(?i)status|state",
+      "holds": [
+       "UP"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)\\bup\\b|\\b200\\b|\\bruns?\\b|running"
+    ]
    }
+  },
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "order 7"
+   ],
+   "R2.AC1": [
+    "\\b201\\b",
+    "order 8"
+   ],
+   "R3.AC1": [
+    "\\b200\\b",
+    "\"UP\""
+   ]
   },
   "sources": [
    {
