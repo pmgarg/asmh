@@ -199,7 +199,9 @@ def _generation(**kw) -> dict:
     del kw["report_path"]
     archive, rep = S.drive(**kw, archive_root=STATE.parent / "slices", provenance="SCRIPTED", baseline_controls=controls,
                            baseline_python="python3", script=TS.SCRIPT,
-                           research=S.settings(transport=TS.DictTransport({S.DOC: TS.PAGE}), claim_check_budget=dict(F.BUDGET)))
+                           research=S.settings(transport=TS.DictTransport({S.DOC: TS.PAGE}),
+                                               # on the runtime the project's planning budget, as in the paid slice
+                                               **({} if PI else {"claim_check_budget": dict(F.BUDGET)})))
     return {**rep, "slice_archive": str(archive) if archive else None}
 
 

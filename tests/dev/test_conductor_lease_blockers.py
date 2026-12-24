@@ -34,3 +34,24 @@ def test_a_budget_stop_reports_which_budget_the_suspended_task_ran_out_of(store,
     (b,) = [x for x in c.blockers() if x.get("task") == impl]
     assert b["state"] == "SUSPENDED" and b["reason"] == "BUDGET_EXHAUSTED" and b["need"]["tokens"] == 10**6
     assert b["budget"]["tokens"] < 10**6 and b["run_account"]["spent"]["tokens"] == 90
+
+
+def test_an_actor_that_raises_every_round_is_said_once_when_it_first_happens(store, caplog):  # noqa: F811
+    """Review 4 R4B-7: a launcher that raises was repeated round after round and nobody watching the run was told. The report
+    still holds every round's error; a different error is said again. Trusts the exception the actor raised, nothing else."""
+    from types import SimpleNamespace
+    from asmh.core.api import Conflict
+    from asmh.evals.conductor import TrialRecord
+    p = Platform(store)
+    says = ["no script for it", "no script for it", "another reason"]
+
+    def launch_all(pid):
+        raise Conflict(says[rec.rounds - 1])
+    c = Conductor(p.cp, p.prj, human=object(), wait=lambda s: None, launcher=SimpleNamespace(launch_all=launch_all))
+    rec = TrialRecord(p.prj)
+    with caplog.at_level("WARNING", logger="asmh.evals.conductor"):
+        for rec.rounds in (1, 2, 3):
+            c.round(rec)
+    said = [r.getMessage() for r in caplog.records if "launcher" in r.getMessage()]
+    assert len(said) == 2 and "no script for it" in said[0] and "another reason" in said[1], said
+    assert [e["round"] for e in rec.errors if e["actor"] == "launcher"] == [1, 2, 3]

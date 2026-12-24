@@ -316,6 +316,8 @@ def test_a_propose_ack_and_its_fields_expand_in_later_actions():
     assert nested == {"text": 'art_9 {"id":"art_9"}'}
     later = {"toolu_s0": ack, "toolu_s2": '{"run_id": "run_01", "status": "REJECTED", "errors": ["no"]}'}
     assert a._turn(acts, 3, later) == {"text": "REJECTED"}                    # the latest propose wins
+    both = a._turn([*acts[:3], ("text", "{{dependency.add/ack:committed.id}} {{other.kind/ack:status}}")], 3, later)
+    assert both == {"text": "art_9 REJECTED"}                                 # an earlier kind's ack is still named by its kind
     plain = a._turn(acts, 1, {"toolu_s0": "[asmh: proposal not delivered: X]"})
     assert plain["tools"][0]["input"]["content"] == "{{ack:status}} {{ack:errors}} [[asmh: proposal not delivered: X]]"
 
