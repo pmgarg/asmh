@@ -17,6 +17,7 @@ from asmh.security.api import (RESEARCH_EXPERIMENT_PROFILE, ResearchEgress, Sand
                                run_profile_of)
 from asmh.security.roles import plan_vm
 from asmh.security.run_effects import CHECKED_PROFILES
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 PRJ = new_id("prj")
 ACT = {"id": "t", "kind": "service"}
@@ -149,8 +150,8 @@ class Backend:
 def world(role=RESEARCH_EXPERIMENT_PROFILE):
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
     tid, rid = new_id("tsk"), new_id("run")
-    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"role": role})
-    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_task(kind="RESEARCH", role="research"))
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_run(tid, profile=role))
     return eng, rid, tid
 
 

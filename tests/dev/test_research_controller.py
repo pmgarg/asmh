@@ -391,7 +391,7 @@ def test_level1_research_evidence_with_sources():
     w.check()
     rec = w.ctl.record_level1_evidence(project_id=w.prj, task_id=w.task, run_id=w.run, question="How does psycopg isolate?",
                                        stopping_reason="one primary source", created_by=R.CONTROLLER, idempotency_key="e1")
-    ev = rec.data["evidence"]
+    ev = rec.data
     assert ev["level"] == 1 and ev["outcome"] == "SUFFICIENT" and ev["sources"][0]["credibility"] == "PRIMARY"
     assert ev["sources"][0]["source_type"] == "OFFICIAL_DOCS" and ev["claim_ledger"]["artifact_id"]
     assert w.ctl.level1_linked(w.prj, w.task)

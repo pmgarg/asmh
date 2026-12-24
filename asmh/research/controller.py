@@ -565,11 +565,11 @@ class ResearchController:
         errs = sorted(e.message for e in k5().validator("entities/research-evidence.schema.json").iter_errors(body))
         if errs:
             raise ValidationError(f"research-evidence violates K5: {errs[:3]}")
-        return self._put(EVIDENCE, eid, {"evidence": body, "task_id": task_id}, project_id, CONTROLLER, idempotency_key)
+        return self._put(EVIDENCE, eid, {**body, "task_id": task_id}, project_id, CONTROLLER, idempotency_key)
 
     def level1_linked(self, project_id: str, task_id: str) -> bool:
         """AT-FR-RS-02: the level 1 task has linked ResearchEvidence with at least one source."""
-        return any(r.data.get("task_id") == task_id and r.data["evidence"].get("sources")
+        return any(r.data.get("task_id") == task_id and r.data.get("sources")
                    for r in self._list(EVIDENCE, project_id))
 
 

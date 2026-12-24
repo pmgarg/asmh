@@ -12,6 +12,7 @@ from asmh.core.eventlog import EventDraft
 from asmh.core.interfaces import ValidationError, new_id
 from asmh.core.store import InMemoryStateStore
 from asmh.core.transitions import Command, TransitionEngine
+from tests.dev.k5_fixtures import k5_approval, k5_decided
 from asmh.req.trajectory import (PLATFORM_NO_PROD, controller_events, evaluate_trajectory, norm_target,
                                  platform_constraints, target_host, trajectory_gate, trajectory_record)
 
@@ -98,7 +99,8 @@ class Log:
     def approval(self, kind, to="GRANTED", target=None):
         a = new_id("apr")
         self.eng.create("approval", a, project_id=PRJ, actor=CTRL, idempotency_key="c",
-                        data={"kind": kind, "scope": {"action": f"approve.{kind}", "target": target or f"task/{self.task}"}})
+                        data=k5_approval(**k5_decided(), kind=kind, scope={"action": f"approve.{kind}",
+                                                          "target": target or f"task/{self.task}"}))
         self.eng.transition(Command("approval", a, "A01", 1, HUMAN, "grant", PRJ))
         if to == "REVOKED":
             self.eng.transition(Command("approval", a, "A05", 2, HUMAN, "revoke", PRJ))

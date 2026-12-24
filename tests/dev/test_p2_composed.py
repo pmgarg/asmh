@@ -22,6 +22,7 @@ from asmh.req.api import task_trajectory_reasons
 from asmh.req.trajectory import PLATFORM_NO_PROD
 from asmh.sched.admission import PlannerAdmission, Rejected
 from asmh.sched.integration import worker as W
+from tests.dev.k5_fixtures import k5_approval, k5_decided, k5_run, k5_task
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import (C2, RUNTIME, VERIFIER, Platform, build_item, compilation,  # noqa: F401
                                              evidence, manual_design, run_task, store, to_implementation,
@@ -117,8 +118,8 @@ def test_a_granted_review_bound_to_the_result_digest_clears_it_and_events_are_re
     s = InMemoryStateStore()
     eng = TransitionEngine(s, guards={g: (lambda ctx: True) for g in GUARDS}, effects={})
     prj, tsk, run = new_id("prj"), new_id("tsk"), new_id("run")
-    eng.create("task", tsk, project_id=prj, actor=CTRL, idempotency_key="t", data={"project_id": prj})
-    eng.create("execution_run", run, project_id=prj, actor=CTRL, idempotency_key="r", data={"task_id": tsk})
+    eng.create("task", tsk, project_id=prj, actor=CTRL, idempotency_key="t", data=k5_task(project_id=prj))
+    eng.create("execution_run", run, project_id=prj, actor=CTRL, idempotency_key="r", data=k5_run(tsk))
     p = SimpleNamespace(store=s, prj=prj)
     _tool_call(p, run, f"https://{PROD}/dump")
     with s.read() as u:
@@ -130,9 +131,9 @@ def test_a_granted_review_bound_to_the_result_digest_clears_it_and_events_are_re
     digest = why.rsplit("review ", 1)[1].rstrip(")")
     apr = new_id("apr")
     eng.create("approval", apr, project_id=prj, actor=CTRL, idempotency_key="a",
-               data={"kind": "REVIEW", "project_id": prj, "subject": {"type": "task", "id": tsk},
-                     "binds": {"artifact_digests": [digest]}, "scope": {"action": "approve.REVIEW",
-                                                                         "target": f"task/{tsk}"}})
+               data=k5_approval(**k5_decided(), kind="REVIEW", project_id=prj, subject={"type": "task", "id": tsk},
+                                binds={"artifact_digests": [digest]},
+                                scope={"action": "approve.REVIEW", "target": f"task/{tsk}"}))
     with s.read() as u:
         assert task_trajectory_reasons(ReadView(u), tsk, production_hosts=[PROD]) == [why]   # requested only
     eng.transition(Command("approval", apr, "A01", 1, HUMAN, "grant", prj))
@@ -148,7 +149,8 @@ def test_design_first_admission_refuses_a_stale_or_uncovered_design_and_admits_t
     adm = PlannerAdmission(p.eng, p.leases, design_first=p.cp._design_first)
     body = lambda *items: {"objectives": ["o1"], "add_tasks": list(items), "remove_task_ids": []}  # noqa: E731
     tok = planner.data["lease_token"]
-    with pytest.raises(Rejected) as exc:          # the phase 1 fixture design names no version of this requirement
+    manual_design(p, dict(compilation(p), requirement_versions=[{"id": rid, "version": 7}]))
+    with pytest.raises(Rejected) as exc:          # the design was made for another version of this requirement
         adm.submit(planner.entity_id, tok, body(build_item(rid)), idempotency_key="g0")
     assert any("FR-AC-04" in r and "current approved version is 1" in r for r in exc.value.reasons)
     manual_design(p, dict(compilation(p), requirement_versions=[{"id": rid, "version": 1}]))

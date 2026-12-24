@@ -17,6 +17,7 @@ from asmh.policy.api import binds_digest
 from asmh.research import api as R
 from asmh.sched import design_stage as DS
 from asmh.sched.proposals import ProposalContext
+from tests.dev.k5_fixtures import k5_approval, k5_project, k5_task
 from tests.dev.research_world import NOW, World
 
 SVC = {"id": "asmh-control-plane", "kind": "service"}
@@ -28,9 +29,9 @@ class Plane(World):
     def __post_init__(self):
         super().__post_init__()
         self.engine.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="p",
-                           data={"project_id": self.prj, "owner": "olivia", "risk_class": "LOW"})
+                           data=k5_project(project_id=self.prj, owner="olivia", risk_class="LOW"))
         self.engine.create("task", self.task, project_id=self.prj, actor=SVC, idempotency_key="t",
-                           data={"project_id": self.prj, "kind": "RESEARCH", "role": "research"})
+                           data=k5_task(project_id=self.prj, kind="RESEARCH", role="research"))
         self.actor = {"id": f"research:{self.run}", "kind": "agent_role"}
         self.profile = None
         self.cs = R.proposal_committers(self.ctl, run_profile=lambda run: self.profile)
@@ -51,9 +52,9 @@ class Plane(World):
         aid = new_id("apr")
         binds = {"artifact_digests": [digest]}
         self.engine.create("approval", aid, project_id=self.prj, actor=SVC, idempotency_key=aid,
-                           data={"project_id": self.prj, "kind": kind, "subject": {"type": "artifact", "id": artifact_id},
-                                 "binds": binds, "binds_digest": binds_digest(binds),
-                                 "expires_at": (NOW + timedelta(days=1)).isoformat().replace("+00:00", "Z")})
+                           data=k5_approval(project_id=self.prj, kind=kind, subject={"type": "artifact", "id": artifact_id},
+                                            binds=binds, binds_digest=binds_digest(binds),
+                                            expires_at=(NOW + timedelta(days=1)).isoformat().replace("+00:00", "Z")))
         with self.store.transaction() as u:
             p = u.projections.get("approval", aid)
             u.projections.put(replace(p, state="GRANTED"))

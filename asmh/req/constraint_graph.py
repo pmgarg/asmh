@@ -826,6 +826,11 @@ class ConstraintRegister:
         data["versions"][str(c["version"])] = thaw(entry)
         for v in supersede:
             data["versions"][v]["status"] = "SUPERSEDED"
+        # FR-DT-01: the record IS a K5 constraint: the version in force (the accepted one, else the newest proposal),
+        # with the lifecycle of every version beside it as controller bookkeeping
+        rows = sorted(data["versions"].values(), key=lambda e: int(e["constraint"]["version"]))
+        in_force = next((e for e in reversed(rows) if e["status"] == "ACCEPTED"), rows[-1])["constraint"]
+        data = {**thaw(in_force), "constraint_id": c["id"], "versions": data["versions"]}
         self.engine.put_record(CONSTRAINT_RECORD, c["id"], data, project_id=project_id, actor=actor,
                                idempotency_key=f"{key}:{c['version']}", expected_version=p.version if p else 0)
 
