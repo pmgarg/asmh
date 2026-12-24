@@ -1,0 +1,40 @@
+{
+ "format": "asmh-testhost-checks/1",
+ "library": {
+  "headers": [
+   "numlib/numlib.hpp"
+  ],
+  "link": [
+   "numlib"
+  ],
+  "std": "c++17",
+  "functions": [
+   {
+    "name": "mean",
+    "symbol": "numlib::mean",
+    "params": [
+     "vector<double>"
+    ]
+   }
+  ]
+ },
+ "checks": [
+  {
+   "id": "criterion",
+   "actions": [
+    {
+     "op": "call",
+     "fn": "mean",
+     "args": [
+      []
+     ]
+    }
+   ],
+   "oracle": {
+    "type": "EXPECTED_OUTPUT",
+    "field": "exception",
+    "expected": "std::invalid_argument"
+   }
+  }
+ ]
+}
