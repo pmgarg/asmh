@@ -2453,7 +2453,7 @@
        "level": "COMPOSED"
       },
       {
-       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "id": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_finished_run_and_resumes_to_verifying",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
       },
@@ -2485,12 +2485,12 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_finished_run_and_resumes_to_verifying",
        "scenario": "verification-suspension-keeps-the-completed-run",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_finished_run_and_resumes_to_verifying",
        "scenario": "verification-suspension-resumes-to-verifying",
        "case": null
       },
@@ -2522,7 +2522,7 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying",
+       "node": "tests/dev/test_cp30_at_l3a_sm10.py::test_at_fr_sm_10_verification_suspension_keeps_the_finished_run_and_resumes_to_verifying",
        "scenario": "suspended-verification-never-resumes-as-running",
        "case": null
       },
@@ -2555,7 +2555,7 @@
       "tools/run_contract_validator.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CHK-02 (the frozen validator's product model and invariants) run over the combined task and run machines of the composed engine's own K2 tables: product equal to the contract's edge for edge, zero invariant violations, a planted coupling defect detected; fault-injection on the composed ControlPlane: cancel during an external operation (intent stays RUNNING, dependants never READY), invalidation of an active task (T20 and R09 in one transaction, the late result refused), verification suspension (completed run kept, T11 refused, T22 resumes to VERIFYING), no compliant runtime (T21 FAILED_TERMINAL with escalation, dependants blocked), and a fault inside the coupled transaction applies neither machine",
+     "verdict_reason": "CHK-02 (the frozen validator's product model and invariants) run over the combined task and run machines of the composed engine's own K2 tables: product equal to the contract's edge for edge, zero invariant violations, a planted coupling defect detected; fault-injection on the composed ControlPlane: cancel during an external operation (intent stays RUNNING, dependants never READY), invalidation of an active task (T20 and R09 in one transaction, the late result refused), verification suspension (finished run kept, T11 refused, T22 resumes to VERIFYING), no compliant runtime (T21 FAILED_TERMINAL with escalation, dependants blocked), and a fault inside the coupled transaction applies neither machine",
      "independent_verdict": null,
      "limitations": [
       "CHK-02 is run in-test over the composed engine's tables; the CI contract-validator job runs it over the frozen contracts"
@@ -2856,7 +2856,7 @@
      "provided_level": "COMPOSED",
      "nodes": [
       {
-       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "id": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_refused_without_it",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
       },
@@ -2875,7 +2875,7 @@
        "id": "tests/dev/test_judged_review_human.py::test_a_human_reviewer_decides_pass_and_fail_bound_to_the_exact_snapshot",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "HUMAN_REVIEW fallback completes (composed): the entitled human reviewer's decision, through B's approval, decides the judged check"
+       "reason": "HUMAN_REVIEW fallback finishes (composed): the entitled human reviewer's decision, through B's approval, decides the judged check"
       },
       {
        "id": "tests/dev/test_judged_review_human.py::test_the_operator_a_service_an_agent_or_a_human_without_the_role_never_decides",
@@ -2904,12 +2904,12 @@
      ],
      "positive": [
       {
-       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_refused_without_it",
        "scenario": "expert-review-route-completes-with-its-review",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_refused_without_it",
        "scenario": "manual-design-record-completes-with-its-review",
        "case": null
       },
@@ -2936,12 +2936,12 @@
      ],
      "negative": [
       {
-       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_refused_without_it",
        "scenario": "expert-review-route-refused-without-its-granted-review",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it",
+       "node": "tests/dev/test_cp30_at_l3a_flow.py::test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_refused_without_it",
        "scenario": "manual-design-record-refused-without-its-granted-review",
        "case": null
       },
@@ -2977,7 +2977,7 @@
       "asmh/arch/contracts/capability-availability.yaml"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CHK-16 passes on the packaged (frozen) capability register and rejects a use before availability without a fallback (static contract check, component by nature); on the composed plane each phase 1 fallback path of the early_phase_fallbacks variant completes with its approval and is refused without it: expert-review route for level 2 research (P05), manual design record with a REVIEW approval (P07), HUMAN_REVIEW for an uncalibrated judge (a judged check is decided only by the entitled human reviewer; operator, service, agent or a human without the role is refused; the rubric score is HUMAN_REVIEW), and the refusal fallbacks (TRACE_DISCOVERY STRUCTURAL_ONLY and N-version SINGLE_VERSION work is never READY)",
+     "verdict_reason": "CHK-16 passes on the packaged (frozen) capability register and rejects a use before availability without a fallback (static contract check, component by nature); on the composed plane each phase 1 fallback path of the early_phase_fallbacks variant finishes with its approval and is refused without it: expert-review route for level 2 research (P05), manual design record with a REVIEW approval (P07), HUMAN_REVIEW for an uncalibrated judge (a judged check is decided only by the entitled human reviewer; operator, service, agent or a human without the role is refused; the rubric score is HUMAN_REVIEW), and the refusal fallbacks (TRACE_DISCOVERY STRUCTURAL_ONLY and N-version SINGLE_VERSION work is never READY)",
      "independent_verdict": null,
      "limitations": [
       "CHK-16 nodes are component (a static check of the packaged register)"
@@ -5866,7 +5866,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-POL-07, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-POL-07 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
+     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-POL-07, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-POL-07 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the FULL expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (a full report passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -8998,7 +8998,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RT-10, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RT-10 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
+     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RT-10, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RT-10 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the FULL expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (a full report passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -16693,7 +16693,7 @@
       "tools/signer_exercise.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RL-05, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RL-05 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
+     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RL-05, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-FR-RL-05 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the FULL expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (a full report passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -17604,7 +17604,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-NFR-SE-01, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-NFR-SE-01 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the COMPLETE expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (complete passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
+     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-NFR-SE-01, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); checkpoint 29: the cell kvm:kvm-role-sandbox:AT-NFR-SE-01 PASSED in kvm-role-sandbox run 51084380877 (ingested, commit ec587d72, artifact digest checked) (every clause PASS, no missing role); still PARTIAL: (1) a role-sandbox cell carries no marked assertion and the kvm-role-sandbox workflow writes no JUnit report, so no positive/negative scenario can be identified at REAL (protected patch cp29-Z06-kvm-role-sandbox-junit.patch proposes the route), (2) KVM evidence is per candidate: the exact-final candidate's kvm-role-sandbox run is pending (E04; builder hold in phase1-requirement-open.json); checkpoint 30 (E04/E06 acceptance sufficiency, checkpoint 29 re-review section 6): the KVM per-AT assertions (tests/dev/kvm_role_sandbox_at.py) now require the FULL expected cell inventory of every boot of every Z4 profile, derived from the production matrix and probe plan (asmh.security.roles role_matrix, probe_boots, expected_probe) plus the named tool-composed cells: every expected boot and cell present with its attempt entry and required outcome, only NOT_APPLICABLE cells (each with its reason) left out, no unexpected cell; the CI test tests/dev/test_cp30_role_sandbox_cells.py feeds them synthetic reports (a full report passes; deleting any one cell, an extra PASS cell, or a summary PASS over a missing cell fails); still PARTIAL for the reasons above (the REAL run of the exact final candidate with these assertions is pending)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -21429,7 +21429,7 @@
       "asmh/api/telemetry.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (positive scripted-suite-trace-completeness-holds, negative dropped-run-spans-fail-trace-completeness); the paid-run part stays BLOCKED on OWNER until that run (owner set USD 10 on 2026-12-23; it runs last, after every check is verified and a full $0 run). trace check on the scripted suite only. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
+     "verdict_reason": "Owner decision 1 (approved 2026-12-23; the CR text is being written, the independent reviewer must accept the definition): for phase 1 the evaluation suite is the $0 scripted runs plus one small owner-authorised paid run, and the baseline comparison is moved to a later milestone (no claim of beating other tools until it is done). No deferral is recorded (no APPROVED CR yet; a mandatory row is never deferred by the checklist). The $0 scripted-run part is now identified on marked assertions of the eval-suite test (the positive trace-check-holds scenario and the negative dropped-run-spans scenario); the paid-run part stays BLOCKED on OWNER until that run (owner set USD 10 on 2026-12-23; it runs last, after every check is verified and a full $0 run). trace check on the scripted suite only. the AT is stated over the phase 1 eval suite (the registered corpus run with real models: the owner's paid run); the mapped test runs the same production audit on the $0 scripted suite (one trial project, C's real Pi runtime, scripted model) on the composed plane, with ABSENT/EMPTY/ALTERED probes. Composed evidence of the mechanism, not the eval-suite measurement",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": "OWNER",

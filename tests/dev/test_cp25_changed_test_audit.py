@@ -119,7 +119,7 @@ def test_w5_a_validated_row_whose_story_is_only_unverified_is_named_in_the_recon
 def test_w6_the_status_set_is_pinned_literally():
     assert RC.STATUSES == ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED_LOCAL", "EXECUTED", "BUILDER_VALIDATED",
                            "INDEPENDENTLY_VERIFIED",
-                           "BLOCKED", "DEFERRED")
+                           "BLOCKED", "DEFERRED", "PART_DEFERRED")   # PART_DEFERRED: CR-0037 (checkpoint 30)
     rows = RC.checklist("1")
     assert {r["status"] for r in rows} <= set(RC.STATUSES)
     assert {r["reached"] for r in rows} <= set(RC.TIERS)

@@ -215,7 +215,7 @@ def test_at_fr_tg_10_rx3_05_no_build_task_before_a_planning_cycle_and_sr24_selec
 
 # ------------------------------------------------------------------------------------------------ AT-FR-SM-14
 
-def test_at_fr_sm_14_phase_1_fallback_paths_complete_with_their_approval_and_are_refused_without_it():
+def test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_refused_without_it():
     """The early-phase fallbacks on the composed plane (C's capability_available and A's design-stage predicates on
     the production engine): research level 2 before phase 5 (EXPERT_REVIEW_ROUTE) and the design compiler before
     phase 2 (MANUAL_DESIGN_RECORD with a REVIEW approval). Each path is refused while its review is only requested,

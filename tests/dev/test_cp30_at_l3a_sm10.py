@@ -128,7 +128,7 @@ def test_at_fr_sm_10_invalidating_an_active_task_couples_the_run_and_refuses_the
     assert (p.proj("task", impl), p.proj("execution_run", run)) == before
 
 
-def test_at_fr_sm_10_verification_suspension_keeps_the_completed_run_and_resumes_to_verifying(evidence):
+def test_at_fr_sm_10_verification_suspension_keeps_the_finished_run_and_resumes_to_verifying(evidence):
     """Fault 3: a VERIFYING task (its run COMPLETED) is suspended (T07) on the composed plane, on the real
     checkpoint guard (a current VERIFICATION checkpoint). The run takes no transition (INV-04 second form), the task
     records suspended_from VERIFYING; T11 (resume as running) is refused; the owner's human resume with the frozen

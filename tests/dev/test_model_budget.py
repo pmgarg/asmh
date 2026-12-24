@@ -17,14 +17,15 @@ def e(run, reserved, usd=None, ws="EXIT"):
     return {"run": run, "purpose": "p", "workstream": ws, "reserved_usd": reserved, "usd": usd}
 
 
-def test_real_ledger_is_valid_and_owner_capped_at_69_70():
+def test_real_ledger_is_valid_and_owner_capped_at_79_70():
     """Owner cards: USD 75 (2026-12-12 09:45 UTC), raised to USD 97 (2026-12-14 16:19 UTC) for the expiring credit; that
     credit expired with USD 29.70 spent, and USD 20 of the next credit was approved for dev runs (2026-12-16 02:14 UTC),
-    then USD 10 more (2026-12-16 17:27 UTC) and USD 10 more (2026-12-17 06:08 UTC)."""
+    then USD 10 more (2026-12-16 17:27 UTC), USD 10 more (2026-12-17 06:08 UTC) and USD 10 for the final end-to-end run
+    (2026-12-23 08:41 UTC)."""
     d = json.loads((ROOT / "governance/budget/model-spend.json").read_text())
-    assert mb.lint(d) == [] and d["cap_usd"] == 69.7
+    assert mb.lint(d) == [] and d["cap_usd"] == 79.7
     assert all(x in d["cap_decision"] for x in ("09:45", "2026-12-14 16:19 UTC", "2026-12-16 02:14 UTC", "2026-12-16 17:27 UTC",
-                                                    "2026-12-17 06:08 UTC"))
+                                                    "2026-12-17 06:08 UTC", "2026-12-23 08:41 UTC"))
 
 
 def test_open_reservations_count_in_full_and_actuals_replace_them():

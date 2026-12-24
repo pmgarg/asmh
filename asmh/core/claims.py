@@ -147,6 +147,14 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/req/recovery_consultation.py::unanswered": (
+        "AUTHORITY", "checkpoint 30 CR-0042 (owner decision 7): T16's replan of a REQUIREMENT_MISUNDERSTANDING waits "
+        "for the owner's GRANT of the task's recovery-consultation ASK; GRANTED counts only for an ASK of that task "
+        "whose binds digest equals the task's current binds digest, unexpired and decided by a human"),
+    "asmh/sched/composition.py::_task_ask_state": (
+        "NON_AUTHORITY", "checkpoint 30 CR-0042: decides only whether the recovery consultation's ASK must be asked "
+        "again (LIVE while REQUESTED or GRANTED at the current binds); it grants nothing, T16's guard decides through "
+        "recovery_consultation.unanswered"),
     "asmh/policy/pep.py::known_ask_outcome": (
         "AUTHORITY", "checkpoint 28 CR-0033 / CP27-03: the known outcome of an ASK's exact scope; GRANTED only from "
         "approvals.find_grant, which requires the grant's binds digest to equal the ASK's current binds digest"),

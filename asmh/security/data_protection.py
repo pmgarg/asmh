@@ -78,6 +78,10 @@ _EVIDENCE_AUDIT += ("run_admission_stop", "owner_decision_ack", "usage_settlemen
 # CR-0028: a reserved model call the usage producer could not record as a K5 usage record, and why (asmh.api.usage);
 # record:usage_settlement above stays classified for the stores the checkpoint 27 interim wrote it to
 _EVIDENCE_AUDIT += ("usage_gap",)
+# checkpoint 30 (FR-RT-02, lane L3a): the scheduler's record of a task refused at runtime selection (no compliant
+# runtime for its required policies; asmh.sched.scheduler). Unclassified, it was refused on every protected plane, so the
+# rejection was never logged there (found by the Fcold-01 scan in the checkpoint 30 precheck CI)
+_EVIDENCE_AUDIT += ("runtime_rejection",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},
