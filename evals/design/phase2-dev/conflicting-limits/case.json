@@ -33,6 +33,11 @@
   }
  ],
  "reference": {
+  "words": {
+   "things": [
+    "expense"
+   ]
+  },
   "interfaces": {
    "approvers": {
     "kind": [

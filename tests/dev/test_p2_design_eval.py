@@ -20,13 +20,14 @@ import shutil
 import pytest
 
 from asmh.arch.design_eval import METRICS, load_set, main, reference_problems, score_case, score_set
-from asmh.arch.design_content import field_problems, fits, names_of, says_nothing, schema_of, serves, states_nothing, type_schema
+from asmh.arch.design_content import field_problems, fits, names_of, role_of, says_nothing, schema_of, serves, states_nothing, type_schema, words_problems
 from asmh.arch.design_facts import MAX_TEXT, reading, told
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.sched.phase2_gates import GateControl
 from tests.dev.design_eval_phrases import RIGHT as RIGHT_PHRASES, WRONG as WRONG_PHRASES
 from tests.dev.design_eval_scripts import RIGHT, Scripted
 from tests.dev.design_eval_world import SET, ModelDesigner, run_case
+from tests.dev.test_p2_domain_projects import code_words
 
 CASES = load_set(SET)["cases"]
 
@@ -470,8 +471,42 @@ def test_a_condition_is_read_with_its_negations(text, about, given, want):
     ("the frobnicated xs", {"computes": [[[1, 5], 3]]}, (False, False)), ("HTTP 201 or HTTP 500", {"status": 201}, (True, True)),
     ("stored " * MAX_TEXT, {"means": "stored"}, (False, True))])
 def test_a_fact_is_shown_contradicted_or_undecided(text, fact, want):
-    shown, against = told([text], fact)
+    shown, against = told([text], fact, things=["expense"])
     assert (shown, bool(against)) == want, against
+
+
+@pytest.mark.parametrize("text,fact,want", [
+    ("the list has no stored parcel", {"means": "complete"}, (False, True)), ("one line per stored parcel", {"means": "line_each"}, (True, False)),
+    ("the stored parcel is deleted", {"means": "stored"}, (False, True)), ("two for any parcel", {"rule": [[600, 2], [500, {"not": 2}]]}, (True, True)),
+    ("two above 500 EUR, one for other parcels", {"rule": [[600, 2], [500, 1]]}, (True, False))])
+def test_the_things_of_a_case_come_from_the_case(text, fact, want):
+    """No domain is known: any name does the same once the case states it, and nothing does when it does not."""
+    for thing in ("parcel", "expense", "order", "waveform"):
+        said = text.replace("parcel", thing)
+        shown, against = told([said], fact, things=[thing])
+        assert (shown, bool(against)) == want, (said, against)
+        assert told([said], fact, things=["other"]) == tuple(x if not isinstance(x, list) else [a.replace("parcel", thing) for a in x] for x in told([text], fact)), said
+
+
+def test_a_field_has_the_roles_of_the_general_words_and_of_the_cases_own():
+    words = {"things": ["parcel"], "fields": {"identifier": "awb"}}
+    for name in ("parcelno", "parcelId", "parcelNumber", "AWB", "id", "tracking_ref"):
+        assert role_of(name, words) == {"identifier"}, name
+    for name in ("parcelno", "AWB", "imsi", "subscriber", "expenseno", "orderno", "department", "approvers"):
+        assert role_of(name) == set(), name
+    assert words_problems(words) == []
+    for bad in ([], {"thing": []}, {"things": ["two words"]}, {"things": [""]}, {"fields": {"colour": "x"}}, {"fields": {"identifier": ""}},
+                {"fields": {"identifier": "("}}, {"fields": {"identifier": ".*"}}):
+        assert words_problems(bad), bad
+
+
+def test_the_scorer_names_nothing_of_its_cases():
+    own = {t for c in CASES.values() for t in re.findall(r"[a-z]{4,}", json.dumps(c["reference"].get("words") or {}).lower())} - {"things", "fields", "identifier", "label"}
+    assert {"expense", "imsi", "subscriber", "department"} <= own
+    own.add("approver")
+    for f in ("design_content", "design_facts", "design_eval"):
+        code = " ".join(code_words((SET.parents[2] / f"asmh/arch/{f}.py").read_text())).lower()
+        assert not [w for w in own - {"order", "document"} if re.search(rf"(?<![a-z]){w}", code)], f     # "order" and "document" are general words as well: the test above swaps them
 
 
 def test_an_operation_serves_the_request_of_the_criterion():

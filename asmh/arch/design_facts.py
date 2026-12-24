@@ -4,10 +4,12 @@ A postcondition or an error condition is text, so a word in it proves nothing: "
 the small part of such text that can be decided by rule and compares it with FACTS the reference states as data:
 
   {"status": 201}                          the HTTP status of the answer
-  {"means": "stored", "of": rx}            a meaning of MEANINGS (its words and their opposites); `of`: what the sentence must be about
+  {"means": "stored", "of": rx}            a meaning of MEANINGS (its words and their opposites); `of`: what the sentence must be about; `instead`: more
+                                           words for the contrary
   {"word": "ACCEPT", "instead": rx}        the literal answer of a protocol, and what would be another answer
   {"computes": [[input, value], ...]}      the function the text names is CALCULATED on the inputs and must give the values
-  {"rule": [[x, y], [x, {"not": y}]], "limit": n}   "two approvers above 500 EUR" is evaluated at x; `limit`: the number behind "the limit"
+  {"rule": [[x, y], [x, {"not": y}]], "limit": n}   "two approvers above 500 EUR" is evaluated at x; `limit`: the number behind "the limit";
+                                           `except`: what is counted beside it ("from two departments")
   {"value": 10, "unit": rx, "except": rx}  a number with its unit; `except`: words of another row of the same table
   {"sequence": [a, b, c]}                  the order in which the text names the steps
   {"any": [fact, ...]}                     one of them is enough; none may be contradicted
@@ -24,13 +26,17 @@ and "is not given" are ABSENT, "is not missing" is PRESENT.
 Sentences come from asmh.req's request extractor (`request_statements`). Its negation flag is one bit for a whole clause, which cannot tell
 "never lost" from "never stored"; here a clause's negations are counted against the word they govern.
 
+No domain is named here: the names of what a case is about (`things`: "expense", "order") come with the case, wherever a sentence must
+tell them from a general word ("no expense", "one line per order").
+
 TRUST: text the designer wrote, compared with data the author of the case wrote. No model is asked and nothing is executed. Limits: English,
 one fact per clause, and the vocabulary below. It decides whether a statement CONTRADICTS the case, not whether the design is good."""
 from __future__ import annotations
 
 import re
 import statistics
-from typing import Any, Callable, Iterable, Mapping
+from functools import lru_cache
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 PRESENT, ABSENT, INVALID = "PRESENT", "ABSENT", "INVALID"
 MAX_TEXT = 2000                                                      # a longer statement is not read; it counts as a contradiction, never as shown
@@ -102,7 +108,7 @@ def _comparison(text: str, limit: float | None = None, last: float | None = None
     """The first comparison in the text: ("above the limit", limit 500) is (">", 500); "none above" compares with the `last` number."""
     best = None
     for op, rx in _CMP:
-        for m in re.finditer(rf"(?<!\w)(?:{rx})(?!\w)\s*(?:(?:the|an?|owner's|confirmed|policy's|given|stated|configured|approval|amounts?|of|EUR|€|this|that)\s+)*(?:({_NUM})|(?:\w+ )?(limit|threshold)\b)?",
+        for m in re.finditer(rf"(?<!\w)(?:{rx})(?!\w)\s*(?:(?:the|an?|owner's|confirmed|policy's|given|stated|configured|amounts?|of|EUR|€|this|that)\s+)*(?:({_NUM})|(?:\w+ )?(limit|threshold)\b)?",
                              text, re.I):
             to = _number(m.group(1)) if m.group(1) else limit if m.group(2) else last if op != "==" and re.match(r"\s*(?:it|that|this)?\s*$", text[m.end():]) else None
             if to is not None and (best is None or (op == "==", m.start()) < best[0]):     # "is 2 above 500": the threshold, not the equality
@@ -209,21 +215,21 @@ def _scoped(sentence: str, case: Mapping[str, Any] | None, before: str | None = 
 # ------------------------------------------------------------------------------------------------ meanings
 _GONE = (r"dropp?\w*|delet\w*|discard\w*|lost|los(?:e|es|s|ing)|remov\w*|forg[eo]t\w*|thrown away|throws? away|ignor\w*|rolled back|temporar\w*|eras\w*|vanish\w*|expir\w*"
          r"|disappear\w*|reject\w*")
-_STORED = (r"stor(?:e|es|ing|age)|stored(?! (?:expense|order|record|one|item|entr|document|invoice|value)\w*)|sav(?:e|es|ed)|persist\w*|recorded|records|creat\w*|kept|keeps?|add(?:s|ed)|insert\w*|retain\w*|surviv\w*|writ(?:es|ten)|committed"
+_STORED = (r"stor(?:e|es|ing|age)|stored(?! (?:record|one|item|entr|value|@)\w*)|sav(?:e|es|ed)|persist\w*|recorded|records|creat\w*|kept|keeps?|add(?:s|ed)|insert\w*|retain\w*|surviv\w*|writ(?:es|ten)|committed"
            r"|new \w*\s?(?:record|entry|row)|(?:be|is|are) (?:then |later |still )?(?:read|found|listed|fetched|retrieved)|exists?|remains?|stays?")
-MEANINGS: dict[str, tuple[str, str]] = {                             # name: (words that say it, words that say the contrary)
+MEANINGS: dict[str, tuple[str, str]] = {                             # name: (words that say it, words that say the contrary); @: the case's things
     "stored": (rf"\b(?:{_STORED})\b", rf"\b(?:{_GONE})\b"),
     "kept": (rf"\b(?:{_STORED}|same|identical|unchanged|equals?|as (?:it was )?(?:submitted|sent|accepted|entered)|submitted with|(?:holds?|contains?|has|gives?|shows?) (?:exactly |only )?(?:what|the (?:submitted|sent|entered|accepted|id|amount)))\b",
              rf"\b(?:{_GONE}|chang(?:e|es|ed|ing)|alter\w*|differ\w*|another|other|overwrit\w*|replac\w*|modif\w*|round(?:ed|s)|truncat\w*|halv\w*|doubled?|(?<!above )(?<!than )zero)\b"),
     "identified": (r"\bunique\w*\b|\b404\b|\bnot found\b", r"\bduplicat\w*|\bshar(?:e|es|ed) (?:an? |one |the )?(?:same )?id\w*"),
     "complete": (r"\b(?:every|all|each|both|complete|entire|whole|full|per|the stored \w+s|(?:contains?|lists?|returns?|shows?|gets?) the \w+s)\b",
                  r"\b(?:only|just|newest|latest|oldest|first|last|empty|some|single|one of|missing|left out|leaves? out|omit\w*|skip\w*|hid(?:es?|den)|except|at most|up to|limited|half|(?:stored|individual|single|submitted) \w+ (?:is|are) not (?:included|listed|shown|returned|part)"
-                 r"|twice|duplicat\w*|none|subset|sample|partial\w*|truncat\w*|without (?:the|their|its) \w+|whose \w+ (?:is|are)|(?:older|newer|younger|larger|smaller) than|(?:above|below|under|over) \d+|every (?:second|other|third)|no (?:stored |other )?(?:order|expense)s?)\b"),
-    "line_each": (r"\bas many (?:\w+ )?(?:line|row|record)s as\b|\b(?:one|a|1|own|single|separate) (?:\w+ )?(?:line|row|record)s? (?:of \w+ )?(?:for|per|of|with) (?:each|every|per|any|(?:stored )?order\b)|\b(?:each|every|per) [^,;]*\b(?:one|own"
-                  r"|1|single|a|separate) (?:\w+ )?(?:line|row|record)\b|\bone (?:per|for each|for every) (?:stored )?order\b|\bone (?:\w+ )?(?:per|on each|on every|in each) (?:line|row)\b|\b(?:line|row|record) (?:for|per) (?:each|every)?",
+                 r"|twice|duplicat\w*|none|subset|sample|partial\w*|truncat\w*|without (?:the|their|its) \w+|whose \w+ (?:is|are)|(?:older|newer|younger|larger|smaller) than|(?:above|below|under|over) \d+|every (?:second|other|third)|no (?:stored |other )?(?:@)s?)\b"),
+    "line_each": (r"\bas many (?:\w+ )?(?:line|row|record)s as\b|\b(?:one|a|1|own|single|separate) (?:\w+ )?(?:line|row|record)s? (?:of \w+ )?(?:for|per|of|with) (?:each|every|per|any|(?:stored )?(?:@)\b)|\b(?:each|every|per) [^,;]*\b(?:one|own"
+                  r"|1|single|a|separate) (?:\w+ )?(?:line|row|record)\b|\bone (?:per|for each|for every) (?:stored )?(?:@)\b|\bone (?:\w+ )?(?:per|on each|on every|in each) (?:line|row)\b|\b(?:line|row|record) (?:for|per) (?:each|every)?",
                   r"\b(?:one|a|1|single) (?:\w+ )?(?:line|row|record) [^,;]*\b(?:all|together|both)\b|\b(?:two|three|several|(?<!as )many|no|[02-9]) (?:\w+ )?(?:line|row|record)s?\b"
                   r"|\bevery (?:second|other)\b|\bonly\b|\bexcept\b|\bhalf\b|\btwice\b"),
-    "different": (r"\b(?:different|distinct|separate|two|differ|differing|various)\b", r"\b(?:same|one|single|identical|any department|shared|equal)\b"),
+    "different": (r"\b(?:different|distinct|separate|two|differ|differing|various)\b", r"\b(?:same|one|single|identical|shared|equal)\b"),
     "shown": (r"\b(?:show\w*|display\w*|sees?|appear\w*|present\w*|render\w*|visible|print\w*|reads?|tells?|contains?)\b", r"\b(?:hid(?:es?|den)|conceal\w*|omit\w*|blank|remov\w*|mask\w*)\b"),
     "attached": (r"\b(?:attached|registered|connected|active)\b", r"\b(?:detached|deregistered|unregistered|disconnected|released|idle|refused|rejected)\b"),
     "detached": (r"\b(?:detached|deregistered|unregistered|disconnected|released|idle|removed|forgotten|gone)\b", r"\b(?:attached|registered|connected|active)\b"),
@@ -231,6 +237,12 @@ MEANINGS: dict[str, tuple[str, str]] = {                             # name: (wo
     "returned": (r"\b(?:holds?|contains?|returns?|returned|carr(?:y|ies)|gives?|read|found|with|answers?)\b", r"\b(?:empty|without|another|other|deleted|different)\b"),
     "counted": (r"\b(?:plus|after|from|since|later|add(?:s|ed|ing)?|counted|counts|beg[aiu]n\w*|start(?:s|ed) (?:on|at|from)|over|forward|elapsed)\b|\+",
                 r"\b(?:minus|before|earlier|subtract\w*|less|prior|today|now|current|regardless|ignor\w*|independent\w*)\b|(?<=\s)-(?=\s)")}
+
+
+@lru_cache(maxsize=256)
+def _about(text: str, things: tuple[str, ...]) -> str:
+    """An expression with the case's things in place of @ (without any, nothing is one)."""
+    return text.replace("@", "|".join(map(re.escape, things)) or "(?!)")
 
 
 def _clauses(sentence: str) -> list[str]:
@@ -302,26 +314,27 @@ def _computes(sentence: str, rows: Iterable[tuple[list[float], float]]) -> tuple
 # ------------------------------------------------------------------------------------------------ a rule with a threshold
 _STATUS = re.compile(r"\b(?:HTTP(?: status)?(?: code)?|status(?: code)?|code|answer(?:s|ed)?(?: with)?|return(?:s|ed)?|respon(?:ds?|se is)(?: with)?|with)\s+([1-5]\d\d)\b(?!\s*(?:EUR|€|euro|%|[a-z]+s\b))"
                      r"|^\W*([1-5]\d\d)\b(?=\s*(?:with|and|OK|Created|,|$))", re.I)
-_COUNT = re.compile(r"(?<![\w.])(?<!\bthe )(?<!\bthese )(?<!\bif )(?<!\bwhen )(?<!\bwhere )(no|none|nobody|zero|one|single|two|second|three|four|five|\d{1,2})\b(?!\s*(?:from|of|per|in|by|another|other)\b|[\w.]|\s*(?:EUR|€|euro\w*|%|depart\w*"
-                    r"|different depart\w*|distinct depart\w*|separate depart\w*|days?|years?))", re.I)
+_COUNT = re.compile(r"(?<![\w.])(?<!\bthe )(?<!\bthese )(?<!\bif )(?<!\bwhen )(?<!\bwhere )(no|none|nobody|zero|one|single|two|second|three|four|five|\d{1,2})\b(?!\s*(?:from|of|per|in|by|another|other)\b|[\w.]|\s*(?:EUR|€|euro\w*|%|days?|years?))", re.I)
 
 
-def _rules(sentence: str, limit: float | None) -> list[tuple[float, Any]]:
-    """[(count, comparison or True)] of "one up to 500 EUR, two above": a count and the comparison next to it."""
+def _rules(sentence: str, limit: float | None, things: tuple[str, ...] = (), beside: str | None = None) -> list[tuple[float, Any]]:
+    """[(count, comparison or True)] of "one up to 500 EUR, two above": a count and the comparison next to it. `beside`: what else is counted."""
+    named = _about("amount|@", things)
     sentence = re.sub(r"\s*(<=|>=|==|[<>=\u2264\u2265])\s*", r" \1 ", sentence)
     text, rows, last = re.sub(r"\bup to and including\b", "up to", _STATUS.sub(" ", _plain(sentence)), flags=re.I), [], None
     count: float | None = None
     cond: Any = None
     for part in re.split(r",\s+|;|(?<=\w)\.\s|:\s|\s+(?:and|but|while)\s+", text):
-        if (c := _comparison(part, limit, last)) and c[0] != "==" or c and re.search(rf"\b(?:amount|expense)s? (?:of|is|=)\s*{_NUM}|\b(?:for|at) {_NUM} ?(?:EUR|€|euro)", part, re.I):
+        if (c := _comparison(part, limit, last)) and c[0] != "==" or c and re.search(rf"\b(?:{named})s? (?:of|is|=)\s*{_NUM}|\b(?:for|at) {_NUM} ?(?:EUR|€|euro)", part, re.I):
             last, here = c[1], c
-        elif re.search(r"\botherwise\b|\belse\b|\bin (?:any|every|all) other cases?\b|\b(?:all|any|every) others?\b|\bother (?:amount|expense)s?\b", part, re.I) and rows:
+        elif re.search(rf"\botherwise\b|\belse\b|\bin (?:any|every|all) other cases?\b|\b(?:all|any|every) others?\b|\bother (?:{named})s?\b", part, re.I) and rows:
             here = ("else", rows[-1][1])
-        elif re.search(r"\b(?:always|regardless|whatever|(?:any|every|each|all) (?:amount|expense)s?)\b", part, re.I):
+        elif re.search(rf"\b(?:always|regardless|whatever|(?:any|every|each|all) (?:{named})s?)\b", part, re.I):
             here = True
         else:
             here = None
-        m = _COUNT.search(re.sub(rf"(?:{'|'.join(rx for op, rx in _CMP if op != '==')})\s+(?:the |EUR |€\s?)*{_NUM}", " ; ", part, flags=re.I))
+        counted = part if beside is None else re.sub(rf"(?<![\w.])(?:\d{{1,2}}|{'|'.join(_WORDS)})\s+(?:(?:different|distinct|separate) )?(?:{beside})", " ", part, flags=re.I)
+        m = _COUNT.search(re.sub(rf"(?:{'|'.join(rx for op, rx in _CMP if op != '==')})\s+(?:the |EUR |€\s?)*{_NUM}", " ; ", counted, flags=re.I))
         n = None if m is None else -1.0 if re.search(r"\b(?:not|never)\W+(?:\w+\W+)?$", part[:m.start()], re.I) else _number(m.group(1))
         if n is not None and count is not None:                     # the count before it had no comparison of its own
             rows.append((count, True if cond is None else cond))
@@ -339,8 +352,8 @@ def _applies(cond: Any, x: float) -> bool:
     return not _applies(cond[1], x) if cond[0] == "else" else _HOLDS[cond[0]](x, cond[1])
 
 
-def _rule(sentence: str, fact: Mapping[str, Any]) -> tuple[bool, list[str]]:
-    rows = [] if _HEDGE.search(sentence) else _rules(sentence, fact.get("limit"))
+def _rule(sentence: str, fact: Mapping[str, Any], things: tuple[str, ...]) -> tuple[bool, list[str]]:
+    rows = [] if _HEDGE.search(sentence) else _rules(sentence, fact.get("limit"), things, fact.get("except"))
     shown, against = False, []
     for x, y in fact["rule"]:
         got = {n for n, c in rows if _applies(c, x)}
@@ -353,7 +366,7 @@ def _rule(sentence: str, fact: Mapping[str, Any]) -> tuple[bool, list[str]]:
 
 
 # ------------------------------------------------------------------------------------------------ one fact against the text
-def _one(sentence: str, about: str | None, fact: Mapping[str, Any]) -> tuple[bool, list[str]]:
+def _one(sentence: str, about: str | None, fact: Mapping[str, Any], things: tuple[str, ...]) -> tuple[bool, list[str]]:
     of = fact.get("of")
     if (want := fact.get("status")) is not None:
         got = [(int(m.group(1) or m.group(2)), bool(_NEG.search(re.split(r",|\band\b|\bbut\b", sentence[:m.start()])[-1]))) for m in _STATUS.finditer(sentence)]
@@ -363,8 +376,8 @@ def _one(sentence: str, about: str | None, fact: Mapping[str, Any]) -> tuple[boo
         return _computes(sentence, fact["computes"])
     shown, against = False, []
     if "rule" in fact:
-        shown, against = _rule(sentence, fact)
-        found = bool(_rules(sentence, fact.get("limit")))
+        shown, against = _rule(sentence, fact, things)
+        found = bool(_rules(sentence, fact.get("limit"), things, fact.get("except")))
     elif "value" in fact:
         rows = [(_number(m.group(1)), c, m.start()) for c in _clauses(sentence) for m in re.finditer(rf"\b({_NUM}|{'|'.join(_WORDS)})[ -](?:{fact['unit']})", c, re.I)
                 if not (fact.get("except") and re.search(fact["except"], c, re.I))]
@@ -385,7 +398,9 @@ def _one(sentence: str, about: str | None, fact: Mapping[str, Any]) -> tuple[boo
             order = -order
         return order > 0 and (len(said) in (0, len(at))), [f"{sentence!r} is another order than {fact['sequence']}"] if order < 0 else []
     else:
-        yes, no = MEANINGS[fact["means"]] if "means" in fact else (rf"\b{re.escape(fact['word'])}(?:s|ed)?\b", rf"\b(?:{fact.get('instead') or '(?!)'})\b")
+        yes, no = (_about(x, things) for x in MEANINGS[fact["means"]]) if "means" in fact else (rf"\b{re.escape(fact['word'])}(?:s|ed)?\b", rf"\b(?:{fact.get('instead') or '(?!)'})\b")
+        if "means" in fact and fact.get("instead"):
+            no = rf"{no}|\b(?:{fact['instead']})\b"
         if of and not re.search(of, sentence, re.I):
             return False, []
         signs = _polar(sentence, yes, no)
@@ -406,13 +421,13 @@ def _defers(sentence: str, source: str) -> int:
                  for c in _clauses(sentence) if (m := re.search(source, c, re.I))), 0)
 
 
-def told(texts: Iterable[Any], fact: Mapping[str, Any], case: Mapping[str, Any] | None = None) -> tuple[bool, list[str]]:
+def told(texts: Iterable[Any], fact: Mapping[str, Any], case: Mapping[str, Any] | None = None, things: Sequence[str] = ()) -> tuple[bool, list[str]]:
     """(whether the texts state the fact, the statements that contradict it) for the case's own class of input: {of, in, given, is}."""
-    texts = list(texts)
+    texts, things = list(texts), tuple(things)
     if long := [t for t in texts if len(str(t)) > MAX_TEXT]:
         return False, [f"a statement of {len(str(t))} characters cannot be read: {str(t)[:60]!r}" for t in long]
     if "any" in fact:
-        got = [told(texts, {**{k: fact[k] for k in ("otherwise",) if k in fact}, **f}, case) for f in fact["any"]]
+        got = [told(texts, {**{k: fact[k] for k in ("otherwise",) if k in fact}, **f}, case, things) for f in fact["any"]]
         return any(s for s, _ in got), list(dict.fromkeys(a for _, x in got for a in x))
     shown, against, about = False, [], ""
     for s in [" ; ".join(map(_plain, texts))] if "rule" in fact else [p for s in sentences(texts, "value" not in fact) for p in _parted(s)]:
@@ -421,7 +436,7 @@ def told(texts: Iterable[Any], fact: Mapping[str, Any], case: Mapping[str, Any] 
             if fact.get("otherwise") and 1 in _polar(body, rf"\b(?:{fact['otherwise']})\b", ""):
                 against.append(f"{s!r} answers another input as if it were the case's")
             continue
-        yes, no = _one(body, about, fact)
+        yes, no = _one(body, about, fact, things)
         shown |= yes and about == ""                                 # under a condition nobody can read it is not shown, but may contradict
         against += no
     return shown, against

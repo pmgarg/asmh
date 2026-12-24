@@ -1,17 +1,17 @@
 {
  "id": "phase2-design-dev",
- "version": 3,
+ "version": 4,
  "purpose": "DEVELOPMENT",
  "note": "Development cases, written by the implementation. They are no acceptance or held-out set: whoever tunes a design prompt may read them.",
  "cases": {
-  "ambiguous-retention": "sha256:4e914d63d554385a530c1a01c4cb2e37352fb14a71d6a610faa1c3149d74fb1e",
-  "api-spec-orders": "sha256:be4735d40e84b290143d2326f1b61f064a1cb0c068688cc2c4fa636a478aa6ec",
-  "conflicting-limits": "sha256:22f4df964851f96e3653c57b7a68f67b76c0b4ad568224f829c8371fe21a1d00",
-  "derived-export": "sha256:a8bc034dedbf2fcf18836ba8812e17dcea15b0624ae3d183689dc2b873a94fd1",
+  "ambiguous-retention": "sha256:99e1b8216abffeca884af2ce8a1483324329c567cf34ffb8e83ea54829936301",
+  "api-spec-orders": "sha256:c585f9aac9ebe10af9b3257d598bd486d342fcad49a039e8a3199c1f07d4092f",
+  "conflicting-limits": "sha256:c2ec0483732581682143166c6db061860386828757cfa4f73ab71647cd64b383",
+  "derived-export": "sha256:7b08475ceb7d391461867653929ef56e1379d6203acde003c03aeb5f26c1b8e1",
   "numeric-median": "sha256:1bb0fe07a4365dccd8b5fd3910096d8536fa29fee29a18239d87a165c50b9da4",
-  "pdf-policy": "sha256:dabd7688f3e4aff12746b3dd4250a7f434229214c8ff5f016412c5de35359bc6",
-  "telecom-attach": "sha256:e05471190addb640621d381af3bd8450e23afaf53b2baf9feded29e8863d7286",
-  "web-expenses": "sha256:af112635d0bdba5892ca8cb1f278c70e12ce4df477ad07a61311c6db3fe643ad",
-  "web-form": "sha256:c47bdb546d0056adb8da705447fa2fee2803343de0a7a02e9d7f2fccbb48c0c6"
+  "pdf-policy": "sha256:905faf94ec5fcfe5668faac59c0ac0f3c0bfefe2fd0cb80e074a274008bf08d6",
+  "telecom-attach": "sha256:c99f2e1c1656d5dea3fad61b898714133c757bd7ed621651f930c7279284329a",
+  "web-expenses": "sha256:0e3a47894ca08f8dca5181e6666b91f2f8d69c6e7c37c1187dcfec51fb4c82dd",
+  "web-form": "sha256:553415b0d6fdbf49e1539b38d48b9831520158688546b7f0d3fe09ecc2eb71bb"
  }
 }
