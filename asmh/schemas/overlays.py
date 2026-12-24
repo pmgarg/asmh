@@ -26,7 +26,9 @@ APPROVED_PATCH_OVERLAYS = ("CR-0028.usage-record-settlement.overlay.json",)
 # 2. entities/approval: a waiver DENIED by the fixed rule (K2 W02 rule.non_waivable) records `denial_rule` instead of a
 # human approver. The engine validates execution runs, approvals and waivers against the derived schemas
 # (asmh.core.entities ENTITY_OVERLAY_SCHEMAS).
-APPROVED_PATCH_OVERLAY_SETS = ("CR-0039.k5-required-when.json",)
+# CR-0062: a profile definition may mark safety-critical components (LLD C08.3), which the frozen artifact has no field for.
+APPROVED_PATCH_OVERLAY_SETS = ("CR-0039.k5-required-when.json", "CR-0062.profile-safety-critical.json")
+PROFILE_DEFINITION = "artifacts/profile-definition.cr-0062.schema.json"
 SET_FIELDS = {"cr", "status", "patches"}
 PATCH_FIELDS = {"cr", "status", "base_schema", "base_id", "overlay_key", "overlay_id", "operations"}
 FIELDS = {"cr", "status", "base_schema", "overlay_key", "overlay_id", "schema_version", "add_set_values",

@@ -19,7 +19,7 @@ import yaml
 from asmh.core.api import (FrozenDict, PolicyDenied, ValidationError, apply_overrides, bytes_digest,
                            config_model, freeze, record_digest, thaw, validate_config, validate_partial)
 from asmh.gates.catalogue import GateCatalogue, GateItem, core_catalogue
-from asmh.schemas import k5
+from asmh.schemas.overlays import PROFILE_DEFINITION, k5_with_overlays
 
 FORMAT = "asmh-profile-bundle/1"
 MANIFEST = "bundle.yaml"
@@ -71,7 +71,7 @@ def read_bundle(path: str | Path) -> ProfileBundle:
     if bad:
         _refuse("profile bundle file digest mismatch", bad)
     definition = json.loads(blobs["profile.json"])
-    k5().validate("artifacts/profile-definition.schema.json", definition)
+    k5_with_overlays().validate(PROFILE_DEFINITION, definition)
     if definition["profile_id"] != man["profile_id"] or definition["version"] != man["version"]:
         raise ValidationError("bundle.yaml profile_id/version differ from profile.json")
     overrides = yaml.safe_load(blobs["config.yaml"]) if "config.yaml" in blobs else {}
