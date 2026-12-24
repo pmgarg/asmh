@@ -25,6 +25,7 @@ from tests.dev import test_integration_flow as IF
 from tests.dev import test_product_validation as TPV
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_verification_plane import _ports
+from tests.dev.test_verify_test_jobs import compilation
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_at_audit_product as TPA  # noqa: E402
@@ -274,6 +275,15 @@ def _row(db, etype):
     raise AssertionError("no projection table")
 
 
+def _ui_design(p, rid):
+    """The approved design declares pages: only then are they observed in the browser adapter (FR-VR-35)."""
+    comp = compilation(p.prj, rid, [("TO-ADD", 2, [f"{rid}.AC1"])])
+    comp["interfaces"] = [dict(i, kind="UI_VIEW") for i in comp["interfaces"]]
+    with p.store.read() as u:
+        (old,) = [x for x in u.projections.list("record:design_compilation") if x.data.get("project_id") == p.prj]
+    IF.manual_design(p, comp, rid=old.entity_id, version=old.version, review=False)
+
+
 @needs_grader
 def test_the_real_product_on_the_composed_plane(tmp_path, producer, verifier):  # noqa: F811
     """The composed verification plane, Docker product sandbox and browser adapter: the exploratory job runs in every session, a
@@ -283,7 +293,8 @@ def test_the_real_product_on_the_composed_plane(tmp_path, producer, verifier):  
     store = SqliteStateStore(tmp_path / "plane.db")
     try:
         p = IF.Platform(store, evidence=ev, directory=IF.OPERATOR_DIRECTORY, deployed_phase=2)
-        IF.to_implementation(p)
+        rid, _task = IF.to_implementation(p)
+        _ui_design(p, rid)
         plane = verification_plane(p.cp, p.prj, **_ports(p, ev, tmp_path, services_of=lambda pid: SERVICES))
         s = plane.product.service(p.prj)
         assert s.phase2 is not None and plane.product.environment(p.prj)["phase2"]["exploration"]

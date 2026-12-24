@@ -79,7 +79,7 @@ SEEDED = {
     "performance_regression": ("src/stats.cpp", "  s.mean = sum / static_cast<double>(xs.size());\n",
                                "  s.mean = sum / static_cast<double>(xs.size());\n  volatile double z = 0;\n"
                                "  for (double a : xs) for (double b : xs) z = z + a * b;\n"),
-    "packaging_differs": ("build.sh", " && cp share/numstat.conf build/pkg/share/", ""),
+    "packaging_differs": ("build.sh", ' && cp share/numstat.conf "$out"/build/pkg/share/', ""),
 }
 EXPECT = {  # variant -> (stage, failing check ids, failure classes)
     "wrong_answer": ("INCREMENT", {"max", "unchanged-output"}, {"WRONG_ANSWER"}),

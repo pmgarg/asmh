@@ -57,7 +57,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, Unavailable, ValidationError, new_id, store_head
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, new_id, store_head
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_cp23_fix_data import HUMAN, OK_ENC, key_authorization, w  # noqa: F401
 from tests.dev.test_cp23_project_encryption import _evidence, _svc, _V, world  # noqa: F401
@@ -309,14 +309,14 @@ def test_fpolicy08_artifact_and_evidence_stores_refuse_customer_data_while_unpro
     arts = w.dp.artifact_store(w.a)
     # CR-0029 R3-a: in phase 1 every store refuses CUSTOMER_DATA before the data-protection gate is consulted (whatever
     # the protection status); the gate itself still refuses the class while protection is not proved
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         arts.put(b"customer row jane@example.com", data_class="CUSTOMER_DATA")
     ev = _evidence(w.a, 7)
     ev["rec"]["data_class"] = "CUSTOMER_DATA"
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         w.dp.evidence_store(w.a, _V()).append_evidence(ev)
     direct = EvidenceStore(w.tmp / "evidence" / "direct.sqlite", _V(), project_id=w.a, cipher=w.dp.cipher)
-    with pytest.raises(PolicyDenied, match="phase 1"):                 # ALTERNATE: built directly with the cipher
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):                 # ALTERNATE: built directly with the cipher
         direct.append_evidence(ev)
     direct.close()
     with pytest.raises(PolicyDenied, match="not proved"):              # the cipher's gate every such store applies
@@ -337,9 +337,9 @@ def test_fpolicy08_a_stand_in_status_call_never_opens_the_gate(w):
     w.dp.encryption_status = OK_ENC                                    # the COMPOSED check port (deployment's)
     assert w.p.cp.data_protection_problems() == []
     w.dp.store.sensitive_gate("CUSTOMER_DATA")                         # the gate opens only on the composed check
-    with pytest.raises(PolicyDenied, match="phase 1"):                 # CR-0029: still refused in phase 1 (stronger)
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):                 # CR-0029: still refused in phase 1 (stronger)
         w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         w.dp.artifact_store(w.a).put(b"customer", data_class="CUSTOMER_DATA")
     rid = w.dp.store.write(w.a, "TEST_DATA", b"synthetic customer row")
     assert w.dp.store.read(w.a, rid) == b"synthetic customer row"
@@ -384,7 +384,7 @@ def test_p2_04_a_lost_record_data_key_is_a_key_loss_not_a_shred(w):
     assert any(rid in what for _p, what, _at in w.dp.kms.key_losses())
     with pytest.raises(PolicyDenied, match="not proved"):              # the gate closes on it
         w.dp.store.sensitive_gate("CUSTOMER_DATA")
-    with pytest.raises(PolicyDenied, match="phase 1"):                 # CR-0029 R3-a: and phase 1 refuses the class
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):                 # CR-0029 R3-a: and phase 1 refuses the class
         w.dp.store.write(w.a, "CUSTOMER_DATA", b"x")
 
 

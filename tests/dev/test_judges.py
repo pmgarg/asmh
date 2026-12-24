@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from asmh.core.api import PolicyDenied, SqliteStateStore, TransitionEngine, ValidationError, bytes_digest, new_id
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, SqliteStateStore, TransitionEngine, ValidationError, bytes_digest, new_id
 from asmh.verify import judges as JG
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -278,7 +278,7 @@ def test_before_phase_4_every_judge_routes_to_human_review():
     calibrate(R)
     ok, why = R.qualification("j04", JUDGE)
     assert not ok and "phase 4" in why and R.route("j04", JUDGE) == "HUMAN_REVIEW"
-    assert JG.JudgeRegistry(PID, Clock()).enabled_phase == 1                  # the runtime default is the deployed phase
+    assert JG.JudgeRegistry(PID, Clock()).enabled_phase == RUNTIME_PHASE < 4                  # the runtime default is the deployed phase
 
 
 def test_capability_phase_matches_the_contract():

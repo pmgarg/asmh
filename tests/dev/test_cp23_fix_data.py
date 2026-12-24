@@ -59,7 +59,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, Unavailable, ValidationError, new_id
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_cp23_project_encryption import world, _svc, _note, _V, _evidence  # noqa: F401
 
@@ -405,11 +405,11 @@ def test_fpolicy08_customer_data_is_refused_while_protection_is_not_proved(w):
     assert w.p.cp.data_protection_problems()                            # real encryption check: not proved here
     # CR-0029 R3-a: in phase 1 the state store and the protected store refuse CUSTOMER_DATA whatever the protection
     # status (before the data-protection gate is consulted); the gate itself is observed directly
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         w.p.eng.put_record("note", new_id("art"), {"project_id": w.a, "data_class": "CUSTOMER_DATA",
                                                    "text": "jane@example.com"},
                            project_id=w.a, actor=_svc(), idempotency_key="cust")
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
     with pytest.raises(PolicyDenied, match="not proved"):
         w.dp.store.sensitive_gate("CUSTOMER_DATA")
@@ -421,7 +421,7 @@ def test_fpolicy08_customer_data_is_refused_while_protection_is_not_proved(w):
     w.dp.encryption_status = OK_ENC                         # the COMPOSED check port proves it
     assert w.p.cp.data_protection_problems() == []
     w.dp.store.sensitive_gate("CUSTOMER_DATA")              # the gate opens on the composed check only
-    with pytest.raises(PolicyDenied, match="phase 1"):      # CR-0029: proved, still refused in phase 1 (stronger)
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):      # CR-0029: proved, still refused in phase 1 (stronger)
         w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
     rid = w.dp.store.write(w.a, "TEST_DATA", b"synthetic customer row")
     assert w.dp.store.read(w.a, rid) == b"synthetic customer row"

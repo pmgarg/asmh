@@ -325,4 +325,37 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "AUTHORITY", "a human judged review of the source counts only when its REVIEW approval is GRANTED or DENIED by "
         "the same human named in the record (never the eval operator) and binds_digest == digest of (frozen source "
         "digest, checklist digest) of the session (D 02cc5cc, CR-0017 part 2)"),
+    # ---- phase 2 (CR-0048 branch)
+    "asmh/sched/phase2_reviews.py::standing": (
+        "AUTHORITY", "the one reader of phase 2 REVIEW decisions: same project and subject, the asked role, a registered "
+        "human approver, binds_digest == digest of the subject's current binds and of the recorded binds, unexpired"),
+    "asmh/sched/phase2_constraints.py::step": (
+        "AUTHORITY", "S2.2.1: a PROPOSED constraint is accepted only on the owner's decision `standing` returns (current "
+        "binds digest, human, unexpired); the register re-checks conflicts and records who accepted"),
+    "asmh/sched/phase2_constraints.py::_manual": (
+        "AUTHORITY", "S2.2.5: a MANUAL constraint's check of one tree is the QA human's decision `standing` returns for the "
+        "check request (constraint version, tree and commit in its binds digest)"),
+    "asmh/sched/phase2_trace.py::_validate": (
+        "AUTHORITY", "S2.7.1/FR-TR: compiler-derived mapping links count as confirmed only while `standing` returns a "
+        "reviewer's GRANT for the design, or its mapping, at the design's current binds digest"),
+    "asmh/sched/phase2_trajectory.py::human_wait": (
+        "NON_AUTHORITY", "S2.7.2: decides only whether T12 waits for a person; a decided review ends the wait, the T12 guard "
+        "decides through task_trajectory_reasons"),
+    "asmh/req/trajectory.py::task_trajectory_reasons": (
+        "AUTHORITY", "S2.7.2: a MANDATORY trajectory FAIL is cleared only by an unexpired GRANTED REVIEW of the task whose "
+        "binds.artifact_digests name the digest of that very result"),
+    "asmh/sched/phase2_compat.py::merge_check": (
+        "AUTHORITY", "S2.5.2/K06: an UNKNOWN library compatibility result merges only on an unexpired GRANT whose binds are "
+        "exactly the current result's body digest; BREAKING is never granted"),
+    "asmh/sched/phase2_compat.py::_live": (
+        "NON_AUTHORITY", "decides only whether the architect must be asked again; merge_check compares the binds"),
+    "asmh/sched/phase2_design.py::_waiting": (
+        "NON_AUTHORITY", "C10.2: whether the owner already has the extraction question; the extraction is confirmed by "
+        "the design stage's own binding check"),
+    "asmh/sched/phase2_research.py::_approval": (
+        "NON_AUTHORITY", "C09.4: asks once per content digest for the decision an unresolved research outcome needs; P05's "
+        "research_resolved guard decides"),
+    "asmh/verify/regression_scenarios.py::bind_review": (
+        "NON_AUTHORITY", "S2.8.3: hands the scenario's own TEST_REVIEW to ProtectedTestStore.record_review, which re-checks "
+        "the approver and the binding itself; without that the scenario stays SUBMITTED"),
 }

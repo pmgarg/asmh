@@ -41,12 +41,14 @@ CASES = {
         (HPP, "struct Summary { std::size_t count; double mean;", "struct Summary { std::size_t count; double variance; double mean;"),
         (CPP, "Summary s{xs.size(), mean(xs), xs[0], xs[0]};", "Summary s{xs.size(), 0.0, mean(xs), xs[0], xs[0]};")]),
     "header_moved": ("BREAKING", "BREAKING", [
-        (BUILD, "mkdir -p build/pkg/lib build/pkg/include/numlib", "mkdir -p build/pkg/lib build/pkg/include/numlib_v2"),
-        (BUILD, "cp include/numlib/numlib.hpp build/pkg/include/numlib/", "cp include/numlib/numlib.hpp build/pkg/include/numlib_v2/")]),
+        (BUILD, 'mkdir -p "$out"/build/pkg/lib "$out"/build/pkg/include/numlib',
+         'mkdir -p "$out"/build/pkg/lib "$out"/build/pkg/include/numlib_v2'),
+        (BUILD, 'cp include/numlib/numlib.hpp "$out"/build/pkg/include/numlib/',
+         'cp include/numlib/numlib.hpp "$out"/build/pkg/include/numlib_v2/')]),
     "soname_bumped": ("BREAKING", "BREAKING", [
-        (BUILD, "-Wl,-soname,libnumlib.so.1 -o build/libnumlib.so.1", "-Wl,-soname,libnumlib.so.2 -o build/libnumlib.so.2"),
-        (BUILD, "cp build/libnumlib.so.1 build/pkg/lib/ && ln -sf libnumlib.so.1 build/pkg/lib/libnumlib.so",
-         "cp build/libnumlib.so.2 build/pkg/lib/ && ln -sf libnumlib.so.2 build/pkg/lib/libnumlib.so")]),
+        (BUILD, '-Wl,-soname,libnumlib.so.1 -o "$out"/build/libnumlib.so.1', '-Wl,-soname,libnumlib.so.2 -o "$out"/build/libnumlib.so.2'),
+        (BUILD, 'cp "$out"/build/libnumlib.so.1 "$out"/build/pkg/lib/ && ln -sf libnumlib.so.1 "$out"/build/pkg/lib/libnumlib.so',
+         'cp "$out"/build/libnumlib.so.2 "$out"/build/pkg/lib/ && ln -sf libnumlib.so.2 "$out"/build/pkg/lib/libnumlib.so')]),
     "function_added": ("COMPATIBLE", "COMPATIBLE", [
         (HPP, CUMULATIVE_DECL, CUMULATIVE_DECL + "double variance(const std::vector<double>& xs);\n"),
         (CPP, CUMULATIVE_DEF, CUMULATIVE_DEF + "\ndouble variance(const std::vector<double>& xs) {\n  double m = mean(xs), s = 0;\n"

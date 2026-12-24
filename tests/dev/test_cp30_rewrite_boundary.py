@@ -35,7 +35,7 @@ from __future__ import annotations
 import pytest
 
 from asmh.core import data_admission as DA
-from asmh.core.api import PolicyDenied, new_id, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, new_id, thaw
 from asmh.core.eventlog import EventDraft
 from asmh.core.transitions import CREATED_TYPE
 from tests.dev.k1_support import POLICY_BUNDLE
@@ -315,15 +315,15 @@ def test_restricted_data_is_refused_on_the_proposals_route_and_by_the_stores(tmp
     mem = set(_records(w.p.store, "record:memory_entry"))
     r = _post(w, b2, "memory.propose", _memory(w, "customer row (synthetic)", "CUSTOMER_DATA"), "memory")
     assert r.body["status"] == "REJECTED" and set(_records(w.p.store, "record:memory_entry")) == mem, r.body  # AT-NFR-PR-06: NEGATIVE restricted-class-b2-proposal-refused
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         w.p.cp.engine.put_record("note", new_id("art"), {"data_class": "CUSTOMER_DATA", "text": "row"},
                                  project_id=w.p.prj, actor=SVC, idempotency_key="cust")
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         _direct(w.p.store, w.p.prj, "record:note", new_id("art"), "RECORDED",
                 {"data_class": "CUSTOMER_DATA", "text": "row", "project_id": w.p.prj}, 1)
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         ArtifactStore(tmp_path / "arts").put(b"customer row (synthetic)", data_class="CUSTOMER_DATA")
-    with pytest.raises(PolicyDenied, match="phase 1"):
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):
         ProtectedStore(tmp_path / "data.sqlite", Kms(tmp_path / "kms.sqlite")).write(w.p.prj, "CUSTOMER_DATA",
                                                                                    b"customer row (synthetic)")
 

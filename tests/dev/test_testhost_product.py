@@ -116,7 +116,7 @@ SEEDED = {
     "performance_regression": ("src/numlib.cpp", "  std::sort(v.begin(), v.end());\n",
                                "  for (std::size_t i = 1; i < v.size(); ++i)\n"
                                "    for (std::size_t j = i; j > 0 && v[j - 1] > v[j]; --j) std::swap(v[j - 1], v[j]);\n"),
-    "packaging_differs": ("build.sh", "cp include/numlib/numlib.hpp build/pkg/include/numlib/\n", ""),
+    "packaging_differs": ("build.sh", 'cp include/numlib/numlib.hpp "$out"/build/pkg/include/numlib/\n', ""),
 }
 EXPECT = {  # variant -> (stage, failing check ids, failure classes)
     "wrong_result": ("INCREMENT", {"median-even"}, {"WRONG_ANSWER"}),

@@ -5,11 +5,12 @@
 lifecycle (:func:`asmh.verify.product_runtime.run_lifecycle`), the obligation checks (:func:`asmh.verify.oracles.run_checks`,
 channel CLI) and the session logic run unchanged:
 
-* BUILD runs the manifest's build command on a COPY of the frozen snapshot in a toolchain container with no network, no
-  capabilities, an unprivileged user and resource limits; the packaged build's artifact is the manifest's ``build.artifact`` file
-  (digest recorded); the development build keeps the build tree instead;
+* BUILD runs the manifest's build command in a toolchain container with no network, no capabilities, an unprivileged user and
+  resource limits; the candidate is mounted READ-ONLY and the build writes only into ``$ASMH_BUILD_OUT`` (owner decision 8,
+  FR-VR-14); the packaged build's artifact is the manifest's ``build.artifact`` file in that folder (digest recorded); the
+  development build keeps the output folder instead;
 * INSTALL runs the install script COMMITTED in the frozen revision in a FRESH container (P09 §2.1) into an empty prefix: with
-  ``ARTIFACT`` (the package) for the packaged build, ``DEV_TREE`` (the build tree) for the development build;
+  ``ARTIFACT`` (the package) for the packaged build, ``DEV_TREE`` (the candidate) and ``DEV_BUILD`` (its build output) for the development build;
 * START, READY and HEALTH run the manifest's startup / readiness / health commands; a CLI product has no network dependency, so a
   declared dependency is UNKNOWN (the session is UNVERIFIABLE, never PASS);
 * ``cli`` runs one command of the installed product, DECLARED in the manifest (``interfaces.cli``: {name, argv, timeout_s}, the
@@ -41,7 +42,9 @@ from typing import Mapping
 
 from asmh.verify import journeys as J
 from asmh.verify.native_explorer import encode
-from asmh.verify.service import ExecutorUnavailable, FrozenCandidate
+from asmh.core.api import ValidationError
+from asmh.verify.service import (ExecutorUnavailable, FrozenCandidate, candidate_view, snapshot_problems,
+                                 tree_view_problems)
 
 # gcc 14.4 (Debian bookworm based), pinned by digest; override only with another digest-pinned image
 CXX_IMAGE = os.environ.get("ASMH_CXX_IMAGE",
@@ -121,6 +124,7 @@ class CliSandbox:
     log: list = field(default_factory=list)
     artifact: str | None = None
     _work: Path | None = None
+    _src_digests: dict | None = None
     _installed: bool = False
     _stderr_tail: list = field(default_factory=list)
 
@@ -129,7 +133,7 @@ class CliSandbox:
         if _docker("image", "inspect", self.image, timeout=60).returncode != 0:
             raise ExecutorUnavailable(f"CLI product image {self.image} unavailable")
         self._work = Path(tempfile.mkdtemp(prefix="asmh-cli-"))
-        for d in ("tool", "src", "prefix", "io"):
+        for d in ("tool", "out", "prefix", "io"):
             (self._work / d).mkdir()
         os.chmod(self._work, 0o755)
         os.chmod(self._work / "tool", 0o777)
@@ -137,11 +141,9 @@ class CliSandbox:
         r = self._run(["gcc", "-O2", "-o", "/tool/runner", "/tool/runner.c"], [("tool", "/tool", False)], timeout=120)
         if r.returncode != 0 or not (self._work / "tool" / "runner").exists():
             raise ExecutorUnavailable(f"measuring runner did not compile: {r.stderr.decode(errors='replace')[-300:]}")
-        shutil.copytree(self.snapshot.root, self._work / "src", dirs_exist_ok=True)
-        for d in ("src", "prefix", "io"):
-            for root, dirs, files in os.walk(self._work / d):
-                for x in dirs + files:
-                    os.chmod(os.path.join(root, x), 0o777 if x in dirs else 0o666 | (os.stat(os.path.join(root, x)).st_mode & 0o111))
+        # owner decision 8 (FR-VR-14): every container sees the candidate read-only; a build writes only into /out
+        _src, self._src_digests = candidate_view(self.snapshot, self._work / "src")
+        for d in ("out", "prefix", "io"):
             os.chmod(self._work / d, 0o777)
         return self
 
@@ -178,16 +180,24 @@ class CliSandbox:
         cmd = b.get("command")
         if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
             return {"status": "FAIL", "error": "build.command must be an argument list"}
-        r = self._run(list(cmd), [("src", "/src", False)], timeout=BUILD_TIMEOUT_S, workdir="/src")
+        r = self._run(list(cmd), [("src", "/src", True), ("out", "/out", False)], timeout=BUILD_TIMEOUT_S, workdir="/src",
+                      env={"HOME": "/tmp", "ASMH_BUILD_OUT": "/out"})
+        why = tree_view_problems(self._work / "src", self._src_digests) + snapshot_problems(self.snapshot)
+        if why:
+            raise ValidationError(why[0])
         out = {"status": "PASS" if r.returncode == 0 else "FAIL", "exit_code": r.returncode,
                "tail": (r.stdout + r.stderr).decode(errors="replace")[-EXCERPT:]}
         if r.returncode != 0:
             return out
         if self.packaged:
             art = b.get("artifact")
-            p = self._work / "src" / art if _rel(art) else None
-            if p is None or not p.is_file():
-                return dict(out, status="FAIL", error=f"build produced no artifact {art!r}")
+            bout = self._work / "out"
+            p = bout / art if _rel(art) else None
+            # a regular file inside the output folder: a link the build made is never followed out of it
+            if p is None or any(q.is_symlink() for q in [p, *p.parents] if q.is_relative_to(bout) and q != bout) \
+                    or not p.is_file():
+                return dict(out, status="FAIL", error=f"build produced no artifact {art!r} in its output folder "
+                                                      "($ASMH_BUILD_OUT; the source tree is read-only)")
             shutil.copyfile(p, self._work / "io" / "artifact")
             self.artifact = _digest_file(p)
         else:
@@ -205,9 +215,9 @@ class CliSandbox:
             env["ARTIFACT"] = "/artifact/artifact"
             mounts += [("io", "/artifact", True)]
         else:
-            env["DEV_TREE"] = "/dev-tree"
-            mounts += [("src", "/dev-tree", True)]
-        # the script comes from the FROZEN snapshot, never from the build tree the build may have changed
+            env.update(DEV_TREE="/dev-tree", DEV_BUILD="/dev-build")
+            mounts += [("src", "/dev-tree", True), ("out", "/dev-build", True)]
+        # the script comes from the FROZEN snapshot
         shutil.copyfile(Path(self.snapshot.root) / scr, self._work / "tool" / "install.sh")
         r = self._run(["sh", "/tool/install.sh"], mounts + [("tool", "/tool", True)], timeout=300, env=env)
         self._installed = r.returncode == 0

@@ -377,6 +377,19 @@ def test_every_verifier_launch_site_is_observed_mounting_the_candidate_read_only
     seen.files.update(snap.files)
     with ProductSandbox(snap, PRODUCT_MANIFEST, {}) as sb:
         assert sb.act({"op": "build"})["status"] == "PASS" and sb.act({"op": "install"})["status"] == "PASS"
+    # phase 2: the native product sandbox (packaged and development build) and the ABI analyzer
+    from tests.dev import test_abi_analyzer as ABI
+    from tests.dev import test_cli_product as CLI
+    from asmh.verify.abi_analyzer import AbiAnalyzer
+    from asmh.verify.cli_runtime import CliSandbox
+    csnap = CLI.snapshot(tmp_path / "cli")
+    seen.files.update(csnap.files)
+    for packaged in (True, False):
+        with CliSandbox(csnap, CLI.manifest(), packaged=packaged) as sb:
+            assert [sb.act({"op": op})["status"] for op in ("build", "install", "start")] == ["PASS"] * 3
+    lib = ABI.snapshot(tmp_path / "lib")
+    seen.files.update(lib.files)
+    AbiAnalyzer().inventory(Path(lib.root), Path(lib.root))
     observed = set().union(*(r["sites"] for r in seen.runs))
     sites = launch_sites()
     unobserved = sorted(s for s, kind in sites.items() if kind == "docker" and s not in observed and s not in NOT_VERIFIER)

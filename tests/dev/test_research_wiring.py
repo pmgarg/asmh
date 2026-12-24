@@ -17,7 +17,7 @@ def _factory(engine):
 
 
 def test_without_factory_phase1_composition_is_unchanged():
-    p = Platform(InMemoryStateStore())
+    p = Platform(InMemoryStateStore(), deployed_phase=1)
     pipe = p.cp.proposal_pipeline(decide=lambda inp: {"decision": "ALLOW"})
     assert p.cp.research is None
     assert pipe.committers["research_plan.update"].__qualname__.startswith("design_committers")

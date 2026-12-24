@@ -47,5 +47,10 @@ def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_wh
     p, rec, op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "DESIGN": design}, rounds=25)
     refused = [e for k, kind, st, e in agents.acks if kind == "protected_test.submit" and st == "REJECTED"]
     assert refused and all(any(w in str(e) for w in why) for e in refused), agents.acks
-    assert not [k for k, kind, st, _ in agents.acks if kind == "protected_test.submit" and st == "ACCEPTED"]
+    # the design compiler carries the declared effect into every tier 2 obligation; its own tier 1 unit obligation has none
+    (d,) = p.listing("record:design_compilation")
+    obs = d.data["content"]["test_obligations"]
+    free = [o for o in obs if not (o["contract"].get("expected") or {}).get("side_effects")]
+    assert len(obs) > len(free) and all(o["tier"] == 1 for o in free)
+    assert len([1 for _k, kind, st, _ in agents.acks if kind == "protected_test.submit" and st == "ACCEPTED"]) <= len(free)
     assert rec.outcome != "DONE"

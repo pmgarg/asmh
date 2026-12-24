@@ -9,7 +9,7 @@ policy and the version rule. The result is one ``record:library_compat`` per mer
 * ``PASS``: compatible, or a breaking change under a strictly higher interface version;
 * ``BREAKING``: refused (policy FORBIDDEN, or no higher version): the merge is refused and the task goes back to planning;
 * ``UNKNOWN``: waits for an architect: a human REVIEW approval bound to this record is requested; denied, the merge is refused;
-* ``NOT_APPLICABLE``: a greenfield project whose target revision has no installable library yet: there is no consumer.
+* ``NO_EARLIER_LIBRARY``: a greenfield project whose target revision has no installable library yet: there is no consumer.
 
 The OLD contract and declared API are those recorded for the target revision's own tree, i.e. of the merge that produced it. Without
 such a record (the first analysed merge) the contract in force stands for both sides and the declared API of the old side is not
@@ -32,7 +32,7 @@ from asmh.arch.api import (analyzer_required, compat_analysis, contract_digest, 
                            tool_covers)
 from asmh.core.api import ReadView, Unavailable, new_id, record_digest, thaw
 from asmh.sched.phase2_product import product_phase
-from asmh.sched.design_stage import compilation_of
+from asmh.sched.design_stage import _parse, compilation_of
 from asmh.verify.api import (ABI_CLASS, ABI_TOOL, PHASE2_PRODUCT, VERIFICATION_CONTROLLER, AbiAnalyzer, ExecutorUnavailable, Reason,
                              abi_suite_digest, analyze_library_change, committed_writes, freeze, native_adapter,
                              run_abi_qualification, tool_identity)
@@ -171,7 +171,7 @@ class LibraryCompat:
             _rm(work)
         report = r["report"]
         if base is None and report["old"]["artifact"] is None and self._greenfield(project_id):
-            return {**out, "outcome": "NOT_APPLICABLE", "report": report,
+            return {**out, "outcome": "NO_EARLIER_LIBRARY", "report": report,
                     "reasons": ["the target revision installs no library yet: there is no consumer to stay compatible with"]}
         analyses: dict = {}
         if q.get("qualified") is True and r["tool_version"] == q["tool_version"]:
@@ -207,9 +207,14 @@ class LibraryCompat:
         return [a for a in self._view(lambda v: list(v.projections("approval"))) if a.data.get("project_id") == project_id
                 and thaw(a.data.get("subject") or {}) == {"type": SUBJECT, "id": rid}]
 
+    def _live(self, a: Any) -> bool:
+        """The ask or decision still stands: a refusal does not lapse, an ask and a grant end at their `expires_at`."""
+        end = a.data.get("expires_at")
+        return a.state == "DENIED" or (a.state in LIVE and bool(end) and _parse(end) > _parse(self.clock()))
+
     def _ask(self, project_id: str, rid: str, rec: Mapping) -> None:
         asked = self._approvals(project_id, rid)
-        if any(a.state in LIVE for a in asked):
+        if any(self._live(a) for a in asked):
             return
         self.approvals.request(project_id=project_id, kind="REVIEW", scope={"action": "approve.REVIEW", "target": f"{SUBJECT}/{rid}"},
                                binds={"artifact_digests": [_body_digest(rec)]}, subject=(SUBJECT, rid),
@@ -219,7 +224,7 @@ class LibraryCompat:
     def pending(self, project_id: str, tree: str) -> list[str]:
         """REQUESTED architect reviews of the merge tree: the worker waits for the human instead of refusing."""
         return sorted(a.entity_id for rid, d in self._records(project_id, RECORD) if d["tree"] == tree and d["outcome"] == "UNKNOWN"
-                      for a in self._approvals(project_id, rid) if a.state == "REQUESTED")
+                      for a in self._approvals(project_id, rid) if a.state == "REQUESTED" and self._live(a))
 
     # ------------------------------------------------------------------ the merge check
     def merge_check(self, project_id: str, tree: str) -> tuple[bool, Any]:
@@ -232,12 +237,12 @@ class LibraryCompat:
         if have is None:
             return False, Reason("PV_NO_SESSION", f"K06: no current library compatibility analysis of merge tree {tree}")
         rid, rec = have
-        if rec["outcome"] in ("PASS", "NOT_APPLICABLE"):
+        if rec["outcome"] in ("PASS", "NO_EARLIER_LIBRARY"):
             return True, ""
         if rec["outcome"] == "UNKNOWN":
             now = {"artifact_digests": [_body_digest(rec)]}
             for a in self._approvals(project_id, rid):
-                if a.state == "GRANTED" and thaw(a.data.get("binds")) == now:
+                if a.state == "GRANTED" and thaw(a.data.get("binds")) == now and self._live(a):
                     return True, ""
                 if a.state == "DENIED":
                     return False, Reason("PV_SESSION_FAILED", f"K06: the architect refused the change ({rec['reasons'][:3]})")

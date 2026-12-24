@@ -122,6 +122,8 @@ class ConstraintControl:
             return u.projections.get("record:constraint", constraint["id"]).version
 
     def step(self, project_id: str) -> list[dict]:
+        """Accept each proposed constraint its owner granted: `standing` counts only a human owner's unexpired grant whose
+        binds digest is the constraint's current one."""
         out = []
         with self.cp.store.read() as u:
             rows = [thaw(p.data) for p in u.projections.list("record:constraint")
@@ -201,7 +203,8 @@ class ConstraintControl:
         return "FAIL" if bad["FAIL"] else f"UNVERIFIABLE: {bad['UNVERIFIABLE'] or ev.get('conflicts')}"
 
     def _manual(self, project_id: str, c: Mapping[str, Any], tree: str, mr: Any) -> dict | None:
-        """A MANUAL / LLM_JUDGE constraint of this tree: the QA human's REVIEW decides it, once."""
+        """A MANUAL / LLM_JUDGE constraint of this tree: the QA human's REVIEW, bound to this constraint version, tree and commit
+        (`standing` compares the binds digest), decides it, once."""
         key = f"{c['id']}@{c['version']}"
         done = self.register.check_for(project_id, key, tree)
         if done is not None:

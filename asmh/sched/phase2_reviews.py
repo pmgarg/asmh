@@ -26,8 +26,10 @@ def approver_of(data: Mapping[str, Any]) -> dict[str, str] | None:
 def standing(cp: Any, view: Any, project_id: str, subject: tuple[str, str], role: str
              ) -> tuple[str | None, dict[str, str] | None, int]:
     """(GRANTED | DENIED | REQUESTED | None, the deciding human, number of asks so far) for the subject's current
-    binds."""
+    binds. A grant or an ask past its `expires_at` does not stand, whether or not the sweeper has reached it."""
     from asmh.policy.api import binds_digest
+    from asmh.sched.design_stage import _parse
+    now = cp.clock.dt()
     provider = cp.subject_binds.get(subject[0])
     binds = provider(view, subject[1]) if provider else None
     asked, best = 0, (None, None)
@@ -44,6 +46,8 @@ def standing(cp: Any, view: Any, project_id: str, subject: tuple[str, str], role
         who = approver_of(d)
         if a.state in ("GRANTED", "DENIED") and not (
                 who and who["kind"] == "human" and role in set(cp.directory.human_roles(who["id"]))):
+            continue
+        if a.state != "DENIED" and not (d.get("expires_at") and _parse(d["expires_at"]) > now):
             continue
         if rank.get(a.state, 0) > rank.get(best[0], 0):
             best = (a.state, who)

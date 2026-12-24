@@ -181,7 +181,7 @@ def test_an_unqualified_analyzer_decides_nothing_and_a_greenfield_first_library_
     c1 = lib.candidate(files=files)
     _s, ok, why, _r = validate(p, pl, c1)
     r = pl.product.compat.record(p.prj, c1["tree"])[1]
-    assert ok and r["outcome"] == "NOT_APPLICABLE", (why, r["reasons"])
+    assert ok and r["outcome"] == "NO_EARLIER_LIBRARY", (why, r["reasons"])
     lib.merge(c1)
     c2 = lib.candidate(TAA.CASES["implementation_changed"][2])
     _s, ok, why, _r = validate(p, pl, c2)

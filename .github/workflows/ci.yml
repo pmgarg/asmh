@@ -115,6 +115,8 @@ jobs:
         run: bash asmh/verify/images/browser/build.sh
       - name: C++ and ABI analyzer images for phase 2 CLI and library products (S2.7.4; pinned by digest)
         run: bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh
+      - name: ripgrep for the repository index (S2.1.1, C08.1 text search)
+        run: command -v rg || (sudo apt-get update -q && sudo apt-get install -y -q ripgrep)
       - name: Developer and acceptance tests, shard ${{ matrix.shard }}/20 (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
         run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/20

@@ -17,7 +17,7 @@ import os
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ValidationError, new_id
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_integration_flow import Clock, Platform, store  # noqa: F401 (fixture)
 from tests.dev.test_production_runner import conducted  # noqa: F401 (fixture)
@@ -102,7 +102,7 @@ def test_the_artifact_store_refuses_an_untagged_or_secret_write(tmp_path):
     assert s.data_class(d) == "SOURCE_CODE"
     with pytest.raises(Exception, match="stored as SOURCE_CODE"):
         s.put(b"source", data_class="TEST_DATA")              # CR-0029 R3-a: a synthetic class tag
-    with pytest.raises(PolicyDenied, match="phase 1"):         # CR-0029 R3-a: refused whatever the store holds
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):         # CR-0029 R3-a: refused whatever the store holds
         s.put(b"source", data_class="CUSTOMER_DATA")
 
 
@@ -272,7 +272,7 @@ def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(p
     from asmh.security.api import restored_sample_problems
     p, pid, signer, tmp = plane
     dp = _compose(plane, kms_backup_window_s=86400.0)
-    with pytest.raises(PolicyDenied, match="phase 1"):       # CR-0029 R3-a: refused in phase 1, proved or not
+    with pytest.raises(PolicyDenied, match=f"phase {RUNTIME_PHASE}"):       # CR-0029 R3-a: refused in phase 1, proved or not
         dp.store.write(pid, "CUSTOMER_DATA", b"customer: Jane Roe, 1 Main St")
     with pytest.raises(PolicyDenied, match="not proved"):    # checkpoint 23 fix Fpolicy-08: this plane is unproven
         dp.cipher.sensitive_gate("CUSTOMER_DATA")

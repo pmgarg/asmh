@@ -451,7 +451,7 @@ class DesignCompiler:
         done = []
         questions = {x["source_id"]: x["question"] for x in thaw(rec.data)["content"]["low_confidence_extractions"]}
         for xid, req, s in self._open_sources(pid, rec):
-            self._put(EXTRACTION, xid, {"source_id": s["source_id"], "modality": s["modality"],
+            self._put(DS.SOURCE_EXTRACTION, xid, {"source_id": s["source_id"], "modality": s["modality"],
                                         "extraction": s.get("extraction", ""), "confidence": s["confidence"],
                                         "requirement": dict(req), "question": questions[s["source_id"]]}, pid, CONTROLLER)
             with self.engine.store.read() as u:
