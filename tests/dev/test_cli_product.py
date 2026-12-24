@@ -78,7 +78,7 @@ SEEDED = {
     "behaviour_change_outside_scope": ("src/stats.cpp", '\\"mean\\": %.*f', '\\"average\\": %.*f'),
     "performance_regression": ("src/stats.cpp", "  s.mean = sum / static_cast<double>(xs.size());\n",
                                "  s.mean = sum / static_cast<double>(xs.size());\n  volatile double z = 0;\n"
-                               "  for (double a : xs) for (double b : xs) z = z + a * b;\n"),
+                               "  for (int k = 0; k < 20; ++k) for (double a : xs) for (double b : xs) z = z + a * b;\n"),
     "packaging_differs": ("build.sh", ' && cp share/numstat.conf "$out"/build/pkg/share/', ""),
 }
 EXPECT = {  # variant -> (stage, failing check ids, failure classes)
@@ -173,6 +173,17 @@ def test_correct_cli_product_passes(tmp_path, stage):
     assert all(c["verdict"] == "PASS" for c in r["checks"]) and len(r["checks"]) == len(manifest()["checks"]) == 6
     bundle = s.store.get(CONTROLLER, "evidence", r["evidence_digest"], purpose="gate")
     assert bundle["separation"]["runtime"] == "CLI_PRODUCT_SANDBOX" and {o["action"]["op"] for o in bundle["observations"]} >= {"build", "install", "cli"}
+
+
+@pytest.mark.parametrize("ended, cls", [({"timed_out": True, "crash": False}, "TIME_LIMIT"), ({"timed_out": False, "crash": True}, "RUNTIME_ERROR")])
+def test_a_command_that_never_answered_fails_even_when_the_oracle_has_nothing_to_read(ended, cls):
+    from asmh.verify.oracles import run_checks
+    man = {"checks": [{"id": "c", "criteria": [C1], "channel": "CLI", "actions": [cli("1")], "limits": {"time_ms": 250},
+                       "oracle": {"type": "EXPECTED_OUTPUT", "field": "json.count", "expected": 1}}]}
+    (c,) = run_checks(lambda a: {"status": "DOWN", "cost_ms": 5000, **ended}, man)
+    assert (c["verdict"], c["failure_class"]) == ("FAIL", cls) and "json.count" in c["reason"]
+    (c,) = run_checks(lambda a: {"status": "PASS", "cost_ms": 5}, man)               # the adapter's gap stays a gap
+    assert c["verdict"] == "UNVERIFIABLE" and c["failure_class"] is None
 
 
 @needs_cxx

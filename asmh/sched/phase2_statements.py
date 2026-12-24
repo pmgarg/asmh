@@ -6,13 +6,16 @@ statement is about and whose ``text`` is the statement as JSON; the maintenance 
 the same call, and so the same checks, as a caller in code. ``change_of``:
 
 * ``environment_registry``: the list of environments (asmh.sched.phase2_trajectory registry_problems);
+* ``architecture_basis``: {weights?, constraints?} of the owner for the comparison of designs (S2.7.9, SR-25;
+  ControlPlane.set_architecture_basis);
+* ``architecture_rule_spec``: {ref, kind, spec} of an accepted decision's check (S2.6.4; GateControl.register_rule_spec);
 * ``regression_scenario/<scenario id>``: {decision ACCEPT | REJECT | SPEC_GAP, reason, criterion?, obligation_id?}.
 
 What it trusts: the record the API wrote as the authenticated caller. The writer of the record's own event must be the
 person it names, a human, and nobody may have written the record since. That person decides when the plane's directory gives them
 the role (the token's role alone is not enough); a statement of anybody else asks the person who has the role for a REVIEW
 bound to the statement's exact digest, and only that grant applies it, as the approver's decision. A statement older than the
-registry in force changes nothing. The outcome and its reason are written on the request (APPLIED or REFUSED), which
+registry in force, or than an applied one about the same basis or rule, changes nothing. The outcome and its reason are written on the request (APPLIED or REFUSED), which
 ``asmh artifacts get`` shows; it cannot be accepted as a product request."""
 from __future__ import annotations
 
@@ -29,11 +32,15 @@ from asmh.verify.api import REVIEW_ROLES
 SUBJECT, REQUEST = "human_statement", "project_request"
 SCENARIO = "regression_scenario/"
 WAIT_SCENARIOS = "regression-scenario-review"
+BASIS, RULE = "architecture_basis", "architecture_rule_spec"
+OWNER = frozenset({"owner"})
+# change_of -> (the roles of the plane's directory that decide it, the role asked for a review); a scenario: REVIEW_ROLES
+DECIDERS = {ENVIRONMENTS: (WRITERS, "owner"), BASIS: (OWNER, "owner"), RULE: (OWNER | {"reviewer"}, "reviewer")}
 FIELDS = {"decision", "reason", "criterion", "obligation_id"}
 
 
 def is_statement(change_of: Any) -> bool:
-    return isinstance(change_of, str) and (change_of == ENVIRONMENTS or change_of.startswith(SCENARIO))
+    return isinstance(change_of, str) and (change_of in DECIDERS or change_of.startswith(SCENARIO))
 
 
 class Statements:
@@ -85,21 +92,26 @@ class Statements:
             if who is None:
                 out.append(self._settle(pid, rid, "REFUSED", "the statement was not written by the person it names"))
                 continue
-            env = d["change_of"] == ENVIRONMENTS
+            about = d["change_of"]
+            roles, ask = DECIDERS.get(about, (REVIEW_ROLES, "reviewer"))
             try:
                 said = json.loads(d.get("text") or "")
-                state, by = self._decider(pid, rid, read, who, WRITERS if env else REVIEW_ROLES, "owner" if env else "reviewer")
+                state, by = self._decider(pid, rid, read, who, roles, ask)
                 if state == "REQUESTED":
                     out.append({"action": "STATEMENT_REVIEW", "request": rid, "state": state})
                     continue
                 if state != "GRANTED":
                     raise ValidationError(f"{(by or {}).get('id')} denied the statement")
-                (self._environments(pid, said, by, seq) if env
-                 else self._scenario(pid, d["change_of"][len(SCENARIO):], said, by))
+                if about == ENVIRONMENTS:
+                    self._environments(pid, said, by, seq)
+                elif about in (BASIS, RULE):
+                    self._architecture(pid, about, said, by, seq)
+                else:
+                    self._scenario(pid, about[len(SCENARIO):], said, by)
             except (ValueError, TypeError, AsmhError) as e:
                 out.append(self._settle(pid, rid, "REFUSED", str(e)))
             else:
-                out.append(self._settle(pid, rid, "APPLIED", f"recorded as the statement of {by['id']}", by))
+                out.append(self._settle(pid, rid, "APPLIED", f"recorded as the statement of {by['id']}", by, seq))
         return out + self._ask_scenarios(pid)
 
     def _environments(self, pid: str, said: Any, by: Mapping[str, str], seq: int) -> None:
@@ -110,6 +122,27 @@ class Statements:
                 return                                                       # applied before a crash lost the outcome
             raise ValidationError("a newer environment registry was recorded after this statement")
         self.cp.phase2.trajectory.register_environments(pid, said, actor=by)
+
+    def _architecture(self, pid: str, about: str, said: Any, by: Mapping[str, str], seq: int) -> None:
+        fields = {"weights", "constraints"} if about == BASIS else {"ref", "kind", "spec"}
+        if not isinstance(said, Mapping) or not said or set(said) - fields \
+                or (about == RULE and (set(said) != fields or not isinstance(said["spec"], Mapping))):
+            raise ValidationError(f"the statement is an object of {sorted(fields)}")
+        with self.cp.store.read() as u:
+            newer = [p.entity_id for p in u.projections.list(f"record:{REQUEST}")
+                     if p.data.get("project_id") == pid and p.data.get("change_of") == about and p.data.get("status") == "APPLIED"
+                     and p.data.get("stated_seq", 0) > seq
+                     and (about == BASIS or json.loads(p.data["text"])["ref"] == said["ref"])]
+        if newer:
+            raise ValidationError(f"a newer statement about it was applied: {newer[0]}")
+        if about == BASIS:
+            weights, constraints = said.get("weights"), said.get("constraints", [])
+            if (weights is not None and not isinstance(weights, Mapping)) or not isinstance(constraints, list) \
+                    or not all(isinstance(c, Mapping) for c in constraints):
+                raise ValidationError("weights is an object and constraints a list of objects")
+            self.cp.set_architecture_basis(pid, weights=weights, constraints=constraints, actor=by)
+        else:
+            self.cp.phase2.gates.register_rule_spec(pid, said["ref"], said["kind"], said["spec"], actor=by)
 
     def _scenario(self, pid: str, sid: str, said: Any, by: Mapping[str, str]) -> None:
         if not isinstance(said, Mapping) or set(said) - FIELDS or not isinstance(said.get("reason"), str):
@@ -122,11 +155,13 @@ class Statements:
         defects.review(sid, by, decision=str(said.get("decision")), reason=said["reason"], criterion=said.get("criterion"),
                        obligation_id=said.get("obligation_id"))
 
-    def _settle(self, pid: str, rid: str, status: str, why: str, by: Mapping[str, str] | None = None) -> dict:
+    def _settle(self, pid: str, rid: str, status: str, why: str, by: Mapping[str, str] | None = None,
+                seq: int | None = None) -> dict:
         with self.cp.store.read() as u:
             p = u.projections.get(f"record:{REQUEST}", rid)
         self.cp.engine.put_record(REQUEST, rid, {**thaw(p.data), "status": status, "result": why[:2000],
-                                                 **({"decided_by": dict(by)} if by else {})},
+                                                 **({"decided_by": dict(by)} if by else {}),
+                                                 **({"stated_seq": seq} if seq is not None else {})},
                                   project_id=pid, actor=SERVICE, idempotency_key=f"statement:{rid}:{p.version}", expected_version=p.version)
         return {"action": f"STATEMENT_{status}", "request": rid, "reason": why}
 

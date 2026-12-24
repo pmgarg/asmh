@@ -2074,7 +2074,7 @@ class ControlPlane:
     def _phase2_trace_guard(self) -> dict[str, Any]:
         """P10 from phase 2: semantic assurance is required and the validator's REQ-2 report of the integrated tree."""
         if self.deployed_phase < 2:
-            return {}
+            return {"phase": self.deployed_phase}
         return {"phase": self.deployed_phase, "report_of": lambda view, pid: self.phase2.trace.p10_problems(view, pid)}
 
     def trajectory_of(self, task_id: str) -> list[str]:
@@ -2192,7 +2192,8 @@ class ControlPlane:
             return self.phase2.trace.maintainer(design_of)
         return TraceMaintainer(self.engine, current_of=self._trace_versions,
                                evidence_store_of=self.evidence_store_of or (lambda _pid: None),
-                               current_versions=self._project_versions, design_of=design_of, clock=self.clock.iso)
+                               current_versions=self._project_versions, design_of=design_of, clock=self.clock.iso,
+                               phase=self.deployed_phase)
 
     def _protected_readiness(self, project_id: str, obligation_ids):
         """D's obligation_readiness for P07 protected_suite_ready; no store composed = None (the guard refuses)."""

@@ -58,7 +58,7 @@ class PiPlatform(RunPlatform):
 
     def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN,
                  evidence=None, repo=None, bundles=None, context=None, pipeline=None, workspace_port=None,
-                 ledger_path=None, reservation_purpose=None):
+                 ledger_path=None, reservation_purpose=None, deployed_phase=None):
         self.root = root
         self.workspaces = None                     # repo given: the increment workspace port (S1.17.8) is composed
         (root / "model").mkdir()
@@ -86,7 +86,7 @@ class PiPlatform(RunPlatform):
                                   else lambda r, t: {"ref": "bundle/pi", "digest": bytes_digest(OBJECTIVE)}),
                          sandbox=self._sandbox_manager, evidence=evidence, pipeline=pipeline,
                          workspace_port=workspace_port if repo is None else lambda plat: plat._increment_port(repo),
-                         policy=self._run_permissions)
+                         policy=self._run_permissions, deployed_phase=deployed_phase)
         for effect, (owner, fn) in sandbox_effects(self.sandbox).items():   # B's C19 handlers on the plane's outbox
             self.cp.dispatcher.register(effect, owner, fn)
         pi.endpoints = self.b2                     # the adapter's control.sock serves the composed B2 endpoints

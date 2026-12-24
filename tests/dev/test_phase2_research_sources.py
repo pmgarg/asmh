@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ReadView, new_id, thaw
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
 from asmh.sched.phase2_research import DEPTH as DEPTH_RECORD, ResearchSettings, depth_id
 from asmh.sched.research_decisions import CATALOG_RECORD, catalog_content, catalog_id, owner_catalog
 from tests.dev import test_integration_flow as IF
@@ -141,6 +141,30 @@ def test_no_other_file_changes_the_catalogue(desk):
     assert (d.dir / "refused.txt").exists()
 
 
+GRANT = {"tokens": 1000, "cost_usd": 2.0, "wall_seconds": 60}
+
+
+def test_the_owners_decision_carries_the_approved_stack_and_the_experiment_grant(desk):
+    f, res, d = desk()
+    assert not f.research.granted(f.prj, "experiment_budget") and not f.research.granted(f.prj, "approved_stack")
+    more = {**OWN, "approved_stack": ["PostgreSQL", "redis"], "experiment_budget": GRANT}
+    assert d.place(d.catalog(more))[0] == "applied decision.json"
+    assert f.research.granted(f.prj, "experiment_budget") == GRANT
+    assert list(f.research.granted(f.prj, "approved_stack")) == ["PostgreSQL", "redis"]
+    assert f.research.catalog_view(f.prj)["experiment_budget"] == GRANT
+    f.cp.reviewer_trust = None                                             # the decision no longer verifies: nothing is granted
+    assert f.research.granted(f.prj, "experiment_budget") is None and f.research.granted(f.prj, "approved_stack") is None
+
+
+@pytest.mark.parametrize("bad", [{"experiment_budget": {}}, {"experiment_budget": {**GRANT, "cost_usd": 0}},
+                                 {"experiment_budget": {**GRANT, "cost_usd": float("nan")}},
+                                 {"experiment_budget": {**GRANT, "tokens": True}}, {"experiment_budget": None},
+                                 {"approved_stack": "redis"}, {"approved_stack": [""]}])
+def test_a_malformed_grant_is_refused(bad):
+    with pytest.raises(ValidationError):
+        catalog_content({"catalog": {}, **bad})
+
+
 @pytest.mark.parametrize("bad", [
     {"catalog": {"X": {"quality": "PRIMARY_OFFICIAL", "domains": ["169.254.169.254"]}}},
     {"catalog": {"X": {"quality": "PRIMARY_OFFICIAL", "domains": ["metadata.google.internal"]}}},
@@ -151,7 +175,6 @@ def test_no_other_file_changes_the_catalogue(desk):
     {"catalog": {"X": {"quality": "SECONDARY", "domains": ["example.com"], "version_pattern": "/{v.__class__}/"}}},
     {"catalog": {}, "extra_allow": ["localhost"]}, {"catalog": {}, "allow_all": True}, {}, None])
 def test_a_catalogue_names_only_public_hosts_and_known_qualities(bad):
-    from asmh.core.api import ValidationError
     with pytest.raises(ValidationError):
         catalog_content(bad)
 

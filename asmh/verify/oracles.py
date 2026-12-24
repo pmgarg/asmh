@@ -390,10 +390,14 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
             awaiting = awaiting_review_of(res) if v == "UNVERIFIABLE" else None
         else:
             v, why = evaluate(c.get("oracle"), observations)
+            ended = next((o for o in (x["observation"] for x in observations) if o.get("timed_out") is True or o.get("crash") is True), None)
+            if v == "UNVERIFIABLE" and ended is not None:            # the product, not the adapter, left the oracle nothing to read
+                cls = "TIME_LIMIT" if ended.get("timed_out") is True else "RUNTIME_ERROR"
+                v, why = "FAIL", f"{cls}: the command {'reached its timeout' if cls == 'TIME_LIMIT' else 'crashed'} ({why})"
         lim = dict(env_limits, **(c.get("limits") or {})) if isinstance(c.get("limits") or {}, dict) else env_limits
         if v in ("PASS", "FAIL") and lim and observations:
             rv, rcls, rwhy = resource_verdict(lim, observations)
-            if rv == "FAIL":
+            if rv == "FAIL" and cls is None:
                 v, why, cls = "FAIL", rwhy, rcls
             elif rv == "UNVERIFIABLE" and v == "PASS":
                 v, why = "UNVERIFIABLE", rwhy

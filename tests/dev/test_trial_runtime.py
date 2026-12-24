@@ -32,7 +32,8 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     F.USED_STANDINS.clear()
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=tmp_path / "w",
-                                 merges=True, policy_registry=base_registry, pi=True)
+                                 merges=True, policy_registry=base_registry, pi=True,
+                                 plane_kw={"deployed_phase": 1})
         used = set(F.USED_STANDINS)
     finally:
         F.USED_STANDINS.update(earlier)

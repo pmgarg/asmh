@@ -121,11 +121,19 @@ class ExecutorCommandRunner:
 class RepositoryUnderstanding:
     def __init__(self, engine: Any, project_id: str, *, repo_of: Callable[[str], Any], workdir: Path,
                  clock: Callable[[], str], runner: CommandRunner | None = None, command_timeout_s: int = 1800,
-                 safety_critical_of: Callable[[str], Any] = lambda _pid: ()):
+                 safety_critical_of: Callable[[str], Any] | None = None):
         self.engine, self.project_id, self.repo_of = engine, project_id, repo_of
         self.workdir, self.clock, self.runner = Path(workdir), clock, runner
-        self.command_timeout_s, self.safety_critical_of = command_timeout_s, safety_critical_of
+        self.command_timeout_s = command_timeout_s
+        self.safety_critical_of = safety_critical_of or self._critical
         self._loaded: tuple[str, RepoIndex] | None = None
+
+    def _critical(self, project_id: str) -> tuple[str, ...]:
+        """The safety-critical components (C08.6): K5 has no mark on a single component, so the owner's risk class of the
+        project decides. HIGH and CRITICAL (and a project without a class) mark every component."""
+        with self.engine.store.read() as u:
+            p = u.projections.get("project", project_id)
+        return () if p is not None and p.data.get("risk_class") in ("LOW", "MEDIUM") else ("*",)
 
     # ------------------------------------------------------------------------------------------------ the job
     def step(self, project_id: str | None = None) -> list[dict]:

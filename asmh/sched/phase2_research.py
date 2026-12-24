@@ -35,7 +35,7 @@ from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDeni
 from asmh.research import api as R
 from asmh.sched.design_stage import content_digest, granted_on
 from asmh.sched.leases import lease_of
-from asmh.sched.research_decisions import ResearchDecisions, owner_catalog
+from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
 from asmh.sched.scheduler import SchedulerGuards
 from asmh.security.api import ResearchEgress, experiment_dependency_committers, experiment_plan_check, run_profile_of
@@ -151,12 +151,24 @@ class ResearchPlane:
             return self.s.catalog, tuple(self.s.extra_allow)
         return (R.SourceCatalog(), ()) if c is None else (R.SourceCatalog.from_mapping(c["catalog"]), tuple(c["extra_allow"]))
 
+    def granted(self, project_id: str, key: str) -> Any:
+        """`approved_stack` or `experiment_budget` of the owner's decision in force (one that does not verify grants
+        nothing); the deployment policy while the owner's decision leaves it out or there is none."""
+        decided, c = owner_catalog(self.cp, project_id)
+        if decided and c is None:
+            return None
+        if c is not None and key in c:
+            return c[key]
+        return self.s.experiment_budget if key == "experiment_budget" else tuple(self.s.approved_stack(project_id))
+
     def catalog_view(self, project_id: str) -> dict[str, Any]:
         """The sources in force, in the form an owner's decision has."""
         cat, extra = self.sources(project_id)
         return {"catalog": {e.org: {"quality": e.quality, "domains": list(e.domains), "version_pattern": e.version_pattern,
                                     **({"current_version": e.current_version} if e.current_version is not None else {})}
-                            for e in cat.entries}, "extra_allow": sorted(extra)}
+                            for e in cat.entries}, "extra_allow": sorted(extra),
+                **{k: thaw(v) if isinstance(v, Mapping) else list(v) for k in OPTIONAL_KEYS
+                   if (v := self.granted(project_id, k))}}
 
     def broker(self, project_id: str) -> R.ResearchBroker:
         srcs = self.sources(project_id)
@@ -277,7 +289,7 @@ class ResearchPlane:
             domain_profile=numeric[0] if numeric else "", numeric_claim_to_reproduce=bool(locators & {"TABLE", "FIGURE"}),
             new_product=level >= 2 and rule == "new_product", feasibility_technical=feas.get("technical"),
             research_needed=tuple(str(x) for x in feas.get("research_needed") or ()),
-            touched_areas=tuple(sorted(areas(task.data))), approved_stack=tuple(self.s.approved_stack(project_id)),
+            touched_areas=tuple(sorted(areas(task.data))), approved_stack=tuple(self.granted(project_id, "approved_stack") or ()),
             researched_areas=tuple(sorted(known)))
 
     def _derive(self, view: Any, project_id: str, task: Any) -> dict[str, Any]:
@@ -381,8 +393,8 @@ class ResearchPlane:
                 "experiment_subtasks": ready,
                 "objective": f"Run the experiments {', '.join(ready)} of the committed research plan of: {d.get('objective')}",
                 "completion_check": "a spike_report.submit or research_plan.update of this run is accepted"}
-        if self.s.experiment_budget is not None:
-            data["experiment_budget"] = dict(self.s.experiment_budget)
+        if (grant := self.granted(project_id, "experiment_budget")) is not None:
+            data["experiment_budget"] = dict(grant)
         self.cp.engine.create("task", tid, project_id=project_id, actor=CONTROL_PLANE,
                               idempotency_key=f"experiment:{task.entity_id}:{len(exps)}", data=data)
         return [f"experiment task {tid} for {task.entity_id}"]

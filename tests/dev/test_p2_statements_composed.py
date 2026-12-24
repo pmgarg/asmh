@@ -27,6 +27,7 @@ from tests.dev.test_verify_service import needs_grader
 DIR = Directory({**{k: dict(v) for k, v in IF.DIRECTORY.principals.items()},
                  "carl": {"kind": "human", "roles": ["contributor"]}, "rita2": {"kind": "human", "roles": ["reviewer"]}})
 TOKEN_ROLES = {"olivia": {"owner"}, "carl": {"contributor"}, "rita2": {"reviewer"}, "mallory": {"owner"}}
+RULE = ("LAYERING", {"layers": [{"name": "core", "modules": ["app.core"]}, {"name": "web", "modules": ["app.web"]}]})
 NO_PROD = [{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]
 PROD = [{"name": "production", "kind": "PRODUCTION", "hosts": ["app.example.com"]}]
 
@@ -190,6 +191,55 @@ def test_malformed_older_and_forged_statements_change_nothing(plane, people):
     assert code == 1 and r["status"] == 409 and "statement" in r["detail"]
     maintain(p)
     assert h.result(rid)[0] == "APPLIED" and tr.production_hosts(p.prj) == []
+
+
+# ---------------------------------------------------------------------------------------------------- architecture (review N4)
+def test_the_architecture_basis_and_rule_specs_are_stated_at_the_terminal(plane, people):
+    from asmh.arch.api import ARCH_DIMENSIONS
+    from asmh.sched.phase2_constraints import derived
+    from asmh.sched.phase2_design import BASIS
+    from asmh.sched.phase2_gates import RULE_SPEC
+    p, h = plane, people(plane)
+    rid, apr = IF.approved_requirement(p, p.task_of("ELICITATION"))
+    p.grant(apr, IF.OWNER)
+    p.fire("requirement", rid, "Q02")
+
+    def say(who, verb, body):
+        code, r = h.run(who, "architecture", verb, p.prj, "--body", json.dumps(body))
+        assert code == 0, r
+        maintain(p)
+        return r["id"]
+
+    def basis():
+        return [thaw(x.data) for x in p.listing(f"record:{BASIS}")]
+
+    def spec(ref):
+        r = p.proj(f"record:{RULE_SPEC}", derived("art", RULE_SPEC, p.prj, ref))
+        return None if r is None else thaw(r.data)
+    zero = {k: 0 for k in ARCH_DIMENSIONS}
+    for bad in ([], {}, {"weights": [1]}, {"constraints": "none"}, {"weights": zero, "by": "olivia"},
+                {"constraints": [{"id": "ACYCLIC-CALLS", "statement": "mine"}]}):
+        assert h.result(say("olivia", "basis", bad))[0] == "REFUSED", bad
+    assert basis() == []
+    mine = say("olivia", "basis", {"weights": {**zero, "COST": 1}})
+    assert h.result(mine)[0] == "APPLIED", h.result(mine)
+    assert basis()[0]["weights"]["COST"] == 1 and basis()[0]["weights"]["SECURITY"] == 0
+    # ---- a contributor's older statement, granted after the owner stated a newer one, changes nothing
+    old = say("carl", "basis", {"weights": {**zero, "SECURITY": 1}})
+    (ask,) = asks(p)
+    assert ask.data["required_role"] == "owner" and basis()[0]["weights"]["COST"] == 1
+    assert h.result(say("olivia", "basis", {"weights": {**zero, "PERFORMANCE": 1}}))[0] == "APPLIED"
+    p.grant(ask.entity_id, IF.OWNER)
+    maintain(p)
+    assert h.result(old)[0] == "REFUSED" and "newer" in h.result(old)[1] and basis()[0]["weights"]["PERFORMANCE"] == 1
+    # ---- the spec an accepted decision's check names
+    rule = {"ref": "layers", "kind": RULE[0], "spec": RULE[1]}
+    for bad in ({**rule, "kind": "NO_SUCH_KIND"}, {"ref": "layers"}, {**rule, "ref": "json:{}"}, {**rule, "spec": {"x": 1}}, {**rule, "spec": "none"},
+                {**rule, "ref": ["layers"]}):
+        assert h.result(say("olivia", "rule", bad))[0] == "REFUSED", bad
+    assert spec("layers") is None
+    assert h.result(say("olivia", "rule", rule))[0] == "APPLIED"
+    assert spec("layers")["spec"] == RULE[1] and spec("layers")["recorded_by"] == {"id": "olivia", "kind": "human"}
 
 
 # ---------------------------------------------------------------------------------------------------- regression scenarios

@@ -7,7 +7,8 @@ The CLI is a client of the HTTP API only (no direct store access), so it has exa
 URL and token default to ASMH_URL and ASMH_TOKEN. Mutating commands send an Idempotency-Key (a fresh one unless
 given, so a retried command can reuse it). Exit status: 0 for 2xx, 1 for a problem response, 2 for usage errors.
 The command table is checked against the enforced OpenAPI (frozen K4 + approved overlays) by the tests: no human
-operation without a command. `environments state <project>` and `regressions review <project> <scenario>` are shorthands
+operation without a command. `environments state`, `architecture basis`, `architecture rule` (<project>) and
+`regressions review <project> <scenario>` are shorthands
 of `requests submit`: they send their body as the statement a phase 2 plane applies (asmh.sched.phase2_statements).
 """
 from __future__ import annotations
@@ -66,6 +67,8 @@ COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
 # statement itself, `{id}` in change_of is the last id of the command
 STATEMENTS: dict[tuple[str, str], str] = {
     ("environments", "state"): "environment_registry",
+    ("architecture", "basis"): "architecture_basis",
+    ("architecture", "rule"): "architecture_rule_spec",
     ("regressions", "review"): "regression_scenario/{id}",
 }
 PARAM = re.compile(r"\{([A-Za-z]+)\}")

@@ -245,7 +245,8 @@ def test_the_composed_multi_task_product_fails_system_verification_is_repaired_t
         return port["it"]
     test_review.principals = reviewer_principals(trust)
     p, rec, op, agents = trial(store, script=SCRIPT, evidence=evidence, rounds=600, work=tmp_path / "w", merges=True,
-                               policy_registry=base_registry, conductor_opts=WAIT, test_review=test_review)
+                               policy_registry=base_registry, conductor_opts=WAIT, test_review=test_review,
+                               plane_kw={"deployed_phase": 1})      # the scripted planner splits a phase 1 design record
     port = port["it"]
     assert port.product_reader(p.prj) is p.plane.product_qualification          # bound per project (P2-10 a)
     assert rec.outcome == "AWAITING_HUMAN", (rec.outcome, rec.blockers, rec.errors[-3:],

@@ -129,6 +129,12 @@ def test_an_impact_report_expands_verification_and_a_stale_or_altered_index_is_r
     assert why is None and k5().validate("artifacts/impact-analysis-report.schema.json", rep) is None
     assert rep["completeness"] == "APPROXIMATE" and rep["verification_scope"] == "EXPANDED"      # no coverage map
     assert rep["project_id"] == p.prj and comps["tests/test_other.py"] == "tests"
+    risk = p.proj("project", p.prj).data["risk_class"]
+    assert (ru.safety_critical_of(p.prj) == ()) == (risk in ("LOW", "MEDIUM"))
+    assert ru.safety_critical_of("prj_unknown") == ("*",)                          # no class is never read as low
+    ru.safety_critical_of = lambda pid: ("*",)                                     # C08.6: a safety-critical project
+    assert ru.impact_of("tsk_critical", c2, repo)[0]["verification_scope"] == "FULL_SUITE"
+    ru.safety_critical_of = ru._critical
     from asmh.verify.api import select_regression
     sel = select_regression(rep, [f for f in FILES if f.startswith("tests/")], comps, candidate_commit=c2)
     assert sel.scope == "EXPANDED" and set(sel.tests) == {"tests/test_calc.py", "tests/test_other.py"}

@@ -110,7 +110,8 @@ def test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_case
         for eid in t["evidence_ids"]:
             b = a["evidence"]["tests"][eid]
             assert b["problems"] == [] and b["attempt_id"] == t["attempt"] and b["obligation_id"] == t["obligation"]
-            assert {"handle": t["handle"], "test_digest": t["test_digest"], "outcome": "PASS"} in b["tests"]
+            assert {"handle": t["handle"], "test_digest": t["test_digest"], "outcome": "PASS"} in [
+                {k: v for k, v in x.items() if k != "behaviour"} for x in b["tests"]]      # phase 2: what the verifier observed
     assert set(a["evidence"]["records"]) == set(a["expected"]["evidence_ids"]) and not a["evidence"]["not_in_store"]
     assert set(a["evidence"]["tests"]) == set(a["evidence"]["records"])
     # CP21 P2-5: sealed with the runner key and verified at replay; every case of the real flow is a bound positive

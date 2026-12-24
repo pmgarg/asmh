@@ -634,7 +634,7 @@ def to_planning(p, admit=True):
     design = p.task_of("DESIGN")
     refs = thaw(design.data["requirement_refs"])                                # the design task takes every APPROVED one
     assert design.state == "LEASED" and {"id": rid, "version": 1} in refs and sorted(r["id"] for r in refs) == sorted(
-        r.entity_id for r in p.listing("requirement") if r.state == "APPROVED")
+        r.entity_id for r in p.listing("requirement") if r.state == "APPROVED" and r.data["project_id"] == p.prj)
     with pytest.raises(PreconditionFailed, match="P07"):                       # C: no reviewed manual design yet
         fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07-early")
     accepted_design(p)
@@ -1083,7 +1083,7 @@ def test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpo
 def test_design_changed_after_review_does_not_compile_without_a_new_review(store):
     """C's MANUAL_DESIGN_RECORD fallback reads B's approvals through the digest of A's put_record: editing the
     reviewed record makes the review stale, so P07 refuses until the new version is reviewed."""
-    p = Platform(store)
+    p = Platform(store, deployed_phase=1)
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)
@@ -1706,7 +1706,7 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     fires exactly the transitions whose guards now pass, and nothing earlier: discovery.approved (P02), the SPEC
     grant (Q02) then spec.approved to RESEARCH for a new product (P03, never P04), research.concluded (P05) and
     design.compiled (P07). Between the acts it fires nothing."""
-    p = Platform(store)
+    p = Platform(store, deployed_phase=1)
     adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
@@ -1742,7 +1742,7 @@ def test_agent_design_records_reach_implementation_only_through_an_independent_r
     reviewer grants them does the router fire P05 and, with the architecture checks the controller then registers
     and D's protected tests, P07. A new design version needs a new review."""
     from asmh.sched import design_stage as DSM
-    p = Platform(store)
+    p = Platform(store, deployed_phase=1)
     adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
     elic = to_requirements(p)
     rid, spec = approved_requirement(p, elic)
@@ -1782,7 +1782,7 @@ def test_a_denied_design_review_is_not_requested_again_for_the_same_digest(store
     (coverage INCOMPLETE) and the design-stage controller requested a new REVIEW of the SAME digest on every step, 31
     times until the round limit. A DENIED review of a digest stands: no new request until a new version exists (which
     gets its own review), so the stall is visible instead of a request loop."""
-    p = Platform(store)
+    p = Platform(store, deployed_phase=1)
     adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
     elic = to_requirements(p)
     rid, spec = approved_requirement(p, elic)
@@ -2485,7 +2485,7 @@ def test_design_stage_guards_hold_p07_on_the_composed_plane(store):
     """S1.16.1 part 2 on the production composition: a reviewed manual design record alone does not reach
     IMPLEMENTATION. P07 also needs SR-01 coverage derived from its K5 content, the architecture checks registered for
     THIS record (A) and a usable protected test for every tier-2 obligation in D's store (SR-15)."""
-    p = Platform(store)
+    p = Platform(store, deployed_phase=1)
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)
@@ -2522,7 +2522,7 @@ def test_p10_trace_report_reads_node_versions_from_the_composed_plane(store):
     from asmh.core.transitions import GuardContext
     from asmh.thread.trace import VALIDATOR_ID, TraceGraph
     commit = "c" * 40
-    p = Platform(store, trace_extra=lambda pid, t, i: "1" if (t, i) == ("TEST", "t_approve") else None)
+    p = Platform(store, deployed_phase=1, trace_extra=lambda pid, t, i: "1" if (t, i) == ("TEST", "t_approve") else None)
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)
@@ -2546,7 +2546,7 @@ def test_p10_trace_report_reads_node_versions_from_the_composed_plane(store):
         with p.store.read() as u:
             return p.cp._trace_versions(ReadView(u), p.prj)(t, i)
     assert p.owners["trace_report_complete"] == "B" and guard()[0] is False
-    graph = TraceGraph(p.eng, current)
+    graph = TraceGraph(p.eng, current, phase=1)
     (c1,) = p.criteria()
     iface = ("INTERFACE", "IF-APPROVE", current("INTERFACE", "IF-APPROVE"))
     agent = {"id": "planner-1", "kind": "agent_role"}
@@ -3917,7 +3917,7 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
     verification controller's executor no protected test's vacuity can be verified, so the operator DENIES every
     TEST_REVIEW (vacuity NOT_RUN, rule version 5 granted them) and the trial STALLS at P07 naming the unreviewed
     tests; no task is SUCCEEDED without independent verification."""
-    p, rec, op, agents = trial(store)
+    p, rec, op, agents = trial(store, plane_kw={"deployed_phase": 1})
     assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "DESIGN", (rec.outcome, rec.final_state)
     reqs = p.listing("requirement")        # CR-0021: one requirement per group of TRIAL_REQUEST parts (7)
     reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
@@ -3984,7 +3984,7 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
     USED_STANDINS.clear()
     try:
         p, rec, op, agents = trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
-                                   policy_registry=base_registry)
+                                   policy_registry=base_registry, plane_kw={"deployed_phase": 1})
         used = set(USED_STANDINS)
     finally:
         USED_STANDINS.update(earlier)

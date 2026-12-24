@@ -151,7 +151,7 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
     """The impact-analysis-report for `change` against `index` (which should be the index of the base commit).
 
     trace: requirement id -> {"implemented_by": [paths or index nodes], "verified_by": [test ids]} (C18 trace edges).
-    safety_critical: component prefixes the profile marks safety-critical (scope FULL_SUITE when affected).
+    safety_critical: component prefixes marked safety-critical (scope FULL_SUITE when affected); "*" marks every one.
     """
     rootp = Path(root) if root is not None else index.root
     rev = index.reverse()
@@ -373,7 +373,7 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
     # ---------------------------------------------------------------- completeness and scope
     complete = not uncertainty and fixpoint
     components = sorted({component_of(f, index) for f in affected_files})
-    critical = [c for c in components if any(c == s or c.startswith(s.rstrip("/") + "/") for s in safety_critical)]
+    critical = [c for c in components if any(s == "*" or c == s or c.startswith(s.rstrip("/") + "/") for s in safety_critical)]
     added_tests = {p for p in change.lines if p not in index.files and TEST_FILE.search(p)
                    and not BUILD_CONTROL.search(p) and p.rsplit("/", 1)[-1] != "__init__.py"}
     # a test module the change adds is in no index: it is selected by its path (level 1 runs it if the candidate has it)

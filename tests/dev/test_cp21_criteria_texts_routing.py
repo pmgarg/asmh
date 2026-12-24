@@ -132,7 +132,8 @@ def _submits(agents, status):
 
 def test_composed_trial_a_restart_criterion_is_refused_at_design_and_at_submit(store):  # noqa: F811
     from tests.dev import test_integration_flow as IF
-    p, rec, _op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "ELICITATION": _restart_elicitation}, rounds=25)
+    p, rec, _op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "ELICITATION": _restart_elicitation}, rounds=25,
+                                 plane_kw={"deployed_phase": 1})
     with p.store.read() as u:
         view = ReadView(u)
         texts = DS.approved_criterion_texts(view, p.prj)
@@ -159,7 +160,7 @@ def test_composed_trial_a_restart_criterion_is_refused_at_design_and_at_submit(s
 
 def test_composed_trial_the_same_design_without_the_restart_text_passes_design_and_submit(store):  # noqa: F811
     from tests.dev import test_integration_flow as IF
-    p, _rec, _op, agents = IF.trial(store, script=IF.TRIAL_SCRIPT, rounds=25)
+    p, _rec, _op, agents = IF.trial(store, script=IF.TRIAL_SCRIPT, rounds=25, plane_kw={"deployed_phase": 1})
     with p.store.read() as u:
         view = ReadView(u)
         comp = DS.compilation_of(current_design_record(view, p.prj))[0]

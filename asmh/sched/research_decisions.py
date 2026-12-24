@@ -36,6 +36,7 @@ OWNER_APPROVER = "OWNER_APPROVER"
 PACKET, REFUSED = "packet.json", "refused.txt"
 ACTOR = {"id": "asmh-research-controller", "kind": "service"}
 BODY_KEYS = {"project_id", "decision", "replaces", "content", "decided_by", "decided_at"}
+OPTIONAL_KEYS = ("approved_stack", "experiment_budget")
 ENTRY_KEYS = {"quality", "domains", "current_version", "version_pattern"}
 
 
@@ -52,8 +53,10 @@ def _host(h: Any) -> str:
 
 def catalog_content(content: Any) -> dict[str, Any]:
     """The checked content of a catalogue decision: {catalog: {organisation: {quality, domains, current_version?,
-    version_pattern?}}, extra_allow: [host]}. An empty catalogue is valid: it closes the web for the project."""
-    if not isinstance(content, Mapping) or set(content) - {"catalog", "extra_allow"} \
+    version_pattern?}}, extra_allow: [host], approved_stack?: [name], experiment_budget?: {tokens, cost_usd, wall_seconds}}.
+    An empty catalogue is valid: it closes the web for the project. approved_stack: technologies the project has already
+    approved (C09.1 rule 1); experiment_budget: the grant of one experiment (G03; without it no experiment is leased)."""
+    if not isinstance(content, Mapping) or set(content) - {"catalog", "extra_allow", *OPTIONAL_KEYS} \
             or not isinstance(content.get("catalog"), Mapping) or not isinstance(content.get("extra_allow", []), (list, tuple)):
         raise ValidationError("a research catalogue is {catalog: {organisation: entry}, extra_allow: [host]}")
     out: dict[str, Any] = {}
@@ -69,7 +72,20 @@ def catalog_content(content: Any) -> dict[str, Any]:
             raise ValidationError(f"catalogue entry {org!r}: current_version is text")
         out[org] = {"quality": e["quality"], "domains": [_host(d) for d in e["domains"]], "version_pattern": pat,
                     **({"current_version": cur} if cur is not None else {})}
-    return {"catalog": out, "extra_allow": sorted({_host(h) for h in content.get("extra_allow", [])})}
+    checked: dict[str, Any] = {"catalog": out, "extra_allow": sorted({_host(h) for h in content.get("extra_allow", [])})}
+    if "approved_stack" in content:
+        stack = content["approved_stack"]
+        if not isinstance(stack, (list, tuple)) or any(not isinstance(n, str) or not n.strip() for n in stack):
+            raise ValidationError("approved_stack is a list of technology names")
+        checked["approved_stack"] = sorted({n.strip() for n in stack})
+    if "experiment_budget" in content:
+        b = content["experiment_budget"]
+        if not isinstance(b, Mapping) or set(b) != {"tokens", "cost_usd", "wall_seconds"} \
+                or any(type(b[k]) is not int or b[k] <= 0 for k in ("tokens", "wall_seconds")) \
+                or type(b["cost_usd"]) not in (int, float) or not 0 < b["cost_usd"] < float("inf"):
+            raise ValidationError("experiment_budget is {tokens, cost_usd, wall_seconds}, each more than 0")
+        checked["experiment_budget"] = dict(b)
+    return checked
 
 
 def decision_body(project_id: str, decision: str, replaces: Mapping[str, Any], content: Mapping[str, Any], *, identity: str,
@@ -240,5 +256,5 @@ class ResearchDecisions:
         return out
 
 
-__all__ = ["CATALOG", "CATALOG_RECORD", "CLAIM_CHECK", "DEPTH", "FORMAT", "ResearchDecisions", "catalog_content", "catalog_id",
+__all__ = ["CATALOG", "CATALOG_RECORD", "CLAIM_CHECK", "DEPTH", "FORMAT", "OPTIONAL_KEYS", "ResearchDecisions", "catalog_content", "catalog_id",
            "decision_body", "owner_catalog", "verify_decision"]

@@ -62,8 +62,8 @@ def test_every_registered_site_exists():
     """Proves AT-FR-SM-16: every register entry names a real site (registers complete)."""
     missing = []
     for entry in list(RG.COMPARATORS) + list(RG.NOT_DECISIONS) + list(RG.PROVENANCE_STORES):
-        if entry.endswith("apv_items.item"):
-            continue                                             # nested helper, listed only so the scan can name it
+        if entry.endswith(("apv_items.item", "merge_checks.quality_targets")):
+            continue                                             # nested helpers, listed only so the scan can name it
         try:
             resolve(entry)
         except (ImportError, AttributeError):
@@ -770,7 +770,68 @@ def _probe_classify_abidiff():
     return [n for n, a in cases.items() if classify_abidiff(*a)[0] == "COMPATIBLE"]
 
 
+def _probe_behaviour_judge():
+    """S2.7.5: nothing observed, a broken record, or an order the design does not state is never a pass."""
+    from asmh.verify import behaviour as BH
+    contract = {"expected": {"state_changes": ["NEW -> PAID"]}, "sequence": ["POST /a -> 201", "GET /a"], "timing": {"max_ms": 100}}
+    assert set(BH.expectations(contract)) == {"TRANSITION_SEQUENCE", "MESSAGE_SEQUENCE", "TIMING_BOUND"}
+    bad = []
+    for seen in (None, [], [{}], [{"test": "t", "method": "GET", "path": "/a", "status": None, "ms": None}],
+                 [{"test": "t", "method": "GET", "path": "/a", "status": 200, "ms": NAN, "body": {"id": "1", "s": "PAID"}},
+                  {"test": "t", "method": "POST", "path": "/a", "status": 500, "ms": INF, "body": {"id": "1", "s": "NEW"}}]):
+        if not non_positive(lambda: BH.judge(contract, seen), lambda v: any(c["verdict"] == "PASS" for c in v["checks"].values())):
+            bad.append(seen)
+    return bad
+
+
+def _probe_testhost_judge():
+    """S2.7.4: a call that was not observed, crashed, hung, threw, or returned something else is never a pass."""
+    from asmh.verify import testhost_tests as TT
+    spec = {"checks": [{"id": "c", "actions": [{"op": "call"}], "oracle": {"type": "EXPECTED_OUTPUT", "field": "result", "expected": 1}}]}
+    seen = ({}, {"outcome": None}, {"outcome": "CRASH", "result": 1}, {"outcome": "TIMEOUT", "result": 1},
+            {"outcome": "EXITED", "result": 1}, {"outcome": "EXCEPTION", "result": 1}, {"outcome": "RETURNED"},
+            {"outcome": "RETURNED", "result": NAN}, {"outcome": "RETURNED", "result": "1"}, {"outcome": "OK", "result": 1})
+    return [o for o in seen if not non_positive(lambda: TT.judge(spec, lambda a: o), lambda v: v[0] == "PASS")]
+
+
+def _probe_native_own_tests():
+    """S2.7.4: the own suite passes only on a report this run wrote, with every case run and passed and exit status 0."""
+    import subprocess
+    import tempfile
+    from asmh.verify.native_verify import REPORT, NativeSession
+    case = '<testsuite><testcase classname="s" name="a">{}</testcase></testsuite>'
+    ok, bad = case.format(""), []
+
+    def outcome(text, code=0, native=None, stale=None):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / Path(REPORT).name
+
+            class Box:
+                def output(self, name):
+                    return out
+
+                def run_on_source(self, cmd, timeout):
+                    if text is not None:
+                        out.write_text(text)
+                    return subprocess.CompletedProcess(cmd, code, b"", b"")
+            if stale is not None:
+                out.write_text(stale)
+            ses = NativeSession(type("Tool", (), {"stop": None})(), None, {"test_command": ["t"]} if native is None else native)
+            ses._sb = Box()
+            return ses.own_tests()[0]
+    assert outcome(ok) == "PASS"
+    for name, args in {"no command": (ok, 0, {}), "no report": (None,), "a report of the build": (None, 0, None, ok), "not XML": ("PASS",),
+                       "no case": ("<testsuite/>",), "failed": (case.format("<failure/>"),), "skipped": (case.format("<skipped/>"),),
+                       "exit status": (ok, 1), "time limit": (ok, 124)}.items():
+        if outcome(*args) == "PASS":
+            bad.append(name)
+    return bad
+
+
 PROBES = {
+    "verify.behaviour:judge": _probe_behaviour_judge,
+    "verify.testhost_tests:judge": _probe_testhost_judge,
+    "verify.native_verify:NativeSession.own_tests": _probe_native_own_tests,
     "verify.recovery_qualification:accuracy_report": _probe_accuracy_report,
     "verify.test_plan:profile_check_outcomes": _probe_test_plan,
     "verify.test_plan:profile_gate_evidence_outcomes": _probe_test_plan,

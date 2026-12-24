@@ -102,12 +102,14 @@ class RunPlatform(Platform):
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
                  context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None, pipeline=None,
-                 policy=None, routing=None):
+                 policy=None, routing=None, deployed_phase=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.evidence = evidence
         cp_kw = ({} if evidence is None else
                  {"evidence_store_of": evidence.store, "current_versions_of": evidence.versions,
                   "revoked_evidence": evidence.revoked})
+        if deployed_phase is not None:
+            cp_kw["deployed_phase"] = deployed_phase
         self.clock_dt = lambda: self.clock.at
         self.adapter = adapter or ProcessAdapter(clock=self.clock_dt, decl=declaration(capabilities=CAPS),
                                                  bundles={"bundle/1": BUNDLE})

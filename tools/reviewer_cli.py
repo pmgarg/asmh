@@ -68,7 +68,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
 
   reviewer_cli.py research-catalog --packet PACKET.json --catalog CATALOG.yaml --out catalog.json --credential-file PATH
         OWNER_APPROVER only (S2.3.1, FR-RS-04): the web sources research of a project may use, {catalog: {organisation:
-        {quality, domains, current_version?, version_pattern?}}, extra_allow?: [host]}. It replaces the catalogue the
+        {quality, domains, current_version?, version_pattern?}}, extra_allow?: [host], approved_stack?: [name],
+        experiment_budget?: {tokens, cost_usd, wall_seconds}} (no experiment runs without a budget). It replaces the catalogue the
         packet shows (<decision dir>/<project>/research/packet.json); an empty catalogue closes the web
   reviewer_cli.py research-depth --packet PACKET.json --task TASK_ID --level N --out depth.json --credential-file PATH
         OWNER_APPROVER only (S2.3.1, LLD C09.1): the research depth of one task. A level below the rule result is

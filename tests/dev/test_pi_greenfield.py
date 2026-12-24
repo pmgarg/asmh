@@ -72,7 +72,7 @@ def gp(request, tmp_path, pi_image):  # noqa: F811
     clock = Clock()
     s = (InMemoryStateStore(clock=clock.dt) if request.param == "memory"
          else SqliteStateStore(tmp_path / "s.db", clock=clock.dt))
-    p = G.platform(s, clock, tmp_path, [])
+    p = G.platform(s, clock, tmp_path, [], deployed_phase=1)      # the phase 1 records of the driver (tests/dev/greenfield.py)
     yield p
     p.close()
     s.close()
