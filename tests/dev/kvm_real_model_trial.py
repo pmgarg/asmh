@@ -363,7 +363,7 @@ def _design(p) -> dict:
         texts = approved_criterion_texts(ReadView(u), p.prj)
     if comp is None:
         return {"problem": why}
-    routes = design_routes(comp, criteria_texts=texts)      # as P07 routes it (cold review N2-13)
+    routes = design_routes(comp, criteria_texts=texts, phase=p.cp.deployed_phase)      # as P07 routes it (N2-13)
     obls = []
     for o in comp.get("test_obligations") or ():
         c = o.get("contract") if isinstance(o.get("contract"), dict) else {}
@@ -600,9 +600,11 @@ def _source_review(report: dict):
     Packets go to $ASMH_SOURCE_REVIEW_DIR (default ~/asmh-source-reviews/<run>); the person signs with their own
     registered key on their OWN machine from a copy of the packet folder and copies only decision.json back
     (checkpoint 24 CP23-05: never `source-review --wait` with the key on this runner). Cold review 3 N3-04: the register is the PROTECTED
-    governance ref's (_governance_register), never the dispatched checkout's."""
+    governance ref's (_governance_register), never the dispatched checkout's. Phase 2: every other approval the operator
+    leaves open (design mapping, architecture selection, tier 1 tests, escalations ...) is decided by a person the same way,
+    under <review dir>/approvals (asmh.evals.approval_review); unanswered, the trial ends AWAITING_HUMAN and resumes."""
+    from asmh.evals.approval_review import ApprovalReviewPort
     from asmh.evals.reviewers import ReviewerTrust
-    from asmh.evals.source_review import SourceReviewPort
     root = Path(os.environ.get("ASMH_SOURCE_REVIEW_DIR") or Path.home() / "asmh-source-reviews")
     review_dir = Path(report["source_review_dir"]) if report.get("source_review_dir") else \
         root / f"run-{os.environ.get('GITHUB_RUN_ID') or 'local'}"
@@ -614,7 +616,7 @@ def _source_review(report: dict):
         with open(root / "LOG.txt", "a", encoding="utf-8") as f:
             f.write(line + "\n")
     root.mkdir(parents=True, exist_ok=True)
-    return SourceReviewPort(review_dir, trust, log=log)
+    return ApprovalReviewPort(review_dir, trust, log=log)
 
 
 REQUIREMENT_REVIEW_DIR = "requirement-review"     # under the trial's state directory (TB-2), outside every sandbox
@@ -946,6 +948,16 @@ def _plane_report(report: dict, p, op) -> None:
     sr = getattr(p, "source_reviewer", None)
     if sr is not None:
         report.setdefault("source_review", {}).update(decided=sr.decided, refused=sr.refused, waiting=sr.waiting())
+        ar = getattr(sr, "approvals", None)
+        if ar is not None:
+            report["approval_review"] = {"decided": ar.decided, "refused": ar.refused, "waiting": ar.waiting()}
+            for w in report["approval_review"]["waiting"]:
+                print(f"APPROVAL REVIEW: {w['kind']} {(w['subject'] or {}).get('type')} {w['approval']} (key role "
+                      f"{' or '.join(w['signer_roles'])}): {w['sign']}", flush=True)
+    research = getattr(p.cp, "phase2_research", None)
+    report["claim_checks_waiting"] = research.human_needs(p.prj) if research is not None else []
+    for w in report["claim_checks_waiting"]:
+        print(f"CLAIM CHECK: {w['job_id']}: {w['action']}", flush=True)
     with p.store.read() as u:
         tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                  for t in u.projections.list("task") if t.data.get("project_id") == p.prj}

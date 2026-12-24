@@ -47,7 +47,7 @@ from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
 from asmh.verify.recovery import FailureFacts, route
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_verify_service import needs_grader  # noqa: E402 (the real isolated executor: required in CI)
-from tests.dev.k5_fixtures import admit_synthetic, k5_project, k5_waiver
+from tests.dev.k5_fixtures import admit_synthetic, k5_project, k5_waiver, trust_synthetic_owner
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
@@ -524,7 +524,9 @@ def _with_settings(p, comp):
 
 
 def protected_tests(p, content):
-    """D's protected store admits one test per tier-2 obligation (SR-15, authored without the candidate)."""
+    """D's protected store admits one test per obligation P07 asks for (SR-15, authored without the candidate): tier 2, and
+    tier 1 too where the design compiler writes the designs."""
+    tiers = (2,) if p.cp.design_compiler is None else (1, 2)
     from tests.dev.test_verify_protected_store import BODY, ptest
     s = p.protected_store(p.prj)
     with p.store.read() as u:
@@ -533,7 +535,7 @@ def protected_tests(p, content):
     have = s.obligation_readiness(PROTECTED_CONTROLLER, purpose="fixture",
                                   obligation_ids=[o["id"] for o in obligations])
     for o in obligations:
-        if o.get("tier") != 2 or have[o["id"]]:
+        if o.get("tier") not in tiers or have[o["id"]]:
             continue
         c = o["criteria"][0]
         req = reqs.get(c.split(".")[0])
@@ -2947,10 +2949,12 @@ TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
                  "service_command": ("python", "-I", "/ws/server.py"), "service_port": 8080, "timeout_s": 60}
 
 
-def trial_verification_environment() -> dict:
+def trial_verification_environment() -> dict | None:
     """What C's `verification-environment` context item states, from TRIAL_PRODUCT (what the verifier starts) and
     D's black-box executor (asmh.verify.service: candidate container with network alias `candidate`, /ws mounted
-    read-only, non-root, read-only root filesystem)."""
+    read-only, non-root, read-only root filesystem). None for a product that is no service (a library, a command)."""
+    if "service_command" not in TRIAL_PRODUCT:
+        return None
     return {"service_command": list(TRIAL_PRODUCT["service_command"]), "service_port": TRIAL_PRODUCT["service_port"],
             "host": "candidate", "workspace": "/ws", "read_only": True, "user": "non-root"}
 
@@ -3176,6 +3180,8 @@ class PiRuntime:
             # the VMs' vsock relay sockets live under the runs root: keep it short (AF_UNIX paths are <= 107 bytes)
             vms = microvm.get("runs_root") or tempfile.mkdtemp(prefix="asmh-vms-")
             kw = {"runtime": MicrovmRuntime(microvm["artefacts"], vms), "sandbox_backend": MicrovmSandboxBackend}
+            if microvm.get("image"):            # an agent image with this product's toolchain (S2.7.4)
+                kw["image"] = microvm["image"]
         self.trial = PiTrial(root=self.work / "pi", model_profiles=[PROFILE], clock=lambda: clock.at,
                              require_qualification=False, **kw)
         self.agent, self.p, self.plans = None, None, {}
@@ -3190,15 +3196,21 @@ class PiRuntime:
         from tests.dev.test_runflow import MODEL
         self.p, self.script = p, script
         rm = self.real_model
-        model_doc = MODEL if rm is None else {**MODEL, "model_id": rm.get("model_id", MODEL["model_id"])}
-        if rm is None:
+        # a $0 drill of the real-model composition: everything below as in a paid run, C's ScriptedAgent as the provider
+        scripted = rm is not None and rm.get("scripted_upstream")
+        if rm is None or scripted:
             self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
+        # the routed model is the one the pinned profile describes, version included: a context bundle is refused otherwise
+        model_doc = MODEL if rm is None else {k: rm["profile"][k] for k in ("provider", "model_id", "model_version")}
+        if rm is not None and rm.get("model_id", model_doc["model_id"]) != model_doc["model_id"]:
+            raise RuntimeError(f"the profile describes {model_doc['model_id']}, not {rm['model_id']}")
+        if rm is None:
             gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
                                              transports={ROUTE.name: ScriptedTransport(unix_transport(self.sock))},
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
         else:
             gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),
-                                             transports={},
+                                             transports=scripted(self.sock) if scripted else {},
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})),
                                              ledger_path=rm.get("ledger_path"),
                                              reservation_purpose=rm.get("reservation_purpose"),
@@ -3251,7 +3263,7 @@ class PiRuntime:
         return getattr(self.trial, "telemetry", None)
 
     def launch_all(self, pid):
-        if self.real_model is not None:          # the provider answers: no scripted plans
+        if self.agent is None:                   # the provider answers: no scripted plans
             return self.trial.launch_all(pid)
         for t in self.p.tasks():
             run = t.data.get("current_run_id")
@@ -3545,6 +3557,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
     if not resume:
         _new_trial_project(p, proto, runtime)
+    else:       # the admission the first process signed as the trial's synthetic owner is re-verified at every use
+        trust_synthetic_owner(p.cp, OWNER["id"])
+        REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
     ids = p.cp.run_identity(RUN_KEYS, "k1")
     agents: list = []
     p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
@@ -3854,7 +3869,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None
-    if not real:                                           # phase 2: decisions the operator leaves to a person
+    # phase 2: decisions the operator leaves to a person (ApprovalReviewPort: a real one, by signed files)
+    if not real and not getattr(source_review, "decides_approvals", False):
         op = _Phase2Reviewer(p, op)
     reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
     p.source_reviewer = reviewer if source_review else None

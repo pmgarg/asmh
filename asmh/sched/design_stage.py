@@ -26,7 +26,8 @@ identical to the current one is UNDECIDED and needs a GRANTED REVIEW approval bo
 
 Architecture checks (C10.8) are registered by the controller (`register_arch_checks`) bound to the current design
 record digest; a new design record needs them registered again. `protected_suite_ready` asks the project's
-protected test store (D, SR-15) whether every tier-2 obligation of the current compilation has a usable test.
+protected test store (D, SR-15) whether every tier-2 obligation of the current compilation has a usable test (of a compiler's design: every
+obligation a protected test is ordered for).
 
 `architecture_selected` (SR-25): risk class LOW passes. MEDIUM and above need the LATEST record:architecture_
 comparison that assessed the current compilation to select it: the selection is re-derived with B's
@@ -535,14 +536,20 @@ class DesignStagePredicates:
 
     def protected_suite_ready(self, ctx: GuardContext):
         pid = _project_of(ctx)
-        comp, why = compilation_of(current_design_record(ctx.view, pid))
+        rec = current_design_record(ctx.view, pid)
+        comp, why = compilation_of(rec)
         if comp is None:
             return False, "no compilation"
-        tier2 = [o["id"] for o in comp["test_obligations"] if o.get("tier") == 2]
-        ready = self.protected_readiness(pid, tier2) if self.protected_readiness else None
+        # a design the phase 2 compiler wrote has a protected test of each tier 1 obligation too (asmh.verify.test_jobs
+        # _ordered_tiers), and T12 needs its evidence: a build started before those tests are reviewed is a paid run that
+        # can only end "missing obligations", terminally, while the person has not even read the test
+        cli = cli_only_criteria(comp) if rec.data.get("compiled") else None
+        needed = [o["id"] for o in comp["test_obligations"] if o.get("tier") == 2 or (
+            cli is not None and o.get("tier") == 1 and not set(o.get("criteria") or ()) <= set(cli))]
+        ready = self.protected_readiness(pid, needed) if self.protected_readiness else None
         if ready is None:
             return False, "no protected test store composed for the project (fail closed)"
-        missing = [o for o in tier2 if ready.get(o) is not True]
+        missing = [o for o in needed if ready.get(o) is not True]
         return not missing, f"protected tests missing or unreviewed: {missing}"
 
     def architecture_selected(self, ctx: GuardContext):

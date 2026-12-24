@@ -29,7 +29,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, evaluation_of, record_digest, thaw
+from asmh.core.api import TRIAL_RUNNER, AsmhError, PolicyDenied, ReadView, evaluation_of, record_digest, thaw
 from asmh.evals.conductor import HumanDecision
 from asmh.evals.protocol import ProtocolReview, protocol_digest
 from asmh.schemas.registry import k5
@@ -44,6 +44,7 @@ AUDITED_OUTCOMES = ("GRANT", "DENY", "SUBMIT", "REGISTER", "PENDING")   # E03: e
 # before the effect and finalised after it, or by reconciliation against committed state after a crash. A PENDING act
 # is in the audit population; a batch with an unreconciled PENDING act cannot be sampled (fail closed).
 PENDING = "PENDING"
+TIER_CHECK = "obligation_tier2_of_reviewed_current_design"
 
 
 def load_rule() -> dict:
@@ -174,7 +175,12 @@ class EvaluationOperator:
                       else getattr(self, f"_{kind.lower()}")(u, a, thaw(project.data)))
             ev = evaluation_of(project.data) or {}
             prior = u.projections.get(f"record:{DECISION_RECORD}", a["id"])
+            compiled = kind == "TEST_REVIEW" and _compiled_tier1(ReadView(u), pid, facts)
         failed = {k: v for k, v in checks.items() if v}
+        if compiled and set(failed) == {TIER_CHECK}:
+            # the frozen rule grants tier 2 only and nothing is wrong with this test: a person decides it. A DENY here
+            # orders a paid rework of a good test, again and again, until its bound escalates to the owner
+            return self._leave(a, f"{failed[TIER_CHECK]}: the test of a design compiler's tier 1 obligation is a person's")
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))
         acks = tuple(sorted(set(a.get("required_acknowledgements") or ()))) if kind == "SPEC" and not failed else ()
@@ -470,7 +476,6 @@ class EvaluationOperator:
         """Amendment 2: a protected test of a critical requirement, as D's store admitted it. `facts`: D's facts of
         the approval's subject test, read by `decide` before the state store was opened (they may run sandboxes)."""
         from asmh.arch.api import manual_design_reviewed
-        from asmh.core.api import ReadView
         pid = project.get("project_id")
         if not facts:
             return {"test_admitted": "no admitted protected test of this project for the approval's subject"}
@@ -482,7 +487,7 @@ class EvaluationOperator:
         return {
             "test_admitted": "" if facts.get("status") in ("PROPOSED", "ACCEPTED") else f"test is {facts.get('status')}",
             "test_binds_exact_body_and_current_requirement": "; ".join(facts.get("binding_problems") or ()),
-            "obligation_tier2_of_reviewed_current_design": (
+            TIER_CHECK: (
                 why or "" if comp is None else "the current design record has no GRANTED REVIEW" if not reviewed else
                 f"obligation {facts.get('obligation_id')} is not in the current design record" if ob is None else
                 "" if ob.get("tier") == 2 else f"obligation {ob.get('id')} is tier {ob.get('tier')}, not 2"),
@@ -510,7 +515,6 @@ class EvaluationOperator:
             errs = sorted(e.message for e in k5().validator("artifacts/research-plan.schema.json")
                           .iter_errors(thaw(plan.data.get("plan"))))[:3]
             return {"subject_record_current": "", "research_plan_k5_valid": "; ".join(errs)}
-        from asmh.core.api import ReadView
         view = ReadView(u)
         cur = current_design_record(view, pid)
         if cur is None or cur.entity_id != sid:
@@ -526,6 +530,15 @@ class EvaluationOperator:
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
         return out
+
+
+def _compiled_tier1(view: Any, project_id: str, facts: Mapping[str, Any] | None) -> bool:
+    """The test is of a tier 1 obligation of the current design and the phase 2 design compiler wrote that design (its
+    record says so: the compiler is the only writer of `compiled`). A phase 1 design orders no tier 1 test."""
+    rec = current_design_record(view, project_id)
+    comp, _ = compilation_of(rec) if rec is not None and rec.data.get("compiled") else (None, "")
+    return any(o.get("id") == (facts or {}).get("obligation_id") and o.get("tier") == 1
+               for o in (comp or {}).get("test_obligations") or ())
 
 
 def _analysis_problem(analysis: Any) -> str:
