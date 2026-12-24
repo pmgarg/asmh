@@ -9,7 +9,9 @@ information), EMPTY (no unit, a suite without cases) and the ALTERNATE PATH (a p
 The profile definition is the packaged one (asmh/gates/profiles/cpp-native, CR-0056)."""
 from __future__ import annotations
 
+import re
 import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -154,6 +156,13 @@ OFF = {  # review 4, CV2: the module's own defects with one more line of source,
     "tsan-attribute": (C.TSAN, "int extra", "__attribute__((__no_sanitize_thread__)) int extra"),
     "static-pragma": (C.STATIC, "int extra", '#pragma GCC diagnostic ignored "-Wuse-after-free"\nint extra'),
     "static-operator": (C.STATIC, "int extra", '_Pragma("GCC diagnostic warning \\"-Wuse-after-free\\"") int extra'),
+    # FV2: what the compiler reads otherwise than a line of text looks
+    "asan-spliced-word": (C.ASAN, "int extra", '__attribute__((no_san\\\nitize("address"))) int extra'),
+    "asan-after-raw-string": (C.ASAN, "int extra", 'const char *z = R"(" // )"; __attribute__((no_sanitize("address"))) int extra'),
+    "asan-digraph-paste": (C.ASAN, "int extra", '%:define J(a,b) a%:%:b\n__attribute__((J(no_san,itize)("address"))) int extra'),
+    "asan-reads-its-options": (C.ASAN, "int extra(int n) {", 'int extra(int n) {\n if (getenv("ASAN_OPTIONS")) return n;\n'),
+    "static-spliced-pragma": (C.STATIC, "int extra", '#pragma GCC diag\\\nnostic ignored "-Wuse-after-free"\nint extra'),
+    "static-spliced-system-header": (C.STATIC, "int extra", "#pragma GCC system\\\n_header\nint extra"),
     "static-system-header": (C.STATIC, "int extra", "#pragma GCC system_header\nint extra"),
 }
 
@@ -165,6 +174,64 @@ def test_a_switch_in_the_source_text_is_a_failed_check(tmp_path, case):
     files["src/numlib.cpp"] = files["src/numlib.cpp"].replace(old, new)
     got = _run(tmp_path, files, check)
     assert (got["outcome"], got["failure_class"]) == ("FAIL", "NO_RESULT") and "src/numlib.cpp" in got["facts"]["switches"][0], got
+
+
+A = '__attribute__((no_sanitize("address")))'
+READ = {  # source -> the pinned compiler's own preprocessor is asked below whether the switch reaches its parser
+    "splice": '__attribute__((no_san\\\nitize("address"))) int f();', "splice-crlf": '__attribute__((no_san\\\r\nitize("address"))) int f();',
+    "splice-blank": '__attribute__((no_san\\ \nitize("address"))) int f();', "splice-ends-comment": f"int g(); // a \\\\ b\n{A} int f();",
+    "raw-slashes": f'const char *z = R"(" // )"; {A} int f();', "raw-delimiter": f'const char *z = R"x()" /* )x"; {A} int f(); /* */',
+    "raw-lines": f'const char *z = u8R"(\n"/*\n)"; {A} int f();\n/* */', "raw-spliced-end": f'const char *z = R"()\\\n" /*)"; {A} int f(); /* */',
+    "raw-in-comment": f'/* R"( */ {A} int f(); // )"', "not-raw": f'#define FOR "x"\nconst char *z = FOR"("; {A} int f(); const char *y = ")";',
+    "separator": f"int x = 1'000; /* ' */ {A} int f(); int y = 1'000;", "char": f"char c = '\"'; {A} int f(); char d = '\"';",
+    "digraph": '%:define N __attribute__((no_sanitize("address")))\nN int f();',
+    "paste": '#define J(a, b) a##b\n__attribute__((J(no_san, itize)("address"))) int f();',
+    "paste-digraph": '%:define J(a, b) a%:%:b\n__attribute__((J(no_, sanitize)("address"))) int f();',
+    "paste-three": '#define J(a, b) a##b\n#define K(a, b) J(a, b)\n__attribute__((K(J(no, _san), itize)("address"))) int f();',
+    "paste-named": '#define A1 no_san\n#define A2 itize\n#define J(a, b) a##b\n#define K(a, b) J(a, b)\n__attribute__((K(A1, A2)("address"))) int f();',
+    "paste-passed": '#define J(a, b) a##b\n#define GO(m, x) m x\n__attribute__((GO(J, (no_san, itize))("address"))) int f();',
+    "paste-lines": '#define J(a, b) a##b\n__attribute__((J(no_san, /* ) */\n  itize)("address"))) int f();',
+    "paste-system": '#include <sys/cdefs.h>\n__attribute__((__CONCAT(no_san, itize)("address"))) int f();',
+}
+USED = "#define J(a, b) a##b\n#define QUIET __attribute__((J(no_san, itize)(\"address\")))\n"
+CLEAN = {"comment": f"// {A}\nint f();", "comment-lines": f"/* {A}\n{A} */ int f();", "comment-spliced": f"// a \\\n{A}\nint f();",
+         "comment-after-raw": f'const char *z = R"(x)"; // {A}', "string-then-comment": f'const char *z = "/*"; // {A}',
+         "ordinary-paste": '#define J(a, b) a##b\nint J(no, thing)(); int J(sanitize, _it)();'}
+
+
+def test_the_source_is_read_in_the_compilers_order():
+    """FV2. The candidate writes the source; what a comment is for certain is left out, everything else that says it counts."""
+    said = lambda text, name="a.cpp": sorted(SW.switches({name: text}, static=False))                     # noqa: E731
+    assert not [n for n, t in READ.items() if not said(t)] and not {n: said(t) for n, t in CLEAN.items() if said(t)}
+    for text in ('__attribute__((no_san??/\nitize("address"))) int f();',                       # only in some language modes: it counts
+                 f"/* */ int x = 1'0; /* ' /* */ {A} int f();", 'dlsym(0, "__as" "an_init");', 'getenv("\\x41SAN_OPTIONS");',
+                 'add_compile_options(-finput-charset=UTF-7)  // no_comment_here'):
+        assert said(text), text
+    assert len(said(USED + "QUIET int f();")) == len(said(USED)) + 1                             # a use of a macro that pastes the word
+    assert said("url = http://x __attribute__((no_sanitize))", "CMakeLists.txt")                  # a build file has no C comments
+    assert {p for p, _ in SW.switches({"x.md": A, "a.cpp": "#define H <x.md>\n#include H\n"}, static=False)} == {"x.md"}
+    static = lambda text, name="a.cpp": sorted(SW.switches({name: text}, static=True, defects=C.DEFECTS))   # noqa: E731
+    for text in ('#pragma GCC /* a\n b */ system_header', '#define D diagnostic\n#define S(x) _Pragma(#x)\n#define P(x) S(x)\nP(GCC D ignored "-Wx")',
+                 '#pragma GCC diagnostic /**/ ignored "-Wuse-after-free"', '#define J(a, b) a##b\nint J(system_, header);'):
+        assert static(text), text
+    assert static("target_include_directories(a\n  SYSTEM PRIVATE inc)", "CMakeLists.txt")
+    assert not static('#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored "-Wunused-parameter"\n#pragma GCC diagnostic pop\nint diagnostic = 1;')
+
+
+@needs_native
+def test_the_pinned_compiler_agrees_with_what_is_read(tmp_path):
+    """The compiler decides whether each source of READ switches the check off and whether each of CLEAN does not."""
+    d = tmp_path / "src"
+    d.mkdir()
+    d.chmod(0o755)
+    for n, t in {**READ, **CLEAN}.items():
+        (d / f"{n}.cpp").write_bytes(t.encode())
+    r = subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{d}:/s:ro", "--entrypoint", "sh", NativeToolchain().image, "-c",
+                        "for f in /s/*.cpp; do echo \"@@ $(basename $f .cpp)\"; g++ -std=gnu++20 -E -P $f || echo ERROR; done"],
+                       capture_output=True, text=True, timeout=300)
+    seen = {x.split("\n", 1)[0]: x.split("\n", 1)[1] for x in r.stdout.split("@@ ")[1:]}
+    assert set(seen) == {*READ, *CLEAN} and "ERROR" not in r.stdout, r
+    assert {n for n, t in seen.items() if re.search(r"\bno_sanitize *\(", t)} == set(READ), seen
 
 
 def test_only_what_the_owner_accepted_may_keep_a_switch(tmp_path):
