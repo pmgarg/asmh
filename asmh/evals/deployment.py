@@ -264,14 +264,20 @@ class ProtectedQaSigners:
 
 
 def production_verification_plane_of(cp: Any, *, qa_signers: ProtectedQaSigners, discovery_rootfs: Mapping[str, Any] | None = None,
-                                     **ports: Any) -> Callable[[str], Any]:
+                                     dependency_config: str | os.PathLike | None = None,
+                                     dependency_fetchers: Mapping[str, Any] | None = None, **ports: Any) -> Callable[[str], Any]:
     """QualifiedTrialRunner's ``verification_plane_of``: D's verification and integration plane of a trial project
     (asmh.sched.api.verification_plane) with merges, whose product validation reads the protected QA signer register.
     PolicyDenied (fail closed) while the register has problems; `ports` are the plane's other trusted ports.
 
     S2.1.1: this root supplies the Python and C++ toolchains a repository's own commands are run with, of the isolation class of
     ``ports["executor"]`` (asmh.verify.discovery_toolchains); ``discovery_rootfs`` {"python" | "cxx": ext4 file} for microVMs, default
-    $ASMH_REPO_ROOTFS and $ASMH_REPO_CXX_ROOTFS. A missing one is a named failure in the index record, never another image."""
+    $ASMH_REPO_ROOTFS and $ASMH_REPO_CXX_ROOTFS. A missing one is a named failure in the index record, never another image.
+
+    FR-RL-01, owner decision 6: from phase 2 it also composes the project's dependency and source archive controllers from
+    ``dependency_config`` (default $ASMH_DEPENDENCY_CONFIG; asmh.evals.deployment_dependencies): the verifier's install port, the merge
+    check of ``asmh.deps.json`` and the archives a native test command reads. What is missing is named in ``plane.dependencies``; then no
+    package and no archive reaches the project. ``dependency_fetchers`` {"pypi" | "other": GuardedFetcher}: the deployment's own transport."""
     if not isinstance(qa_signers, ProtectedQaSigners):
         raise PolicyDenied("the production plane's QA signers are the protected register (ProtectedQaSigners) only")
     if ports.get("merges", True) is not True:
@@ -288,7 +294,18 @@ def production_verification_plane_of(cp: Any, *, qa_signers: ProtectedQaSigners,
         if why:
             raise PolicyDenied(f"trial project {project_id}: product validation has no QA signer: " + "; ".join(why),
                                issues=why)
-        return verification_plane(cp, project_id, qa_signers=qa_signers, merges=True, **ports)
+        if int(getattr(cp, "deployed_phase", 1) or 1) < 2:
+            return verification_plane(cp, project_id, qa_signers=qa_signers, merges=True, **ports)
+        from asmh.evals.deployment_dependencies import DEPENDENCY_ENV, compose_dependencies
+        deps = compose_dependencies(cp, project_id, dependency_config if dependency_config is not None else os.environ.get(DEPENDENCY_ENV),
+                                    checkout=qa_signers.checkout, fetchers=dependency_fetchers)
+        mine = {**ports, "product_of": deps.product_of(ports["product_of"])} if ports.get("product_of") is not None else dict(ports)
+        if deps.controller is not None:
+            mine["dependencies"] = deps.controller.install
+            mine["merge_ports"] = {**dict(ports.get("merge_ports") or {}), "dependency_check_of": cp.dependency_check_of}
+        plane = verification_plane(cp, project_id, qa_signers=qa_signers, merges=True, **mine)
+        plane.dependencies = deps
+        return plane
     return plane_of
 
 

@@ -63,6 +63,8 @@ class VerificationPlane:
     phase2: Callable[[str], list] | None = None     # deployed phase >= 2: asmh.sched.phase2.Phase2.work
     # phase 2 (C08): the project's repository index job and impact analysis (asmh.sched.phase2_repo); None in phase 1
     repository: Any = None
+    # what the deployment composed for packages and source archives (asmh.evals.deployment_dependencies.DependencyStatus); None: nothing
+    dependencies: Any = None
     composed: dict = field(default_factory=dict)
 
     def workers(self) -> dict[str, Callable[[str], list]]:
@@ -77,6 +79,8 @@ class VerificationPlane:
         }
         if self.phase2 is not None:                       # its facts of a tested tree come before the merge decision
             out["phase2"] = sandbox_worker(lambda pid: list(self.phase2(pid)))
+        if self.dependencies is not None:                 # first in the round: the owner's decisions on the named source archives
+            out = {"dependencies": lambda pid: list(self.dependencies.work(pid)), **out}
         if self.worker is not None:
             out["integration"] = sandbox_worker(lambda pid: list(self.worker.work(pid)))
         return out
