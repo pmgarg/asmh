@@ -150,9 +150,15 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
     phase = deployed = int(phase if phase is not None else getattr(cp, "deployed_phase", RUNTIME_PHASE) or RUNTIME_PHASE)
-    archives = getattr(cp, "source_archive_place", None)
-    # S2.7.4: C and C++ products, with the project's admitted source archives for the test command (owner decision 6)
-    place = archives(project_id) if callable(archives) else None
+
+    def place(admission_id: str, target: Path, *, subject: Mapping[str, Any]) -> Any:
+        """S2.7.4: an admitted source archive for the test command (owner decision 6), by the project's controller as it is
+        composed NOW: one composed after this plane is used too, and without one the suite does not run."""
+        port = getattr(cp, "source_archive_place", None)
+        put = port(project_id) if callable(port) else None
+        if put is None:
+            raise ValidationError(f"project {project_id} has no source archive controller (fail closed)")
+        return put(admission_id, target, subject=subject)
     native = NativeToolchain(place_archive=place) if phase >= NATIVE_PHASE else None
     calibrations = None
     if native is not None and qa_signers is not None:           # owner decision 9: no signer register, no calibrated performance
@@ -203,7 +209,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if not callable(profiles_of):
         raise ValidationError("verification plane: the control plane offers no active_profiles reader (fail closed)")
     system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid),
-                                                                           phase=deployed)
+                                                                        phase=deployed,
+                                                                        native=(product_of(pid) or {}).get("native") is not None)
     system.environments_of = lambda: test_plan.runner_environments(executor, native)
     if native is not None:                                               # owner decision 7: the C++ profile's mandatory checks
         system.profile_checks = {cxx_profile.PROFILE: lambda repo, commit, plan: cxx_profile.profile_checks(

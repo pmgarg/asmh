@@ -197,6 +197,8 @@ def compose(monkeypatch, task_id: str) -> None:
     """The full run's product: the request, the start tree, the native build description and the QA stand-in's checks."""
     monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": request(task_id)})
     monkeypatch.setattr(F, "TRIAL_PRODUCT", PRODUCT)
+    # decision 7: a C++ product needs the C++ profile; until the owner merges its definition the system verification refuses it
+    monkeypatch.setattr(F, "TRIAL_PROFILES", ["cpp-native"])
     monkeypatch.setattr(F, "dev_qa_manifest", qa_manifest)
     monkeypatch.setattr(F, "_product_repo", product_repo)
 

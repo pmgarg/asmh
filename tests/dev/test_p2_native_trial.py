@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import bytes_digest, thaw
+from asmh.verify.cxx_profile import PROFILE as CXX_PROFILE
 from asmh.verify.api import TEST_HOST_CHECK, TESTHOST_LANGUAGE
 from tests.dev import phase2_trial as P2T
 from tests.dev import test_cli_product as TCP
@@ -28,6 +29,7 @@ from tests.dev import test_testhost_product as TTH
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtures)
 from tests.dev.test_native_verify import CMAKE, NATIVE, RUN_TESTS, needs_native
+from tests.dev.test_p2_cxx_profile import merge_profile
 from tests.dev.test_verify_protected_store import ptest
 
 LIB = {"text": "Build a C++17 library numlib with the header numlib/numlib.hpp. The function numlib::median returns 2.0 for 3, 1, 2 "
@@ -134,8 +136,16 @@ def _manifest(criteria, *, prohibitions=(), interfaces=None):
     return m
 
 
+def choose_cxx_profile(monkeypatch):
+    """The trial project commits the C++ profile, which a C++ product needs from phase 2 on (owner decision 7), and its proposed
+    definition is in force."""
+    monkeypatch.setattr(IF, "TRIAL_PROFILES", [CXX_PROFILE])
+    merge_profile(monkeypatch)
+
+
 @pytest.fixture
 def library(monkeypatch):
+    choose_cxx_profile(monkeypatch)
     monkeypatch.setattr(IF, "TRIAL_REQUEST", LIB)
     monkeypatch.setattr(IF, "TRIAL_PRODUCT", PRODUCT)
     monkeypatch.setattr(IF, "dev_qa_manifest", _manifest)
@@ -227,6 +237,7 @@ def _cli_manifest(criteria, *, prohibitions=(), interfaces=None):
 
 @pytest.fixture
 def command(monkeypatch):
+    choose_cxx_profile(monkeypatch)
     monkeypatch.setattr(IF, "TRIAL_REQUEST", CLI)
     monkeypatch.setattr(IF, "TRIAL_PRODUCT", CLI_PRODUCT)
     monkeypatch.setattr(IF, "dev_qa_manifest", _cli_manifest)
