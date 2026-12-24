@@ -32,7 +32,7 @@ MACHINE_CLASSES: Mapping[str, str] = {
     "gate": "EVIDENCE_AUDIT", "approval": "EVIDENCE_AUDIT", "waiver": "EVIDENCE_AUDIT",
     "side_effect_intent": "EVIDENCE_AUDIT", "release": "EVIDENCE_AUDIT", "effect_registry": "EVIDENCE_AUDIT"}
 
-_SPEC = ("architecture_comparison", "architecture_decision", "adr_acceptance", "architecture_checks", "change_request",
+_SPEC = ("architecture_comparison", "architecture_assessment", "architecture_alternative_request", "architecture_decision", "adr_acceptance", "architecture_checks", "change_request",
          "constraint", "design_compilation", "elicitation_report", "increment_exclusion", "interface_contract",
          "project_request", "refused_constraint", "request_resolution", "research_plan", "threat_model",
          "stage_rework", "context_scan", "risk", "supplier", "config_baseline",

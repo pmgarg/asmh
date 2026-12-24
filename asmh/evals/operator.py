@@ -151,6 +151,9 @@ class EvaluationOperator:
         kind, pid = a.get("kind"), a.get("project_id")
         with self.store.read() as u:
             why = self._not_mine(a, u.projections.get("project", pid))
+            if not why and kind == "REVIEW" and u.projections.get("record:architecture_comparison", str(
+                    (a.get("subject") or {}).get("id"))) is not None:
+                why = "the architecture selection is an architect's REVIEW (SR-25), not an operator decision"
         if why:
             return self._leave(a, why)
         facts = None
@@ -517,7 +520,8 @@ class EvaluationOperator:
         if comp is None:
             return out
         crit = approved_criteria(view, pid)
-        cov = derive_coverage(comp, crit) if crit else {"verdict": "NO_CRITERIA"}
+        # C10.19: whether an ALTERNATIVE selection is approved is the architecture review's decision; P07 checks both
+        cov = derive_coverage(comp, crit, alternatives_approved=True) if crit else {"verdict": "NO_CRITERIA"}
         out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))

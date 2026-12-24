@@ -64,6 +64,17 @@ def __getattr__(name):
         raise AttributeError(name)
     return _Null()
 '''
+# S2.4.4: what a product that speaks no protocol does with a TCP connection (added for a test that opens one itself)
+NULL_PROTOCOLS = {"closes_every_connection": None, "answers_an_empty_line": b"\n"}
+NULL_TCP_SERVER = '''import socketserver, sys
+ANSWER = %(answer)r
+class H(socketserver.BaseRequestHandler):
+    def handle(self):
+        if ANSWER is not None:
+            self.request.recv(65536); self.request.sendall(ANSWER)
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
+'''
 VACUITY_STATUSES = ("OK", "VACUOUS", "UNAVAILABLE", "INAPPLICABLE", "NOT_RUN")
 VALID_INAPPLICABLE = ("imports no candidate module",)
 NULL_SERVER = '''import http.server, sys
@@ -268,6 +279,7 @@ def operation_names(obligation: Mapping, compilation: Mapping | None) -> list[st
     """What naming the obligation's interface operations looks like in a test body: the HTTP paths the design names (the
     same reader as obligations.served_over_network, so a served interface is never "unnameable"), CLI command words,
     function names; an interface with none of these is named by its name's last word."""
+    from asmh.verify.capabilities import protocol_served
     from asmh.verify.obligations import http_paths
     want = set(obligation.get("interfaces") or ())
     names = []
@@ -276,6 +288,9 @@ def operation_names(obligation: Mapping, compilation: Mapping | None) -> list[st
             continue
         sig = i.get("signature") if isinstance(i.get("signature"), Mapping) else {}
         own = list(http_paths(i))
+        if protocol_served(i, compilation or {}):               # S2.4.4: the wire messages the test must name
+            own += [str(sig.get("message"))] if i.get("kind") == "PROTOCOL_MESSAGE" else \
+                [str(t["on"]) for t in sig["transitions"]]
         argv = sig.get("argv")
         argv = argv.split() if isinstance(argv, str) else argv
         if isinstance(argv, list) and argv:
@@ -495,6 +510,17 @@ def _judge_disk(record: Mapping, res: Any, body: bytes, o: str) -> str:
     return o
 
 
+def _opens_connection(body: bytes) -> bool:
+    """Whether the test opens a TCP connection itself (a name ``socket``, ``create_connection`` or ``open_connection``)."""
+    try:
+        tree = ast.parse(body.decode("utf-8"))
+    except (SyntaxError, UnicodeDecodeError, ValueError):
+        return False
+    names = {getattr(x, "id", None) or getattr(x, "attr", None) for x in ast.walk(tree)
+             if isinstance(x, (ast.Name, ast.Attribute))}
+    return bool(names & {"socket", "create_connection", "open_connection"})
+
+
 def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: int = 8080, timeout_s: int = 60,
                         launch_env: Mapping[str, str] | None = None, workdir: Path | None = None,
                         pythonpath: Iterable[str] = (".",)) -> dict:
@@ -525,14 +551,19 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
             p.chmod(0o555 if p.is_dir() else 0o444)
         src = body.decode("utf-8", "replace")
         expected = expected_test_ids("test_null", src) or frozenset()
-        variants = NULL_CANDIDATES if black else NULL_MODULES
+        variants: dict[str, Any] = dict(NULL_CANDIDATES if black else NULL_MODULES)
+        if black and _opens_connection(body):
+            variants.update(NULL_PROTOCOLS)
         for name, spec in variants.items():
             ws = base / name
             ws.mkdir()
             try:
                 if black:
-                    code, payload = spec
-                    (ws / "null_server.py").write_text(NULL_SERVER % {"code": code, "body": payload})
+                    if name in NULL_PROTOCOLS:
+                        (ws / "null_server.py").write_text(NULL_TCP_SERVER % {"answer": spec})
+                    else:
+                        code, payload = spec
+                        (ws / "null_server.py").write_text(NULL_SERVER % {"code": code, "body": payload})
                     for p in (ws, *ws.iterdir()):
                         p.chmod(0o755)
                     kw: dict[str, Any] = {"launch_env": dict(launch_env)} if launch_env else {}

@@ -256,10 +256,13 @@ class CompileResult:
 def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synthesizer, *, project_id: str,
                    version: int = 1, produced_by: Mapping[str, Any] | None = None,
                    catalogue: Sequence[Mapping[str, Any]] = (), previous: Mapping[str, Any] | None = None,
-                   now: datetime | None = None) -> CompileResult:
+                   now: datetime | None = None,
+                   realisation_modes: Sequence[Mapping[str, Any]] = ()) -> CompileResult:
     """P15 Alg. 1 over `graph`. `catalogue`: interfaces already known (earlier compilations of the project and the
     brownfield catalogue, C10.15). `previous`: an earlier (possibly stopped) compilation; its DESIGNED nodes are not
-    synthesised again (resume, and no repeated model work for unchanged requirements)."""
+    synthesised again (resume, and no repeated model work for unchanged requirements). `realisation_modes` (C10.19): the
+    design's JOINT/ALTERNATIVE declarations, kept in the compilation; the acceptance obligations of a criterion follow
+    `criterion_realisers`. The declaration approves nothing: coverage stays INCOMPLETE until its selection is reviewed."""
     state: dict[str, str] = {n: "UNPROCESSED" for n in graph.nodes}
     prev_ifs: dict[str, list[dict]] = {}
     if previous:
@@ -367,7 +370,15 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
     events, flows, ev_problems = derive_events(ifs)
     problems += ev_problems
     edges = derive_call_edges(ifs, flows, profile)
-    obligations = derive_obligations(graph, ifs, profile, order_nodes)
+    modes = [dict(m) for m in realisation_modes]
+    declared = [m.get("criterion") for m in modes]
+    problems += [f"C10.19: criterion {c} has more than one realisation mode" for c in sorted(
+        {str(c) for c in declared if declared.count(c) > 1})]
+    known_criteria = {c for i in ifs for c in i.get("realises", [])}
+    problems += [f"C10.19: realisation mode for {c}, which no interface realises" for c in declared
+                 if c not in known_criteria]
+    obligations = derive_obligations(graph, ifs, profile, order_nodes,
+                                     criterion_realisers({"interfaces": ifs, "realisation_modes": modes}))
     order = implementation_order(ifs, edges, profile, order_nodes)
     n = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     comp = {
@@ -384,6 +395,7 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
         "test_obligations": obligations,
         "implementation_order": order,
         "low_confidence_extractions": low_confidence(graph),
+        **({"realisation_modes": sorted(modes, key=lambda m: str(m.get("criterion")))} if modes else {}),
     }
     by_id = {i["id"]: i for i in ifs}
     for f in comp["data_flows"]:                       # SR-01: computed, never declared
@@ -540,18 +552,17 @@ def _assertion(then: str, kinds: Sequence[str]) -> dict[str, Any]:
 
 
 def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]], profile: Profile,
-                       order_nodes: Sequence[str]) -> list[dict[str, Any]]:
+                       order_nodes: Sequence[str],
+                       realisers: Mapping[str, Iterable[str]] | None = None) -> list[dict[str, Any]]:
     """For every approved criterion: one tier-2 (acceptance) obligation per realising interface (tier 1 when
     only CLI commands realise it, CR-0018), at that interface's
     level, and, when several interfaces realise it (JOINT, C10.19), one more tier-2 obligation over all of them at the
     interaction's level (END_TO_END, INTEGRATION or PROTOCOL_CONFORMANCE). Given -> preconditions and fixtures (ancestor
     obligations as fixtures), When -> trigger, Then -> assertions (C10.14 TEST_CONTRACT). One tier-1 UNIT obligation per
-    interface is given to builders. Tier-2 tests are written by the test-authoring session (C13.3), never builders."""
+    interface is given to builders. Tier-2 tests are written by the test-authoring session (C13.3), never builders.
+    `realisers`: criterion -> the interfaces that must provide it (`criterion_realisers`)."""
     by_id = {i["id"]: i for i in ifs}
-    realisers: dict[str, list[str]] = {}
-    for i in ifs:
-        for c in i.get("realises", []):
-            realisers.setdefault(c, []).append(i["id"])
+    realisers = criterion_realisers({"interfaces": ifs}) if realisers is None else realisers
     obls: list[dict[str, Any]] = []
     node_obls: dict[str, list[str]] = {}
     for r in reversed(order_nodes):                    # ancestors first: their obligations are the fixtures of children
@@ -647,6 +658,55 @@ def planning_tasks(compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def criterion_realisers(compilation: Mapping[str, Any]) -> dict[str, set[str]]:
+    """criterion -> the interfaces an implementation of it must provide (C10.19): every realiser (JOINT), or only the
+    selected ones when the design declares the criterion ALTERNATIVE with a selection its realisers all contain."""
+    out: dict[str, set[str]] = {}
+    for i in compilation.get("interfaces") or ():
+        for c in i.get("realises") or ():
+            out.setdefault(c, set()).add(i["id"])
+    for m in compilation.get("realisation_modes") or ():
+        sel = set(m.get("selected") or ())
+        if m.get("mode") == "ALTERNATIVE" and sel and sel <= out.get(m.get("criterion"), set()):
+            out[m["criterion"]] = sel
+    return out
+
+
+def order_problems(compilation: Mapping[str, Any], targets: Mapping[str, Iterable[str]],
+                   depends_on: Mapping[str, Iterable[str]], built: Iterable[str] = (),
+                   check: Iterable[str] | None = None) -> dict[str, list[str]]:
+    """C10.7: a caller's task starts only after its callees are implemented. `targets`: task -> the interfaces it
+    builds, `depends_on`: task -> its direct dependencies, `built`: interfaces already implemented, `check`: the tasks
+    asked about (default all). Returns task -> problems; a task is in order when every callee of its interfaces is its
+    own, already built, or built by a task it depends on, directly or through others."""
+    targets = {t: set(v) for t, v in targets.items()}
+    built = set(built)
+    calls: dict[str, set[str]] = {}
+    for a, b in compilation.get("call_edges") or ():
+        calls.setdefault(a, set()).add(b)
+
+    def before(t: str) -> set[str]:
+        seen, todo = set(), list(depends_on.get(t, ()))
+        while todo:
+            d = todo.pop()
+            if d not in seen:
+                seen.add(d)
+                todo += depends_on.get(d, ())
+        return seen - {t}
+
+    out: dict[str, list[str]] = {}
+    for t in targets if check is None else check:
+        earlier = {i for d in before(t) for i in targets.get(d, ())}
+        need = {b: a for a in sorted(targets.get(t, ())) for b in calls.get(a, ())}
+        for b in sorted(set(need) - targets.get(t, set()) - built - earlier):
+            who = sorted(u for u, v in targets.items() if b in v and u != t)
+            out.setdefault(t, []).append(
+                f"it builds {need[b]}, which calls {b}: " +
+                (f"depend on {' or '.join(who)}, which builds {b}, or build both in one task" if who else
+                 f"no task builds {b}, and it is not implemented yet: plan it first or in this task"))
+    return out
+
+
 def order_respected(compilation: Mapping[str, Any], task_steps: Iterable[int]) -> bool:
     """AT-FR-AC-05: implementation tasks follow the compiled order (a task's step never precedes a callee's step)."""
     seen: set[int] = set()
@@ -659,6 +719,7 @@ def order_respected(compilation: Mapping[str, Any], task_steps: Iterable[int]) -
 
 
 __all__ = ["CompileResult", "CycleError", "LOW_CONFIDENCE", "MAX_INTERFACES_PER_NODE", "Node", "ProposedSynthesizer",
-           "RequirementGraph", "SpecSynthesizer", "Synthesizer", "compile_design", "derive_call_edges",
+           "RequirementGraph", "SpecSynthesizer", "Synthesizer", "compile_design", "criterion_realisers",
+           "derive_call_edges",
            "derive_events", "derive_obligations", "elicitation_questions", "implementation_order", "low_confidence",
-           "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue"]
+           "order_problems", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue"]

@@ -110,6 +110,9 @@ class RequirementsService:
         # whose REVIEW approval lapsed is asked again at most MAX_REVIEW_REASKS times, then escalated to the owner (a
         # GRANTED escalation allows another bounded round of re-asks); never a silent dead end.
         self.waits = waits
+        # phase 2: a check of each criterion this plane deploys (asmh.req.linter.status_only_problem, set by the
+        # composition): a criterion no protected test can verify is the author's to fix, before the design is compiled
+        self.criterion_check: Callable[[Mapping[str, Any]], str | None] | None = None
 
     # ------------------------------------------------------------------------------------------- reads
     def get(self, machine: str, entity_id: str):
@@ -125,10 +128,18 @@ class RequirementsService:
         return self.engine.record_data(machine, entity_id, changed, expected_version=p.version,
                                        project_id=p.data.get("project_id") or "", actor=ACTOR, note=note)
 
+    def _check_criteria(self, body: Mapping[str, Any]) -> None:
+        if self.criterion_check is not None:
+            bad = [f"AC{n}: {why}" for n, c in enumerate(body.get("acceptance_criteria") or (), 1)
+                   if isinstance(c, Mapping) and (why := self.criterion_check(c))]
+            if bad:
+                raise ValidationError("; ".join(bad))
+
     # ------------------------------------------------------------------------------------------- requirements
     def draft(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
               elicitation_report: Mapping[str, Any] | None = None, elicitation_ref: Mapping[str, str] | None = None,
               reports: tuple = (), req_id: str | None = None) -> str:
+        self._check_criteria(body)
         rid = req_id or new_id("req")
         data = records.requirement_draft(req_id=rid, project_id=task["project_id"], task=task, body=body,
                                          reports=reports, elicitation_report=elicitation_report,
@@ -142,6 +153,7 @@ class RequirementsService:
                      elicitation_ref: Mapping[str, str] | None = None, reports: tuple = ()) -> str:
         """Replace the content of a DRAFT requirement (CR-0016 revision 2 rework of an ELICITATION run): the same id
         and version, every check of a new draft applied, the history kept as data events. Only a DRAFT."""
+        self._check_criteria(body)
         p = self.get("requirement", req_id)
         if p.state != "DRAFT" or p.data.get("project_id") != task["project_id"]:
             raise ValidationError(f"{req_id} is {p.state}: only a DRAFT requirement of this project is revised")
@@ -161,6 +173,7 @@ class RequirementsService:
 
     def new_version(self, old_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
                     reports: tuple = ()) -> str:
+        self._check_criteria(body)
         old = self.get("requirement", old_id)
         rid = new_id("req")
         data = records.new_version(thaw(old.data), old.state, new_id=rid, task=task, body=body, reports=reports,
@@ -171,6 +184,7 @@ class RequirementsService:
 
     def derive(self, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
                req_id: str | None = None) -> str:
+        self._check_criteria(body)
         parent = self.get("requirement", body["parent"]["id"])
         rid = req_id or new_id("req")
         data = records.requirement_derive(req_id=rid, project_id=task["project_id"], task=task, body=body,
@@ -216,7 +230,8 @@ class RequirementsService:
             got = self.attach_review(p.data["project_id"], report=report)
             if got is not None and self.attached_review(p.entity_id) is not None:
                 return thaw(got)
-        review, _ = review_rounds([thaw(p.data)], thaw(report) if report else None, max_rounds=0)
+        review, _ = review_rounds([thaw(p.data)], thaw(report) if report else None, max_rounds=0,
+                                  criterion_check=self.criterion_check)
         self._put("requirement", p.entity_id, {"review": review, "review_set": [p.entity_id],
                                                "review_binding": records.spec_binding(p.data)},
                   "automated specification review attached (FR-RQ-07)")
@@ -1324,7 +1339,8 @@ class RequirementsService:
                              and not p.data.get("derived_from")), key=lambda p: p.entity_id)
         if not drafts:
             return None
-        review, _ = review_rounds([thaw(p.data) for p in drafts], thaw(report) if report else None, max_rounds=0)
+        review, _ = review_rounds([thaw(p.data) for p in drafts], thaw(report) if report else None, max_rounds=0,
+                                  criterion_check=self.criterion_check)
         review = self._with_request_coverage(project_id, review)
         for p in drafts:
             self._put("requirement", p.entity_id, {"review": review, "review_set": [d.entity_id for d in drafts],

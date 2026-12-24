@@ -65,8 +65,9 @@ def test_the_phase_2_loop_compiles_the_design_and_reaches_a_verified_merged_incr
 CRIT = IF.crit()
 
 
-def designing(criterion=None, *, risk=None, refs=None, **kw):
-    """A project in DESIGN on a phase 2 plane with one approved requirement."""
+def designing(criterion=None, *, risk=None, refs=None, more=(), **kw):
+    """A project in DESIGN on a phase 2 plane with one approved requirement, and one per (priority, criterion) of
+    `more` (their criterion ids: `p.more`)."""
     p = IF.Platform(InMemoryStateStore(), deployed_phase=2, **kw)
     elic = IF.to_requirements(p)
     if refs is None:
@@ -81,6 +82,18 @@ def designing(criterion=None, *, risk=None, refs=None, **kw):
         IF.quality_review(p)
     p.grant(apr, IF.OWNER)
     p.fire("requirement", rid, "Q02")
+    p.more = []
+    for n, (priority, extra) in enumerate(more):
+        r = p.req.draft({**thaw(elic.data), "id": elic.entity_id}, {
+            "title": f"Expense part {n}", "statement": f"A manager can see part {n} of the expenses.",
+            "kind": "FUNCTIONAL", "priority": priority, "acceptance_criteria": [extra],
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []},
+            idempotency_key=f"more{n}")
+        p.req.submit_spec(r, review=p.req.current_review(r), elicitation_report=None, idempotency_key=f"s-more{n}")
+        IF.quality_review(p)
+        p.grant(p.proj("requirement", r).data["pending_spec_approval"], IF.OWNER)
+        p.fire("requirement", r, "Q02")
+        p.more.append(f"{r}.AC1")
     if risk:
         prj = p.proj("project", p.prj)
         p.eng.record_data("project", p.prj, {"risk_class": risk}, expected_version=prj.version, project_id=p.prj,
@@ -213,7 +226,8 @@ def test_non_web_domains_compile_through_the_same_stage(domain, kinds, level):  
     assert level in {o["level"] for o in comp["test_obligations"] if o["tier"] == 2}
     if domain == "TELECOM_PROTOCOL":
         assert [s["interfaces"] for s in comp["implementation_order"]] == [["IF-X0"], ["IF-X1"]]
-        # no phase 1 verifier route speaks a wire protocol: P07 stays closed and the gap is the owner's (CR-0022)
+        # these messages name no transport a verifier speaks: P07 stays closed and the gap is the owner's (CR-0022). With
+        # `transport: "TCP"` the same profile verifies: test_p2_protocol_trial.py (S2.4.4)
         assert p.listing("record:verifier_capability_gap") and any("no verifier" in f or "route" in f or "NEED_" in f
                                                                    for f in p07(p))
 

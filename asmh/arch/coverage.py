@@ -156,15 +156,15 @@ def coverage_report(comp: Mapping[str, Any], approved_criteria: Iterable[str], *
     return report, findings
 
 
-def check_submitted_report(report: Mapping[str, Any], comp: Mapping[str, Any],
-                           approved_criteria: Iterable[str]) -> list[str]:
+def check_submitted_report(report: Mapping[str, Any], comp: Mapping[str, Any], approved_criteria: Iterable[str],
+                           alternatives_approved: bool = False) -> list[str]:
     """SR-01 status-claim check (reference sr01_coverage_report): a submitted report that claims COMPLETE with open
     lists, or whose lists differ from the recomputation, is refused."""
     E: list[str] = []
     lists = [k for k in K5_LISTS if k != "dataflow_unknown"] + list(RELATIONAL_LISTS)
     if report.get("verdict") == "COMPLETE" and any(report.get(k) for k in lists):
         E.append("SR-01: COMPLETE with non-empty " + ", ".join(k for k in lists if report.get(k)))
-    d = derive_coverage(comp, approved_criteria)
+    d = derive_coverage(comp, approved_criteria, alternatives_approved)
     for k, v in d.items():
         if k in report and report[k] != v:
             E.append(f"SR-01: {k} differs from recomputation")

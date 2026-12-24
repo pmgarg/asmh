@@ -225,11 +225,11 @@ def names_operation(fn: Mapping, ops: Iterable[str]) -> bool:
 
 
 def library_operations(obligation: Mapping, compilation: Mapping | None) -> list[str]:
-    """The names the design gives the obligation's LIBRARY_API interfaces (signature operation/function/name/symbol(s), the
+    """The names the design gives the obligation's LIBRARY_API and NUMERIC_ROUTINE interfaces (signature operation/function/name/symbol(s), the
     semantics operation, the interface name's last word)."""
     want, out = set(obligation.get("interfaces") or ()), []
     for i in (compilation or {}).get("interfaces") or ():
-        if not isinstance(i, Mapping) or i.get("kind") != "LIBRARY_API" or not (i.get("id") in want or i.get("name") in want):
+        if not isinstance(i, Mapping) or i.get("kind") not in ("LIBRARY_API", "NUMERIC_ROUTINE") or not (i.get("id") in want or i.get("name") in want):
             continue
         sig = i.get("signature") if isinstance(i.get("signature"), Mapping) else {}
         sem = i.get("semantics") if isinstance(i.get("semantics"), Mapping) else {}

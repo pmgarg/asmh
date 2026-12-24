@@ -2754,7 +2754,7 @@ def _research_plan(p, task=None):
 
 def _planning(p, t):
     """The planner's task graph with its capability list and SR-24 candidates (CR-0013)."""
-    refs = thaw(p.task_of("DESIGN").data["requirement_refs"])
+    refs = thaw(p.tasks("DESIGN")[0].data["requirement_refs"])          # two at MEDIUM risk (SR-25)
     # CR-0019: the first increment's one IMPLEMENTATION task carries every mandatory criterion (CR-0021 trial: 7 drafts)
     item = dict(build_item(refs[0]["id"], getattr(p, "task_budget", BUDGET)), requirement_refs=refs,
                 acceptance_criteria_refs=sorted(p.criteria()))
@@ -3329,7 +3329,7 @@ def _replace_value(v, old, new):
 
 class _Phase2Reviewer:
     """The phase 2 decisions of a SCRIPTED trial that the evaluation operator's frozen rule (CR-0012) leaves to a person,
-    decided by the synthetic reviewer: the test of a tier 1 obligation of the design compiler (the rule decides tier 2
+    decided by the synthetic reviewer: the architecture selection (S2.6.3), the test of a tier 1 obligation of the design compiler (the rule decides tier 2
     only) and the design's requirement mapping (S2.5.2). Never composed for a real-model run. Everything else: `op`."""
 
     def __init__(self, p, op):
@@ -3343,6 +3343,9 @@ class _Phase2Reviewer:
         subj = a.get("subject") or {}
         if self.p.cp.design_compiler is not None:
             if a.get("kind") == "REVIEW" and subj.get("type") == "design_mapping":
+                return HumanDecision(grant=True, principal=dict(REVIEWER))
+            if a.get("kind") == "REVIEW" and subj.get("type") == "artifact" and self.p.proj(
+                    "record:architecture_comparison", subj.get("id")) is not None:          # SR-25: an architect's
                 return HumanDecision(grant=True, principal=dict(REVIEWER))
             if a.get("kind") == "TEST_REVIEW" and subj.get("type") == "protected_test" and self.p.protected_store(
                     a["project_id"]).review_facts(PROTECTED_CONTROLLER, subj["id"], purpose="scripted trial test review"

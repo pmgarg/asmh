@@ -109,6 +109,28 @@ for line in sys.stdin:
     print(json.dumps(ask(json.loads(line))), flush=True)
 """
 
+# S2.4.4: a client of the product's own TCP protocol, run inside the adapter container: ONE connection, each message sent and
+# its answer (one line) read before the next. No messages: only whether the product accepts a connection (readiness).
+_TCP = r"""
+import json, socket, sys, time
+r = json.loads(sys.argv[1]); t0 = time.monotonic(); got = []; out = {"status": "PASS"}
+try:
+    with socket.create_connection((r["host"], r["port"]), timeout=r["timeout"]) as s:
+        f = s.makefile("rb")
+        for m in r["send"]:
+            s.sendall(m.encode() + b"\n")
+            line = f.readline(r["max"])
+            if not line:
+                got.append(None)            # it closed the connection instead of answering: an observation, never a missing one
+                break
+            got.append(line.decode("utf-8", "replace").rstrip("\r\n"))
+except OSError as e:
+    out = {"status": "DOWN", "error": type(e).__name__}
+out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
+if r["send"]: out["message"] = got
+print(json.dumps(out))
+"""
+
 
 def _stored(o: dict) -> dict:
     """An HTTP observation as stored: a non-JSON body only as a short excerpt with its full length."""
@@ -339,6 +361,24 @@ class ProductSandbox:
         got = self._caller.ask({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}, int(timeout) + 30)
         return got if got is not None else {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
 
+    def _tcp(self, send=(), timeout: float = 5) -> dict:
+        """The messages ``send`` on one TCP connection to the product's port; ``message`` is the list of its answers."""
+        r = _docker("exec", self._adapter, "python", "-I", "-c", _TCP, json.dumps(
+            {"host": "product", "port": int(self._readiness().get("port", 8080)), "send": list(send), "timeout": timeout,
+             "max": MAX_BODY}), timeout=int(timeout) * (len(send) + 1) + 30)
+        try:
+            return json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"status": "DOWN", "error": "adapter produced no observation"}
+
+    def _speaks_tcp(self) -> bool:
+        """The QA-attested manifest says the product's port speaks its own TCP protocol: ``readiness.transport: "TCP"``. It has no
+        HTTP health answer, so ready and healthy mean that the port accepts a connection."""
+        return self._readiness().get("transport") == "TCP"
+
+    def _ready(self, path: str, timeout: float = 5) -> dict:
+        return self._tcp(timeout=timeout) if self._speaks_tcp() else self._http(self._url(path), timeout=timeout)
+
     def _build(self, _a) -> dict:
         b = self.manifest.get("build") if isinstance(self.manifest.get("build"), Mapping) else {}
         if not self.packaged:
@@ -478,7 +518,8 @@ class ProductSandbox:
         while time.monotonic() < end:
             if not self._alive():
                 return {"status": "FAIL", "crash": True, "tail": self._tail()}
-            if self._http(self._url(path), timeout=2).get("code") == 200:
+            o = self._ready(path, timeout=2)
+            if o.get("code") == 200 or self._speaks_tcp() and o.get("status") == "PASS":
                 return {"status": "PASS"}
             time.sleep(0.3)
         return {"status": "PASS" if self._alive() else "FAIL", "ready_timeout": True}
@@ -504,8 +545,12 @@ class ProductSandbox:
         if self._product is None:
             return {"status": "FAIL"}
         if what in ("ready", "health"):
+            if self._speaks_tcp():
+                return {"status": "PASS" if self._ready("").get("status") == "PASS" else "FAIL"}
             o = self._http(self._url(r.get(f"{what}_path", f"/{what}")))
             return {"status": "PASS" if o.get("code") == 200 else "FAIL", "code": o.get("code")}
+        if what == "dependencies" and self._speaks_tcp():
+            return {"dependencies": [], "report": {}}         # nothing on the wire reports one: a declared one stays UNKNOWN
         if what == "dependencies":
             o = self._http(self._url(r.get("dependencies_path", "/dependencies")))
             deps = (o.get("body") or {}).get("dependencies") if isinstance(o.get("body"), dict) else None
@@ -535,6 +580,13 @@ class ProductSandbox:
             return {"status": "DOWN", "code": None}
         if a.get("name") is not None and a.get("path") is None:
             return self._named(str(a["name"]), a.get("body"))
+        if self._speaks_tcp():
+            send = a.get("send")
+            if not isinstance(send, list) or not send or not all(isinstance(m, str) and "\n" not in m for m in send):
+                return {"status": "UNKNOWN", "error": "the product speaks its own TCP protocol: an api step sends a list of "
+                                                      "one-line messages"}
+            o = self._tcp(send)
+            return dict(o, crash=True) if o.get("status") == "DOWN" and not self._alive() else o
         path = str(a.get("path") or "/")
         if not path.startswith("/"):
             return {"status": "UNKNOWN", "error": "api path must start with /"}
@@ -544,6 +596,8 @@ class ProductSandbox:
         return o
 
     def _sitemap(self, _a) -> dict:
+        if self._speaks_tcp():
+            return {"api": [], "pages": []}
         o = self._http(self._url(self._readiness().get("sitemap_path", "/sitemap")))
         b = o.get("body") if isinstance(o.get("body"), dict) else {}
         self._served = b

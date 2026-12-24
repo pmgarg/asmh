@@ -21,9 +21,11 @@ S2.7.8, S2.7.9; FR-AC-05..FR-AC-14; review findings R8, R10). No agent and no se
 
 Extraction (R8). `resolve_sources` gives a source confidence 1.0 only when the controller itself finds it: the exact
 text in the accepted request or a tracked file (TEXT, CODE), the exact rows of a tracked CSV/TSV file (TABLE), a tracked
-OpenAPI or Protocol Buffers file it can parse (API_SPEC). IMAGE, PDF and DIAGRAM have no deterministic extractor among
-the dependencies of this product: they are always low confidence, whatever confidence the planner claims, and become a
-question the owner answers (record:source_extraction, a REVIEW with required role owner)."""
+OpenAPI or Protocol Buffers file it can parse (API_SPEC), the exact text of a tracked PDF file's pages (PDF, read by
+asmh.arch.pdf_text; `source_texts` gives the planner that text). What an IMAGE or DIAGRAM shows, and a scanned or otherwise
+unreadable PDF, is described by the planner's model alone: always low confidence, whatever confidence it claims, and a
+question the owner answers (record:source_extraction, a REVIEW with required role owner; C10.2). Trust: a tracked file is what
+the project's baseline commit holds; the planner writes only the claim that is looked for in it."""
 from __future__ import annotations
 
 import copy
@@ -31,6 +33,7 @@ import csv
 import io
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
@@ -39,7 +42,7 @@ import yaml
 from asmh.arch.api import (PROFILES, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
                            check_submitted_report, compare_architectures, comparison_problems, compile_design,
                            coverage_report, current_design_record, derive_coverage, derive_implementation_state,
-                           design_record_digest, feasibility_check, freeze_basis, requirement_graph, spec_catalogue)
+                           design_record_digest, feasibility_check, freeze_basis, pdf_text, requirement_graph, spec_catalogue)
 from asmh.core.api import (IDEMPOTENCY_SCOPE, AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest,
                            thaw)
 from asmh.req.api import accepted_request_text
@@ -65,6 +68,13 @@ STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "VERIFIED", "INTEGRATED")
 
 def _norm(t: Any) -> str:
     return " ".join(str(t or "").split())
+
+
+def _states(text: str, said: str) -> bool:
+    """Whether `text` holds the words `said` one after the other. A value is never found inside a longer one: "limit is 50" is not
+    in "limit is 500" nor in "limit is 50.5"."""
+    want, have = (_norm(unicodedata.normalize("NFKC", x)) for x in (said, text))
+    return bool(want) and re.search(rf"(?<![^\W_])(?<!\d[.,]){re.escape(want)}(?![^\W_])(?![.,]\d)", have) is not None
 
 
 def _iso(at: datetime) -> str:
@@ -102,10 +112,13 @@ def extract(source: Mapping[str, Any], request_text: str | None,
            **({"extraction": str(source["extraction"])} if source.get("extraction") else {})}
     sid, said = out["source_id"], _norm(out.get("extraction"))
     body = None if sid == "request" else tracked(sid)
-    text = request_text if sid == "request" else body.decode("utf-8", "replace") if body is not None else None
+    # a PDF named as TEXT is read as a PDF: its raw bytes hold strings no page shows
+    pdf = out["modality"] == "PDF" or out["modality"] in ("TEXT", "CODE") and (body or b"")[:1024].lstrip().startswith(b"%PDF-")
+    text = request_text if sid == "request" else None if body is None else pdf_text(body) if pdf \
+        else body.decode("utf-8", "replace")
     found = False
-    if out["modality"] in ("TEXT", "CODE") and text and said:
-        found = said in _norm(text)
+    if out["modality"] in ("TEXT", "CODE", "PDF") and (not pdf or body is not None) and text and said:
+        found = _states(text, said)
     elif out["modality"] == "TABLE" and body is not None and said and sid.lower().endswith((".csv", ".tsv")):
         d = "\t" if sid.lower().endswith(".tsv") else ","
         want = _rows(out["extraction"], d)
@@ -138,9 +151,17 @@ def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracke
             if ref.get("kind") in VISUAL:
                 sid = str(ref.get("source_id"))
                 out.setdefault(rid, {}).setdefault(sid, {
-                    "source_id": sid, "modality": "TABLE" if ref["kind"] in ("TABLE", "CELL") else "IMAGE",
+                    "source_id": sid, "modality": "PDF" if sid.lower().endswith(".pdf") else
+                    "TABLE" if ref["kind"] in ("TABLE", "CELL") else "IMAGE",
                     "confidence": 0.0})
     return {rid: [s for _, s in sorted(v.items())] for rid, v in sorted(out.items())}
+
+
+def cited_files(view: Any, project_id: str, suffix: str) -> list[str]:
+    """The files with ``suffix`` that the project's APPROVED requirements cite as a source."""
+    return sorted({str(ref.get("source_id")) for r in view.projections("requirement")
+                   if r.data.get("project_id") == project_id and r.state == "APPROVED" and not r.data.get("stale")
+                   for ref in r.data.get("source_refs") or () if str(ref.get("source_id")).lower().endswith(suffix)})
 
 
 def extraction_id(project_id: str, requirement: Mapping[str, Any], source: Mapping[str, Any]) -> str:
@@ -224,6 +245,17 @@ def current_baseline(view: Any, project_id: str) -> dict | None:
     return max(recs, key=lambda d: d["sequence"], default=None)
 
 
+def implemented_interfaces(view: Any, project_id: str) -> set[str]:
+    """The interfaces of the design in force the design controller derived IMPLEMENTED or later (C10.13). Trusts only
+    its own record of exactly this design: absent, of another version or written by another identity, none is."""
+    rid = _stable(IMPLEMENTATION, project_id)
+    p, rec = view.projection(f"record:{IMPLEMENTATION}", rid), current_design_record(view, project_id)
+    if p is None or rec is None or p.data.get("design_digest") != design_record_digest(rec.data) \
+            or provenance_problem(view, IMPLEMENTATION, rid, CONTROLLER):
+        return set()
+    return {i for i, s in p.data["interfaces"].items() if STATES.index(s) >= STATES.index("IMPLEMENTED")}
+
+
 # ------------------------------------------------------------------------------------------------ the compilation
 def compile_proposal(view: Any, project_id: str, proposal: Mapping[str, Any], catalogue: Iterable[Mapping[str, Any]], *,
                      version: int, at: datetime) -> tuple[CompileResult | None, list[str]]:
@@ -268,7 +300,8 @@ def compile_proposal(view: Any, project_id: str, proposal: Mapping[str, Any], ca
         return None, errs
     try:
         res = compile_design(graph, prof, ProposedSynthesizer(per_node), project_id=project_id, version=version,
-                             produced_by=proposal["produced_by"], catalogue=list(catalogue), now=at)
+                             produced_by=proposal["produced_by"], catalogue=list(catalogue), now=at,
+                             realisation_modes=proposal.get("realisation_modes") or ())
     except (ValidationError, KeyError, TypeError, ValueError) as e:       # a cycle, or a malformed interface part
         return None, [f"{type(e).__name__}: {e}"]
     errs += res.problems
@@ -290,12 +323,22 @@ def compile_proposal(view: Any, project_id: str, proposal: Mapping[str, Any], ca
     return res, errs
 
 
+def declares_alternative(comp: Mapping[str, Any] | None) -> bool:
+    """Whether a compilation realises a criterion by a selection among its interfaces (C10.19): only a REVIEWED SR-25
+    selection of that design can approve it, whatever the project's risk."""
+    return any(m.get("mode") == "ALTERNATIVE" for m in (comp or {}).get("realisation_modes") or ())
+
+
 class DesignCompiler:
     def __init__(self, engine: Any, approvals: Any, clock: Callable[[], datetime], *,
                  repository_of: Callable[[str], Any] = lambda _pid: None,
-                 trace_versions: Callable[[Any, str], Callable[[str, str], str | None]] | None = None):
+                 trace_versions: Callable[[Any, str], Callable[[str, str], str | None]] | None = None,
+                 waits: Any = None):
+        from asmh.sched.phase2_architecture import ArchitectureStage
         self.engine, self.approvals, self.clock = engine, approvals, clock
         self.repository_of, self.trace_versions = repository_of, trace_versions
+        # SR-25: the comparison the control plane starts itself; its owner escalations need the plane's waits
+        self.architecture = ArchitectureStage(self, waits) if waits is not None else None
 
     # -------------------------------------------------------------------------------------------- the committer
     def commit(self, project_id: str, submitted: Mapping[str, Any], *, by: Mapping[str, Any], run_id: str | None = None,
@@ -325,10 +368,27 @@ class DesignCompiler:
                             + "; ".join(uncovered[:8]))
             errs += DS.setting_reference_problems(view, project_id, submitted)
             proposal = self._proposal(view, project_id, submitted, cur, tracked, by, run_id, task_id)
+            if self.architecture is not None and self.architecture.asked_for(view, project_id, task_id) \
+                    and (same := self.architecture.same_as(view, project_id, proposal)):
+                errs.append(f"this task asks for ANOTHER architecture, and this submission has the same interface kinds, "
+                            f"signatures, events and responsibilities as the design {same} the project already has: "
+                            "decompose the product differently (names and wording do not make a different design)")
         if errs:
             raise ValidationError("; ".join(errs))
         return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
                            idempotency_key=idempotency_key)
+
+    def source_texts(self, project_id: str) -> list[tuple[str, str | None]]:
+        """(file, its text or None when it cannot be read) of every PDF an APPROVED requirement cites: what a DESIGN task is shown, and
+        the text its extraction is looked for in. A file the repository baseline does not track is not read."""
+        repo = self.repository_of(project_id)
+        with self.engine.store.read() as u:
+            cited = cited_files(ReadView(u), project_id, ".pdf")
+        out = []
+        for f in cited:
+            body = repo.baseline_file(f) if repo is not None else None
+            out.append((f, None if body is None else pdf_text(body)))
+        return out
 
     @staticmethod
     def _proposal(view, pid, submitted, cur, tracked, by, run_id, task_id) -> dict[str, Any]:
@@ -369,8 +429,14 @@ class DesignCompiler:
                     and not any(x.startswith(r[0] + ".") for x in covered)]
             if keep and i["id"] not in ids:
                 interfaces.append(dict(copy.deepcopy(i), realises=keep))
+        # C10.19: the declarations of this submission, and those of the criteria an earlier design keeps
+        modes = [dict(m) for m in submitted.get("realisation_modes") or ()]
+        kept = {c for i in interfaces for c in i["realises"]} - covered
+        modes += [dict(m) for m in (old.get("compiled") or {}).get("proposal", {}).get("realisation_modes") or ()
+                  if m["criterion"] in kept and m["criterion"] not in {x["criterion"] for x in modes}]
         return {"interfaces": interfaces, "domain_profile": submitted.get("domain_profile"),
                 "configuration": copy.deepcopy(list(submitted.get("configuration") or ())),
+                **({"realisation_modes": modes} if modes else {}),
                 "side_effects": {c: sorted(v) for c, v in sorted(effects.items())},
                 "sources": {rid: [{k: v for k, v in s.items() if k != "document"} for s in srcs]
                             for rid, srcs in sources.items()},
@@ -389,7 +455,8 @@ class DesignCompiler:
             res, errs = compile_proposal(view, pid, proposal, cat["entries"], version=version, at=at)
             if res is not None and not errs:
                 errs = list(validate_design_compilation(res.compilation)) or DS.configuration_problems(res.compilation)
-                cov = derive_coverage(res.compilation, DS.approved_criteria(view, pid))
+                # an undecided ALTERNATIVE is no error of the author: P07 keeps it closed until its review (C10.19)
+                cov = derive_coverage(res.compilation, DS.approved_criteria(view, pid), alternatives_approved=True)
                 errs += [f"{k}: {v}" for k, v in cov.items() if v and k not in ("verdict", "unresolved_low_confidence")]
             risk = self._risk(view, pid)
         if errs:
@@ -398,7 +465,8 @@ class DesignCompiler:
         data = {"project_id": pid, "content": res.compilation, "submitted_by": dict(submitted_by),
                 "compiled": {"proposal": dict(proposal), "submission_digest": submission_digest, "catalogue": cat_ref,
                              "reuse_decisions": res.reuse_decisions, "pending_reviews": res.pending_reviews}}
-        if cur is not None and risk in DS.HIGH_RISK and \
+        if cur is not None and (risk in DS.HIGH_RISK or declares_alternative(thaw(cur.data).get("content"))
+                                or declares_alternative(res.compilation)) and \
                 (thaw(cur.data).get("compiled") or {}).get("submission_digest") not in (None, submission_digest):
             self._retain(pid, cur)               # SR-25: the earlier alternative stays comparable
         return self.engine.put_record(DESIGN, cur.entity_id if cur is not None else new_id("art"), data, project_id=pid,
@@ -436,6 +504,7 @@ class DesignCompiler:
         if state is not None and state.state == "DESIGN":
             done += self._extractions(project_id, rec)
             done += self._recompile(project_id, rec)
+            done += self.architecture.step(project_id) if self.architecture is not None else []
             done += self._coverage(project_id)
         return done + self._implementation(project_id)
 
@@ -488,7 +557,19 @@ class DesignCompiler:
 
     def awaiting_owner(self, view: Any, project_id: str, rec: Any) -> bool:
         """Whether the design's REVIEW request should wait: an extraction question is still with the owner (its answer
-        makes a new version, so a review now would review a version that cannot be the final one)."""
+        makes a new version, so a review now would review a version that cannot be the final one), or the architecture
+        is not selected yet (SR-25: another design may take its place)."""
+        return self.awaiting_sources(view, project_id, rec) or (
+            self.architecture is not None and "compiled" in rec.data
+            and self.architecture.pending(view, project_id, rec))
+
+    def unsettled(self, view: Any, project_id: str, rec: Any) -> str | None:
+        """The same question for the protected-test orders, while the project is in DESIGN."""
+        p = view.projection("project", project_id)
+        return "the design waits for the owner's extraction answers or the architecture selection (SR-25)" \
+            if p is not None and p.state == "DESIGN" and self.awaiting_owner(view, project_id, rec) else None
+
+    def awaiting_sources(self, view: Any, project_id: str, rec: Any) -> bool:
         if "compiled" not in rec.data:
             return False
         now = self.clock()
@@ -529,12 +610,13 @@ class DesignCompiler:
             crit = DS.approved_criteria(view, pid)
             rid = _stable(COVERAGE, pid, rec.entity_id)
             prior = view.projection(f"record:{COVERAGE}", rid)
+            alt = self.alternatives_approved(view, pid, rec, comp, crit) if comp is not None and crit else False
             if comp is None or not crit or (prior is not None and self._report_problem(view, pid, rec, comp, crit,
-                                                                                      verdict=False) is None):
+                                                                                      alt, verdict=False) is None):
                 return []
         report, findings = coverage_report(comp, crit, project_id=pid, version=prior.version + 1 if prior else 1,
                                            compilation_ref={"artifact_id": rec.entity_id, "digest": record_digest(comp)},
-                                           now=self.clock())
+                                           alternatives_approved=alt, now=self.clock())
         k5().validate("artifacts/design-coverage-report.schema.json", report)
         self._put(COVERAGE, rid, {"report": report, "findings": findings}, pid, VERIFICATION_CONTROLLER)
         return [f"design coverage {report['verdict']}"]
@@ -614,10 +696,19 @@ class DesignCompiler:
                                                  design_record_digest(rec.data), now) is None:
             return ("adapted interfaces whose compatibility is not decided wait for a REVIEW of this design (SR-27): "
                     + ", ".join(sorted({f"{p['interface']} adapts {p['adapts']}" for p in res.pending_reviews})))
-        return self._report_problem(view, project_id, rec, content, DS.approved_criteria(view, project_id))
+        crit = DS.approved_criteria(view, project_id)
+        return self._report_problem(view, project_id, rec, content, crit,
+                                    self.alternatives_approved(view, project_id, rec, content, crit, now))
+
+    def alternatives_approved(self, view: Any, project_id: str, rec: Any, comp: Mapping[str, Any],
+                              criteria: Iterable[str], now: datetime | None = None) -> bool:
+        """The one rule of design_stage.DesignStagePredicates.alternatives_approved, for the controller's own report."""
+        return declares_alternative(comp) and DS.DesignStagePredicates(
+            clock=(lambda: now) if now is not None else self.clock, compiler=self).alternatives_approved(
+            view, project_id, rec, comp, criteria)
 
     @staticmethod
-    def _report_problem(view, pid, rec, comp, criteria, *, verdict: bool = True) -> str | None:
+    def _report_problem(view, pid, rec, comp, criteria, alt: bool = False, *, verdict: bool = True) -> str | None:
         rid = _stable(COVERAGE, pid, rec.entity_id)
         p = view.projection(f"record:{COVERAGE}", rid)
         if p is None or p.data.get("project_id") != pid:
@@ -628,8 +719,8 @@ class DesignCompiler:
         if (rep.get("compilation") or {}).get("digest") != record_digest(comp) \
                 or rep["compilation"].get("artifact_id") != rec.entity_id:
             return "the controller's coverage report is of another version of the design"
-        bad = check_submitted_report(rep, comp, criteria)
-        if bad or rep.get("verdict") != derive_coverage(comp, criteria)["verdict"]:
+        bad = check_submitted_report(rep, comp, criteria, alt)
+        if bad or rep.get("verdict") != derive_coverage(comp, criteria, alt)["verdict"]:
             return "the coverage report is stale: " + "; ".join(bad[:4] or ["verdict"])
         return f"design coverage is {rep['verdict']}" if verdict and rep.get("verdict") != "COMPLETE" else None
 
@@ -645,6 +736,15 @@ class DesignCompiler:
         self._put(DESIGN, rid, {**{k: v for k, v in thaw(rec.data).items() if k != "project_id"}, "superseded": True},
                   pid, CONTROLLER)
         return rid
+
+    @staticmethod
+    def defines(view: Any, pid: str, interface: Mapping[str, Any]) -> bool:
+        """Whether a retained design of the project (controller-written) defines exactly this interface: a contract copied
+        from it describes that alternative, it asks for no change of the design in force."""
+        dig = record_digest(dict(interface))
+        return any(p.data.get("superseded") and provenance_problem(view, DESIGN, p.entity_id, CONTROLLER) is None
+                   and any(record_digest(i) == dig for i in thaw(p.data)["content"]["interfaces"])
+                   for p in _records(view, DESIGN, pid))
 
     def alternatives(self, project_id: str) -> list[dict[str, Any]]:
         """The designs an SR-25 comparison can name: the current one and the retained earlier submissions."""
@@ -708,6 +808,8 @@ class DesignCompiler:
         spikes = {p.entity_id: {"status": p.data.get("status"), "record": thaw(p.data).get("report") or {}}
                   for p in _records(view, "spike_report", pid)}
         other = {p.entity_id for t in (DS.RESEARCH_PLAN, DS.CLAIM_LEDGER, DS.ADR) for p in _records(view, t, pid)}
+        other |= {p.entity_id for p in _records(view, "architecture_assessment", pid)
+                  if provenance_problem(view, "architecture_assessment", p.entity_id, CONTROLLER) is None}
         return HeldArtifacts(checks, spikes, other)
 
     def _derive(self, view: Any, pid: str, alts: Iterable[Mapping[str, Any]]) -> tuple[dict, str]:
@@ -791,5 +893,5 @@ class DesignCompiler:
 
 
 __all__ = ["CATALOGUE", "CONFIRMATION", "COVERAGE", "DesignCompiler", "EXTRACTION", "IMPLEMENTATION", "build_catalogue",
-           "compile_proposal", "confirmation", "extract", "extraction_id", "index_catalogue", "parse_spec",
+           "compile_proposal", "confirmation", "extract", "extraction_id", "implemented_interfaces", "index_catalogue", "parse_spec",
            "resolve_sources"]

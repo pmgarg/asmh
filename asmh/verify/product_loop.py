@@ -45,6 +45,7 @@ from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, evalua
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, cli_observations
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 from asmh.verify.product_persist import product_evidence_stores
+from asmh.verify.capabilities import native_library
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
 from asmh.verify.service import RUNNER_IMAGE
 from asmh.verify.product_store import ProductEvidenceStore
@@ -161,9 +162,11 @@ class ProductValidation:
         comp, _why = self._view(lambda v: _compilation(current_design_record(v, project_id)))
         if comp is None:
             return None
-        # S2.7.4: with the TEST_HOST adapter a library is a runnable product too (phase 1 cannot run one)
+        # S2.7.4: with the TEST_HOST adapter a library is a runnable product too (phase 1 cannot run one), and a C or C++
+        # numeric routine is a library function (S2.4.4; one behind an HTTP operation or a command is run through that)
         kinds = set(RUNTIME_INTERFACE_KINDS) | ({"LIBRARY_API"} if self.phase2 is not None else set())
-        return sorted({i.get("kind") for i in comp.get("interfaces") or []} & kinds)
+        return sorted({i.get("kind") for i in comp.get("interfaces") or [] if i.get("kind") in kinds
+                       or self.phase2 is not None and native_library(i)})
 
     def _browser(self, project_id: str) -> str | None:
         kinds = self.runtime_interfaces(project_id)
