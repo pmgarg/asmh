@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Conflict, ValidationError, read_blobs, tree_archive
+from asmh.core.api import Conflict, ValidationError, extract_tree, read_blobs, tree_archive
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -164,21 +164,18 @@ class GitHost:
         rows = (x.split("\t", 1) for x in out.split("\0") if x)
         return {path: meta.split()[2] for meta, path in rows if meta.startswith("100")}
 
-    def export_tree(self, tree: str, dest: Path) -> Path:
+    def export_tree(self, tree: str, dest: Path, *, outside: bool = True) -> Path:
         """Write the files of ``tree`` (the exact merge tree) into ``dest`` (new or empty directory) for a check that
         reads a directory, such as B's dependency merge check. Checkpoint 22 FEVALS-01: the exact tree
         (asmh.core.api.tree_archive: ls-tree and hashed blobs), never ``git archive``, which obeys the candidate's
         own .gitattributes (an export-ignored manifest would be missing here while tree_paths lists it); extraction
-        with the tar ``data`` filter (no absolute paths, no links out of ``dest``, no device files)."""
-        import io
-        import tarfile
+        with the tar ``data`` filter (no absolute paths, no device files); a link out of ``dest`` refuses the export, or is left out with ``outside=False``."""
         dest = Path(dest)
         dest.mkdir(parents=True, exist_ok=True)
         if any(dest.iterdir()):
             raise ValidationError(f"export target {dest} is not empty")
         data, _tree, _paths = tree_archive(self.repo, _sha(tree, "tree"))
-        with tarfile.open(fileobj=io.BytesIO(data)) as t:
-            t.extractall(dest, filter="data")
+        extract_tree(data, dest, outside=outside)
         return dest
 
     def is_ancestor(self, a: str, b: str) -> bool:

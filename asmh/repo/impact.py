@@ -41,6 +41,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from asmh.core.api import ValidationError, record_digest
 from asmh.repo.coverage import CoverageMap, changed_since
 from asmh.repo.index import HUB_PREFIXES, TEST_FILE, RepoIndex
+from asmh.repo.sources import tree_file
 
 COST_LIMIT = 200_000            # graph steps (LLD C08.3, TBC)
 SCHEMA = "artifacts/impact-analysis-report.schema.json"
@@ -274,6 +275,12 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
     full_suite: list[str] = []            # changed paths whose reach nothing here can bound
     unread: set[str] = set()              # changed paths followed by textual mention of their name
     for path, lines in change.lines.items():
+        for p, f in index.files.items():                         # what a link leads to is also what stands at the link's own path
+            if f.get("link") and (path == f["link"] or path.startswith(f["link"] + "/") or f["link"] == "."):
+                seeds.update((f"file:{p}", *index.symbols_at(p, None)))
+                module_level.add(f"file:{p}")
+                unread.add(p)
+                uncertain("CONFIG_WIRING", p, f"a link to {f['link']}: itself, its component's tests and every file naming it")
         if path not in index.files:
             bounded = _added_file_scope(path, index) == "BOUNDED"
             uncertain("STALE_INDEX", path, "not in the base index: " + (
@@ -396,7 +403,7 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
             if f == path or index.files[f]["role"] == "other":
                 continue
             try:
-                txt = (Path(rootp) / f).read_text("utf-8", "replace") if rootp is not None else None
+                txt = tree_file(rootp, f).read_text("utf-8", "replace") if rootp is not None else None
             except OSError:
                 txt = None
             if txt is None:                                    # cannot be read here: nobody is excluded
@@ -416,7 +423,7 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
             if index.files.get(f, {}).get("role") not in ("source", "unsupported_source"):
                 continue
             try:
-                txt = (Path(rootp) / f).read_text("utf-8", "replace")
+                txt = tree_file(rootp, f).read_text("utf-8", "replace")
             except OSError:
                 txt = ""
             if pat.search(txt) or not txt:

@@ -72,11 +72,11 @@ from asmh.req import derivation_scope  # noqa: E402
 __all__ += ["derivation_scope"]
 
 # Phase 2 (S2.2.1, S2.2.5, S2.7.2): the constraint register and evaluator, and the trajectory results a REVIEW binds
-from asmh.req.constraint_graph import (CheckEvidence, ConstraintRegister, diff_evidence,  # noqa: E402
+from asmh.req.constraint_graph import (NOT_READ, CheckEvidence, ConstraintRegister, diff_evidence,  # noqa: E402
                                        evaluation_record as constraint_evaluation_record)
 from asmh.req.trajectory import controller_events as trajectory_events, norm_host, trajectory_failures  # noqa: E402
 
-__all__ += ["CheckEvidence", "ConstraintRegister", "constraint_evaluation_record", "diff_evidence", "norm_host",
+__all__ += ["NOT_READ", "CheckEvidence", "ConstraintRegister", "constraint_evaluation_record", "diff_evidence", "norm_host",
             "trajectory_events", "trajectory_failures"]
 
 # S2.7.2: a run's controller events as an archive, and the trajectory monitor over it

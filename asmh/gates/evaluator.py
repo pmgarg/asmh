@@ -201,7 +201,7 @@ def _item_outcome(item: GateItem, evs: list[ItemEvidence], trusted: frozenset[st
     return ItemOutcome(item.id, item.mandatory, item.waivable, item.weight, result, tuple(ids), tuple(notes)), stale
 
 
-def _valid_waivers(waivers: Iterable[WaiverView], gate: str, items_by_id: Mapping[str, GateItem],
+def valid_waivers(waivers: Iterable[WaiverView], gate: str, items_by_id: Mapping[str, GateItem],
                    now: datetime) -> tuple[list[WaiverView], list[str]]:
     ok, notes = [], []
     for w in sorted(waivers, key=lambda x: x.waiver_id):
@@ -305,7 +305,7 @@ def evaluate_gate(catalogue: GateCatalogue, records: GateRecords, now: str | dat
     reasons = [f"mandatory item {o.item} {o.result}" for o in outcomes if o.mandatory and o.result != "PASS"]
     if score < threshold:
         reasons.append(f"weighted score {score:.4f} < threshold {threshold}")
-    valid, wnotes = _valid_waivers(records.waivers, records.gate, by_id, now_dt)
+    valid, wnotes = valid_waivers(records.waivers, records.gate, by_id, now_dt)
     covered = {i for w in valid for i in w.items}
     if failing and all(by_id[i].waivable for i in failing) and set(failing) <= covered:
         used = sorted(w.waiver_id for w in valid if set(w.items) & set(failing))

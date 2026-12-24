@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
+from asmh.arch.api_spec import SpecError, openapi, proto
 from asmh.arch.coverage import is_tested_command
 from asmh.arch.profiles import USER_FACING, Profile
 from asmh.arch.semantic import (canon_route, contract_digest, derive_flow_compat, derive_interface_reuse,
@@ -149,7 +150,7 @@ class ProposedSynthesizer:
 
 class SpecSynthesizer:
     """Deterministic interfaces from structured sources (modality API_SPEC): an OpenAPI 3 document gives one
-    API_OPERATION per operation, a Protocol Buffers source one PROTOCOL_MESSAGE per message. A criterion is realised by
+    API_OPERATION per operation, a Protocol Buffers source one PROTOCOL_MESSAGE per message and one API_OPERATION per call. A criterion is realised by
     an operation only when the criterion's text names its path or operationId (or the message name); criteria no
     interface names are left to the planner session (`fallback`)."""
 
@@ -164,8 +165,8 @@ class SpecSynthesizer:
             doc = s.get("document")
             if isinstance(doc, Mapping) and "openapi" in doc and "API_OPERATION" in profile.interface_kinds:
                 out += _openapi_interfaces(doc, node)
-            elif isinstance(doc, str) and "PROTOCOL_MESSAGE" in profile.interface_kinds:
-                out += _proto_interfaces(doc, node)
+            elif isinstance(doc, str):
+                out += [i for i in _proto_interfaces(doc, node) if i["kind"] in profile.interface_kinds]
         covered = {c for i in out for c in i["realises"]}
         if self.fallback is not None and any(c["id"] not in covered for c in node.criteria):
             out += self.fallback.synthesize(node, list(adapted) + out, profile)
@@ -197,62 +198,53 @@ def spec_catalogue(document: Any) -> list[dict[str, Any]]:
 
 
 def _openapi_interfaces(doc: Mapping[str, Any], node: Node | None) -> list[dict[str, Any]]:
-    out = []
-    for path, ops in sorted((doc.get("paths") or {}).items()):
-        for method, op in sorted(ops.items() if isinstance(ops, Mapping) else ()):
-            if not isinstance(op, Mapping) or method.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
-                continue
-            opid = op.get("operationId") or f"{method}_{path}"
-            realises = _realised_by(node, op.get("operationId") or "", operation=(method, path)) if node is not None else []
-            if node is not None and not realises:
-                continue
-            body = (((op.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema")
-            ok = next((r for c, r in sorted((op.get("responses") or {}).items()) if str(c).startswith("2")), {}) or {}
-            ret = ((ok.get("content") or {}).get("application/json") or {}).get("schema")
-            sig: dict[str, Any] = {"event_in": f"{opid}.requested", "operation": f"{method.upper()} {path}",
-                                   "event_out": f"{opid}.completed"}
-            if isinstance(body, dict):
-                sig["parameters"] = body
-            if isinstance(ret, dict):
-                sig["returns"] = ret
-            errors = [{"code": str(c), "condition": (r or {}).get("description", "") or f"HTTP {c}"}
-                      for c, r in sorted((op.get("responses") or {}).items()) if str(c)[:1] in "45"]
-            out.append({"id": _iid(opid), "kind": "API_OPERATION", "name": opid, "location": f"api:{path}",
-                        "signature": sig, "consumes": [], "produces": [], "realises": realises,
-                        "requirement_nodes": [node.id] if node is not None else [], "reuse": {"decision": "NEW"}, "status": "PROPOSED",
-                        "binding": {"language": "OTHER", "encoding": "JSON"},
-                        "semantics": {"operation": f"{method.upper()} {path}",
-                                      "postconditions": [op.get("summary") or f"{opid} completed"],
-                                      "errors": errors, "state_effects": [],
-                                      "idempotent": method.upper() in ("GET", "PUT", "DELETE", "HEAD", "OPTIONS"),
-                                      "version": str((doc.get("info") or {}).get("version") or "1.0")
-                                      if re.fullmatch(r"\d+(\.\d+){0,2}", str((doc.get("info") or {}).get("version")
-                                                                                 or "")) else "1.0"}})
+    """One API_OPERATION per operation, as asmh.arch.api_spec reads it (parameters of every place, references replaced)."""
+    out, version = [], str((doc.get("info") or {}).get("version") or "") if isinstance(doc.get("info"), Mapping) else ""
+    for op in openapi(doc)[0]:
+        realises = _realised_by(node, op["name"] if op["named"] else "", operation=(op["method"], op["path"])) if node is not None else []
+        if node is not None and not realises:
+            continue
+        out.append({"id": _iid(op["name"]), "kind": "API_OPERATION", "name": op["name"], "location": op["location"],
+                    "signature": op["signature"], "consumes": [], "produces": [], "realises": realises,
+                    "requirement_nodes": [node.id] if node is not None else [], "reuse": {"decision": "NEW"}, "status": "PROPOSED",
+                    "binding": {"language": "OTHER", "encoding": "JSON"},
+                    "semantics": {"operation": op["signature"]["operation"],
+                                  **({"preconditions": op["preconditions"]} if op["preconditions"] else {}),
+                                  "postconditions": [op["summary"]], "errors": op["errors"], "state_effects": [],
+                                  "idempotent": op["method"] in ("get", "put", "delete", "head", "options"),
+                                  "version": version if re.fullmatch(r"\d+(\.\d+){0,2}", version) else "1.0"}})
     return out
 
 
-_PROTO_MSG = re.compile(r"\bmessage\s+([A-Za-z_]\w*)\s*\{([^{}]*)\}", re.S)
-_PROTO_FIELD = re.compile(r"(repeated\s+|optional\s+)?([A-Za-z_][\w.]*)\s+([A-Za-z_]\w*)\s*=\s*(\d+)")
-
-
 def _proto_interfaces(text: str, node: Node | None) -> list[dict[str, Any]]:
+    """One PROTOCOL_MESSAGE per message and one API_OPERATION per call of a service (an RPC, never an HTTP operation: its operation
+    names no HTTP method and its encoding is PROTOBUF). A criterion uses a call when it names ``Service.Call`` or ``Service/Call``."""
+    try:
+        messages, calls, _doubts = proto(text)
+    except SpecError:
+        return []
     out = []
-    for m in _PROTO_MSG.finditer(text):
-        name, body = m.group(1), m.group(2)
-        realises = _realised_by(node, name) if node is not None else []
-        if node is not None and not realises:
-            continue
-        fields = [{"name": f.group(3), "type": f.group(2), "number": int(f.group(4)),
-                   "repeated": bool(f.group(1) and "repeated" in f.group(1))} for f in _PROTO_FIELD.finditer(body)]
-        out.append({"id": _iid(name), "kind": "PROTOCOL_MESSAGE", "name": name, "location": f"proto:{name}",
-                    "signature": {"message": name, "fields": fields, "encoding": "PROTOBUF"},
-                    "consumes": [], "produces": [], "realises": realises,
-                    "requirement_nodes": [node.id] if node is not None else [],
-                    "reuse": {"decision": "NEW"}, "status": "PROPOSED",
-                    "binding": {"language": "OTHER", "encoding": "PROTOBUF"},
-                    "semantics": {"operation": f"encode/decode {name}",
-                                  "postconditions": [f"{name} round-trips through its wire encoding"],
-                                  "errors": [], "state_effects": [], "idempotent": True, "version": "1.0"}})
+
+    def add(kind: str, name: str, location: str, signature: dict, realises: list[str], operation: str, post: str, idempotent: bool) -> None:
+        out.append({"id": _iid(name), "kind": kind, "name": name, "location": location, "signature": signature,
+                    "consumes": [], "produces": [], "realises": realises, "requirement_nodes": [node.id] if node is not None else [],
+                    "reuse": {"decision": "NEW"}, "status": "PROPOSED", "binding": {"language": "OTHER", "encoding": "PROTOBUF"},
+                    "semantics": {"operation": operation, "postconditions": [post], "errors": [], "state_effects": [],
+                                  "idempotent": idempotent, "version": "1.0"}})
+    for m in messages:
+        realises = _realised_by(node, m["name"]) if node is not None else []
+        if node is None or realises:
+            add("PROTOCOL_MESSAGE", m["name"], f"proto:{m['name']}", {"message": m["name"], "fields": m["fields"], "encoding": "PROTOBUF",
+                                                                      **({"reserved": m["reserved"]} if m["reserved"] else {})}, realises,
+                f"encode/decode {m['name']}", f"{m['name']} round-trips through its wire encoding", True)
+    for c in calls:
+        name, full = f"{c['service']}.{c['name']}", ".".join(x for x in (c["package"], c["service"]) if x)
+        realises = _realised_by(node, name, f"{c['service']}/{c['name']}") if node is not None else []
+        if node is None or realises:
+            sig = {"event_in": f"{name}.requested", "operation": f"RPC /{full}/{c['name']}", "event_out": f"{name}.completed"}
+            sig.update({k: {"message": c[side], "fields": c[side + "_fields"], **({"stream": True} if c.get(side + "_stream") else {})}
+                        for k, side in (("request", "request"), ("response", "response"))})
+            add("API_OPERATION", name, f"proto:{name}", sig, realises, sig["operation"], f"{name} answers with {c['response']}", False)
     return out
 
 

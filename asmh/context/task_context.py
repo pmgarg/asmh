@@ -937,6 +937,7 @@ class TaskContext:
         items = [CandidateItem("OBJECTIVE", "objective", objective_text(task, list(self.kinds_of(role, kind)), phase=self.phase),
                                "SPEC", pinned=True)]
         model, profile = self.model_of(task)
+        cited = self.source_texts(pid) if kind == "DESIGN" and self.source_texts is not None else ()     # reads files: no store read is open
         with self.store.read() as u:
             project = u.projections.get("project", pid)
             if project is None:
@@ -956,9 +957,8 @@ class TaskContext:
             if kind == "DESIGN" and self.launch_configuration:
                 items.append(CandidateItem("CONSTRAINTS", "startup-settings", STARTUP_SETTINGS_RULE, "SPEC",
                                            pinned=True))
-            if kind == "DESIGN" and self.source_texts is not None:
-                items += [CandidateItem("REQUIREMENT", f"attachment/{f}", _attachment(f, modality, got, self.max_chars), "SPEC")
-                          for f, modality, got in self.source_texts(pid)]
+            items += [CandidateItem("REQUIREMENT", f"attachment/{f}", _attachment(f, modality, got, self.max_chars), "SPEC")
+                      for f, modality, got in cited]
             if kind in DEFECT_REPORT_KINDS:
                 items += self._verification_environment(task)
                 items.append(_merge_rule(run, task, self.phase))

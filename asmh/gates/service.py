@@ -45,7 +45,7 @@ from asmh.gates.applicability import ApplicabilityContext
 from asmh.gates.catalogue import GateCatalogue
 from asmh.thread.api import gate_use_problems
 from asmh.gates.evaluator import (DEFAULT_TRUSTED_VERIFIERS, CheckResult, GateEvaluation, GateRecords, ItemEvidence, WaiverView,
-                                  evaluate_gate, parse_time, transition_for)
+                                  evaluate_gate, parse_time, transition_for, valid_waivers)
 
 RECORD = "gate_status"
 EFFECT = "gate.evaluate"
@@ -146,6 +146,16 @@ class GateService:
                 cur = self.current_binds(view, (subj.get("type"), subject_id))
                 out.append(WaiverView(p.entity_id, gate, tuple(w.get("items") or ()), p.state, d["expires_at"],
                                       cur is not None and cur == d.get("binds_digest")))
+        return out
+
+    def waived(self, subject_id: str, gate: str) -> dict[str, list[str]]:
+        """{item: waiver ids} the waivers in force NOW cover for exactly this subject and gate, by the evaluator's own rule: ACTIVE, not
+        expired, bound to the subject's current digest, every item it names waivable. It says nothing of the items' results, and records nothing."""
+        by_id = {i.id: i for i in self._catalogue().items_of(gate)}
+        out: dict[str, list[str]] = {}
+        for w in valid_waivers(self.waivers(subject_id, gate), gate, by_id, self.clock())[0]:
+            for i in w.items:
+                out.setdefault(i, []).append(w.waiver_id)
         return out
 
     def _snapshot(self, subject_id: str, gate: str) -> tuple[GateEvaluation, list[tuple[str, str]]]:
