@@ -200,6 +200,81 @@ def test_text_that_may_not_be_what_the_page_shows_is_never_certain(why, content,
     assert all(_x(pdf(content, **kw), c) <= 0.5 for c in ("limit 900", "limit 9000", "limit 500", "limit 10"))
 
 
+def at(text, x, y=700, size=12):
+    """``text`` at a place given in points and parts of a point."""
+    return b"BT /F1 %d Tf %.3f %.3f Td (%s) Tj ET\n" % (size, x, y, text.encode("latin-1"))
+
+
+# review 4, A1: what the page shows, beside what the reader said with confidence 1.0
+GROUP = b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</Font<</F1 5 0 R>>>>"
+MASK = {"resources": b"/ExtGState<</M<</SMask<</S/Luminosity/G 6 0 R>>>>/N<</BM/Normal>>/O<</SMask/None>>>>",
+        "more": {6: stream(b"0 0 612 792 re 0 g f 1 g " + show("directors: one", 50, 650), GROUP)}}
+BAND = b"0 600 612 80 re f "
+GAP = b"BT /F1 12 Tf 50 700 Td [(limit) -1250 (5 EUR)] TJ ET "
+LATER_DIGIT = pdf(GAP + at("1", 80.6))                                                            # limit 15 EUR
+LATER_POINT = pdf(show("limit 15 EUR") + at(".", 80.33))                                          # limit 1.5 EUR
+THROUGH_A_MASK = pdf(show("limit 5 EUR") + b"q /M gs " + BAND + b"Q ", **MASK)                    # limit 5 EUR, directors: one
+LONG_NUMBER = pdf(show("limit 5 EUR") + b"q 1 0 0 1 " + b"9".rjust(20, b"0") + b"000 0 cm " + show("limit 77", 50, 600) + b"Q ")
+
+
+def tree(node=None, **objs):
+    """Two pages, "limit 500 EUR" and "limit 7 EUR"; ``node`` replaces the page tree's root and ``o3`` .. the other objects."""
+    o = objects(show("limit 500 EUR"))
+    o[2] = node or b"<</Type/Pages/Kids[3 0 R 7 0 R]/Count 2>>"
+    o[7] = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 8 0 R>>"
+    o[8] = stream(show("limit 7 EUR"))
+    return classic({**o, **{int(k[1:]): v for k, v in objs.items()}})
+
+
+PAGE = objects(b"")[3]
+PAGE_WITH_KIDS = tree(b"<</Type/Pages/Kids[3 0 R]/Count 1>>", o3=PAGE[:-2] + b"/Kids[7 0 R]>>")
+
+
+@pytest.mark.parametrize("why,body", [
+    ("another order", LATER_DIGIT),
+    ("another order", pdf(b"BT /F1 12 Tf 50 700 Td [(limit 1) -190 (5 EUR)] TJ ET " + at(".", 81.5))),
+    ("another order", pdf(show("is") + at("allowed", 85) + at("not", 63.5))),
+    ("another order", pdf(show("limit 5") + show("directors", 50, 600) + at("0", 87))),                     # limit 50, its 0 at the end of the file
+    ("another order", pdf(show("limit 10") + show("volt", 50, 600) + at("2", 93.5, 705, 7))),               # ten squared
+    ("another order", pdf(b"q 0 1 -1 0 800 0 cm " + GAP + at("1", 80.6) + b"Q ")),                          # the same up the page
+    ("raised or lowered digit", pdf(show("limit 10") + at("-3 V", 88, 705, 7))),                            # ten to the minus three
+    ("over other text", LATER_POINT),
+    ("over other text", pdf(show("limit 900") + at("/", 81) + at("/", 88))),                                # struck by thin letters
+    ("soft mask", THROUGH_A_MASK),
+    ("soft mask", pdf(show("limit 5 EUR") + b"q /M gs 90 w 0 640 m 612 640 l S Q ", **MASK)),
+    ("soft mask", pdf(show("limit 5 EUR") + b"q /M gs /N gs " + BAND + b"Q ", **MASK)),                     # a blend mode set later ends no mask
+    ("outside the page", LONG_NUMBER),
+    ("missing or cannot be read", pdf(show("limit 5 EUR") + b"q 1 0 0 1 " + b"9" * 400 + b". 0 cm " + show("limit 77", 50, 600) + b"Q ")),
+])
+def test_what_the_page_shows_otherwise_is_never_certain(why, body):
+    _doubt(body, why)
+    assert all(_x(body, c) <= 0.5 for c in ("limit 5 EUR", "limit 15 EUR", "limit 77", "limit 900", "is allowed", "limit 5", "limit 10"))
+
+
+@pytest.mark.parametrize("body", [
+    PAGE_WITH_KIDS,
+    tree(o7=b"<</Type/Pages/Kids 9 0 R/Count 1/Parent 2 0 R>>"),                                             # a part of the tree that is not there
+    tree(o7=b"<</Type/Pages/Count 1/Parent 2 0 R>>"),
+    tree(b"<</Type/Pages/Kids[3 0 R 7 0 R]/Count 1>>"),                                                      # a viewer that counts shows one page
+    tree(b"<</Type/Pages/Kids[3 0 R 7 0 R]>>"),
+    tree(o7=b"<</Type/Page/Parent 9 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 8 0 R>>"),
+    tree(o7=b"<</Type/Template/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 8 0 R>>"),
+], ids=["page-with-kids", "missing-kids", "no-kids", "wrong-count", "no-count", "other-parent", "other-type"])
+def test_a_page_tree_that_contradicts_itself_is_refused(body):
+    assert read_pdf(tree()) == Reading("limit 500 EUR\nlimit 7 EUR")
+    got = read_pdf(body)
+    assert got.text is None and "page tree" in got.doubts[0] and _x(body, "limit 7 EUR") <= 0.5 and _x(body, "limit 500 EUR") <= 0.5
+
+
+def test_text_in_the_order_of_the_page_is_certain_however_it_is_cut_up():
+    """Words and numbers of a line shown in parts, one after the other; cells apart; a column written after another; a mask put away."""
+    line = at("limit", 50) + at("1", 78) + at(".", 84.7) + at("5", 88) + at("EUR", 98)
+    cells = at("manager", 50, 600) + at("director", 50, 580) + at("500", 150, 600) + at("900", 150, 580)
+    index = at("x", 50, 500) + at("i", 56, 498, 7) + at("n", 56, 505, 7) + at("y", 60, 500)       # an index and an exponent, no number
+    got = read_pdf(pdf(line + cells + index + b"q /M gs /O gs 0 300 612 80 re f Q ", **MASK))
+    assert got.certain and "".join(got.text.split()).startswith("limit1.5EURmanagerdirector500900"), got
+
+
 def test_what_ordinary_documents_do_is_certain():
     """White text on a dark box, a table grid, underlines, a clip around the text, a link, a hidden note, another page size."""
     link = b"/Annots[6 0 R 7 0 R]"
@@ -366,6 +441,24 @@ def test_an_uncertain_reading_asks_the_owner_and_p07_waits_for_the_answer(tmp_pa
     assert thaw(current(p).data)["content"]["low_confidence_extractions"] == []
     review_design(p)
     assert problem(p) is None
+
+
+@pytest.mark.parametrize("body,claim", [
+    (LATER_DIGIT, "limit 5 EUR"), (LATER_POINT, "limit 15 EUR"), (THROUGH_A_MASK, "limit 5 EUR"), (LONG_NUMBER, "limit 77"),
+    (PAGE_WITH_KIDS, "limit 7 EUR")], ids=["later-digit", "later-point", "soft-mask", "long-number", "page-with-kids"])
+def test_a_value_the_page_does_not_show_never_passes_p07_without_the_owner(tmp_path, body, claim):                                 # AT-FR-AC-05
+    """Review 4, A1 on the running plane: each value was stored with confidence 1.0, nobody was asked and P07 was clean."""
+    p, c = _with_file(tmp_path, "docs/policy.pdf", body)
+    comp = submission(p, [api("IF-APPROVE", "POST /approve", [c])])
+    comp["nodes"][0]["sources"] = [{"source_id": "docs/policy.pdf", "modality": "PDF", "extraction": claim, "confidence": 1.0}]
+    submit(p, comp)
+    d = thaw(current(p).data)["content"]
+    assert d["nodes"][0]["sources"][0]["confidence"] < 1.0 and claim in d["low_confidence_extractions"][0]["question"]
+    p.cp.design_stage.step(p.prj)
+    review_design(p)
+    assert problem(p) == "design coverage is INCOMPLETE"
+    (ask,) = p.listing("record:source_extraction")
+    assert "owner" in [a.data["required_role"] for a in p.listing("approval") if a.data["subject"]["id"] == ask.entity_id]
 
 
 def test_a_file_that_cannot_be_read_is_said_to_the_designer_with_the_reason(tmp_path):

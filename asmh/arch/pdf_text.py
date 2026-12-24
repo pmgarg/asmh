@@ -8,9 +8,11 @@ a caller that uses the text without the doubts states more than was read. ``text
 Read: the page tree, page contents and the form XObjects they paint (own Matrix, BBox, Resources), the text operators with their
 position, colour, clipping and what is painted before and after them. Left out of the text, with a doubt: text the page does not
 show at all (render modes 3 and 7, outside the page box or a clipping path). Kept, with a doubt: text that may not be readable
-(colour of its background, painted over, struck through, cut by a clip, under 3 points, printed over other text, mirrored) and letters
-whose meaning is not known (U+FFFD). Not read, with a doubt: pictures, annotations that show something, optional content, patterns,
-drawings that are more than lines, boxes and ovals, attachments, dynamic forms, content that is missing or cannot be decoded.
+(colour of its background, painted over, struck through, cut by a clip, under 3 points, printed over other text, mirrored), letters
+whose meaning is not known (U+FFFD) and text that stands close beside other text of its line in another order than the file shows them.
+Not read, with a doubt: pictures, annotations that show something, optional content, patterns, soft masks (their group can show text),
+drawings that are more than lines, boxes and ovals, attachments, dynamic forms, content that is missing or cannot be decoded. A page
+tree whose nodes contradict each other (a page with kids, a wrong count or parent) is refused: viewers show different pages of it.
 
 NOT detected, so a certain reading rests on it:
 * a font file whose glyph shapes are other characters than the font's own tables say (asmh.arch.pdf_fonts). C10.2 asks for
@@ -18,7 +20,8 @@ NOT detected, so a certain reading rests on it:
   of its text, the one every viewer copies, searches and reads aloud; a table that lies is made on purpose, by who commits the source,
   who could as well state another limit openly. Asking about it would ask about every PDF with an embedded font. So: 1.0, and stated here;
 * letters drawn from separate lines, boxes or ovals only ("l", "0", a pixel font), and what lines, boxes and arrows between texts mean;
-* the order in which texts that stand apart are read (columns, table cells): it is the file's order;
+* the order in which texts that stand apart are read (columns, table cells, more than half a letter height between them): it is the
+  file's order;
 * what a script of the file would change, or a viewer adds that is not in the file.
 
 It reads untrusted bytes: nothing is executed; nesting, object count, decoded size and work are bounded (beyond: no text)."""
@@ -61,6 +64,8 @@ MIRRORED = "mirrored text"
 LETTERS = "letters whose meaning is not known"
 RAISED = "a raised or lowered digit beside a number"
 MASKED = "text under a transparency effect this reader does not compute"
+SOFT_MASK = "something painted through a soft mask, whose own content is not read"
+ORDER = "text placed beside other text in another order than the file shows them"
 
 
 class Reading(NamedTuple):
@@ -202,9 +207,13 @@ class _State:
         self.fill_space = self.stroke_space = "DeviceGray"
         self.tile = False                                    # the fill is a pattern that paints content of its own
         self.fill_alpha = self.stroke_alpha = 1.0
-        self.effect = False                                  # a soft mask or a blend mode
+        self.mask = self.blend = False                       # a soft mask, a blend mode
         self.line = 1.0
         self.font, self.size, self.tc, self.tw, self.tz, self.tl, self.rise, self.mode = None, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0
+
+    @property
+    def effect(self) -> bool:
+        return self.mask or self.blend
 
     def copy(self) -> "_State":
         s = _State.__new__(_State)
@@ -250,6 +259,7 @@ class _Page:
         self.tm = self.tlm = _IDENTITY
         self.run: _Run | None = None
         self.prior: tuple | None = None                      # (end, along, size, last letter) of the text shown last
+        self.before: _Run | None = None                      # the run that ended last
         self.forms: list = []
         parts = doc.get(node.get("Contents"))
         if parts is None and node.get("Contents") is not None:
@@ -340,10 +350,10 @@ class _Page:
             v = self.doc.get(v)
             if key in ("ca", "CA") and isinstance(v, (int, float)):
                 setattr(self.s, "fill_alpha" if key == "ca" else "stroke_alpha", min(1.0, max(0.0, float(v))) * self.group_alpha)
-            elif key in ("SMask", "BM"):
-                mask, blend = g.get("SMask", "None"), self.doc.get(g.get("BM", "Normal"))
-                blend = blend[0] if isinstance(blend, list) and blend else blend
-                self.s.effect = self.doc.get(mask) != "None" or blend not in ("Normal", "Compatible")
+            elif key == "SMask":                             # each stays until it is set again, whatever else a later state sets
+                self.s.mask = v != "None"
+            elif key == "BM":
+                self.s.blend = (self.doc.get(v[0]) if isinstance(v, list) and v else v) not in ("Normal", "Compatible")
             elif key == "LW" and isinstance(v, (int, float)):
                 self.s.line = float(v)
             elif key == "Font" and isinstance(v, list) and len(v) == 2 and isinstance(v[1], (int, float)):
@@ -419,6 +429,8 @@ class _Page:
     def _painted(self, area: _Area, colour: tuple | None, alpha: float) -> None:
         if area.box is None or alpha <= 0:
             return
+        if self.s.mask:
+            self.doubts.add(SOFT_MASK)                       # the mask's group can draw letters, which show through what is painted
         colour = None if self.s.effect else colour
         for run, box in self.shown.near(area.box):
             if self._holds(area, self.s.clips, box) != OUT:
@@ -537,11 +549,9 @@ class _Page:
         self.s.clips += (_Area([[_at(self.s.ctm, *q) for q in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))]]),)
         self.forms.append((x, len(self.saved), alpha))
         self.path = []
-        effect = self.s.effect
         self._content(body, res if isinstance(res, dict) else r)
         self.forms.pop()
         self.s = self.saved.pop()
-        self.s.effect = effect
         (self.tm, self.tlm), self.path = tm, path
 
     def _marked(self, a: list, _r: dict) -> None:
@@ -671,7 +681,7 @@ class _Page:
         near = min(up, size)
         if abs(way[0] - d[0]) + abs(way[1] - d[1]) < 0.01 and -0.28 * near <= along <= 0.12 * near and abs(off) <= 0.05 * near:
             return True
-        if 0.05 * near < abs(off) <= 0.7 * max(up, size) and abs(along) <= 0.3 * near and last.isdigit() and first.isdigit():
+        if 0.05 * near < abs(off) <= 0.7 * max(up, size) and abs(along) <= 0.3 * near and _power(last, first):
             self.doubts.add(RAISED)
         self._gap("\n")
         return False
@@ -682,6 +692,7 @@ class _Page:
         run, self.run = self.run, None
         if run is None or run.first is None:
             return
+        before, self.before = self.before, run
         s = run.s
         a = [(p[0] + f * run.up[0], p[1] + f * run.up[1]) for p in (run.first, run.last) for f in (0.08, 0.6)]       # what makes a letter or digit readable
         box = _bounds(a)
@@ -711,10 +722,35 @@ class _Page:
             self.doc.spend(1)
             if other[0] < box[2] and box[0] < other[2] and other[1] < box[3] and box[1] < other[3]:
                 w = min(box[2], other[2]) - max(box[0], other[0])
-                if w > 0.15 * math.hypot(*run.up):
+                if w > min(0.15 * math.hypot(*run.up), 0.25 * min(box[2] - box[0], other[2] - other[0])):        # a point is narrow
                     self.doubts.add(OVERPRINT)
                     break
+        self._order(run, box, before)
         self.shown.add(box, (run, box))
+
+    def _order(self, run: _Run, box: tuple, before: _Run | None) -> None:
+        """Whether the run stands where the file shows it: a digit put later into the gap before "5" makes "15" of it, and the text
+        says "5 1". Text close beside the run must be the text shown just before it, and stand before it."""
+        up = math.hypot(*run.up)
+        (x, y), (dx, dy) = run.first, run.along
+        words = "".join(run.parts).strip()
+        left: tuple | None = None                            # (its end, the run, whether it matters): the nearest one before this run
+        for other, _box in self.shown.near((box[0] - up, box[1] - up, box[2] + up, box[3] + up)):
+            self.doc.spend(1)
+            size = max(up, math.hypot(*other.up))
+            off = abs((other.first[1] - y) * dx - (other.first[0] - x) * dy)
+            if other.along[0] * dx + other.along[1] * dy < 0.99 or off > 0.7 * size:
+                continue
+            start, end = ((p[0] - x) * dx + (p[1] - y) * dy for p in (other.first, other.last))
+            theirs = "".join(other.parts).strip()
+            after = start - ((run.last[0] - x) * dx + (run.last[1] - y) * dy)
+            raised = off > 0.25 * size                       # an exponent or an index: it matters between digits (RAISED)
+            if -0.3 * size < after <= 0.5 * size and start > 0 and not (raised and not _power(words[-1:], theirs[:1])):
+                self.doubts.add(ORDER)
+            if -0.5 * size <= end < 0.3 * size and start < 0 and (left is None or end >= left[0]):
+                left = (end, other, not raised or _power(theirs[-1:], words[:1]))
+        if left is not None and left[2] and left[1] is not before:
+            self.doubts.add(ORDER)
 
     def _visible(self, s: _State, box: tuple) -> bool:
         """Whether the text has another colour than everything it can stand on: the page (white) and what was painted there before."""
@@ -739,6 +775,11 @@ class _Page:
                 return False
         inks = [(s.fill, s.fill_alpha)] * (s.mode in (0, 2, 4, 6)) + [(s.stroke, s.stroke_alpha)] * (s.mode in (1, 2, 5, 6))
         return any(ink is not None and all(_contrast(_blend(ink, alpha, g), g) >= CONTRAST for g in grounds) for ink, alpha in inks)
+
+
+def _power(last: str, first: str) -> bool:
+    """Whether a letter raised or lowered beside a digit makes another number of it: 10 and a raised 2 or -3."""
+    return last.isdigit() and (first.isdigit() or first != "" and first in "+-\u2212\u2013")
 
 
 def _attached(ch: str) -> bool:
@@ -803,13 +844,18 @@ class _Pages(Document):
         return self.fonts[f]
 
     def pages(self) -> Iterator[dict]:
-        """The pages in document order, each with what it inherits (Resources, MediaBox, CropBox)."""
+        """The pages in document order, each with what it inherits (Resources, MediaBox, CropBox). A viewer finds its way by Type, Kids,
+        Count and Parent, each by another of them: a tree in which they contradict each other shows other pages in another viewer."""
         root = self.get(self.trailer["Root"])
         if not isinstance(root, dict):
             raise Bad("no catalogue")
-        seen, count, stack = set(), 0, [(root.get("Pages"), {})]
+        seen, count, stack = set(), 0, [(root.get("Pages"), {}, None)]
         while stack:
-            ref, inherited = stack.pop()
+            ref, inherited, parent = stack.pop()
+            if isinstance(parent, int):                      # the pages below a node are over: ``ref`` is their stated count
+                if ref != count - parent:
+                    raise Bad("page tree: a count that is not the number of pages")
+                continue
             if isinstance(ref, Ref):
                 if ref in seen:
                     raise Bad("page tree loop")
@@ -817,10 +863,14 @@ class _Pages(Document):
             node = self.get(ref)
             if not isinstance(node, dict):
                 raise Bad("page tree")
+            up, kind, kids = node.get("Parent"), self.get(node.get("Type")), self.get(node.get("Kids"))
+            if up is not None and up != parent or up is None and inherited:
+                raise Bad("page tree: a node that names another parent")
+            if kind not in (None, "Pages" if isinstance(kids, list) else "Page") or "Kids" in node and not isinstance(kids, list):
+                raise Bad("page tree: a page with kids, or a node without them")
             inherited = {**inherited, **{k: node[k] for k in ("Resources", "MediaBox", "CropBox") if self.get(node.get(k)) is not None}}
-            kids = self.get(node.get("Kids"))
             if isinstance(kids, list):
-                stack += [(k, inherited) for k in reversed(kids)]
+                stack += [(self.get(node.get("Count")), {}, count), *((k, inherited, ref) for k in reversed(kids))]
                 continue
             count += 1
             if count > MAX_PAGES:

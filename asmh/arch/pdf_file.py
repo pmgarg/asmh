@@ -138,7 +138,9 @@ class Lexer:
         self.i = m.end()
         w = m.group()
         if _NUMBER.match(w):
-            return float(w) if b"." in w else int(w) if len(w) < 20 else 0.0
+            if len(w) > 100:
+                raise Bad("a number nobody can mean")        # never read as another number: it may say where text stands
+            return float(w) if b"." in w else int(w)
         return {b"true": True, b"false": False}.get(w, Op(w.decode("latin-1")))
 
     def value(self, depth: int, closing: bool = False) -> Any:
