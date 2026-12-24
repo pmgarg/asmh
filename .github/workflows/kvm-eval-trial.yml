@@ -10,9 +10,7 @@ on:
     # not on phase1/ws-exit-realmodel: its pushes only precede a real-model dispatch, which exercises the same composed
     # microVM path and would otherwise wait ~20 minutes behind this job on the one KVM runner (owner, 2026-12-15)
     branches: ["phase1/ws-exit-*", "!phase1/ws-exit-realmodel"]
-    # checkpoint 32 (cold review CP31 F1): E05's scenario module is part of this job's test
-    paths: ["asmh/**", "tests/dev/kvm_eval_trial.py", "tests/dev/e05_sdlc.py", "tests/dev/test_integration_flow.py",
-            "tools/bench_env.py",
+    paths: ["asmh/**", "tests/dev/kvm_eval_trial.py", "tests/dev/test_integration_flow.py", "tools/bench_env.py",
             "tools/build_trial_rootfs.sh", "tools/build_pi_image.sh", ".github/workflows/kvm-eval-trial.yml"]
   workflow_dispatch:
 permissions:
@@ -29,9 +27,7 @@ jobs:
     # registries): `asmh-free` is carried only by the other KVM runner (owner step: add the label there, never
     # on the asmh-paid runner); without it this job waits in the queue instead of landing on the paid runner
     runs-on: [self-hosted, linux, kvm, asmh-free]
-    # checkpoint 32 (cold review CP31 F18): the six trials take ~35 min and E05's three trials ~20-35 min on the KVM
-    # runner; 180 min leaves a slow run its full wall limits, so a time-out is never reported as a cancel
-    timeout-minutes: 180
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # checkpoint 24 / CP23-05: this FREE (push-triggered, branch-code) job proves it cannot open the PAID runner's
