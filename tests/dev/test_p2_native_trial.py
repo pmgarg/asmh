@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from asmh.arch.domain_projects import load_set, variant
-from asmh.core.api import bytes_digest, thaw
+from asmh.core.api import thaw
 from asmh.verify.cxx_profile import PROFILE as CXX_PROFILE
 from asmh.verify.api import TEST_HOST_CHECK, TESTHOST_LANGUAGE
 from tests.dev import phase2_trial as P2T
