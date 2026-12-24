@@ -104,7 +104,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                        services_of: Callable[[str], Mapping] = lambda _pid: {},
                        dependency_lockfile: Path | None = None,
                        verification_config_of: Callable[[], Mapping] | None = None,
-                       environment_ttl_s: float | None = None, phase: int | None = None) -> VerificationPlane:
+                       environment_ttl_s: float | None = None, phase: int | None = None,
+                       repository_toolchains: Mapping[str, Any] | None = None) -> VerificationPlane:
     """Compose the plane of ``project_id`` on ``cp`` (module doc). ``policy`` = {"version", "digest"} of the policy
     bundle in force (the evidence binds it); ``repo_of(task data)`` the candidate repository of a build task;
     ``system_repo_of(pid)`` the integrated product repository; ``dependencies`` B's dependency controller install port
@@ -118,7 +119,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     configuration in force with ``harness_version``)), pinned for the project at its first verification, bound by every
     new evidence record (VerifierService ``identity_of``) and passed as ``environment_digest_of`` to every composed
     currency reader (task/T12 and merge versions, P12 system evidence, product qualification), so evidence of another
-    environment reads STALE at every gate; ``environment_ttl_s`` bounds how long a read identity is reused."""
+    environment reads STALE at every gate; ``environment_ttl_s`` bounds how long a read identity is reused.
+
+    ``repository_toolchains`` (S2.1.1): {"cxx" | "python": executor} the repository index job runs a baseline's own build and
+    test commands with, for repositories ``executor``'s image cannot build."""
     _need(executor=executor, workdir=workdir, evidence_producer=evidence_producer, evidence_store_of=evidence_store_of,
           evidence_status=evidence_status, policy=policy, harness_version=harness_version, product_of=product_of,
           repo_of=repo_of, run_result_of=run_result_of, system_repo_of=system_repo_of,
@@ -209,7 +213,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
         plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
                                                    workdir=work / "repository", clock=cp.clock.iso,
-                                                   runner=ExecutorCommandRunner(executor))
+                                                   runner=ExecutorCommandRunner(executor, repository_toolchains))
         plane.build_job = plane.repository.build_job(build_job)
         register = getattr(cp, "register_repository", None)
         if callable(register):

@@ -155,7 +155,7 @@ def test_build_and_test_commands_are_discovered_from_manifests(tmp_path):
     got = {(c.kind, " ".join(c.argv)) for c in d.commands}
     assert ("TEST", "npm run test") in got and ("BUILD", "npm run build") in got and ("INSTALL", "npm ci") in got
     assert ("TEST", "go test ./...") in got and ("BUILD", "cargo build --manifest-path Cargo.toml") in got
-    assert ("TEST", "ctest --test-dir build --output-on-failure") in got
+    assert ("TEST", "ctest --test-dir build --output-on-failure --no-tests=error") in got
     assert ("BUILD", "make -C . all") in got and ("TEST", "make -C . check") in got
     assert ("TEST", "python -m pytest -q") in got
     assert ("TEST", "go test -race ./...") in got           # from CI

@@ -23,12 +23,13 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import shlex
 import shutil
 import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.repo.api import (CommandRunner, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
@@ -94,28 +95,100 @@ def brownfield_index_verified(view: ReadView, project_id: str, baseline: Mapping
 brownfield_index_verified.needs_view = True
 
 
+PYTHON_PROGRAMS = frozenset({"python", "python3", "pytest", "uv", "poetry", "hatch"})
+CXX_SOURCES = (".c", ".cc", ".cpp", ".cxx")
+
+
+def toolchain_of(argvs: Iterable[Sequence[str]], root: str | Path) -> str:
+    """Which toolchain the commands need: "cxx" for CMake, or for a make build of a repository with C or C++ sources and no
+    Python command; else "python" (the verifier's own)."""
+    programs = {next((x for x in (a[3:] if a[:2] == ["env", "-C"] else a)), "") for a in map(list, argvs)}
+    if programs & {"cmake", "ctest"}:
+        return "cxx"
+    if "make" in programs and not programs & PYTHON_PROGRAMS and any(
+            p.suffix in CXX_SOURCES for p in Path(root).rglob("*") if ".git" not in p.parts):
+        return "cxx"
+    return "python"
+
+
+# the image's Python is read-only: the repository is installed into an environment of the session that sees the image's packages
+_PYTHON_ENV = (
+    'python -m venv --without-pip "$o/venv"',
+    'python -c "import site, sys; print(\\"\\n\\".join(p for p in sys.path if p.endswith(\\"-packages\\")))" > "$o/image.pth"',
+    'mv "$o/image.pth" "$("$o/venv/bin/python" -c "import sysconfig; print(sysconfig.get_path(\\"purelib\\"))")/image.pth"',
+    'printf \'#!/bin/sh\\nexec python -m pytest "$@"\\n\' > "$o/venv/bin/pytest"; chmod +x "$o/venv/bin/pytest"',
+    'export PATH="$o/venv/bin:$PATH" VIRTUAL_ENV="$o/venv"',
+)
+
+
+def session_script(argvs: Sequence[Sequence[str]], timeout_s: int, *, python: bool = True) -> str:
+    """The POSIX shell session that runs the commands one after the other on ONE scratch copy of the read-only tree, so a test
+    finds what the install and the build made. Per command: its exit code, start and end time and the end of its output, as
+    files of the build's output folder. Without network: a dependency that is not in the image makes the command fail."""
+    lines = ['o="$ASMH_BUILD_OUT/session"', 'mkdir -p "$o/src" "$o/home" "$o/res"', 'cp -R /ws/. "$o/src" || exit 90',
+             'cd "$o/src" || exit 90',
+             # the tree carries no Git history: a version derived from tags has none to read
+             'export HOME="$o/home" PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 '
+             'SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0', *(_PYTHON_ENV if python else ())]
+    for n, argv in enumerate(argvs):
+        lines += [f'date +%s > "$o/res/{n}.start"',
+                  f'timeout -s KILL {int(timeout_s)} {shlex.join(argv)} > "$o/log" 2>&1 < /dev/null; c=$?',
+                  f'date +%s > "$o/res/{n}.end"; tail -c 1500 "$o/log" > "$o/res/{n}.log"; echo "$c" > "$o/res/{n}.exit"']
+    return "\n".join(lines + ["exit 0"])
+
+
 class ExecutorCommandRunner:
     """The discovery's `CommandRunner` over the plane's isolated executor (C19): the job tree is mounted read-only and
-    network-less, exactly as a candidate build. ``isolation`` is the class the executor reports; `validate` runs
-    nothing on a class that is not a microVM."""
+    network-less, exactly as a candidate build, and all commands run in one sandbox on a scratch copy in the build's output
+    folder. ``toolchains``: {"cxx" | "python": executor} for repositories the verifier's own image cannot build (default: the
+    plane's executor). ``isolation_for`` is the class the executor that would run reports; `validate` runs nothing on a class
+    that is not a microVM. An exit code is what the repository's own command returned; a missing one is a failure."""
 
-    def __init__(self, executor: Any):
-        self.executor = executor
+    def __init__(self, executor: Any, toolchains: Mapping[str, Any] | None = None):
+        self.executor, self.toolchains = executor, dict(toolchains or {})
 
-    @property
-    def isolation(self) -> str:
-        return str(self.executor.identity().get("isolation") or "UNDECLARED")
+    def executor_for(self, argvs, root) -> Any:
+        return self.toolchains.get(toolchain_of(argvs, root), self.executor)
+
+    def isolation_for(self, argvs, root) -> str:
+        return str(self.executor_for(argvs, root).identity().get("isolation") or "UNDECLARED")
+
+    def run_all(self, argvs, *, cwd: str, commit: str, timeout_s: int) -> list[RunOutcome]:
+        argvs = [list(a) for a in argvs]
+        ex = self.executor_for(argvs, cwd)
+        isolation = str(ex.identity().get("isolation") or "UNDECLARED")
+        with tempfile.TemporaryDirectory(prefix="asmh-disc-") as tmp:
+            ws, out = Path(tmp) / "ws", Path(tmp) / "out"
+            shutil.copytree(cwd, ws, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            ws.chmod(0o755)                     # the job's checkout folder is private to this user; the sandbox is another one
+            try:
+                r = ex.build(ws, ["sh", "-c", session_script(
+                    argvs, timeout_s, python=toolchain_of(argvs, cwd) == "python")], timeout_s * len(argvs) + 60, out)
+                return [self._outcome(out / "session" / "res", n, r, isolation) for n in range(len(argvs))]
+            finally:
+                if (release := getattr(ex, "release", None)) is not None and out.exists():
+                    release(out)                          # the sandbox identity's files, so the scratch folder can go
 
     def run(self, argv, *, cwd: str, commit: str, timeout_s: int) -> RunOutcome:
-        import time
-        t0 = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="asmh-disc-") as tmp:
-            ws = Path(tmp) / "ws"
-            shutil.copytree(cwd, ws, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-            r = self.executor.build(ws, list(argv), timeout_s)
-        body = json.dumps({"exit": r.exit_code, "timed_out": r.timed_out, "log": r.log_tail}).encode()
-        return RunOutcome(-1 if r.exit_code is None else int(r.exit_code), time.monotonic() - t0,
-                          "sha256:" + hashlib.sha256(body).hexdigest(), self.isolation, bool(r.timed_out))
+        return self.run_all([argv], cwd=cwd, commit=commit, timeout_s=timeout_s)[0]
+
+    @staticmethod
+    def _outcome(res: Path, n: int, r: Any, isolation: str) -> RunOutcome:
+        def read(name: str) -> str:
+            p = res / f"{n}.{name}"
+            # a repository's command can write here: a link is not followed, and what is read is bounded
+            if res.is_symlink() or res.parent.is_symlink() or p.is_symlink() or not p.is_file():
+                return ""
+            with p.open("rb") as f:
+                return f.read(4096).decode("utf-8", "replace").strip()
+        code, log = read("exit"), read("log")
+        known = code.isdigit() and not r.timed_out
+        start, end = read("start"), read("end")
+        body = json.dumps({"exit": code, "timed_out": r.timed_out, "log": log}).encode()
+        failed = not known or int(code) != 0
+        return RunOutcome(int(code) if known else -1, float(int(end) - int(start)) if start.isdigit() and end.isdigit()
+                          else 0.0, "sha256:" + hashlib.sha256(body).hexdigest(), isolation,
+                          bool(r.timed_out) or code == "137", (log or r.log_tail)[-600:] if failed else "")
 
 
 class RepositoryUnderstanding:

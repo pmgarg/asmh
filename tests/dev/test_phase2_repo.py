@@ -15,8 +15,9 @@ from asmh.repo.api import RepoIndex
 from asmh.sched.integration.plane import verification_plane
 from asmh.sched.phase2_repo import (IMPACT_RECORD, INDEX_RECORD, brownfield_index_verified)
 from asmh.schemas.registry import k5
-from asmh.verify.service import DockerExecutor, ExecResult
+from asmh.verify.service import DockerExecutor
 from tests.dev import test_integration_flow as IF
+from tests.dev.discovery_world import python_image
 from tests.dev.repo_fixture import git, make_repo
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_verification_plane import _ports
@@ -24,26 +25,26 @@ from tests.dev.test_verification_plane import _ports
 ICTL = {"id": "asmh-integration-controller", "kind": "service"}
 FILES = {"app/__init__.py": "", "app/calc.py": "def add(a, b):\n    return a + b\n",
          "app/other.py": "def neg(a):\n    return -a\n",
-         "Makefile": "build:\n\ttrue\ntest:\n\tpytest\n",
+         "Makefile": "build:\n\ttrue\ntest:\n\tpytest -k nothing_has_this_name\n",
          "tests/test_calc.py": "from app.calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
          "tests/test_other.py": "from app.other import neg\n\ndef test_neg():\n    assert neg(1) == -1\n"}
 
 
 class VM(DockerExecutor):
-    """The executor port reporting a microVM (test stand-in: records the commands, runs nothing)."""
+    """The plane's container executor under a microVM's label (no KVM here): the discovered commands really run."""
     label = "MICROVM"
 
     def __init__(self):
-        super().__init__()
+        super().__init__(image=python_image())
         self.argv = []
 
     def identity(self):
-        return {"isolation": self.label, "executor": "stand-in"}
+        return {**super().identity(), "isolation": self.label}
 
     def build(self, workspace, command, timeout_s, out=None):
         assert not (workspace / ".git").exists()
         self.argv.append(list(command))
-        return ExecResult(1 if "test" in command else 0, False, None, "ran")
+        return super().build(workspace, command, timeout_s, out)
 
 
 class Container(VM):
@@ -95,8 +96,9 @@ def test_the_index_job_binds_the_baseline_and_runs_the_discovered_commands_in_th
     (rec,) = p.listing(f"record:{INDEX_RECORD}")
     d = thaw(rec.data)
     assert (d["commit"], d["tree"]) == (c1, git(repo, "rev-parse", f"{c1}^{{tree}}")) and d["coverage"]["ratio"] == 1.0
-    cmds = {c["kind"]: c["status"] for c in d["discovery"]["commands"]}
-    assert cmds == {"BUILD": "VALIDATED", "TEST": "FAILED"} and len(vm.argv) == 2
+    cmds = {" ".join(c["argv"]): c["status"] for c in d["discovery"]["commands"]}
+    assert cmds == {"make -C . build": "VALIDATED", "make -C . test": "FAILED"}
+    assert len(vm.argv) == 1                                   # one session: a test finds what the build made
     assert ru.step(p.prj) == [] and p.cp.repositories[p.prj] is ru
     with p.store.read() as u:
         v = ReadView(u)

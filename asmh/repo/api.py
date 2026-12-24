@@ -13,7 +13,7 @@ Implementation status is tracked per story in governance/implementation-ledger.j
 """
 from asmh.repo.coverage import CoverageMap, changed_since  # noqa: F401
 from asmh.repo.discovery import (Command, CommandRunner, Discovery, RunOutcome, SANDBOX_ISOLATION,  # noqa: F401
-                                 discover, validate, validated_commands)
+                                 discover, run_order, validate, validated_commands)
 from asmh.repo.impact import COST_LIMIT, Change, analyse, component_of, diff_change  # noqa: F401
 from asmh.repo.index import (EDGE_KINDS, HUB_PREFIXES, RepoIndex, Symbol, build_index, checkout_state,  # noqa: F401
                              normalise_route)
@@ -21,5 +21,5 @@ from asmh.repo.signatures import symbols as language_symbols  # noqa: F401
 
 __all__ = ["COST_LIMIT", "EDGE_KINDS", "HUB_PREFIXES", "SANDBOX_ISOLATION", "Change", "Command", "CommandRunner",
            "CoverageMap", "Discovery", "RepoIndex", "RunOutcome", "Symbol", "analyse", "build_index", "changed_since",
-           "checkout_state", "component_of", "diff_change", "discover", "language_symbols", "normalise_route", "validate",
+           "checkout_state", "component_of", "diff_change", "discover", "language_symbols", "normalise_route", "run_order", "validate",
            "validated_commands"]
