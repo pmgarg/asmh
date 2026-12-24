@@ -212,6 +212,141 @@ def test_the_submit_gate_admits_a_performance_check_only_with_the_calibration(wo
     assert send(lambda pid: p.cp.calibration_ports.get(p.prj))["entity"] == "protected_test"
 
 
+def test_the_qa_person_hands_in_a_record_as_a_signed_file(world, tmp_path, qa):
+    """Composed: the control plane's own ``performance_calibrations`` maintenance job over the files the QA person delivers. The check
+    trusts the QA signature against the register and what the record's own samples show; anyone who can write the directory can only
+    deliver such a record. Probes: absent, empty, altered (with its digest), altered in the store, other machine, other image, older
+    copy, wrong role (the owner's key; a record that names another role), a link, a plane that is not composed and a fault of this host."""
+    cal, sign, _, p = world
+    p.cp.requirement_review_dir = tmp_path / "review"
+    job = p.cp.maintenance(p.prj).jobs["performance_calibrations"].fn
+    d = tmp_path / "review" / p.prj / "performance"
+    assert job() == [] and judge(cal, 1.0)[0] == "UNVERIFIABLE"                                    # absent
+    d.mkdir(parents=True)
+
+    def hand_in(content, name="c.json"):
+        (d / name).write_text(content if isinstance(content, str) else json.dumps(content))
+        out = job()
+        assert not (d / name).exists()                                                              # judged once, then moved aside
+        return out
+    altered = sign()
+    altered["body"]["bound"] = {"ratio_to_baseline": 5.0, "max_ms": round(altered["body"]["median_ms"] * 5.0, 6)}
+    altered["body_digest"] = record_digest(altered["body"])
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "owner")], check=True)
+    for bad, why in (("", "Expecting value"), ("[]", "not a signed calibration"), ("[" * 100_000, "recursion"), (altered, "does not verify"),
+                     (sign(machine={**MACHINE, "machine_id": "sha256:" + "2" * 64}), "another machine"),
+                     (sign(image="sha256:" + "b" * 64), "another image"),
+                     (PC.sign_calibration(sign()["body"], tmp_path / "owner"), "does not verify"),
+                     (sign(edit=lambda b: b["qa"].update(role="OWNER")), "not an ACTIVE QA key"),
+                     (sign(edit=lambda b: b["qa"].update(identity=["x"])), "not an ACTIVE QA key")):
+        (out,) = hand_in(bad)
+        assert out.startswith("refused c.json") and why in out, out
+        assert why in (d / "refused.txt").read_text() and judge(cal, 1.0)[0] == "UNVERIFIABLE"
+    good = sign(now=T0 + timedelta(minutes=30))
+    (tmp_path / "elsewhere.json").write_text(json.dumps(good))
+    (d / "link.json").symlink_to(tmp_path / "elsewhere.json")
+    assert job() == []                                                                              # a link is never followed
+
+    port = p.cp.calibration_ports.pop(p.prj)
+    (d / "good.json").write_text(json.dumps(good))
+    assert job()[0].startswith("waiting good.json") and (d / "good.json").exists()
+    p.cp.calibration_ports[p.prj] = port
+
+    def no_engine():
+        raise RuntimeError("container engine unavailable")
+    was, cal.image_of = cal.image_of, no_engine
+    with pytest.raises(RuntimeError):
+        job()
+    assert (d / "good.json").exists()                                                               # not the record's fault: it waits
+    cal.image_of = was
+    assert job() == [f"registered good.json: {good['body_digest']}"] and job() == []
+    assert judge(cal, 7.9)[0] == "PASS" and judge(cal, 9.0, "slow")[0] == "FAIL"
+    (out,) = hand_in(sign(ratio=3.0))
+    assert "as new or newer" in out and judge(cal, 9.0, "slow2")[0] == "FAIL"                        # an older, looser one
+
+
+def test_phase_1_has_no_calibration_job(tmp_path, producer, verifier):  # noqa: F811
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    p = IF.Platform(SqliteStateStore(tmp_path / "p1.db"), evidence=ev, directory=IF.OPERATOR_DIRECTORY, deployed_phase=1)
+    IF.to_implementation(p)
+    p.cp.requirement_review_dir = tmp_path
+    assert "performance_calibrations" not in p.cp.maintenance(p.prj).jobs
+    p.store.close()
+    ev.close()
+
+
+def test_a_time_bounded_obligation_routes_only_with_its_own_current_calibration(world):
+    """Composed: every router of the plane (P07, the design stage, the compiler, submit, task, system and product qualification) asks the
+    same port. It trusts the QA signature over the digest of the obligation AND its approved criteria texts. Probes: absent, a record of no
+    or another obligation, changed text or bound, a bound the record does not show, expired, revoked, other machine or image, a newer
+    record of the call for something else, phase 1, another route, no port, and a test that leaves the bound unmeasured."""
+    from asmh.core.api import PolicyDenied
+    from asmh.sched.design_stage import capability_gaps
+    from asmh.verify import capabilities as C
+    from tests.dev import test_cp22_route_all_needs as RT
+    from tests.dev import test_verify_protected_store as PS
+    cal, sign, entry, p = world
+    lib = dict(copy.deepcopy(RT.CONVERT), name="at_path", signature={"operation": "at_path"}, binding={"language": "cpp"})
+    ob = copy.deepcopy(RT._ob(RT.composed(), "TO-CONVERT"))
+    ob["contract"]["timing"] = {"max_ms": 200}
+    comp = dict(RT.composed(), interfaces=[lib], test_obligations=[ob])
+    crit = ob["criteria"][0]
+    texts = {**RT.TEXTS, crit: {**RT.TEXTS[crit], "then": "it returns 21.1 within 200 ms"}}
+    port = p.cp.timing_of(p.prj)
+    assert port == cal.timing_problem
+    for owner in (p.cp.design_stage, p.cp.design_compiler, p.cp.verification_controller):
+        assert owner.timing_of(p.prj) == port
+
+    def code(o=ob, t=texts, phase=2, timing=port):
+        route, why = C.obligation_route(o, comp, criteria_texts=t, phase=phase, timing=timing)
+        kw = {"criteria_texts": t, "phase": phase, "timing": timing}
+        one = {**comp, "test_obligations": [o]}
+        assert (capability_gaps(one, **kw) == []) == (C.unrouted_obligations(one, [o["id"]], **kw) == []) == (route is not None)
+        return route or why.code
+
+    def named(o=ob, t=texts):
+        return lambda b: b.update(obligation=PC.obligation_digest(o, t))
+    assert code() == "NEED_TIMING"
+    cal.register(sign())                                                                            # of no obligation
+    assert code() == "NEED_TIMING"
+    cal.register(sign(now=T0 + timedelta(minutes=1), edit=named({**ob, "id": "TO-OTHER"})))
+    assert code() == "NEED_TIMING"
+    cal.register(sign(now=T0 + timedelta(minutes=2), edit=named()))
+    assert code() == C.TEST_HOST_CHECK
+    assert code(timing=None) == "NEED_TIMING" and code(phase=1) != C.TEST_HOST_CHECK
+    assert code(t={**texts, crit: {**texts[crit], "then": "it returns 21.1 within 100 ms"}}) == "NEED_TIMING"
+    assert code(o={**ob, "contract": {**ob["contract"], "timing": {"max_ms": 100}}}) == "NEED_TIMING"
+    assert not C.timing_covered(C.BLACK_BOX_TEST, ob, texts, 2, port)
+    for name, other in (("machine_of", lambda: {**MACHINE, "kernel": "6.2"}), ("now", lambda: T0 + timedelta(days=91)),
+                        ("image_of", lambda: "sha256:" + "b" * 64)):
+        was = getattr(cal, name)
+        setattr(cal, name, other)
+        assert code() == "NEED_TIMING", name
+        setattr(cal, name, was)
+
+    def send(*checks):
+        content = body(*checks)
+        t = PS.ptest(criterion=crit, mode="BLACK_BOX", oid=ob["id"], body=content)
+        t["body"]["language"] = TT.LANGUAGE
+        return RT.submit(RT.Ports(), test=t, body=content, phase=2, obligation_of=lambda pid, x: ob, compilation_of=lambda pid: comp,
+                         approved_criteria_of=lambda pid: list(texts), criteria_texts_of=lambda pid: texts, calibrations_of=lambda pid: cal)
+    values = (check("v", "number", ".a[1]", 1), check("w", "number", ".a[2]", 2))
+    with pytest.raises(PolicyDenied, match="needs the PERFORMANCE check"):
+        send(*values)
+    assert send(FAST, *values)["entity"] == "protected_test"
+
+    entry["status"] = "REVOKED"
+    assert code() == "NEED_TIMING"
+    entry["status"] = "ACTIVE"
+    assert code() == C.TEST_HOST_CHECK
+    cal.register(sign(now=T0 + timedelta(minutes=3)))                                               # the newest of the call names nothing
+    assert code() == "NEED_TIMING"
+    tight = {**ob, "contract": {**ob["contract"], "timing": {"max_ms": 5}}}
+    cal.register(sign(now=T0 + timedelta(minutes=4), edit=named(tight)))                            # signed, but its bound is 8 ms
+    assert code(o=tight) == "NEED_TIMING" and "does not show" in port(tight, texts)
+
+
 @needs_native
 def test_the_tool_measures_the_baseline_and_the_verifier_session_uses_the_record(world, tmp_path, qa, monkeypatch, capsys):
     """The tool's own logic on a tiny library, with a named TEST machine; the bound is loose, because this container is no benchmark
@@ -233,7 +368,11 @@ def test_the_tool_measures_the_baseline_and_the_verifier_session_uses_the_record
             str(tmp_path / "k.pub"), "--use", "DEVELOPMENT", "--ratio", "50", "--runs", "3", "--samples", "20", "--out",
             str(tmp_path / "body.json")]
     assert TOOL.main([*args, "--check", "valid"]) == 1 and "no PERFORMANCE check" in capsys.readouterr().err
+    ob, texts = {"id": "TO-FAST", "criteria": ["AC-1"], "contract": {"timing": {"max_ms": 60000}}}, {"AC-1": {"then": "in time"}, "AC-2": {}}
+    (tmp_path / "ob.json").write_text(json.dumps({"obligation": ob, "criteria_texts": texts}))
+    args += ["--obligation", str(tmp_path / "ob.json")]
     assert TOOL.main([*args, "--check", "fast"]) == 0, capsys.readouterr().err
+    assert json.loads((tmp_path / "body.json").read_text())["obligation"] == PC.obligation_digest(ob, texts)
     assert TOOL.main(["sign", "--body", str(tmp_path / "body.json"), "--key", str(qa), "--out", str(tmp_path / "cal.json")]) == 0
     from asmh.verify.native_verify import NativeToolchain
     from asmh.verify.service import freeze

@@ -55,7 +55,7 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                           evidence_status: Callable[..., str], policy_digest_of: Callable[[str], str | None],
                           environment_digest_of: Callable[[], str | None] | None,
                           product_suite_of: Callable[[str], tuple[str, str] | None] | None = None,
-                          phase: int = 1) -> Callable[[Any, str], dict]:
+                          phase: int = 1, timing: Any = None) -> Callable[[Any, str], dict]:
     """``fn(view, project_id) -> scope`` (see the module docstring). The ports are the ones A composes for
     ``system_evidence`` (P12), so qualification and system verification judge evidence the same way."""
 
@@ -81,7 +81,7 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
             texts = criteria_texts(view, project_id)     # N4-04: routed with the approved criteria texts
             for e in sc["expected"]:
                 o = by_id.get(e["id"], {})
-                route, rwhy = obligation_route(o, comp, criteria_texts=texts, phase=phase)
+                route, rwhy = obligation_route(o, comp, criteria_texts=texts, phase=phase, timing=timing)
                 obligations.append({"id": e["id"], "criteria": list(sc["obligation_criteria"].get(e["id"], [])),
                                     "tier": o.get("tier"), "route": route})
                 if route is None:

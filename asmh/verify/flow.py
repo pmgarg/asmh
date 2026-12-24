@@ -185,6 +185,7 @@ class _Job:
 
 @dataclass
 class VerificationController:
+    timing_of = staticmethod(lambda _pid: None)     # decision 9: project id -> the routers' `timing` port (set by the control plane)
     engine: Any
     verifier: Any                 # VerifierService
     publisher: Any                # EvidencePublisher
@@ -272,7 +273,7 @@ class VerificationController:
             raise PolicyDenied(f"verification refused: {mismatch} (Fverify-02: the committed set is verified, "
                                "never a caller's)")
         unrouted = current_unrouted(self.engine, pid, committed if committed is not None
-                                    else [e.get("id") for e in expected], phase=self.phase)
+                                    else [e.get("id") for e in expected], phase=self.phase, timing=self.timing_of(pid))
         if unrouted:
             # CP22-05: re-checked here from committed state whoever built the job (no alternate route): refused before
             # any attempt or verifier call; the worker takes the bounded refusal route (_verification_error)

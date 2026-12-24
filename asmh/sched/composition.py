@@ -947,7 +947,7 @@ class ControlPlane:
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
                                              compiler=lambda: self.design_compiler,
-                                             protected_readiness=self._protected_readiness,
+                                             protected_readiness=self._protected_readiness, timing_of=self.timing_of,
                                              automated_research=(self._research_resolved
                                                                  if self.research_factory is not None else None)).predicates()),
                  ("B", self.approval_guards.guards()),
@@ -1041,10 +1041,10 @@ class ControlPlane:
         if self.deployed_phase >= 2:
             self.design_compiler = DesignCompiler(self.engine, self.approvals, self.clock.dt,
                                                   repository_of=self.repositories.get, trace_versions=self._trace_versions,
-                                                  waits=self.waits)
+                                                  waits=self.waits, timing_of=self.timing_of)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
-                                                 compiler=self.design_compiler, phase=self.deployed_phase,
+                                                 compiler=self.design_compiler, phase=self.deployed_phase, timing_of=self.timing_of,
                                                  waits=self.waits,   # Fruntime-02: a spent/unrevised stage -> owner
                                                  before=(self.phase2_research.step if self.phase2_research is not None
                                                          else None))
@@ -3421,6 +3421,12 @@ class ControlPlane:
         `require_microvm=True`, which refuses a plane without a microVM."""
         return verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=require_microvm)
 
+    def timing_of(self, project_id: str) -> Any:
+        """Owner decision 9: the routers' ``timing`` port of the project's performance calibrations (None: no plane, no signer register or
+        phase 1, so every time bound stays refused)."""
+        cal = self.calibration_ports.get(project_id)
+        return None if cal is None else cal.timing_problem
+
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
         verification controller; B's evidence_current_signed (composed above) decides T12. The controller owns the
@@ -3429,6 +3435,7 @@ class ControlPlane:
         # CR-0026 addendum (FR-VR-09): C02.checkpoints records the start checkpoint a regression against the task's
         # start tree is repaired from (asmh.verify.regression start_history; restored by run.create_or_resume)
         vc.start_checkpoint = self.checkpoints.tag_start
+        vc.timing_of = self.timing_of
         vc.register(self.dispatcher)
         self.verification_controller = vc        # checkpoint 29: the maintenance cancellation job's stop port
         return vc
@@ -4078,7 +4085,7 @@ class ControlPlane:
                            # the values the test must OBSERVE (the Then's); the Given/When values are setup a
                            # black-box test may not be able to name (e.g. a file the installer wrote)
                            values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol,
-                           phase=self.deployed_phase)
+                           phase=self.deployed_phase, timing=self.timing_of(project_id))
         vac = self.vacuity_of(project_id)                  # N2-15: this project's own executor and test port
         if vac is not None:
             self._vacuity_run(store, handle, *vac)

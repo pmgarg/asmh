@@ -902,8 +902,18 @@ class RequestBuilder:
                     "required_policies": list(t.get("required_policies") or ()),
                     "required_model_features": list(t.get("required_model_features") or ()),
                     "min_context_tokens": self._min_ctx, "model_profile": profile}
-        lease = {"lease_id": t.get("lease_id"), "fencing_token": t.get("lease_token"),
-                 "expires_at": rfc3339(datetime.fromtimestamp(t["lease_expires"], timezone.utc))}
+        if op == "cancel":
+            # built before anything about the lease: a task's own exit (K2 T10, T20) and the cancel timeout clear the
+            # lease in the step that leaves the run CANCELLING, and that run must still be told to stop (K1 s7)
+            return {"run_id": run_id, "idempotency_key": idempotency_key, "reason": "control plane cancel",
+                    "deadline": rfc3339(self._clock() + timedelta(seconds=self._cancel_s))}
+        if op not in ("start", "resume"):
+            raise ValidationError(f"unknown K1 operation {op!r}")
+        expires = t.get("lease_expires")
+        if t.get("lease_id") is None or isinstance(expires, bool) or not isinstance(expires, (int, float)):
+            raise Conflict(f"run {run_id}: its task holds no lease, so there is nothing to {op} it under (fail closed)")
+        lease = {"lease_id": t["lease_id"], "fencing_token": t.get("lease_token"),
+                 "expires_at": rfc3339(datetime.fromtimestamp(expires, timezone.utc))}
         if op == "start":
             mode, cp = r.get("mode", "START"), None
             if mode == "RESTART":
@@ -934,15 +944,10 @@ class RequestBuilder:
             if self._started is not None:
                 self._started(run_id, start)
             return start
-        if op == "resume":
-            cp = r.get("checkpoint")
-            if not isinstance(cp, Mapping):
-                raise Conflict(f"run {run_id} has no checkpoint to resume from")
-            return {"run_id": run_id, "idempotency_key": idempotency_key, "new_lease": lease, "checkpoint": dict(cp)}
-        if op == "cancel":
-            return {"run_id": run_id, "idempotency_key": idempotency_key, "reason": "control plane cancel",
-                    "deadline": rfc3339(self._clock() + timedelta(seconds=self._cancel_s))}
-        raise ValidationError(f"unknown K1 operation {op!r}")
+        cp = r.get("checkpoint")
+        if not isinstance(cp, Mapping):
+            raise Conflict(f"run {run_id} has no checkpoint to resume from")
+        return {"run_id": run_id, "idempotency_key": idempotency_key, "new_lease": lease, "checkpoint": dict(cp)}
 
 
     def _restart_checkpoint(self, r: Mapping[str, Any]) -> dict[str, Any] | None:

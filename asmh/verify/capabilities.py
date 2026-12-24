@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import builtins
 import re
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.reason import Reason
@@ -532,8 +532,21 @@ def runtime_languages(route: str, phase: int = 1) -> frozenset[str]:
     return own | NATIVE_LANGUAGES if route == PRODUCT_JOURNEY and phase >= NATIVE_PHASE else own
 
 
+# owner decision 9 (CR-0022): (obligation, criteria texts) -> why no current calibration covers the obligation's time bound (None: one
+# does; asmh.verify.performance_calibration.PerformanceCalibrations.timing_problem). Every router defaults to none: refused
+Timing = Callable[[Mapping, Mapping], "str | None"]
+
+
+def timing_covered(route: str, obligation: Mapping, criteria_texts: Mapping | None, phase: int, timing: Timing | None) -> bool:
+    """Whether the obligation's time bound is judged by the calibrated performance check: only on the test host route from phase 2, for
+    an obligation with a timing contract that a CURRENT calibration names. Everything else keeps the NEED_TIMING refusal."""
+    contract = obligation.get("contract")
+    return (phase >= NATIVE_PHASE and route == TEST_HOST_CHECK and timing is not None and isinstance(contract, Mapping)
+            and bool(contract.get("timing")) and timing(obligation, criteria_texts or {}) is None)
+
+
 def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
-                   criteria_texts: Mapping | None = None, phase: int = 1) -> str | None:
+                   criteria_texts: Mapping | None = None, phase: int = 1, calibrated: bool = False) -> str | None:
     """Why ``route`` cannot honour this obligation under its register entry (None: it can): a timing bound, concurrent
     requests, dependency services, published events, a non-Python interface binding, or a test level no executor runs.
     CP21-02: the needs are read from every step, effect and covered criterion text (``criteria_texts``), as whole
@@ -545,7 +558,7 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
     level = obligation.get("level")
     if level in UNSUPPORTED_LEVELS and level not in cap.get("levels", ()):
         return _r("NEED_LEVEL", f"{oid}: level {level} needs {UNSUPPORTED_LEVELS[level]}")
-    if isinstance(contract.get("timing"), Mapping) and contract["timing"]:
+    if isinstance(contract.get("timing"), Mapping) and contract["timing"] and not calibrated:      # calibrated: _timing_covered
         return _r("NEED_TIMING", f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified "
                                  "harness; the verifier's test traffic crosses a container network or vsock relay "
                                  "whose timing is not calibrated")
@@ -569,7 +582,7 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
     if not cap.get("events") and (m := _EVENT_RE.search(text)):
         return _r("NEED_EVENTS", f"{oid}: a published event or message ({m.group(0)!r} in its steps, effects or "
                                  "criterion text) needs an event/message bus the verifier can observe")
-    if (m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text)):
+    if not calibrated and (m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text)):
         return _r("NEED_TIMING", f"{oid}: a timing bound ({m.group(0)!r} in its steps, effects or criterion text) "
                                  "needs a latency-qualified harness; the verifier's test traffic timing is not "
                                  "calibrated")
@@ -851,7 +864,7 @@ def _criteria_text(obligation: Mapping, criteria_texts: Mapping) -> str:
 
 
 def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criteria_texts: Mapping,
-                phase: int = 1) -> str | None:
+                phase: int = 1, timing: Timing | None = None) -> str | None:
     """CP20-03: why ``route`` cannot verify everything this obligation needs (None: it can). Every route is checked
     against every need, whatever chose it: the trigger, each assertion operator, each expected-result kind (outputs,
     state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
@@ -862,7 +875,7 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criter
     interface its ref names (coverage_problem), the needs written in any step, effect or covered criterion text
     (register_limit), and a covered criterion with no approved text when texts are given (its needs are unknown)."""
     _require_texts(criteria_texts)
-    return next((why for _cls, why in _coverage(route, obligation, compilation, criteria_texts, phase) if why), None)
+    return next((why for _cls, why in _coverage(route, obligation, compilation, criteria_texts, phase, timing) if why), None)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1034,7 +1047,7 @@ def _clarify(oid: Any, where: str, cls: str, m: re.Match) -> Reason:
                                     "measurably (bounded escalation as a verifier capability gap)")
 
 
-def _text_need(route: str, oid: Any, where: str, text: str) -> Reason | None:
+def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = False) -> Reason | None:
     """The first unsupported or unresolved need in one field's text (lower-cased, whitespace collapsed)."""
     cap = CAPABILITIES[route]
     if not text:
@@ -1050,7 +1063,7 @@ def _text_need(route: str, oid: Any, where: str, text: str) -> Reason | None:
                                          f"{route} route never starts")
     if not cap.get("events") and (m := _EVENT_RE.search(text)):
         return _r("NEED_EVENTS", f"{oid}: {where} needs a published event or message ({m.group(0)!r})")
-    if m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text):
+    if not calibrated and (m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text)):
         return _r("NEED_TIMING", f"{oid}: {where} needs a timing bound ({m.group(0)!r}); the verifier's test traffic "
                                  "timing is not calibrated")
     if not cap.get("restart") and (m := _RESTART_RE.search(text)):
@@ -1068,7 +1081,7 @@ def _norm_text(parts: Any) -> str:
     return " ".join(" ".join(s for s in _strings(parts) if s).lower().split())
 
 
-def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> list[tuple[str, Reason | None]]:
+def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calibrated: bool = False) -> list[tuple[str, Reason | None]]:
     """(need class, problem) per field: every text an obligation or its criteria can state a need in, each on its
     own, including the data fields (inputs, trigger payload, assertions) earlier rounds treated as needless data."""
     oid = obligation.get("id")
@@ -1097,7 +1110,7 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> li
         ("assertion", "its assertions", _data_text([[a.get("subject"), a.get("expected")] for a in assertions])),
         ("cleanup", "its cleanup", _norm_text(contract.get("cleanup"))),
     ]
-    out = [(cls, _text_need(route, oid, where, text)) for cls, where, text in fields]
+    out = [(cls, _text_need(route, oid, where, text, calibrated)) for cls, where, text in fields]
     # Fverify-01 (FR-VR-29): an NFR's acceptance is a measurable bound (latency, load, availability, ...); no phase 1
     # route measures one, so it is never routed as covered: a capability gap (P07 escalates it to the owner)
     out.append(("criteria", _r("NEED_NFR_ACCEPTANCE", f"{oid}: it verifies {'; '.join(nfr)}, whose measurable "
@@ -1106,12 +1119,12 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> li
                 if nfr else None))
     timed = [a.get("subject") for a in assertions if _SUBJECT_TIMING_RE.search(_data_text(a.get("subject")))]
     out.append(("timing", _r("NEED_TIMING", f"{oid}: assertion subject(s) {timed} observe elapsed time, which needs a "
-                                            "latency-qualified harness") if timed else None))
+                                            "latency-qualified harness") if timed and not calibrated else None))
     return out
 
 
 def _coverage(route: str, obligation: Mapping, compilation: Mapping,
-              criteria_texts: Mapping, phase: int = 1) -> list[tuple[str, Reason | None]]:
+              criteria_texts: Mapping, phase: int = 1, timing: Timing | None = None) -> list[tuple[str, Reason | None]]:
     """(need class, problem or None) for every check of every need class, in the order route_needs reports them."""
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
@@ -1158,7 +1171,8 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
         out.append(("state", _r("NEED_RESTART", f"{oid}: a criterion it covers needs a restart of the candidate, "
                                 f"which the {route} route cannot request")
                     if restart_need(_criteria_text(obligation, criteria_texts)) else None))
-    lim = register_limit(obligation, compilation, route, criteria_texts=criteria_texts, phase=phase)
+    calibrated = timing_covered(route, obligation, criteria_texts, phase, timing)
+    lim = register_limit(obligation, compilation, route, criteria_texts=criteria_texts, phase=phase, calibrated=calibrated)
     out.append(({"NEED_LEVEL": "interface", "NEED_LANGUAGE": "interface", "NEED_CONCURRENCY": "concurrency",
                  "NEED_DEPENDENCY": "dependency", "NEED_EVENTS": "event"}.get(getattr(lim, "code", ""), "timing"),
                 lim))
@@ -1170,17 +1184,17 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     asserted = [a for a in contract.get("assertions") or () if isinstance(a, Mapping) and a.get("operator")]
     out.append(("assertion", None if asserted else _r("NEED_ASSERTION", f"{oid}: it states no assertion, so nothing "
                                                        "shows what the route must observe")))
-    out += _field_needs(route, obligation, criteria_texts)
+    out += _field_needs(route, obligation, criteria_texts, calibrated)
     return out
 
 
 def route_coverage(route: str, obligation: Mapping, compilation: Mapping, *,
-                   criteria_texts: Mapping, phase: int = 1) -> dict[str, list[Reason]]:
+                   criteria_texts: Mapping, phase: int = 1, timing: Timing | None = None) -> dict[str, list[Reason]]:
     """CP22-05: {need class: the problems found for it} for EVERY class in NEED_CLASSES; a class is covered only when
     its list is empty. route_needs refuses unless every class is covered (it reports the first problem)."""
     _require_texts(criteria_texts)
     out: dict[str, list[Reason]] = {c: [] for c in NEED_CLASSES}
-    for cls, why in _coverage(route, obligation, compilation, criteria_texts, phase):
+    for cls, why in _coverage(route, obligation, compilation, criteria_texts, phase, timing):
         if why:
             out.setdefault(cls, []).append(why)
     return out
@@ -1234,7 +1248,7 @@ def _choose(obligation: Mapping, compilation: Mapping, phase: int = 1) -> tuple[
 
 
 def obligation_route(obligation: Mapping, compilation: Mapping, *,
-                     criteria_texts: Mapping, phase: int = 1) -> tuple[str | None, str | None]:
+                     criteria_texts: Mapping, phase: int = 1, timing: Timing | None = None) -> tuple[str | None, str | None]:
     """(route, None) for the route that verifies this test obligation of the approved design, or (None, reason) naming
     the capability no phase 1 route has. Tier-2 obligations need a CONTROLLER_OBSERVED route. CP20-03: the chosen route
     is then checked against every need of the obligation (route_needs); no route returns early. ``phase``: the control
@@ -1243,15 +1257,15 @@ def obligation_route(obligation: Mapping, compilation: Mapping, *,
     route, why = _choose(obligation, compilation, phase)
     if route is None:
         return None, why
-    why = route_needs(route, obligation, compilation, criteria_texts=criteria_texts, phase=phase)
+    why = route_needs(route, obligation, compilation, criteria_texts=criteria_texts, phase=phase, timing=timing)
     return (None, why) if why else (route, None)
 
 
-def design_routes(compilation: Mapping, *, criteria_texts: Mapping, phase: int = 1
+def design_routes(compilation: Mapping, *, criteria_texts: Mapping, phase: int = 1, timing: Timing | None = None
                   ) -> dict[str, tuple[str | None, str | None]]:
     """{obligation id: obligation_route(...)} for every test obligation of a design compilation (``criteria_texts``:
     the approved criteria's given/when/then, asmh.verify.api.criteria_texts(view, project))."""
-    return {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts, phase=phase)
+    return {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts, phase=phase, timing=timing)
             for o in compilation.get("test_obligations") or () if isinstance(o, Mapping) and o.get("id")}
 
 
@@ -1261,7 +1275,8 @@ def unroutable(compilation: Mapping, *, criteria_texts: Mapping, phase: int = 1)
             if r is None and why]
 
 
-def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_texts: Mapping, phase: int = 1) -> list[str]:
+def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_texts: Mapping, phase: int = 1,
+                         timing: Timing | None = None) -> list[str]:
     """CP22-05: the routing reason of every listed obligation (by id) of the CURRENT compilation that has no route
     (empty: each has one), for the gates that do not admit tests but rely on them (task verification/merge, system
     verification): a route accepted when a test was admitted is re-checked against the current approved criteria,
@@ -1276,17 +1291,17 @@ def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_
         if o is None:
             out.append(f"{oid}: not an obligation of the current design compilation")
             continue
-        route, why = obligation_route(o, compilation, criteria_texts=criteria_texts, phase=phase)
+        route, why = obligation_route(o, compilation, criteria_texts=criteria_texts, phase=phase, timing=timing)
         if route is None:
             out.append(str(why))
     return out
 
 
 def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapping, *,
-                           criteria_texts: Mapping, phase: int = 1) -> str | None:
+                           criteria_texts: Mapping, phase: int = 1, timing: Timing | None = None) -> str | None:
     """For protected_test.submit and the TEST_REVIEW binding: why this test cannot be the obligation's verification
     (None: it can). A BLACK_BOX test for an obligation routed elsewhere, or for one no route verifies, is refused."""
-    route, why = obligation_route(obligation, compilation, criteria_texts=criteria_texts, phase=phase)
+    route, why = obligation_route(obligation, compilation, criteria_texts=criteria_texts, phase=phase, timing=timing)
     if route is None and design_defect(why):
         # a design defect (by the reason's CODE, C1-08: never its wording), refused by the design checks; the test is
         # judged by its mode

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import bytes_digest, thaw
+from asmh.verify.cxx_profile import PROFILE as CXX_PROFILE
 from asmh.verify.api import TEST_HOST_CHECK, TESTHOST_LANGUAGE
 from tests.dev import phase2_trial as P2T
 from tests.dev import test_cli_product as TCP
@@ -134,8 +135,14 @@ def _manifest(criteria, *, prohibitions=(), interfaces=None):
     return m
 
 
+def choose_cxx_profile(monkeypatch):
+    """The trial project commits the C++ profile, which a C++ product needs from phase 2 on (owner decision 7, CR-0056)."""
+    monkeypatch.setattr(IF, "TRIAL_PROFILES", [CXX_PROFILE])
+
+
 @pytest.fixture
 def library(monkeypatch):
+    choose_cxx_profile(monkeypatch)
     monkeypatch.setattr(IF, "TRIAL_REQUEST", LIB)
     monkeypatch.setattr(IF, "TRIAL_PRODUCT", PRODUCT)
     monkeypatch.setattr(IF, "dev_qa_manifest", _manifest)
@@ -227,6 +234,7 @@ def _cli_manifest(criteria, *, prohibitions=(), interfaces=None):
 
 @pytest.fixture
 def command(monkeypatch):
+    choose_cxx_profile(monkeypatch)
     monkeypatch.setattr(IF, "TRIAL_REQUEST", CLI)
     monkeypatch.setattr(IF, "TRIAL_PRODUCT", CLI_PRODUCT)
     monkeypatch.setattr(IF, "dev_qa_manifest", _cli_manifest)
@@ -264,6 +272,108 @@ def test_a_command_that_exits_wrongly_is_refused_by_its_protected_test(store, ev
     refused = [a["action"] for a in rec.actions if a["actor"] == "verification" and a["action"].startswith("T12_REFUSED")]
     assert refused and "level 1" not in refused[0], (rec.outcome, rec.actions[-12:])
     assert not [t for t in p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"] and rec.outcome != "DONE"
+
+
+# ------------------------------------------------------------------ a command no protected test can run
+# Owner decision 2 of 2026-12-24 (CR-0053): the test host runs C and C++ commands only (is_tested_command). A pure command of the
+# product written in another language, here Python, has no tier 2 command test: its criterion is CLI-only (CR-0018), and it
+# writes no file for a journey to check. The QA-attested check of what it prints is the only evidence it can get. Trusted: the
+# approved design (which command, declared pure), the QA signature over the manifest and the controller's product session.
+SCRIPT = {"text": "Build a C++17 library function numlib::median and a Python command nummedian. The function numlib::median returns 2.5 for "
+                  "4, 1, 3, 2. For the input 4 1 3 2 the command nummedian prints 2.5."}
+SCRIPT_SPEC = [
+    ("Median of an even count", ("S1.a", "S2.a"), "the library numlib with the header numlib/numlib.hpp built as C++17",
+     "numlib::median is called with 4, 1, 3, 2", "it returns 2.5", SPEC[1][5]),
+    ("Printed median", ("S3.a",), "the installed Python command nummedian", "nummedian is run with the input 4 1 3 2", "it prints 2.5", None),
+]
+NUMMEDIAN_PY = """#!/usr/bin/env python3
+import sys
+xs = sorted(float(w) for w in sys.stdin.read().split())
+n = len(xs) // 2
+print(xs[n] if len(xs) % 2 else (xs[n - 1] + xs[n]) / 2)
+"""
+
+
+def _script_files(script=NUMMEDIAN_PY) -> dict[str, str]:
+    files = {k: v.replace("nummedian", "nummedian-core") if k in ("build.sh", "install.sh") else v for k, v in _cli_files().items()}
+    files["nummedian.py"] = script
+    for f, old, new in (("build.sh", "tar -czf", 'cp nummedian.py "$out"/build/pkg/nummedian\nchmod 755 "$out"/build/pkg/nummedian\ntar -czf'),
+                        ("build.sh", "lib include nummedian-core", "lib include nummedian-core nummedian"),
+                        ("install.sh", '/build/pkg/nummedian-core" "$PREFIX/"',
+                         '/build/pkg/nummedian-core" "$PREFIX/"\n  cp "${DEV_BUILD:-$DEV_TREE}/build/pkg/nummedian" "$PREFIX/"')):
+        assert files[f].count(old) == 1, (f, old, files[f])
+        files[f] = files[f].replace(old, new)
+    return files
+
+
+def _script_design(p, t):
+    by = lambda word: sorted(c for c, x in _criteria(p).items() if word in x["when"])      # noqa: E731
+    lib = {**P2T.iface("IF-MEDIAN", "LIBRARY_API", {"symbol": "numlib::median", "parameters": [{"name": "xs", "type": "vector<double>"}],
+                                                    "returns": "double"}, by("numlib::median"), pure=True,
+                       breaking_change_policy="NEW_VERSION"), "binding": {"language": "CPP", "encoding": "BINARY"}}
+    cmd = {**P2T.iface("IF-NUMMEDIAN", "CLI_COMMAND", {"command": "nummedian", "arguments": ["--version"], "exit_codes": [0, 2]},
+                       by("nummedian is run"), pure=True, breaking_change_policy="NEW_VERSION"),
+           "binding": {"language": "PYTHON", "encoding": "OTHER"}}
+    return [("design_compilation.submit", "artifact", {"compilation": P2T.submission(p, [lib, cmd], domain="CLI_OR_LIBRARY")})]
+
+
+def _printing(oracle):
+    def manifest(criteria, *, prohibitions=(), interfaces=None):
+        from asmh.verify.api import cli_only_criteria
+        m = _cli_manifest(criteria)
+        cli = sorted(set(cli_only_criteria(list(interfaces or ()))) & set(criteria))
+        m["checks"] = [dict(m["checks"][0], id="library", criteria=sorted(set(criteria) - set(cli)) or cli),
+                       dict(m["checks"][0], id="printed", criteria=cli or sorted(criteria), oracle=oracle)]
+        return m
+    return manifest
+
+
+PRINTS = {"type": "EXPECTED_OUTPUT", "field": "stdout", "expected": "2.5\n"}
+
+
+@needs_native
+@pytest.mark.parametrize("store", ["memory"], indirect=True)
+@pytest.mark.parametrize("oracle, script", [
+    (PRINTS, NUMMEDIAN_PY),
+    ({"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 0}, NUMMEDIAN_PY),
+    (PRINTS, "#!/usr/bin/env python3\n")], ids=["attested-output", "exit-0-is-no-evidence", "silent-command"])
+def test_a_pure_command_without_a_protected_test_is_verified_only_by_its_attested_output(  # noqa: F811
+        store, evidence, base_registry, tmp_path, command, monkeypatch, oracle, script):
+    monkeypatch.setattr(IF, "TRIAL_REQUEST", SCRIPT)
+    monkeypatch.setattr(IF, "dev_qa_manifest", _printing(oracle))
+    plain = IF._Phase2Reviewer.decide
+
+    def decide(self, a):                       # FR-AC-07: the compatibility of a library nobody analysed is a person's decision
+        from asmh.evals.conductor import HumanDecision
+        if a.get("kind") == "REVIEW" and (a.get("subject") or {}).get("type") == "library_compat":
+            return HumanDecision(grant=True, principal=dict(IF.REVIEWER))
+        return plain(self, a)
+    monkeypatch.setattr(IF._Phase2Reviewer, "decide", decide)
+    good = oracle is PRINTS and script is NUMMEDIAN_PY
+    p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=60 if good else 16, work=tmp_path / "w", merges=True,
+                                  policy_registry=base_registry,
+                                  script=_script(ELICITATION=lambda p, t: _elicitation(p, t, SCRIPT_SPEC), DESIGN=_script_design,
+                                                 IMPLEMENTATION=_builder(lambda p, t: _script_files(script))))
+    from asmh.verify.api import cli_only_criteria, design_routes
+    comp = p.cp._compilation(p.prj)
+    (crit,) = cli_only_criteria(comp["interfaces"])                              # it is the command's, and no protected test covers it
+    assert "nummedian is run" in _criteria(p)[crit]["when"]
+    obs = {o["id"]: o for o in comp["test_obligations"] if crit in o["criteria"]}
+    routes = design_routes(comp, criteria_texts=p.cp._criteria_texts(p.prj), phase=2)
+    assert obs and {routes[i][0] for i in obs} == {"PRODUCT_JOURNEY"} and {o["tier"] for o in obs.values()} == {1}, routes
+    signed = [r for r in evidence.store(p.prj).all_evidence() if r.get("obligation_id") in obs and r["result"]["outcome"] == "PASS"]
+    merged = [a["action"] for a in rec.actions if a["actor"] == "integration" and a["action"].startswith("AUTHORISED")]
+    if good:
+        assert not rec.errors, rec.errors
+        assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.actions[-12:])
+        assert {r["obligation_id"] for r in signed} == set(obs) and all("product validation session" in r["result"]["details"] and "'printed'" in r["result"]["details"] for r in signed)
+        assert merged and "cli_evidence=['evd_" in merged[0], merged
+    else:
+        assert not signed and not merged and rec.outcome != "DONE", (rec.outcome, signed, merged)
+        if script is NUMMEDIAN_PY:                                        # refused at registration, by the CR-0018 rule itself
+            assert rec.errors and all("have no mandatory QA-attested journey" in e["error"] and crit in e["error"] for e in rec.errors), rec.errors
+        else:                                                             # built and installed; the session heard nothing
+            assert any("cli_evidence_missing=['session" in a["action"] and "MERGE_CANDIDATE FAIL" in a["action"] for a in rec.actions), rec.actions[-6:]
 
 
 WRONG = TTH.SEEDED["wrong_result"]

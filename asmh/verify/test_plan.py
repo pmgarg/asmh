@@ -283,9 +283,17 @@ class ProjectPlan:
     profile: str | None
 
 
-def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str], phase: int = 1) -> ProjectPlan:
+def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str], phase: int = 1, *,
+                      native: bool = False) -> ProjectPlan:
     """The test plan in force for a project now, from committed state only (module doc). ``problem`` when the inputs
-    refuse a plan (an unmeasurable NFR, two profiles, an unknown profile)."""
+    refuse a plan (an unmeasurable NFR, two profiles, an unknown profile). ``native``: the trusted product configuration makes
+    the product a C or C++ one; from phase 2 on its project must have the C++ profile, or none of that profile's mandatory checks
+    would run (owner decision 7). A product of any other kind still needs no profile (FR-AD-01)."""
+    profiles = tuple(profiles or ())
+    if native and phase >= 2 and cxx_profile.PROFILE not in {str(p).strip().lower() for p in profiles}:
+        return ProjectPlan(None, f"the product is built with the C and C++ toolchain, but project {project_id} names no "
+                                 f"{cxx_profile.PROFILE} profile (it names {sorted(map(str, profiles)) or 'none'}): the mandatory C++ "
+                                 "checks would not run", None)
     try:
         definition = profile_definition_of(profiles, phase)
         risks, nfrs = risks_of(engine, project_id), nfrs_of(view, project_id)

@@ -111,34 +111,88 @@ def diff_change(root: str | Path, base: str, head: str) -> Change:
     return Change(b, h, {p: None if hs is None else {x for a, n, _c, _k in hs for x in _span(a, n)} for p, hs in hunks.items()})
 
 
+# What an entry of the report's ``uncertainty`` says about WHICH CODE the change may reach, for :func:`mutation_scope`.
+_OWN_FILE = frozenset({"DYNAMIC_DISPATCH", "FUNCTION_POINTER", "REFLECTION", "MACRO_OR_TEMPLATE", "GENERATED_CODE", "UNPARSED_FILE",
+                       "EXTERNAL_INTERFACE", "IPC_OR_PROTOCOL"})
+_TESTS_ONLY = "MISSING_COVERAGE"       # `analyse` reads coverage after the closure, to select tests: it says nothing about reach
+
+
+def _uncertain_files(index: RepoIndex, entry: Mapping[str, str]) -> set[str] | None:
+    """The indexed files an uncertainty of :func:`analyse` adds, as a whole, to the mutation scope; None: its location cannot be
+    placed. A dynamic, generated, templated, unparsed or external place: its file (its callers are in the closure). A changed
+    path without a node, or configuration without a known reader: its component, as the report's own expansion says, unless
+    the path is one :func:`_added_file_scope` bounds, whose dependents (every file naming it) the closure holds."""
+    kind, at = entry["kind"], entry["location"]
+    if kind == _TESTS_ONLY:
+        return set()
+    if kind in _OWN_FILE:
+        if f"if:{at}" in index.interfaces:
+            f = index.file_of(f"if:{at}")            # a table or topic has no file of its own; its consumers are in the closure
+            return {f} & set(index.files)
+        f = next((x for x in (at, at.rpartition(":")[0]) if x in index.files), None)
+        return None if f is None else {f}
+    if kind not in ("STALE_INDEX", "CONFIG_WIRING"):
+        return None
+    path = at if at in index.files else at.split("#", 1)[0]
+    if kind == "STALE_INDEX" and _added_file_scope(path, index) == "BOUNDED":
+        return set()
+    comp = component_of(path, index)
+    return {f for f in index.files if component_of(f, index) == comp}
+
+
 def mutation_scope(index: RepoIndex, root: str | Path, report: Mapping[str, Any]) -> dict[str, Any]:
     """Owner decision 8 of 2026-12-24: what level 3 mutates in a change to an existing repository, in HEAD coordinates: the changed
-    lines, and the code ``report`` (the impact analysis of exactly this change) names: each affected symbol's lines, and the
-    whole of an affected file of which no symbol is named. ``root`` holds both commits. Only COMPLETE, fresh information that
-    reached its fixpoint narrows anything; else WHOLE_REPOSITORY, with the reason."""
+    lines (all of an added file), and the code ``report`` (the impact analysis of exactly this change) names: each affected
+    symbol's lines, and the whole of an affected file of which no symbol is named. ``root`` holds both commits.
+
+    An APPROXIMATE report is used too, and only ever WIDENS that: every uncertainty it names adds the code it may stand for
+    (:func:`_uncertain_files`), and a file of which every definition is affected is taken whole. The scope says that it is
+    APPROXIMATE and lists every uncertainty with the files it added, so no reader takes it for a complete one.
+
+    WHOLE_REPOSITORY, with the reason, when the report is not usable: a stale index, no fixpoint, the cost limit, another
+    change than the repository holds, or an uncertainty that names no place the index knows."""
     change = report["change"]
     out: dict[str, Any] = {"base_commit": change["base_commit"], "head_commit": change["head_commit"],
-                           "impact_report_digest": record_digest(dict(report))}
-    end = report["closure"]
-    if report["completeness"] != "COMPLETE" or not report["index_fresh"] or not end["fixpoint"] or end["cost_limit_hit"]:
-        kinds = sorted({u["kind"] for u in report["uncertainty"]})
-        return {**out, "mode": WHOLE_REPOSITORY, "reason": f"the impact analysis is {report['completeness']}, not COMPLETE: {kinds}"}
+                           "impact_report_digest": record_digest(dict(report)), "completeness": report["completeness"]}
+    end, unsure = report["closure"], list(report["uncertainty"])
+
+    def whole(why: str) -> dict[str, Any]:
+        return {**out, "mode": WHOLE_REPOSITORY, "reason": why}
+    if not report["index_fresh"] or not end["fixpoint"] or end["cost_limit_hit"]:
+        return whole(f"the impact analysis is not usable: index fresh {report['index_fresh']}, fixpoint {end['fixpoint']}, "
+                     f"cost limit hit {end['cost_limit_hit']}")
+    if report["completeness"] != "COMPLETE" and not unsure:
+        return whole(f"the impact analysis is {report['completeness']} and names no uncertainty")
     if index.commit != change["base_commit"]:
-        return {**out, "mode": WHOLE_REPOSITORY, "reason": "the index is of another commit than the change's base"}
+        return whole("the index is of another commit than the change's base")
     b, h, hunks = _diff_hunks(root, change["base_commit"], change["head_commit"])
     if (b, h) != (change["base_commit"], change["head_commit"]) or sorted(hunks) != sorted(change["changed_files"]):
-        return {**out, "mode": WHOLE_REPOSITORY, "reason": "the impact analysis names another change than the repository holds"}
+        return whole("the impact analysis names another change than the repository holds")
     lines: dict[str, list[list[int]] | None] = {
         p: None if hs is None else [[min(s), max(s)] for _a, _n, c, k in hs if (s := _span(c, k))] for p, hs in hunks.items()}
 
     def moved(path: str, line: int) -> int:
         return line + sum(k - n for a, n, _c, k in hunks.get(path) or () if (a + n - 1 if n else a) < line)
-    named = [index.symbols["sym:" + s] for s in report["affected"]["symbols"]]
+    ids = {"sym:" + s for s in report["affected"]["symbols"]}
+    if ids - set(index.symbols):
+        return whole("the impact analysis names definitions the index does not hold")
+    named = [index.symbols[i] for i in sorted(ids)]
     for s in named:
         if lines.setdefault(s.file, []) is not None:
             lines[s.file].append([moved(s.file, s.start), moved(s.file, s.end)])
     for f in set(report["affected"]["files"]) - {s.file for s in named} - set(hunks):
         lines[f] = None
+    if unsure:
+        for f in {s.file for s in named}:
+            if set(index.symbols_at(f, None)) <= ids:
+                lines[f] = None                  # affected as a file, or as good as: its module-level lines too
+        out["uncertainty"] = []
+        for u in unsure:
+            added = _uncertain_files(index, u)
+            if added is None:
+                return whole(f"the impact analysis is {report['completeness']}: {u['kind']} at {u['location']} names no indexed place")
+            lines.update(dict.fromkeys(added))
+            out["uncertainty"].append({"kind": u["kind"], "location": u["location"], "widened_to": sorted(added)})
     return {**out, "mode": CHANGED_AND_IMPACTED, "lines": {p: None if v is None else sorted(v) for p, v in sorted(lines.items())}}
 
 

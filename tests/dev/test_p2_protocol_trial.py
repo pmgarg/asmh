@@ -188,6 +188,7 @@ def test_a_numeric_product_reaches_a_verified_increment(store, evidence, base_re
             binding={"language": "CPP", "encoding": "BINARY"})
         return [("design_compilation.submit", "artifact", {"compilation": P2T.submission(p, [
             routine("IF-MEDIAN", "numlib::median"), routine("IF-MEAN", "numlib::mean")], "SCIENTIFIC_COMPUTING")})]
+    NT.choose_cxx_profile(monkeypatch)
     monkeypatch.setattr(IF, "TRIAL_REQUEST", NT.LIB)
     monkeypatch.setattr(IF, "TRIAL_PRODUCT", NT.PRODUCT)
     monkeypatch.setattr(IF, "dev_qa_manifest", NT._manifest)

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import ReadView, ValidationError
+from asmh.sched import performance_calibrations
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
 from asmh.sched.phase2_gates import GateControl
 from asmh.sched.phase2_package import PackageControl
@@ -54,6 +55,7 @@ class Phase2:
         jobs.register("constraint_reviews", every, lambda: len(self.constraints.step(project_id)))
         jobs.register("human_statements", every, lambda: len(self.statements.step(project_id)))
         jobs.register("trajectory_reviews", every, lambda: len(self.trajectory.step(project_id)))
+        performance_calibrations.register_jobs(self.cp, jobs, project_id, every)          # decision 9: the QA person's signed files
 
     # ------------------------------------------------------------------------------------------- the plane
     def attach(self, project_id: str, *, host: Any, executor: Any, publisher: Any, environment: Any, controller: Any,

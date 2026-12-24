@@ -150,9 +150,15 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
     phase = deployed = int(phase if phase is not None else getattr(cp, "deployed_phase", RUNTIME_PHASE) or RUNTIME_PHASE)
-    archives = getattr(cp, "source_archive_place", None)
-    # S2.7.4: C and C++ products, with the project's admitted source archives for the test command (owner decision 6)
-    place = archives(project_id) if callable(archives) else None
+
+    def place(admission_id: str, target: Path, *, subject: Mapping[str, Any]) -> Any:
+        """S2.7.4: an admitted source archive for the test command (owner decision 6), by the project's controller as it is
+        composed NOW: one composed after this plane is used too, and without one the suite does not run."""
+        port = getattr(cp, "source_archive_place", None)
+        put = port(project_id) if callable(port) else None
+        if put is None:
+            raise ValidationError(f"project {project_id} has no source archive controller (fail closed)")
+        return put(admission_id, target, subject=subject)
     native = NativeToolchain(place_archive=place) if phase >= NATIVE_PHASE else None
     calibrations = None
     if native is not None and qa_signers is not None:           # owner decision 9: no signer register, no calibrated performance
@@ -160,6 +166,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                cp.clock.dt)
         native = NativeToolchain(place_archive=place, calibrations=calibrations)
         cp.calibration_ports[project_id] = calibrations
+    timing = None if calibrations is None else calibrations.timing_problem
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds
         config = verification_config_of or (lambda: verification_config(harness_version))
         verification_config_of = lambda: {**config(), "driver_observer": OBSERVER_DIGEST,                       # noqa: E731
@@ -186,8 +193,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if isinstance(getattr(vc, "environment_problem_of", None), dict):
         vc.environment_problem_of[project_id] = env.problem     # Fverify-07: a changed environment waits, never routes
     build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
-                           run_result_of=run_result_of, phase=phase)
+                           run_result_of=run_result_of, phase=phase, timing=timing)
     system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso, phase=phase)
+    system.timing = timing
     # CP20-02 residual: K2 P11 (verification.failed) is stated by its source, this plane's system verification, through
     # the control plane's route (C03 drives the project lifecycle): a repairable FAIL of the current system request
     # sends the project back to IMPLEMENTATION with a PLANNING task; the guard re-reads the record (never by hand)
@@ -203,13 +211,14 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if not callable(profiles_of):
         raise ValidationError("verification plane: the control plane offers no active_profiles reader (fail closed)")
     system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid),
-                                                                           phase=deployed)
+                                                                        phase=deployed,
+                                                                        native=(product_of(pid) or {}).get("native") is not None)
     system.environments_of = lambda: test_plan.runner_environments(executor, native)
     if native is not None:                                               # owner decision 7: the C++ profile's mandatory checks
         system.profile_checks = {cxx_profile.PROFILE: lambda repo, commit, plan: cxx_profile.profile_checks(
             verifier, repo, commit, plan)}
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of,
-                             phase=phase)
+                             phase=phase, timing=timing)
     policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
@@ -222,7 +231,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                             environment_digest_of=env_of)
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
-                                                        policy_digest_of=policy_digest_of, phase=phase,
+                                                        policy_digest_of=policy_digest_of, phase=phase, timing=timing,
                                                         environment_digest_of=env_of)
     if phase >= 2:      # C08, S2.1.1, S2.1.2
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
@@ -261,7 +270,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                             environment_digest_of=env_of, product_suite_of=pv.product_suite)
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
-                                                        policy_digest_of=policy_digest_of, phase=phase,
+                                                        policy_digest_of=policy_digest_of, phase=phase, timing=timing,
                                                         environment_digest_of=env_of,
                                                         product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,

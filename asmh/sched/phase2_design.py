@@ -383,10 +383,11 @@ class DesignCompiler:
     def __init__(self, engine: Any, approvals: Any, clock: Callable[[], datetime], *,
                  repository_of: Callable[[str], Any] = lambda _pid: None,
                  trace_versions: Callable[[Any, str], Callable[[str, str], str | None]] | None = None,
-                 waits: Any = None):
+                 waits: Any = None, timing_of: Callable[[str], Any] = lambda _pid: None):
         from asmh.sched.phase2_architecture import ArchitectureStage
         self.engine, self.approvals, self.clock = engine, approvals, clock
         self.repository_of, self.trace_versions = repository_of, trace_versions
+        self.timing_of = timing_of         # decision 9: as DesignStagePredicates
         # SR-25: the comparison the control plane starts itself; its owner escalations need the plane's waits
         self.architecture = ArchitectureStage(self, waits) if waits is not None else None
 
@@ -521,7 +522,7 @@ class DesignCompiler:
                 errs += [f"{k}: {v}" for k, v in cov.items() if v and k not in ("verdict", "unresolved_low_confidence")]
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
-                                                         phase=2):
+                                                         phase=2, timing=self.timing_of(pid)):
                     errs += unstated_behaviour(res.compilation)
             risk = self._risk(view, pid)
         if errs:
