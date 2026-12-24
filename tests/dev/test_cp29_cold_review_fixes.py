@@ -174,27 +174,38 @@ def test_p1_1_reviewer_probe_shim_never_acts_on_an_answer_after_its_window(tmp_p
 
 def test_p1_1_server_replays_no_authorization_past_the_answer_window(tmp_path, base_registry):
     """The same late reply, re-sent by any caller (same endpoints, other endpoints, a restarted plane): no 200 ALLOW
-    and nothing new settled; the log keeps the timely, released decision (the engine's identity replay), which no B2
-    path hands out past its window. Pre-fix: the re-send was answered 200 ALLOW from the reply cache."""
+    and nothing settled but the request's one supersession; the log keeps the timely, released decision (the engine's
+    identity replay), which no B2 path hands out past its window. Pre-fix: the re-send was answered 200 ALLOW from the
+    reply cache. Checkpoint 30 cold review (finding 3): the 503 answer was never delivered (the reply cache is no
+    delivery record), so past its bound the ALLOW is no decision of the run: no decision (409) while a delivery could
+    still be committing, then its ONE superseding platform DENY (cause unconfirmed_release); was: the cached reply
+    counted as delivered and the ALLOW stayed the run's history."""
     w, _ = world(tmp_path, base_registry)
     reply_paced(w).reply_commit.append(LATE_S)
     first = send(w, "k-late-reply")
     assert first.status == 503 and executed(first) == 0, first
     again = send(w, "k-late-reply")
-    assert refused(again), again  # AT-NFR-PF-01: NEGATIVE late-reply-replay-past-window-no-allow
+    assert unauthorized_past_bound(w, "k-late-reply", again), again  # AT-NFR-PF-01: NEGATIVE late-reply-replay-past-window-no-allow
     from tests.dev.test_cp27_run_admission import _endpoints
-    assert refused(send(w, "k-late-reply", b2=_endpoints(w.p)[1]))
+    assert unauthorized_past_bound(w, "k-late-reply", send(w, "k-late-reply", b2=_endpoints(w.p)[1]))
     q, b2 = restarted(w, base_registry)
-    assert refused(send(w, "k-late-reply", p=q, b2=b2))
-    (rec,) = records(q.store, w, "k-late-reply")                     # one settlement, nothing added by the refusals
+    assert unauthorized_past_bound(w, "k-late-reply", send(w, "k-late-reply", p=q, b2=b2), q.store)
+    (rec,) = [r for r in records(q.store, w, "k-late-reply") if r["decision"] != "DENY"]   # one settlement
     assert rec["decision"] == "ALLOW"
-    # checkpoint 30 (CP27-03 R2a): the timely, released decision is the run's history (its stored reply cites it), but
-    # past its bound the engine's replay is no authority either (was: the replay answered the ALLOW)
-    with pytest.raises(Conflict) as e:
-        probe(base_registry, q.store, w, "k-late-reply")
-    assert e.value.extensions.get("reason") == "REQUEST_REFUSED", e.value
-    assert (rec["decision_id"], "ALLOW") in [(d.decision_id, d.decision)
-                                             for d in PolicyEngine(base_registry, q.store).run_decisions(w.run)]
+    # checkpoint 30 (CP27-03 R2a): past its bound the engine's replay is no authority either (was: the replay answered
+    # the ALLOW): no decision while unclassified, then the request's superseding DENY
+    try:
+        replayed = probe(base_registry, q.store, w, "k-late-reply")
+    except Conflict as e:
+        assert e.extensions.get("reason") == "REQUEST_REFUSED", e
+    else:
+        assert replayed["decision"] == "DENY" and replayed["reasons"] == ["fail_closed", "decision_deadline"], replayed
+    time.sleep(0.3)                                                  # past the classification point (bound + 0.25 s)
+    eng = PolicyEngine(base_registry, q.store)
+    eng.refresh()
+    assert (rec["decision_id"], "ALLOW") not in [(d.decision_id, d.decision) for d in eng.run_decisions(w.run)]
+    deny = [r for r in records(q.store, w, "k-late-reply") if r["decision"] == "DENY"]
+    assert len(deny) == 1 and deny[0]["supersedes"]["cause"] == "unconfirmed_release", deny
 
 
 def test_p1_1_engine_replay_route_past_the_window_hands_out_nothing(tmp_path, base_registry):
