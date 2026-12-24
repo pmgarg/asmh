@@ -21,6 +21,7 @@ import re
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import ValidationError, record_digest, thaw
+from asmh.req.coverage import UNITS
 
 REFUSED_RECORD = "refused_constraint"
 SOURCE_ID = "refused-constraint"
@@ -30,11 +31,28 @@ BLOCKING_FINDINGS = ("MISSING", "CHANGED_VALUE", "REVERSED")
 
 
 # ------------------------------------------------------------------------------------------------ facets
-_ERROR = re.compile(r"\b(?:[45]\d\d|error|fails?|failure|crash(?:es)?|exception)\b", re.IGNORECASE)
-_REFUSAL = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|forbidden|not allowed|unauthori[sz]ed|blocked|"
-                      r"400|401|403|404|405|409|422|429)\b", re.IGNORECASE)
+_ERROR = re.compile(r"\b(?:error|fails?|failure|crash(?:es)?|exception)\b", re.IGNORECASE)
+_REFUSAL = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|forbidden|not allowed|unauthori[sz]ed|blocked)\b", re.IGNORECASE)
 _LIMIT = re.compile(r"\b(?:at most|at least|no more than|no fewer than|maximum|minimum|max|min|limit(?:ed|s)?|"
                     r"exceed\w*|up to|within|under|below|above|over)\b|[<>]=?|≤|≥", re.IGNORECASE)
+
+
+# An HTTP status is a number of its own: 2.500, 1,500, 500.25, $500, "500 ms" and 4040 hold no status...
+_STATUS = re.compile(r"(?<![\w.,$€£+-])[45]\d\d(?!\w|[.,]\d|\s*(?:%|\b(?:" + "|".join(
+    sorted(map(re.escape, set(UNITS) - {"%"}), key=len, reverse=True)) + r")\b))", re.IGNORECASE)
+_STATUS_XX = re.compile(r"\b[45]xx\b", re.IGNORECASE)
+# ...and it is one only where the criterion speaks of an answer (its words, a method or a URL path). "prints 500" is an output.
+_ANSWER = re.compile(r"\b(?:https?|status|code|respon[ds]\w*|repl(?:y|ies|ied)|answer\w*|return\w*|endpoint|request\w*|api|bad request|"
+                     r"not found|conflict|unprocessable|too many requests|server error|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
+                     r"|(?<![\w.])/[\w{]", re.IGNORECASE)
+_REFUSAL_STATUS = frozenset(("400", "401", "403", "404", "405", "409", "422", "429"))
+
+
+def _statuses(text: str, then: str) -> set[str]:
+    """The 4xx and 5xx HTTP statuses the Then names. A Then that is only the number counts too: nothing says it is anything else."""
+    if not _ANSWER.search(text) and not re.fullmatch(r"\W*[45]\d\d\W*", then):
+        return set()
+    return set(_STATUS.findall(then)) | {m.lower() for m in _STATUS_XX.findall(then)}
 
 
 def criterion_facets(criterion: Any) -> dict[str, Any]:
@@ -50,7 +68,9 @@ def criterion_facets(criterion: Any) -> dict[str, Any]:
     else:
         text = then = str(criterion or "")
         gw = ""
-    pol = [n for n, rx in (("ERROR", _ERROR), ("REFUSAL", _REFUSAL), ("LIMIT", _LIMIT)) if rx.search(then)]
+    status = _statuses(text, then)
+    pol = [n for n, found in (("ERROR", _ERROR.search(then) or status), ("REFUSAL", _REFUSAL.search(then) or status & _REFUSAL_STATUS),
+                              ("LIMIT", _LIMIT.search(then))) if found]
     if C._negative(then):
         pol.append("NEGATED")
     return {"values": C.statement_values(text), "then_values": C.statement_values(then),

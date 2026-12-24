@@ -142,3 +142,21 @@ def test_criterion_facets_give_test_review_the_values_and_polarity():
     f = criterion_facets({"given": "x", "when": "y", "then": "no file is created"})
     assert f["negative"] and "NEGATED" in f["polarity"]
     assert criterion_facets({"given": "a", "when": "b", "then": 'the body is {"sum": 5}'})["polarity"] == []
+
+
+@pytest.mark.parametrize("then,polarity", [
+    ("it prints 2.500", []), ("it prints 1,500 and 500.25", []), ("the total is $500", []), ("it prints 500", []), ("it prints 4040", []),
+    ("the median 404 is printed", []), ("the output is written within 500 ms", ["LIMIT"]), ("the endpoint returns 500 rows", []),
+    ("the response is 2.500", []), ("the API answers 450%", []),
+    ("the response is HTTP 400", ["ERROR", "REFUSAL"]), ("it answers 404.", ["ERROR", "REFUSAL"]), ("it returns 422, with a reason", ["ERROR", "REFUSAL"]),
+    ("the status is 500", ["ERROR"]), ("503", ["ERROR"]), ("any 4xx status", ["ERROR"]), ("404 Not Found", ["ERROR", "REFUSAL", "NEGATED"]),
+    ("it prints an error", ["ERROR"]), ("the call is rejected", ["REFUSAL"])])
+def test_a_number_is_an_error_only_where_it_is_an_http_status(then, polarity):
+    """A test of an ERROR, REFUSAL or LIMIT criterion needs a negative case. "prints 2.500" was read as the status 500, so a right
+    test of a printed number was refused. A status keeps its meaning wherever the criterion speaks of an answer."""
+    assert criterion_facets({"given": "an input", "when": "the command runs", "then": then})["polarity"] == polarity
+
+
+def test_a_bare_status_after_a_request_is_an_error():
+    assert criterion_facets({"given": "x", "when": "GET /add?a=x", "then": "the client sees 400"})["polarity"] == ["ERROR", "REFUSAL"]
+    assert criterion_facets("POST /orders with an empty name gives 422")["polarity"] == ["ERROR", "REFUSAL"]
