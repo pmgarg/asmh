@@ -30,7 +30,7 @@ from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, PerformanceCalibrations, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
-                             system_jobs, cxx_profile, test_plan, verification_config, verification_versions)
+                             system_jobs, cxx_profile, discovery_toolchains, test_plan, verification_config, verification_versions)
 from asmh.verify.api import COLLECTOR_DIGEST, NATIVE_COLLECTOR_DIGEST, OBSERVER_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
@@ -123,7 +123,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     environment reads STALE at every gate; ``environment_ttl_s`` bounds how long a read identity is reused.
 
     ``repository_toolchains`` (S2.1.1): {"cxx" | "python": executor} the repository index job runs a baseline's own build and
-    test commands with, for repositories ``executor``'s image cannot build."""
+    test commands with. Default: the pinned discovery images, or their microVM rootfs when ``executor`` is the microVM executor
+    (asmh.verify.discovery_toolchains); ``executor`` itself never runs them unless it is named here."""
     _need(executor=executor, workdir=workdir, evidence_producer=evidence_producer, evidence_store_of=evidence_store_of,
           evidence_status=evidence_status, policy=policy, harness_version=harness_version, product_of=product_of,
           repo_of=repo_of, run_result_of=run_result_of, system_repo_of=system_repo_of,
@@ -226,6 +227,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                         environment_digest_of=env_of)
     if phase >= 2:      # C08, S2.1.1, S2.1.2
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
+        if repository_toolchains is None:
+            repository_toolchains = discovery_toolchains(executor, work / "repository")
         traced = host is not None and cp.phase2 is not None
         plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
                                                    workdir=work / "repository", clock=cp.clock.iso,

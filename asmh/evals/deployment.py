@@ -263,17 +263,25 @@ class ProtectedQaSigners:
         return None if problems else reg
 
 
-def production_verification_plane_of(cp: Any, *, qa_signers: ProtectedQaSigners,
+def production_verification_plane_of(cp: Any, *, qa_signers: ProtectedQaSigners, discovery_rootfs: Mapping[str, Any] | None = None,
                                      **ports: Any) -> Callable[[str], Any]:
     """QualifiedTrialRunner's ``verification_plane_of``: D's verification and integration plane of a trial project
     (asmh.sched.api.verification_plane) with merges, whose product validation reads the protected QA signer register.
-    PolicyDenied (fail closed) while the register has problems; `ports` are the plane's other trusted ports."""
+    PolicyDenied (fail closed) while the register has problems; `ports` are the plane's other trusted ports.
+
+    S2.1.1: this root supplies the Python and C++ toolchains a repository's own commands are run with, of the isolation class of
+    ``ports["executor"]`` (asmh.verify.discovery_toolchains); ``discovery_rootfs`` {"python" | "cxx": ext4 file} for microVMs, default
+    $ASMH_REPO_ROOTFS and $ASMH_REPO_CXX_ROOTFS. A missing one is a named failure in the index record, never another image."""
     if not isinstance(qa_signers, ProtectedQaSigners):
         raise PolicyDenied("the production plane's QA signers are the protected register (ProtectedQaSigners) only")
     if ports.get("merges", True) is not True:
         raise PolicyDenied("a trial's production plane composes merges (its product is complete only once merged)")
     ports.pop("merges", None)
     from asmh.sched.api import verification_plane
+    from asmh.verify.api import discovery_toolchains
+    if ports.get("repository_toolchains") is None and ports.get("executor") is not None and ports.get("workdir") is not None:
+        ports["repository_toolchains"] = discovery_toolchains(ports["executor"], Path(ports["workdir"]) / "repository",
+                                                              rootfs=discovery_rootfs)
 
     def plane_of(project_id: str) -> Any:
         why = qa_signers.problems()

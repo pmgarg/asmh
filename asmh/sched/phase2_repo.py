@@ -40,9 +40,10 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.repo.api import (WHOLE_REPOSITORY, CommandRunner, CoverageMap, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
-                           discover, mutation_scope, validate)
+                           discover, mutation_scope, run_order, validate)
 from asmh.schemas.registry import k5
 from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
+from asmh.verify.api import ExecutorUnavailable
 
 INDEX_RECORD = "repository_index"
 IMPACT_RECORD = "impact_analysis"
@@ -103,18 +104,23 @@ brownfield_index_verified.needs_view = True
 
 
 PYTHON_PROGRAMS = frozenset({"python", "python3", "pytest", "uv", "poetry", "hatch"})
+OTHER_PROGRAMS = {"npm": "node", "npx": "node", "yarn": "node", "pnpm": "node", "node": "node", "go": "go", "cargo": "rust",
+                  "mvn": "java", "./mvnw": "java", "gradle": "java", "./gradlew": "java"}
 CXX_SOURCES = (".c", ".cc", ".cpp", ".cxx")
 
 
 def toolchain_of(argvs: Iterable[Sequence[str]], root: str | Path) -> str:
     """Which toolchain the commands need: "cxx" for CMake, or for a make build of a repository with C or C++ sources and no
-    Python command; else "python" (the verifier's own)."""
+    Python command; "node", "go", "rust" or "java" when every command is one of that language (no toolchain is built for those: they
+    are unavailable, by name); else "python"."""
     programs = {next((x for x in (a[3:] if a[:2] == ["env", "-C"] else a)), "") for a in map(list, argvs)}
     if programs & {"cmake", "ctest"}:
         return "cxx"
     if "make" in programs and not programs & PYTHON_PROGRAMS and any(
             p.suffix in CXX_SOURCES for p in Path(root).rglob("*") if ".git" not in p.parts):
         return "cxx"
+    if programs and programs <= set(OTHER_PROGRAMS):
+        return OTHER_PROGRAMS[min(programs)]
     return "python"
 
 
@@ -147,15 +153,32 @@ def session_script(argvs: Sequence[Sequence[str]], timeout_s: int, *, python: bo
 class ExecutorCommandRunner:
     """The discovery's `CommandRunner` over the plane's isolated executor (C19): the job tree is mounted read-only and
     network-less, exactly as a candidate build, and all commands run in one sandbox on a scratch copy in the build's output
-    folder. ``toolchains``: {"cxx" | "python": executor} for repositories the verifier's own image cannot build (default: the
-    plane's executor). ``isolation_for`` is the class the executor that would run reports; `validate` runs nothing on a class
+    folder. ``toolchains``: {"cxx" | "python": executor, or the ExecutorUnavailable that says why there is none}; a toolchain it does
+    not name is unavailable. None: ``executor`` runs every repository. ``isolation_for`` is the class the executor that would run reports; `validate` runs nothing on a class
     that is not a microVM. An exit code is what the repository's own command returned; a missing one is a failure."""
 
     def __init__(self, executor: Any, toolchains: Mapping[str, Any] | None = None):
-        self.executor, self.toolchains = executor, dict(toolchains or {})
+        self.executor, self.toolchains = executor, dict(toolchains) if toolchains is not None else None
 
     def executor_for(self, argvs, root) -> Any:
-        return self.toolchains.get(toolchain_of(argvs, root), self.executor)
+        if self.toolchains is None:
+            return self.executor
+        kind = toolchain_of(argvs, root)
+        got = self.toolchains.get(kind)
+        if got is None:
+            raise ExecutorUnavailable(f"this deployment has no {kind} discovery toolchain")
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    def toolchain(self, argvs, root) -> dict[str, Any]:
+        """What would run the commands: {kind, and the image or rootfs the executor's identity names}, or {kind, unavailable: why}."""
+        out: dict[str, Any] = {"kind": toolchain_of(argvs, root)}
+        try:
+            got = self.executor_for(argvs, root).identity()
+        except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+            return {**out, "unavailable": f"{e}"[:400] or type(e).__name__}
+        return {**out, **{k: str(got[k]) for k in ("image", "image_id", "trial_rootfs", "isolation") if got.get(k)}}
 
     def isolation_for(self, argvs, root) -> str:
         return str(self.executor_for(argvs, root).identity().get("isolation") or "UNDECLARED")
@@ -224,7 +247,8 @@ class RepositoryUnderstanding:
     # ------------------------------------------------------------------------------------------------ the job
     def step(self, project_id: str | None = None) -> list[dict]:
         """Index the current baseline when it has no index record yet. A failure is recorded (FAILED, with its reason)
-        and is not a verification result: candidates then get the full suite."""
+        and is not a verification result: candidates then get the full suite. A toolchain that was unavailable is named in the
+        record and in the action; the commands are tried again once it is there."""
         pid = self.project_id
         if project_id not in (None, pid):
             return []
@@ -234,7 +258,8 @@ class RepositoryUnderstanding:
         rec = self._record(base["commit"])
         if rec is not None and rec.data.get("status") == "FAILED" and rec.data.get("baseline") == base["id"]:
             return []                                                     # one attempt per baseline record: visible
-        if rec is not None and rec.data.get("status") == "INDEXED" and self._problem(rec, base) is None:
+        if rec is not None and rec.data.get("status") == "INDEXED" and self._problem(rec, base) is None \
+                and not self._toolchain_is_back(thaw(rec.data)):
             return []
         try:
             data = self._index(base)
@@ -246,14 +271,33 @@ class RepositoryUnderstanding:
         except Conflict:
             return []                                                     # another process indexed it first
         return [{"action": f"REPOSITORY_{'INDEXED' if data['status'] == 'INDEXED' else 'INDEX_FAILED'}",
-                 "commit": base["commit"], **({"reason": data["reason"]} if data["status"] == "FAILED" else {})}]
+                 "commit": base["commit"], **({"reason": data["reason"]} if data["status"] == "FAILED" else {}),
+                 **({"discovery": why} if (why := (data.get("toolchain") or {}).get("unavailable")) else {})}]
+
+    def _toolchain_is_back(self, d: Mapping[str, Any]) -> bool:
+        if self.runner is None or not (d.get("toolchain") or {}).get("unavailable"):
+            return False
+        argvs = [c["argv"] for c in d["discovery"]["commands"] if c["kind"] in ("INSTALL", "BUILD", "TEST")]
+        return "unavailable" not in self.runner.toolchain(argvs, self._root(d["commit"]))
 
     def _index(self, base: Mapping[str, Any]) -> dict[str, Any]:
         root = self._checkout(base)
         ix = build_index(root, base["commit"])
         disc = discover(root, base["commit"])
+        toolchain = None
         if self.runner is not None:
-            validate(disc, self.runner, root, timeout_s=self.command_timeout_s)
+            todo = run_order(disc)
+            probe = getattr(self.runner, "toolchain", None)
+            toolchain = probe([c.argv for c in todo], root) if probe is not None and todo else None
+            try:
+                if toolchain is not None and "unavailable" in toolchain:
+                    raise ExecutorUnavailable(toolchain["unavailable"])
+                validate(disc, self.runner, root, timeout_s=self.command_timeout_s)
+            except ExecutorUnavailable as e:                              # the index stands; no command was shown to work
+                toolchain = {**(toolchain or {}), "unavailable": f"{e}"[:400]}
+                for c in todo:
+                    c.status, c.evidence = "REFUSED", {"reason": f"toolchain unavailable: {toolchain['unavailable']}"}
+                disc.problems.append(f"the discovered commands were not run, their toolchain is unavailable: {toolchain['unavailable']}")
         else:
             disc.problems.append("no sandboxed command runner is composed: the commands were discovered, never run")
         body = gzip.compress(json.dumps(ix.to_record(), sort_keys=True).encode(), mtime=0)
@@ -261,7 +305,7 @@ class RepositoryUnderstanding:
         path.write_bytes(body)
         return {"status": "INDEXED", "index_digest": ix.digest(), "coverage": ix.coverage(), "tools": dict(ix.tools),
                 "tests": len(ix.tests), "interfaces": len(ix.interfaces), "discovery": disc.to_record(),
-                "discovery_digest": disc.digest()}
+                "discovery_digest": disc.digest(), "toolchain": toolchain}
 
     def _checkout(self, base: Mapping[str, Any]) -> Path:
         """A new clean checkout of exactly the baseline commit in the controller's work directory."""
