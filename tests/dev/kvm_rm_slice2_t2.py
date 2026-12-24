@@ -1,0 +1,70 @@
+"""S2.7.4: one paired DEVELOPMENT run of the draft task S2-T2 on simdjson with a real model, on the owner's KVM runner only (never
+collected by the suite; dispatched with .github/workflows/real-model-trial.yml, input `test` = this file). It has NOT been run.
+What it is not: slice evidence (tests/dev/slice2_pair.py says why; the task is a draft, one trial per arm, public criteria only).
+
+Money: as kvm_rm_research_slice.py, two OPEN reservations: the dispatch's own (real-model-trial.yml) for the full run and
+`<ledger_run>-baseline` (purpose "benchmark") for the baseline, each at least the dispatch budget. At most twice the budget is spent.
+
+Isolation: the agents of both arms run in Firecracker microVMs on the same image. The C++ build and tests of the verifier, and the
+development grader, run in containers (asmh.verify.native_verify has no microVM path), so the trial's evidence class stays below
+qualification whatever the outcome.
+
+The images the workflow does not build (C++ agent, C++ toolchains, C++ verifier, ABI analyzer) are built here before anything is
+spent, from their own build scripts; the pinned simdjson commit is fetched once, named by its hash. The person decides with signed
+files, each printed with its command (REQUIREMENT REVIEW, APPROVAL REVIEW, source review): among them the first API baseline of the
+library, which only an architect can accept."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
+from tests.dev import slice2_pair as P
+from tests.dev.kvm_rm_research_slice import baseline_controls
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_pi_composed import pi_image  # noqa: F401
+
+TASK = "S2-T2-compatible-api-extension"
+IMAGES = {P.NATIVE_IMAGE: "asmh/verify/images/cxx-verifier/build.sh", "asmh-abi-analyzer:dev": "asmh/verify/images/abi/build.sh",
+          P.AGENT_IMAGE: "tools/build_pi_cxx_image.sh"}
+
+
+def build_images() -> None:
+    for tag, script in IMAGES.items():
+        if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode:
+            subprocess.run(["bash", str(K.ROOT / script)], check=True, timeout=1800)
+
+
+def test_the_paired_simdjson_extension_task(producer, verifier, policy_trust, signed_base, monkeypatch, pi_image):  # noqa: F811
+    from asmh.evals.replay_gate import require_gate_pass
+    from asmh.security.api import MicrovmRuntime
+    run = os.environ["ASMH_LEDGER_RUN"]
+    require_gate_pass(repo=K.ROOT, reservation=run)
+    budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
+    assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
+    key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
+    assert key.is_file(), "the model key lives only on the self-hosted runner"
+    artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
+    K._governance_register()
+    build_images()
+    P.source()
+    vms = tempfile.mkdtemp(prefix="asmh-vms-")                      # short: the VMs' sockets must fit an AF_UNIX path
+    archive, rep = P.drive(
+        TASK, ledger_run=run, budget=budget, state=K.run_state(run), baseline_python="python3",
+        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or Path.home() / "asmh-slice-archive"),
+        baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=P.AGENT_IMAGE,
+                                            runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
+        plane=lambda allowance, trial_budget, gateways: {
+            "pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs, "image": P.AGENT_IMAGE},
+            "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
+        policy_bundle=(policy_trust, signed_base), monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
+        environment=lambda variant: K._environment(variant, artefacts, rootfs, P.AGENT_IMAGE), process={"github_run": os.environ.get("GITHUB_RUN_ID")})
+    out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice")}
+    print(json.dumps(out, indent=1, default=str))
+    if os.environ.get("ASMH_KVM_REPORT"):
+        Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({**out, "report": rep}, indent=1, default=str))
+    if archive is not None:
+        assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]
