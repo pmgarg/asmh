@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import ValidationError, record_digest, thaw
 from asmh.thread.proposals import derived_id
+from asmh.thread import trace_signature as SIG
 from asmh.thread.trace import triple_allowed
 
 SCHEMA_VERSION = "1.0.0-draft.3"
@@ -133,15 +134,14 @@ def signatures_match(interface_sig: Mapping[str, Any], symbol_sig: Mapping[str, 
 
 def from_ast(pid: str, symbols: Iterable[Mapping[str, Any]], interfaces: Iterable[Mapping[str, Any]], *,
              interface_version: str, at: str, commit: str) -> list[dict[str, Any]]:
-    """STRUCTURAL_ANALYSIS implements links: a symbol whose name equals the interface name (or whose qualified name
-    ends with it) and whose signature matches. Symbol rows: {id, name, qualname, file, signature, version}."""
+    """STRUCTURAL_ANALYSIS implements links: a symbol that matches the interface's signature for its kind
+    (asmh.thread.trace_signature: the SR-08 design shape against the extractor's shape). Symbol rows:
+    {id, name, qualname, file, signature, routes, version}."""
     out = []
     syms = list(symbols)
     for i in interfaces:
-        name = i.get("name") or ""
         for s in syms:
-            if name and (s["name"] == name or s.get("qualname", "").endswith("." + name)) and \
-                    signatures_match(i.get("signature") or {}, s.get("signature") or {}):
+            if SIG.match(i, s) is True:
                 out.append(link(pid, "implements", ("CODE_SYMBOL", s["id"], s["version"]),
                                 ("INTERFACE", i["id"], interface_version), origin="STRUCTURAL_ANALYSIS", at=at,
                                 commit=commit, digest=record_digest(s),
@@ -191,7 +191,9 @@ def from_provenance(pid: str, records: Iterable[Mapping[str, Any]], *, interface
 
 
 def python_symbols(files: Mapping[str, str], version: str) -> list[dict[str, Any]]:
-    """Functions and methods of Python files: id `path::qualname`, signature {params: [...], returns}."""
+    """Functions, methods and classes of Python files: id `path::qualname`; signature {params: [...], returns, types}
+    with the `routes` a function handles, or {attributes: {name: annotation}} of a class. `version` "" gives each symbol
+    the digest of its own source text (its version changes only when it does)."""
     out = []
     for path in sorted(files):
         if not path.endswith(".py"):
@@ -201,17 +203,27 @@ def python_symbols(files: Mapping[str, str], version: str) -> list[dict[str, Any
         except SyntaxError:
             continue
 
+        prefixes, lines = SIG.router_prefixes(tree), files[path].splitlines()
+
+        def row(ch: Any, prefix: str, sig: dict[str, Any], **more: Any) -> dict[str, Any]:
+            start = min([ch.lineno, *(d.lineno for d in ch.decorator_list)])
+            end = getattr(ch, "end_lineno", ch.lineno)
+            return {"id": f"{path}::{prefix}{ch.name}", "name": ch.name, "qualname": f"{prefix}{ch.name}", "file": path,
+                    "signature": sig, "line": ch.lineno, "end_line": end,
+                    "version": version or record_digest({"source": lines[start - 1:end]}), **more}
+
         def visit(node: ast.AST, prefix: str) -> None:
             for ch in ast.iter_child_nodes(node):
                 if isinstance(ch, ast.ClassDef):
+                    out.append(row(ch, prefix, {"attributes": SIG.class_attributes(ch)}))
                     visit(ch, f"{prefix}{ch.name}.")
                 elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     a = ch.args
                     params = [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs if x.arg not in ("self", "cls")]
-                    sig = {"params": params, "returns": ast.unparse(ch.returns) if ch.returns else None}
-                    out.append({"id": f"{path}::{prefix}{ch.name}", "name": ch.name, "qualname": f"{prefix}{ch.name}",
-                                "file": path, "signature": sig, "line": ch.lineno,
-                                "end_line": getattr(ch, "end_lineno", ch.lineno), "version": version})
+                    types = {x.arg: ast.unparse(x.annotation) for x in a.posonlyargs + a.args + a.kwonlyargs
+                             if x.annotation is not None}
+                    sig = {"params": params, "returns": ast.unparse(ch.returns) if ch.returns else None, "types": types}
+                    out.append(row(ch, prefix, sig, routes=SIG.routes_of(ch, prefixes)))
                     visit(ch, f"{prefix}{ch.name}.")
         visit(tree, "")
     return out

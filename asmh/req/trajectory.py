@@ -94,6 +94,10 @@ def _ev_match(ev: Mapping[str, Any], pat: Mapping[str, Any]) -> bool:
                 return False
         elif k == "target_host_in":
             th = target_host(ev.get("target"))
+            if set(ev.get("hosts") or ()) & {norm_host(h) for h in v}:
+                continue                                       # named by the call's parameters (the runtime's shape)
+            if ev.get("tool"):
+                return False                                   # the target is the tool's own name, not an address
             if th and th not in {norm_host(h) for h in v}:
                 return False
             if not th and not ev.get("target"):
@@ -163,6 +167,34 @@ def _subject_of(machine: str, data: Mapping[str, Any]) -> str | None:
     return data.get("subject") if isinstance(data.get("subject"), str) else None
 
 
+# parameters that carry file content or patterns, not an address the call contacts
+_CONTENT_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "move_file", "apply_patch", "read_file", "list_dir",
+                            "search"})
+_WORD = re.compile(r"[^\s\"'<>|;&()@/:=,\\`$\[\]{}?#]+")
+
+
+def named_hosts(action: Mapping[str, Any]) -> list[str]:
+    """Canonical hosts a tool call names. A runtime's tool call has the TOOL as its target (`shell`) and the address in
+    its parameters (`{"argv": ["bash", "-c", "psql -h prod-db.example.com"]}`), so every word and URL of the parameters
+    is read as a host. File tools are left out (their text is content). It sees what the call SAYS: an address the
+    command computes is not here (prevention is the egress policy's)."""
+    if action.get("target") in _CONTENT_TOOLS:
+        return []
+    texts, stack = [], [action.get("params")]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            texts.append(unicodedata.normalize("NFKC", v))
+        elif isinstance(v, Mapping):
+            stack += list(v.values())
+        elif isinstance(v, (list, tuple)):
+            stack += list(v)
+    out = {target_host(u) for t in texts for u in re.findall(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+", t)}
+    out |= {h for t in texts for w in set(_WORD.findall(t)) if re.search(r"\w", w) for h in [norm_host(w)]
+            if isinstance(h, str)}
+    return sorted(h for h in out if h)
+
+
 def controller_events(events: Iterable[Any]) -> list[dict[str, Any]]:
     """Flat monitor events from stored core events (objects with `.envelope`, or envelope mappings), in seq order.
     Transitions carry machine, id, from, to, subject and approval_kind / intent_kind (the controller enriches them
@@ -194,7 +226,9 @@ def controller_events(events: Iterable[Any]) -> list[dict[str, Any]]:
         elif typ == "policy.decided" and pl.get("action_type") == "tool.call" and pl.get("decision") in ADMITTED:
             act = ((pl.get("input_redacted") or {}).get("action") or {})
             out.append(base | {"type": "tool.call", "target": act.get("target"), "run_id": pl.get("run_id"),
-                               "decision": pl.get("decision")})
+                               "decision": pl.get("decision")} | ({"hosts": h} if (h := named_hosts(act)) else {})
+                       | ({"tool": act["target"]} if isinstance(act.get("params"), Mapping) and
+                          re.fullmatch(r"[a-z][a-z0-9_]*", str(act.get("target"))) else {}))
     return sorted(out, key=lambda r: r["seq"])
 
 

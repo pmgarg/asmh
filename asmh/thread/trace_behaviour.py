@@ -14,12 +14,14 @@ link stays at most STRUCTURAL and a gap item is routed to the responsible engine
 | CONCURRENCY | INTERLEAVING | at least `min_schedules` explored schedules, the invariant held in every one |
 | TIMING | TIMING_BOUND | at least `min_samples` samples, every one within the bound |
 
-Too little observation is UNKNOWN, never PASS. Gap routing: no obligation of the right kind -> DESIGN (the compiler
+Too little observation is UNKNOWN, never PASS: nothing expected, nothing observed (absent or empty), a minimum below 1,
+or a sample or bound that is not a finite number. Gap routing: no obligation of the right kind -> DESIGN (the compiler
 must add one); an obligation that FAILED -> IMPLEMENTATION; an obligation without current controller-observed PASS
 evidence -> VERIFICATION_JOB.
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Mapping, Sequence
 
 OBLIGATION_FOR = {"STATE_MACHINE": "TRANSITION_SEQUENCE", "INTERACTION": "MESSAGE_SEQUENCE",
@@ -44,7 +46,7 @@ def check_transition_sequence(expected: Sequence[str], observed: Sequence[Sequen
 
 def check_message_sequence(expected: Sequence[Mapping[str, str]], observed: Sequence[Mapping[str, str]]) -> dict[str, Any]:
     """`expected` / `observed`: [{name, sender?, receiver?}]. PASS iff the expected messages occur in order."""
-    if not expected or observed is None:
+    if not expected or not observed or not all(e for e in expected):
         return {"verdict": "UNKNOWN", "why": "nothing expected or nothing observed"}
     i = 0
     for m in observed:
@@ -60,7 +62,7 @@ def check_data_flow(expected: Sequence[Mapping[str, str]], observed: Sequence[Ma
     """`expected`: [{producer, event, consumer}]; `observed`: [{op: PRODUCE|CONSUME, component, event, digest}] in
     order. PASS iff for each expected flow a PRODUCE by the producer is followed by a CONSUME by the consumer with the
     same payload digest."""
-    if not expected or observed is None:
+    if not expected or not observed or not all(e for e in expected):
         return {"verdict": "UNKNOWN", "why": "nothing expected or nothing observed"}
     for f in expected:
         ok = False
@@ -75,24 +77,41 @@ def check_data_flow(expected: Sequence[Mapping[str, str]], observed: Sequence[Ma
     return {"verdict": "PASS", "why": f"{len(expected)} flows observed"}
 
 
-def check_interleaving(results: Sequence[Mapping[str, Any]], min_schedules: int) -> dict[str, Any]:
-    """`results`: [{schedule, invariant_held: bool}] from the interleaving explorer."""
+def check_interleaving(results: Sequence[Mapping[str, Any]] | None, min_schedules: int) -> dict[str, Any]:
+    """`results`: [{schedule, invariant_held: bool}] from the interleaving explorer. A result that names no schedule
+    or does not say whether the invariant held is no observation."""
+    results = list(results or [])
     if any(r.get("invariant_held") is False for r in results):
         bad = [r.get("schedule") for r in results if r.get("invariant_held") is False]
         return {"verdict": "FAIL", "why": f"invariant broken in schedules {bad[:5]}"}
-    n = len({r.get("schedule") for r in results if r.get("invariant_held") is True})
-    if n < max(1, min_schedules):
+    n = len({str(r["schedule"]) for r in results if r.get("invariant_held") is True and r.get("schedule") not in (None, "")})
+    if any(r.get("invariant_held") is not True for r in results):
+        return {"verdict": "UNKNOWN", "why": "a schedule without a decided invariant"}
+    if not _minimum(min_schedules) or n < min_schedules:
         return {"verdict": "UNKNOWN", "why": f"{n} schedules explored, {min_schedules} needed"}
     return {"verdict": "PASS", "why": f"invariant held in {n} schedules"}
 
 
-def check_timing(samples_ms: Sequence[float], bound_ms: float, min_samples: int) -> dict[str, Any]:
-    over = [s for s in samples_ms if not isinstance(s, (int, float)) or isinstance(s, bool) or s > bound_ms or s < 0]
+def _minimum(n: Any) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and n >= 1
+
+
+def _finite(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def check_timing(samples_ms: Sequence[float] | None, bound_ms: float, min_samples: int) -> dict[str, Any]:
+    """Every sample within 0..bound. A bound that is no positive finite number bounds nothing (UNKNOWN); a sample that
+    is NaN, infinite or no number is a broken measurement and FAILs (it is never "within")."""
+    samples = list(samples_ms or [])
+    if not _finite(bound_ms) or bound_ms <= 0 or not _minimum(min_samples):
+        return {"verdict": "UNKNOWN", "why": f"no usable bound ({bound_ms!r} ms, {min_samples!r} samples)"}
+    over = [s for s in samples if not _finite(s) or s > bound_ms or s < 0]
     if over:
         return {"verdict": "FAIL", "why": f"{len(over)} samples outside 0..{bound_ms} ms"}
-    if len(samples_ms) < max(1, min_samples):
-        return {"verdict": "UNKNOWN", "why": f"{len(samples_ms)} samples, {min_samples} needed"}
-    return {"verdict": "PASS", "why": f"{len(samples_ms)} samples within {bound_ms} ms"}
+    if len(samples) < min_samples:
+        return {"verdict": "UNKNOWN", "why": f"{len(samples)} samples, {min_samples} needed"}
+    return {"verdict": "PASS", "why": f"{len(samples)} samples within {bound_ms} ms"}
 
 
 def assess(behaviour_kind: str | None, obligations: Iterable[Mapping[str, Any]],
@@ -116,6 +135,9 @@ def assess(behaviour_kind: str | None, obligations: Iterable[Mapping[str, Any]],
         return {"behavioural": "NOT_ASSESSED", "level": "STRUCTURAL",
                 "gap": {"role": "DESIGN", "reason": f"no {need or 'test'} obligation for this behaviour"}}
     ids = {o["id"] for o in fit}
+    if not artifact_versions:
+        return {"behavioural": "NOT_ASSESSED", "level": "STRUCTURAL",
+                "gap": {"role": "VERIFICATION_JOB", "reason": "no artifact version to bind the evidence to"}}
     mine = [r for r in obs if r.get("obligation") in ids and (need is None or r.get("kind") == need)
             and r.get("observed_by") == CONTROLLER]
     current = [r for r in mine if dict(r.get("artifact_versions") or {}) == dict(artifact_versions)

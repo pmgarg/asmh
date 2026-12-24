@@ -114,16 +114,19 @@ class TraceGraph:
                  evidence: Iterable[Mapping[str, Any]] = (), reason: str = "") -> dict[str, Any]:
         """Validator service or human. `assurance` gives semantic / behavioural / release_bound results
         (PASS | FAIL | ABSTAIN | NOT_ASSESSED); structural is computed here. VALIDATED iff every level the edge
-        requires is PASS and there is evidence; ABSTAIN never counts (it stays PROPOSED for human review)."""
+        requires is PASS and there is evidence; ABSTAIN never counts (it stays PROPOSED for human review). The
+        validator service may LOWER structural (FAIL, NOT_ASSESSED: its signature or coverage check); nobody may
+        supply a structural PASS, and a link whose endpoints are not current is FAIL whatever is supplied."""
         if by.get("kind") != "human" and not _is_validator(by):
             raise PolicyDenied("only the trace validator service or a human validates links (SR-11)")
         p = self._projection(link_id)
         link = thaw(p.data)
-        if "structural" in assurance:
-            raise PolicyDenied("structural assurance is computed by the kernel")
+        lowered = assurance.get("structural")
+        if "structural" in assurance and not (_is_validator(by) and lowered in ("FAIL", "NOT_ASSESSED")):
+            raise PolicyDenied("structural assurance is computed by the kernel (the validator may only lower it)")
         levels = {lvl: "NOT_ASSESSED" for lvl in LEVELS}
         levels.update({k: v for k, v in assurance.items() if k in LEVELS})
-        levels["structural"] = "PASS" if self._endpoints_current(link) else "FAIL"
+        levels["structural"] = (lowered or "PASS") if self._endpoints_current(link) else "FAIL"
         need = required_levels(link["edge"], self.phase)
         assessed = edge_rules()[link["edge"]]["validated_requires"]    # a level assessed anyway still decides
         ev = list(link["evidence"]) + [dict(e) for e in evidence]

@@ -11,10 +11,12 @@ interaction capability, reliability, security, maintainability, flexibility, saf
 portability are accepted as aliases. `target_problems` refuses a target that is not measurable or has no check;
 `set_before_coding` refuses targets set after the first implementation task started. `quality_gate` lists EVERY
 target with its check result (AT-FR-AC-03): a target without a measurement is UNVERIFIABLE, which fails QLT-1 like
-a missed target (gates.yaml: UNVERIFIABLE counts as FAIL for a mandatory item).
+a missed target (gates.yaml: UNVERIFIABLE counts as FAIL for a mandatory item). A target or measurement that is not a
+finite number never passes, and no target at all is a failure, not an empty success.
 """
 from __future__ import annotations
 
+import math
 import operator
 from typing import Any, Iterable, Mapping
 
@@ -23,6 +25,11 @@ CHARACTERISTICS = ("FUNCTIONAL_SUITABILITY", "PERFORMANCE_EFFICIENCY", "COMPATIB
 ALIASES = {"USABILITY": "INTERACTION_CAPABILITY", "PORTABILITY": "FLEXIBILITY"}
 OPS = {"<=": operator.le, "<": operator.lt, ">=": operator.ge, ">": operator.gt, "==": operator.eq}
 CHECK_KINDS = ("METRIC", "TEST", "SCAN")
+
+
+def finite(v: Any) -> bool:
+    """A real, finite number (NaN compares false with everything and an infinite bound is no bound)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def characteristic(name: Any) -> str | None:
@@ -40,9 +47,8 @@ def target_problems(t: Mapping[str, Any]) -> list[str]:
         E.append(f"{tid}: no metric")
     if t.get("operator") not in OPS:
         E.append(f"{tid}: operator must be one of {sorted(OPS)}")
-    v = t.get("value")
-    if not isinstance(v, (int, float)) or isinstance(v, bool):
-        E.append(f"{tid}: value must be a number (measurable target)")
+    if not finite(t.get("value")):
+        E.append(f"{tid}: value must be a finite number (measurable target)")
     if not t.get("unit"):
         E.append(f"{tid}: no unit")
     ch = t.get("check") or {}
@@ -73,8 +79,8 @@ def quality_gate(targets: Iterable[Mapping[str, Any]], measurements: Mapping[str
             verdict, why = "FAIL", "; ".join(probs)
         elif m.get("by") != "asmh-verification-controller":
             verdict, why = "UNVERIFIABLE", "no controller measurement"
-        elif not isinstance(val, (int, float)) or isinstance(val, bool):
-            verdict, why = "UNVERIFIABLE", "measurement is not a number"
+        elif not finite(val):
+            verdict, why = "UNVERIFIABLE", "measurement is not a finite number"
         else:
             ok = OPS[t["operator"]](val, t["value"])
             verdict, why = ("PASS" if ok else "FAIL"), f"{t['metric']} = {val} {t['unit']} (target {t['operator']} {t['value']})"
@@ -85,4 +91,4 @@ def quality_gate(targets: Iterable[Mapping[str, Any]], measurements: Mapping[str
             bad.append(f"{t.get('id')}: {verdict} ({why})")
     covered = sorted({r["characteristic"] for r in rows if r["characteristic"]})
     return {"item": "QLT-1", "verdict": "FAIL" if bad or not ts else "PASS", "rows": rows, "failures": bad,
-            "characteristics": covered}
+            "characteristics": covered} | ({} if ts else {"failures": ["no quality target is set"]})

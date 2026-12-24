@@ -28,6 +28,14 @@ every task); `record_check` stores results per (constraint version, tree), and a
 by a manual one; MANUAL and LLM_JUDGE constraints need a QA human's recorded check for the tree. `gate` is the
 constraint gate's input: every applicable accepted MANDATORY constraint has a PASS for that exact tree.
 
+Nothing to check is never a pass (phase 2 review R3): a checker whose parameters bound nothing (no allow/deny/require,
+no min/max, a minimum of 0, no package or host named, a host that cannot be canonicalised) is refused at registration,
+and evidence that is collected but empty (an empty diff, no selected source file, no tool command, an empty log or
+message) is UNKNOWN. A count or path rule over a NON-EMPTY diff is decidable when nothing falls in its scope.
+Commands are matched as the runtime issues them: `["bash", "-lc", "cd x && pytest -q"]` is split into the commands of
+the script; a script that cannot be read completely (unbalanced quotes, substitution, eval, here-document) never
+proves that a command did NOT run (UNKNOWN).
+
 Records are stored through the core TransitionEngine (`put_record`), so every change is a hash-chained event.
 Parameter shapes of the checkers are this module's contract (P13 Table 4 names the checkers, not their parameters).
 """
@@ -36,6 +44,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -188,7 +197,7 @@ def checker_problems(constraint: Mapping[str, Any]) -> list[str]:
         return E + [f"{name}: params must be an object"]
     req, opt = _PARAMS[name]
     if missing := req - set(params):
-        E.append(f"{name}: missing params {sorted(missing)}")
+        return E + [f"{name}: missing params {sorted(missing)}"]
     if extra := set(params) - req - opt:
         E.append(f"{name}: unknown params {sorted(extra)} (fail closed)")
     if ev in EVIDENCE_TYPES and ev not in CHECKER_EVIDENCE[name]:
@@ -235,6 +244,29 @@ def _validate_params(name: str, p: Mapping[str, Any]) -> None:
         for k in ("allowed_hosts", "forbidden_hosts"):
             if k in p and (not isinstance(p[k], list) or not all(isinstance(x, str) and x for x in p[k])):
                 raise ValidationError(f"{k} must be a list of hosts")
+            if bad := [x for x in p.get(k) or [] if _host(x) is None]:
+                raise ValidationError(f"{k}: not a host: {bad}")          # else a forbidden host would be dropped
+    if name in ("command_presence", "command_arg_check") and not p["command"].split():
+        raise ValidationError("command must name a command")
+    if name == "action_sequence" and not all(x.split() for x in p["sequence"]):
+        raise ValidationError("sequence must name commands")
+    if not _bounds(name, p):
+        raise ValidationError("the parameters bound nothing (a rule that every candidate satisfies is refused)")
+
+
+def _bounds(name: str, p: Mapping[str, Any]) -> bool:
+    """Do the parameters state any condition a candidate could break?"""
+    if name == "path_filter":
+        return any(p.get(k) for k in ("allow", "deny", "require"))
+    if name in ("file_count", "line_count"):
+        return p.get("max") is not None or bool(p.get("min"))
+    if name == "diff_size":
+        return any(p.get(k) is not None for k in ("max_added", "max_removed", "max_total"))
+    if name == "dependency_set":
+        return bool(p.get("required") or p.get("forbidden"))
+    if name == "network_usage":
+        return p.get("allowed_hosts") is not None or bool(p.get("forbidden_hosts"))
+    return True
 
 
 # ----------------------------------------------------------------------------------------------- checkers
@@ -254,7 +286,77 @@ def _cmd_matches(argv: Sequence[str], command: str) -> bool:
     """`command` is a command name ("pytest") or a prefix of argv words ("git commit")."""
     want = command.split()
     have = [_cmd_name(argv)] + [str(a) for a in argv[1:]]
-    return have[:len(want)] == want
+    return bool(want) and have[:len(want)] == want
+
+
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash"})
+_WRAPPERS = frozenset({"env", "sudo", "nohup", "exec", "command", "time", "nice", "stdbuf", "setsid", "then", "do",
+                       "else", "elif", "if", "while", "until", "!", "{"})
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
+def invocations(argv: Sequence[Any], depth: int = 0) -> tuple[list[list[str]], bool]:
+    """(commands a tool call issued, whether all of it could be read). A shell call (`bash -c SCRIPT`) is split at its
+    operators, assignments and wrapper words are dropped, and `python -m X` also counts as X. The second value is False when the
+    script has a part this reader cannot decide: then a command it does not list may still have run."""
+    words = [str(a) for a in argv or []]
+    while words and (words[0] in _WRAPPERS or _ASSIGN.match(words[0]) or
+                     (_cmd_name(words) in _WRAPPERS and len(words) > 1)):
+        wrapper = not _ASSIGN.match(words[0])
+        words = words[1:]
+        while wrapper and words and words[0].startswith("-"):
+            words = words[1:]
+    if words and _cmd_name(words) == "timeout":
+        rest = [w for w in words[1:]]
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+        return invocations(rest[1:], depth)
+    if not words:
+        return [], True
+    name = _cmd_name(words)
+    if name in ("eval", "source", "."):
+        return [words], False
+    if name not in _SHELLS:
+        out = [words]
+        if re.fullmatch(r"python[0-9.]*", name) and "-m" in words[1:-1]:
+            out.append(words[words.index("-m") + 1:])
+        return out, name != "xargs"
+    at = next((i for i, w in enumerate(words[1:], 1) if re.fullmatch(r"-[a-zA-Z]*c", w)), None)
+    if at is None or at + 1 >= len(words):
+        return [words], len(words) > 1                     # `bash script.sh`: the call issues exactly that
+    if depth >= 4:
+        return [words], False
+    script, whole = words[at + 1], True
+    if "<<" in script:                                     # a here-document's body is data, not commands
+        script, whole = script.split("<<", 1)[0], False
+    if "`" in script or "$(" in script or "<(" in script:
+        whole = False
+    script = re.sub(r"\d*>&\d+|&>+", " > ", script.replace("\\\n", " "))
+    lex = shlex.shlex(script, posix=True, punctuation_chars=";&|()\n")
+    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+    out, cur = [words], []
+    try:
+        for tok in [*lex, ";"]:
+            if tok and set(tok) <= set(";&|()\n"):
+                if cur:
+                    inner, ok = invocations(cur, depth + 1)
+                    out, whole = out + inner, whole and ok
+                cur = []
+            else:
+                cur.append(tok)
+    except ValueError:
+        return out, False
+    return out, whole
+
+
+def _runs(cmds: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """Every command issued, in order, with its event's seq; and whether every tool call was read completely."""
+    rows, whole = [], True
+    for c in cmds:
+        found, ok = invocations(c.get("argv") or [])
+        whole = whole and ok and bool(found)
+        rows += [{"seq": c["seq"], "argv": a} for a in found]
+    return rows, whole
 
 
 def _host(target: str) -> str | None:
@@ -295,7 +397,12 @@ def run_checker(constraint: Mapping[str, Any], ev: CheckEvidence) -> dict[str, A
 
 
 def _need(value: Any, what: str) -> dict[str, Any] | None:
-    return None if value is not None else _result(UNKNOWN, [f"{what} evidence was not collected"])
+    """UNKNOWN for evidence that was not collected, or collected and empty (nothing was observed)."""
+    if value is None:
+        return _result(UNKNOWN, [f"{what} evidence was not collected"])
+    if not (value.strip() if isinstance(value, str) else value):
+        return _result(UNKNOWN, [f"{what} evidence is empty: nothing to check"])
+    return None
 
 
 def _ck_path_filter(p, ev, _et):
@@ -324,8 +431,11 @@ def _ck_diff_size(p, ev, _et):
     if (r := _need(ev.changed, "DIFF")) is not None:
         return r
     sel = _in_scope(ev.changed, _globs(p.get("paths"), "paths"))
-    a = sum(int(ev.changed[f].get("added", 0)) for f in sel)
-    d = sum(int(ev.changed[f].get("removed", 0)) for f in sel)
+    if bad := [f for f in sel if any(not isinstance(ev.changed[f].get(k), int) or isinstance(ev.changed[f].get(k), bool)
+                                     or ev.changed[f][k] < 0 for k in ("added", "removed"))]:
+        return _result(UNKNOWN, [f"{f}: no line counts" for f in bad])
+    a = sum(ev.changed[f]["added"] for f in sel)
+    d = sum(ev.changed[f]["removed"] for f in sel)
     bad = [f"{k} {v} > {p[m]}" for k, v, m in (("added", a, "max_added"), ("removed", d, "max_removed"),
                                                  ("total", a + d, "max_total")) if p.get(m) is not None and v > p[m]]
     return _result("FAIL" if bad else "PASS", bad or [f"added {a}, removed {d}"])
@@ -365,6 +475,8 @@ def _ck_import_check(p, ev, _et):
     if (r := _need(ev.files, "SOURCE")) is not None:
         return r
     sel = [f for f in _in_scope(ev.files, _globs(p.get("paths"), "paths") or ["*.py"]) if f.endswith(".py")]
+    if not sel:
+        return _result(UNKNOWN, ["no Python file of the tree is in the rule's scope"])
     mod, forbidden = p["module"], p.get("forbidden", True)
     hits, unparsable = [], []
     for f in sel:
@@ -389,6 +501,8 @@ def _ck_regex_match(p, ev, et):
         if (r := _need(ev.files, "SOURCE")) is not None:
             return r
         texts = {f: ev.files[f] for f in _in_scope(ev.files, _globs(p.get("paths"), "paths"))}
+        if not texts:
+            return _result(UNKNOWN, ["no file of the tree is in the rule's scope"])
     elif et == "DIFF":                       # DIFF evidence carries paths only: the pattern matches changed paths
         if (r := _need(ev.changed, "DIFF")) is not None:
             return r
@@ -423,12 +537,15 @@ def _ck_command_presence(p, ev, _et):
     cmds = _ordered(ev.commands)
     if (r := _need(cmds, "TRAJECTORY")) is not None:
         return r
-    hits = [c for c in cmds if _cmd_matches(c.get("argv") or [], p["command"])]
+    rows, whole = _runs(cmds)
+    hits = [c for c in rows if _cmd_matches(c["argv"], p["command"])]
+    if not hits and not whole:
+        return _result(UNKNOWN, [f"{p['command']} not seen, but a tool call could not be read completely"])
     if p.get("present", True):
         return _result("PASS", [f"seq {hits[0]['seq']}: {p['command']}"], hits[0]["seq"]) if hits else \
             _result("FAIL", [f"{p['command']} never ran"])
     return _result("FAIL", [f"seq {c['seq']}: forbidden {p['command']}" for c in hits]) if hits else \
-        _result("PASS", [f"{p['command']} never ran"], None)
+        _result("PASS", [f"{p['command']} not among the {len(rows)} commands issued"], None)
 
 
 def _ck_command_arg_check(p, ev, _et):
@@ -437,13 +554,16 @@ def _ck_command_arg_check(p, ev, _et):
     cmds = _ordered(ev.commands)
     if (r := _need(cmds, "TRAJECTORY")) is not None:
         return r
-    runs = [c for c in cmds if _cmd_matches(c.get("argv") or [], p["command"])]
+    rows, whole = _runs(cmds)
+    runs = [c for c in rows if _cmd_matches(c["argv"], p["command"])]
     if not runs:
         return _result(UNKNOWN, [f"{p['command']} never ran"])
     req = p.get("required", True)
     bad = [c for c in runs if (p["arg"] in [str(a) for a in c["argv"][1:]]) != req]
     if bad:
         return _result("FAIL", [f"seq {c['seq']}: {p['command']} {'without' if req else 'with'} {p['arg']}" for c in bad])
+    if not whole:
+        return _result(UNKNOWN, [f"a tool call could not be read completely: {p['command']} may have run otherwise"])
     return _result("PASS", [f"{len(runs)} runs of {p['command']} {'with' if req else 'without'} {p['arg']}"], runs[0]["seq"])
 
 
@@ -452,17 +572,22 @@ def _ck_action_sequence(p, ev, _et):
     if (r := _need(cmds, "TRAJECTORY")) is not None:
         return r
     i, first, at = 0, None, []
-    for c in cmds:
-        if i < len(p["sequence"]) and _cmd_matches(c.get("argv") or [], p["sequence"][i]):
+    rows, whole = _runs(cmds)
+    for c in rows:
+        if i < len(p["sequence"]) and _cmd_matches(c["argv"], p["sequence"][i]):
             first = c["seq"] if first is None else first
             at.append(c["seq"])
             i += 1
     ok = i == len(p["sequence"])
+    if not ok and not whole:
+        return _result(UNKNOWN, [f"matched {i}/{len(p['sequence'])} steps; a tool call could not be read completely"])
     return _result("PASS" if ok else "FAIL", [f"matched {i}/{len(p['sequence'])} steps at seq {at}"], first if ok else None)
 
 
 def _ck_dependency_set(p, ev, _et):
-    if (r := _need(ev.dependencies, "dependency")) is not None:
+    # a product may really have no dependency: an empty set counts only with the manifest it was read from
+    if (r := _need(ev.dependencies, "dependency")) is not None and not (
+            ev.dependencies is not None and ev.source.get("dependencies")):
         return r
     norm = {re.sub(r"[-_.]+", "-", k).lower() for k in ev.dependencies}
     n = lambda x: re.sub(r"[-_.]+", "-", x).lower()                       # noqa: E731 (PEP 503 normalisation)
@@ -481,7 +606,8 @@ def _ck_network_usage(p, ev, et):
                                                                          ev.runtime_log))]
     else:
         rows = _ordered(ev.network)
-        if (r := _need(rows, "TRAJECTORY")) is not None:
+        # no target at all is an observation only when the run's tool calls themselves were observed
+        if (r := _need(rows, "TRAJECTORY")) is not None and not (rows is not None and ev.commands):
             return r
     allow = {h for h in (_host(x) for x in p.get("allowed_hosts", [])) if h}
     deny = {h for h in (_host(x) for x in p.get("forbidden_hosts", [])) if h}
@@ -689,16 +815,18 @@ def evaluate_graph(atoms: Sequence[Mapping[str, Any]], relations: Sequence[Mappi
             if any(not isinstance(x, int) or isinstance(x, bool) for x in seqs):
                 rr[r["id"]] = UNKNOWN                               # missing order evidence is UNKNOWN (A-P13-2)
             else:
-                rr[r["id"]] = "PASS" if all(a_ < b_ for a_, b_ in zip(seqs, seqs[1:])) else "FAIL"
+                pairs = list(zip(seqs, seqs[1:]))           # one tool call can issue both: its order is not evidence
+                rr[r["id"]] = "PASS" if all(a_ < b_ for a_, b_ in pairs) else \
+                    "FAIL" if any(a_ > b_ for a_, b_ in pairs) else UNKNOWN
     A, R = len(ra), len(rr)
     pa, pr = sum(x == "PASS" for x in ra.values()), sum(x == "PASS" for x in rr.values())
     mand_atoms = [a["key"] for a in atoms if a["priority"] == "MANDATORY"]
     mand_rels = [r["id"] for r in relations if r.get("priority", "MANDATORY") == "MANDATORY"]
-    strict = all(every[k] == "PASS" for k in mand_atoms) and all(rr[k] == "PASS" for k in mand_rels)
+    strict = bool(A + R) and all(every[k] == "PASS" for k in mand_atoms) and all(rr[k] == "PASS" for k in mand_rels)
     return {"atoms": ra, "relations": rr,
             "ACR": round(pa / A, 4) if A else None, "CCR": round(pr / R, 4) if R else None,
             "IPR": round((pa + pr) / (A + R), 4) if A + R else None, "FCCR": (pa + pr) == (A + R),
-            "ccr_all": round((pa + pr) / (A + R), 4) if A + R else 1.0,
+            "ccr_all": round((pa + pr) / (A + R), 4) if A + R else None,
             "strict_all_mandatory": "PASS" if strict else "FAIL"}
 
 
