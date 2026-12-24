@@ -408,7 +408,7 @@ OWNER_CHECKS = {
 
 # What the agent is told about each check (the instruction is generated from the table).
 CHECK_TEXT = {
-    "k5_body": "the body is valid against its `proposal_schema`",
+    "k5_body": "the body is valid against its kind's schema (`propose` with `schema_only: true`)",
     "id_refs": "every identifier field holds an id of its kind that exists (see the context item `id-references`)",
     "derived_fields": "fields the controller derives hold only the values an agent may set",
     "discovery_intake": "the discovery rules above (the accepted request, personas, seed references)",

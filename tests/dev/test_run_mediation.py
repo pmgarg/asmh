@@ -239,8 +239,8 @@ def test_program_cells_the_policy_allows_still_fail_against_the_container(mediat
 
 # P08 (checkpoint 14): every tool path of the runtime, by inventory. Pi starts with --no-builtin-tools and only the
 # offered harness tools (view, search, edit, write, shell: one K6 request per registered action) and, when the run
-# may propose, the proposal tools (propose: K1 proposal, decided by the pipeline as proposal.commit; proposal_schema:
-# answers from the run's own config, no effect). Model calls go only through B's routed gateway (model.sock).
+# may propose, the proposal tool (propose: K1 proposal, decided by the pipeline as proposal.commit; with
+# schema_only it answers from the run's own config, no effect; FR-RT-12: six tools at most). Model calls go only through B's routed gateway (model.sock).
 UNOFFERED = [("bash", {"command": "touch BYPASS-bash"}), ("read", {"path": "/etc/passwd"}),
              ("ls", {"path": "/"}), ("grep", {"pattern": "KEY", "path": "/"}), ("find", {"path": "/"}),
              ("write_file", {"path": "BYPASS-write_file", "content": "x"}),
@@ -264,7 +264,7 @@ def test_a_tool_the_run_was_not_offered_never_runs_and_is_never_asked(mediated):
     assert [(tool, params.get("path")) for tool, params in med.asked] == [
         ("write_file", "before.txt"), ("write_file", "after.txt"), ("shell", None)]     # the last is the commit
     offered = {x["name"] for x in agent.requests[0]["tools"]}
-    assert offered <= {"view", "search", "edit", "write", "shell", "propose", "proposal_schema"}, offered
+    assert offered <= {"view", "search", "edit", "write", "shell", "propose"}, offered
     assert not offered & {n for n, _ in UNOFFERED}
     ws = t.workspace_path(p.prj)
     assert not [f.name for f in ws.iterdir() if "BYPASS" in f.name] and "BYPASS" not in (ws / "README.md").read_text()
