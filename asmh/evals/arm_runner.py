@@ -31,8 +31,9 @@ enforcement components the ASMH plane composes for arm F, never on copies of the
   isolation   an `IsolationPort`: the session's sandbox (its workspace is its only filesystem; the network, the
               deployment's protected roots and secret locations are unreachable). Before a session starts, its exposed
               host paths are checked against EVERY protected root and secret location (held-out isolation, condition
-              5). The qualified implementation is a microVM session runtime (MICROVM_SESSION_GAP: not built);
-              `NamespaceIsolation` is the development implementation (Linux user, mount, network and PID
+              5). The qualified implementation is a microVM session runtime (asmh.evals.arm_isolation
+              MicrovmSessionIsolation: one Firecracker microVM per session, booted once the identity is OPEN and ended
+              before it is closed); without one the composition has MICROVM_SESSION_GAP. `NamespaceIsolation` is the development implementation (Linux user, mount, network and PID
               namespaces; file tools open every path component by component from a workspace directory descriptor
               with O_NOFOLLOW; isolation class NAMESPACE_NOT_MICROVM, never qualified). A PAID (non-scripted) model
               route is refused unless the isolation is QUALIFIED and the secret-location inventory is non-empty
@@ -113,6 +114,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
+from asmh.evals.arm_guest import _DIR_OPEN, _LEAF, IsolationRefused, WorkspaceFiles
 from asmh.evals.arms import ArmMechanism, mechanism_problems
 from asmh.evals.protocol import MATCHED_SPEND_KINDS
 from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
@@ -132,11 +134,12 @@ NO_SESSION_IDENTITY = (
     "no comparison-arm session identity is composed: arm sessions run only on B's arm-session identity composed on "
     "the control plane (SharedControls.from_plane with the deployment's run-token keys); nothing starts (fail closed)")
 MICROVM_SESSION_GAP = (
-    "the comparison-arm session isolation is not a microVM session runtime: no IsolationPort with QUALIFIED=True "
-    "exists that boots one Firecracker microVM per arm session (B's MicrovmRuntime, named by the session's run id), "
-    "executes the session's file and command tools inside it, and has B's IsolationRecorder write "
-    "record:run_isolation (BOOTING, then EXITED with the exposed host paths) under the OPEN arm session's run id; "
-    "until then sandbox, secret isolation and protected-test isolation are not observed for the arm's sessions")
+    "the comparison-arm session isolation of this composition is not a microVM session runtime (QUALIFIED is not true): "
+    "asmh.evals.arm_isolation.MicrovmSessionIsolation boots one Firecracker microVM per arm session (B's MicrovmRuntime, "
+    "named by the session's run id), executes the session's file and command tools inside it, and has B's "
+    "IsolationRecorder write record:run_isolation (BOOTING, then EXITED with the exposed host paths) under the OPEN arm "
+    "session's run id; on any other isolation the sandbox, secret isolation and protected-test isolation are not observed "
+    "for the arm's sessions")
 # The K5 role and task kind each arm session role runs as (ASMH's role matrix: sched admission ROLE_OF, adapters
 # KIND_ROLE, B's deny floor). Builders write their workspace; DESIGN is the planner kind whose documents are written in
 # the workspace (the other planner kinds, ELICITATION and PLANNING, are no-effect kinds whose writes the floor confines
@@ -268,7 +271,18 @@ class ArmSessionIdentity:
 
 
 class Sandbox(Protocol):
+    """One session's sandbox. `workspace` is its host directory, `root` where the session sees it. `start` is called once
+    the session's identity is OPEN and before any tool; `finish` before it is closed: nothing runs in the sandbox after it
+    and `workspace` holds what the session left; `abort` ends a sandbox whose session failed. A sandbox never started only
+    runs commands (the harness's own visible tests)."""
     workspace: Path
+    root: Path
+
+    def start(self, run_id: str) -> None: ...
+
+    def finish(self) -> None: ...
+
+    def abort(self) -> None: ...
 
     def exposed_host_paths(self) -> list[str]: ...
 
@@ -294,19 +308,11 @@ class IsolationPort(Protocol):
     def open(self, key: str, workspace: Path, *, masked: Sequence[str]) -> Sandbox: ...
 
 
-class IsolationRefused(Exception):
-    """A sandbox operation the isolation refused (outside the workspace, a link, a masked location, no isolation)."""
-
-
 class IsolationUnavailable(IsolationRefused):
     """The isolation itself cannot run here (a harness failure, never the agent's doing: cold review 1 P1-6)."""
 
 
 # ------------------------------------------------------------------------------------- development isolation
-_DIR_OPEN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-_LEAF = os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)     # never follow a link; never block on a FIFO
-
-
 def _special(src: str, names: list[str]) -> set[str]:
     """copytree ignore: sockets, FIFOs and devices a session left in its workspace are not copied (a FIFO would block
     the copy; none is product content)."""
@@ -362,9 +368,20 @@ class NamespaceIsolation:
         return NamespaceSandbox(self, Path(workspace).resolve(), tuple(masked))
 
 
-class NamespaceSandbox:
+class NamespaceSandbox(WorkspaceFiles):
     def __init__(self, iso: NamespaceIsolation, workspace: Path, masked: tuple[str, ...]):
-        self.iso, self.workspace, self.masked = iso, workspace, masked
+        super().__init__(workspace)
+        self.iso, self.masked = iso, masked
+        self.root = workspace                    # commands see the workspace at its own path
+
+    def start(self, run_id: str) -> None:
+        """Nothing to boot: every command has fresh namespaces."""
+
+    def finish(self) -> None:
+        """Nothing runs between commands and the workspace is the host's own directory."""
+
+    def abort(self) -> None:
+        pass
 
     def exposed_host_paths(self) -> list[str]:
         return [os.path.realpath(self.workspace)]
@@ -378,129 +395,6 @@ class NamespaceSandbox:
                               "locations and every other workspace are over-mounted (the rest of the host stays "
                               "readable: not a microVM)",
                 "masked": sorted(self.masked), "available": self.iso.available()}
-
-    # ---- file tools: no realpath-then-open window (cold review 1 P2-6)
-    def _parts(self, path: str) -> list[str]:
-        if not isinstance(path, str) or not path or "\x00" in path:
-            raise IsolationRefused("no valid path")
-        rel = path
-        if os.path.isabs(path):
-            ws = str(self.workspace)
-            if path.rstrip("/") == ws:
-                rel = ""
-            elif path.startswith(ws + "/"):
-                rel = path[len(ws) + 1:]
-            else:
-                raise IsolationRefused(f"{path} is outside the session workspace")
-        parts = [x for x in rel.split("/") if x not in ("", ".")]
-        if ".." in parts:
-            raise IsolationRefused(f"{path}: '..' is refused (a path names a location inside the workspace)")
-        return parts
-
-    def _refuse_link(self, dfd: int, name: str, path: str, e: OSError) -> None:
-        """An O_NOFOLLOW open failed: a link is refused. ELOOP / ENOTDIR on an entry that is now a directory means it
-        was a link at the open (swapped since): refused too. Anything else is the plain error (e.g. a file used as a
-        directory)."""
-        if isinstance(e, FileNotFoundError):
-            raise e
-        try:
-            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-        except OSError:
-            raise e from None
-        if stat.S_ISLNK(st.st_mode) or (e.errno in (errno.ELOOP, errno.ENOTDIR) and stat.S_ISDIR(st.st_mode)):
-            raise IsolationRefused(f"{path}: {name} is a link (links are never followed)") from None
-        raise e
-
-    def _walk(self, parts: Sequence[str], path: str, *, create: bool = False, replace_links: bool = False) -> int:
-        """A descriptor of the directory `parts` names, opened component by component from the workspace's own
-        descriptor with O_NOFOLLOW (a link is refused; with `replace_links`, the harness's overlay, it is removed
-        and a directory made in its place). The caller closes it."""
-        fd = os.open(str(self.workspace), _DIR_OPEN)
-        try:
-            for name in parts:
-                try:
-                    nfd = os.open(name, _DIR_OPEN, dir_fd=fd)
-                except FileNotFoundError:
-                    if not create:
-                        raise
-                    os.mkdir(name, 0o755, dir_fd=fd)
-                    nfd = os.open(name, _DIR_OPEN, dir_fd=fd)
-                except OSError as e:
-                    if not replace_links:
-                        self._refuse_link(fd, name, path, e)
-                    os.unlink(name, dir_fd=fd)                      # a link or a file: never a directory here
-                    os.mkdir(name, 0o755, dir_fd=fd)
-                    nfd = os.open(name, _DIR_OPEN, dir_fd=fd)
-                os.close(fd)
-                fd = nfd
-            return fd
-        except BaseException:
-            os.close(fd)
-            raise
-
-    def _leaf(self, dfd: int, name: str, path: str, flags: int) -> int:
-        try:
-            fd = os.open(name, flags | _LEAF, 0o644, dir_fd=dfd)
-        except OSError as e:
-            self._refuse_link(dfd, name, path, e)
-            raise
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            os.close(fd)
-            raise IsolationRefused(f"{path} is not a regular file of the workspace (or has another hard link)")
-        return fd
-
-    def read(self, path: str) -> str:
-        parts = self._parts(path)
-        if not parts:
-            raise IsADirectoryError(path)
-        dfd = self._walk(parts[:-1], path)
-        try:
-            fd = self._leaf(dfd, parts[-1], path, os.O_RDONLY)
-        finally:
-            os.close(dfd)
-        with os.fdopen(fd, "rb") as f:
-            return f.read().decode("utf-8", "replace")
-
-    def write(self, path: str, content: str) -> None:
-        self._write(path, content.encode("utf-8"), create_dirs=True, replace_links=False)
-
-    def put(self, path: str, data: bytes) -> None:
-        """The harness's overlay of a file it owns (the task's original visible tests): whatever the session left at
-        that path or on the way to it (a link, a file, a modified test) is replaced; nothing outside is touched."""
-        self._write(path, data, create_dirs=True, replace_links=True)
-
-    def _write(self, path: str, data: bytes, *, create_dirs: bool, replace_links: bool) -> None:
-        parts = self._parts(path)
-        if not parts:
-            raise IsADirectoryError(path)
-        dfd = self._walk(parts[:-1], path, create=create_dirs, replace_links=replace_links)
-        try:
-            if replace_links:
-                try:
-                    os.unlink(parts[-1], dir_fd=dfd)
-                except FileNotFoundError:
-                    pass
-            fd = self._leaf(dfd, parts[-1], path, os.O_WRONLY | os.O_CREAT)
-        finally:
-            os.close(dfd)
-        with os.fdopen(fd, "wb") as f:
-            f.truncate(0)
-            f.write(data)
-
-    def list(self, path: str) -> list[str]:
-        parts = self._parts(path or ".")
-        fd = self._walk(parts, path or ".")
-        try:
-            out = []
-            for n in os.listdir(fd):
-                if n == ".git":
-                    continue
-                st = os.stat(n, dir_fd=fd, follow_symlinks=False)
-                out.append(n + ("/" if stat.S_ISDIR(st.st_mode) else ""))
-            return sorted(out)
-        finally:
-            os.close(fd)
 
     def run(self, argv: Sequence[str], timeout: float) -> tuple[int, str]:
         if not self.iso.available():
@@ -1333,8 +1227,8 @@ class ArmRunner:
             run = self.c.identities.open(
                 project_id=spec.project_id, trial_id=spec.trial_id, arm=spec.arm, mechanism_digest=t.mechanism_digest,
                 role=role, data_classes=sorted(getattr(self.c.requirements, "data_classes", ()) or ()),
-                confinement={"workspace_root": str(sandbox.workspace),
-                             "outputs_root": str(Path(sandbox.workspace) / OUTPUTS_DIR)})
+                confinement={"workspace_root": str(sandbox.root),
+                             "outputs_root": str(Path(sandbox.root) / OUTPUTS_DIR)})
         except Exception as e:                         # noqa: BLE001 - B's identity refused or failed: harness side
             rec["outcome"] = "IDENTITY_REFUSED"
             t.refusals.append({"session": key, "kind": "identity", "problems": [_error_text(e)]})
@@ -1351,6 +1245,7 @@ class ArmRunner:
         closed = False
         try:
             self._save(t, rec)                          # durable from its first call on (condition 7)
+            sandbox.start(run.run_id)
             final, outcome, visible = self._converse(t, rec, run, sandbox, key, system, prompt, cap, feedback)
             try:                                        # the session and its lease end with its outcome
                 self.c.identities.close(run, outcome)
@@ -1362,6 +1257,10 @@ class ArmRunner:
             failure = e
             outcome = getattr(e, "outcome", None) or "HARNESS_ERROR"
         finally:
+            try:                                        # after an orderly finish: nothing left to end
+                sandbox.abort()
+            except Exception as e:                      # noqa: BLE001 - never masks the original failure
+                rec["sandbox_abort"] = _error_text(e)
             if not closed:                              # an interrupted session never keeps a live identity
                 try:
                     self.c.identities.close(run, "INTERRUPTED")
@@ -1456,6 +1355,7 @@ class ArmRunner:
                                 "is_error": is_error})
             messages.append({"role": "user", "content": results})
             self._save(t, rec)                          # every turn's calls and decisions committed as they happen
+        sandbox.finish()                                # the session's own processes are gone before its product is read
         visible = self._visible(t, rec, run, sandbox) if feedback else None
         return final, outcome, visible
 
@@ -1654,7 +1554,7 @@ class ArmRunner:
         if exposure:
             raise self._harness_failure(t, rec, "visible_tests", "IsolationRefused",
                                         "the visible-test sandbox would expose a protected or secret location")
-        where = str(vs.workspace)
+        where = str(vs.root)
         command = _hardened(argv, where, f"{where}/{root}" if root else where)
         entry["visible_tests"] = {"workspace": "harness", "files": sorted(t.visible_originals),
                                   "product": {"root": root, "modules": list(modules), "copied": copied},
