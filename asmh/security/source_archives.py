@@ -11,7 +11,8 @@ admitted by the same path as a package, with these differences:
 * GitHub publishes no advisories, publisher proof or archive hash, so admission is ASK, and the OWNER decides the exact view (this is
   the recorded decision an unknown licence needs). ``EngineDependencyAdmissions`` refuses a review by any other role.
 
-It stays closed until the owner's policy bundle names the registry ``other``: before that ``dep.add`` is DENY.
+It stays closed until two owner decisions are in force: a policy bundle that names the registry ``other`` (before that ``dep.add`` is
+DENY) and an admission policy document with the ``source_archives`` clause of CR-0057 (version 5; version 4 has none).
 
 Trusted: the organisation's configuration, the policy bundle, the approval records. The archive and GitHub's answers are untrusted
 data: only regular files and folders are placed, never a link, a device or a path outside the target, and nothing in it runs here."""
@@ -28,11 +29,18 @@ from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.admission import NA
-from asmh.security.dep_controller import DependencyController, DependencyOutcome, FetchedArtifact
+from asmh.security.dep_controller import CONTROLLER_ACTOR, DependencyController, DependencyOutcome, FetchedArtifact
 from asmh.security.dep_install import SOURCE_ECOSYSTEM, SOURCE_PIN, TEST_SCOPE, InstallRefused, InstallReport, _norm
+from asmh.security.dep_proposals import _derived_id
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 
 GITHUB = RegistrySource(SOURCE_ECOSYSTEM, "github.com", "https://api.github.com", ("codeload.github.com:443",))
+CLAUSE = {"ecosystem": SOURCE_ECOSYSTEM, "scope": TEST_SCOPE, "decided_by": "owner"}
+VIEW_TYPE = "dependency_view"
+VIEW_RECORD = "record:" + VIEW_TYPE
+EFFECT = ("APPROVE lets the project's test command read exactly this archive (commit, tree and sha256 below), read-only; it is never "
+          "installed, merged or shipped. It is also your decision on its licence and on every fact shown as null: null means that "
+          "nobody could establish it. DENY keeps the archive out.")
 MAX_FILES, MAX_BYTES = 100_000, 1024 ** 3
 
 
@@ -157,6 +165,8 @@ class SourceArchiveController(DependencyController):
         super().__init__(engine, registry=registry, org=org, **kw)
         if set(registry.repositories.values()) != set(org.source_repositories):
             raise PolicyDenied("the archive source serves other repositories than the organisation names")
+        if self.doc.get("source_archives") != CLAUSE:
+            raise PolicyDenied(f"the admission policy {self.doc.get('policy_id')} does not approve source archives (CR-0057)")
 
     def _closure(self, lock, root):
         if len(lock) != 1 or _norm(lock[0]["name"]) != _norm(root):
@@ -177,6 +187,18 @@ class SourceArchiveController(DependencyController):
         if scope != TEST_SCOPE or not expected_sha256:
             raise ValidationError(f"a source archive has scope {TEST_SCOPE} and a pinned sha256")
         return self._request(lock, root=root, subject=subject, scope=scope, expected_sha256=expected_sha256)
+
+    def _admission_approval(self, view_digest, decision, subject, view):
+        """The approval names the view by digest only: the view itself is recorded first, so that the owner sees every fact
+        (and every unknown one) before deciding. The record grants nothing; `request` always decides on facts fetched again."""
+        rid = _derived_id(f"dependency_view:{self.project_id}|{view_digest}")
+        with self.engine.store.read() as u:
+            shown = u.projections.get(VIEW_RECORD, rid) is not None
+        if not shown:
+            self.engine.put_record(VIEW_TYPE, rid, {
+                "effect": EFFECT, "view_digest": view_digest, "view": dict(view), "requested_for": str(subject.get("principal") or "unknown")},
+                project_id=self.project_id, actor=dict(CONTROLLER_ACTOR), idempotency_key=f"view:{self.project_id}:{view_digest}")
+        return super()._admission_approval(view_digest, decision, subject, view)
 
     def install(self, admission_id: str, target: Path, **_kw: Any) -> InstallReport:
         raise InstallRefused(f"admission {admission_id}: a source archive is never installed; it is placed for the test command")
@@ -214,4 +236,4 @@ class SourceArchiveController(DependencyController):
         return self._admitted(self.admissions.requester(admission_id), write, None)
 
 
-__all__ = ["GITHUB", "GithubArchives", "SourceArchiveController", "archive_files", "git_tree"]
+__all__ = ["GITHUB", "GithubArchives", "SourceArchiveController", "VIEW_RECORD", "archive_files", "git_tree"]

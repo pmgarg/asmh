@@ -14,10 +14,9 @@ from asmh.security.dep_install import InstallRefused
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p2_native_trial as T
 from tests.dev import test_testhost_product as TTH
-from tests.dev.policy_fixtures import AGENT
+from tests.dev.policy_fixtures import AGENT, admission_v5
 from tests.dev.test_dep_controller import ORG as PYPI_ORG
 from tests.dev.test_dep_controller import Registry as Pypi
-from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtures)
 from tests.dev.test_native_verify import CMAKE, NATIVE, RUN_TESTS, needs_native
@@ -51,7 +50,7 @@ def _trial(store, evidence, registry, host, tmp_path, monkeypatch, rounds, decid
     try:
         return IF.trial(store, evidence=evidence, rounds=rounds, work=tmp_path / "w", merges=True, policy_registry=registry,
                         script=T._script(IMPLEMENTATION=T._builder(lambda p, t: FILES)), extra_workers=compose,
-                        dependencies={"registry": pypi.pypi(), "org": PYPI_ORG, "admission_policy": DOC,
+                        dependencies={"registry": pypi.pypi(), "org": PYPI_ORG, "admission_policy": admission_v5(),
                                       "wheelhouse": tmp_path / "wheels"})
     finally:
         pypi.close()

@@ -68,6 +68,8 @@ _EVIDENCE_AUDIT += ("store_genesis", "parked_effect_disposition")
 _EVIDENCE_AUDIT += ("rejection_limit", "run_cancel")
 # checkpoint 27 CP26-02 (CR-0025): a project owner's write-once attestation of the provenance of the project's data
 _EVIDENCE_AUDIT += ("data_admission",)
+# phase 2 (CR-0057): the facts of a source archive the owner is asked to decide
+_EVIDENCE_AUDIT += ("dependency_view",)
 # checkpoint 27 (CP26-05, FR-VR-09): the tree a task was leased on, recorded by C02.checkpoints (asmh.core.checkpoints)
 _EVIDENCE_AUDIT += ("start_tree",)
 # checkpoint 27 cold review: the run admission barrier's write-once stop record (asmh.sched.run_admission, written with

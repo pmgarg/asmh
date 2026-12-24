@@ -29,7 +29,7 @@ from asmh.security.source_archives import GITHUB, GithubArchives, SourceArchiveC
 from asmh.verify.native_verify import NativeToolchain, native_plan
 from asmh.verify.service import freeze
 from tests.dev import test_native_verify as NV
-from tests.dev.policy_fixtures import AGENT, PRJ, action_input, copy_base, sign
+from tests.dev.policy_fixtures import AGENT, PRJ, action_input, admission_v5, copy_next, sign
 from tests.dev.test_approvals import World
 from tests.dev.test_dep_controller import PUBLIC, Registry
 from tests.dev.test_dependency_admission import DOC
@@ -88,15 +88,8 @@ ORG = OrgContext(approved_registries={"other": frozenset({"github.com"})}, regis
 
 @pytest.fixture
 def proposed_registry(policy_trust, policy_keys, tmp_path):
-    """The base bundle with the PROPOSED change of decision 6, signed with the tests' synthetic keys."""
-    b = copy_base(tmp_path / "bundle")
-    rego, data = b / "policy" / "deps.rego", b / "data.json"
-    text = rego.read_text()
-    assert text.count("exact_version := {\n") == 1
-    rego.write_text(text.replace("exact_version := {\n", "exact_version := {\n\t\"other\": `^[0-9a-f]{40}\\.[0-9a-f]{40}$`,\n"))
-    d = json.loads(data.read_text())
-    d["config"]["deps"]["registries"].append("other")
-    data.write_text(json.dumps(d, indent=1))
+    """The PROPOSED next base bundle, signed with the tests' synthetic keys."""
+    b = copy_next(tmp_path / "bundle")
     sign(b, policy_keys)
     reg = PolicyBundleRegistry(policy_trust)
     reg.load(b)
@@ -104,11 +97,11 @@ def proposed_registry(policy_trust, policy_keys, tmp_path):
     reg.close()
 
 
-def _controller(registry, host, tmp_path, org=ORG):
+def _controller(registry, host, tmp_path, org=ORG, doc=None):
     w = World(InMemoryStateStore(), registry=registry)
     pep = PolicyEnforcementPoint(PolicyEngine(registry, w.engine.store, clock=w.clock), approvals=w.svc)
     return w, SourceArchiveController(
-        w.engine, project_id=PRJ, pep=pep, approvals=w.svc, registry=host.source(w.clock), org=org, admission_policy=DOC,
+        w.engine, project_id=PRJ, pep=pep, approvals=w.svc, registry=host.source(w.clock), org=org, admission_policy=doc or admission_v5(),
         wheelhouse=tmp_path / "archives", clock=w.clock,
         policy_input=lambda s, t, target, p: action_input(t, target, dict(p), subject=dict(s), risk="LOW"))
 
@@ -165,6 +158,14 @@ def test_without_the_owners_policy_change_nothing_is_admitted(base_registry, hos
     lock, sha = host.pin(host.commit({"a": "1"}))
     with pytest.raises(PolicyDenied):
         ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
+
+
+def test_the_admission_policy_must_approve_source_archives(proposed_registry, host, tmp_path):
+    v5 = admission_v5()
+    for doc in (DOC, {k: v for k, v in v5.items() if k != "source_archives"}, {**v5, "source_archives": {}},
+                {**v5, "source_archives": {**v5["source_archives"], "scope": "product"}}):
+        with pytest.raises(PolicyDenied, match="does not approve source archives"):
+            _controller(proposed_registry, host, tmp_path, doc=doc)
 
 
 def test_every_pin_is_checked_against_the_content(proposed_registry, host, tmp_path):

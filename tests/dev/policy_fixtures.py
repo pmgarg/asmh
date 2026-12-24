@@ -46,6 +46,20 @@ def copy_base(dest: Path) -> Path:
     return dest
 
 
+PROPOSED = ROOT / "tests/dev/data/proposed"          # drafts for the owner; nothing here is signed or in force
+
+
+def copy_next(dest: Path) -> Path:
+    """The PROPOSED next base bundle (owner decisions 6 and 10), unsigned."""
+    shutil.copytree(PROPOSED / "base-next", dest, ignore=shutil.ignore_patterns("signatures"))
+    return dest
+
+
+def admission_v5() -> dict:
+    """The PROPOSED next admission policy (CR-0057); not in the approved-policy register."""
+    return json.loads((PROPOSED / "asmh-dependency-admission-v5.json").read_text())
+
+
 def sign(bundle: Path, keys, author="alice", reviewer="sam"):
     from asmh.policy.api import sign_bundle
     return sign_bundle(bundle, author=author, author_signer=keys[author], reviewer=reviewer,

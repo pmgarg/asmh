@@ -236,15 +236,11 @@ def decisions(f):
 
 @pytest.fixture
 def proposed_bundle(policy_trust, policy_keys, tmp_path):
-    """The base bundle with the PROPOSED rule of owner decision 10 (copy of cr-drafts/proposed/10-bundle), signed with the
-    synthetic test keys only: the shipped bundle does not have it."""
+    """The PROPOSED next base bundle (owner decision 10), signed with the synthetic test keys only: the shipped bundle does not
+    have the rule."""
     from asmh.policy.api import PolicyBundleRegistry
-    from tests.dev.policy_fixtures import copy_base, set_meta, sign
-    b = copy_base(tmp_path / "bundle-10")
-    src = Path(__file__).parent / "data/proposed/10-bundle"
-    (b / "policy/deps.rego").write_bytes((src / "deps.rego").read_bytes())
-    (b / "tests/main_test.rego").write_bytes((src / "main_test.rego").read_bytes())
-    set_meta(b, version="1.0.0-test.10", serial=2)
+    from tests.dev.policy_fixtures import copy_next, sign
+    b = copy_next(tmp_path / "bundle-next")
     sign(b, policy_keys)
     reg = PolicyBundleRegistry(policy_trust)
     reg.load(b)
