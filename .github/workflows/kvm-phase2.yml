@@ -1,0 +1,87 @@
+# Phase 2 on the owner's free KVM runner, no model spend: discovered commands of the evaluation repositories (S2.1.1), the
+# research experiment (S2.6.1) and a comparison-arm session (S2.7.6), each in Firecracker microVMs. It runs when the request file
+# below changes on the phase 2 branch, so an ordinary push never takes the machine, and on dispatch once this file is on main.
+name: kvm-phase2
+on:
+  push:
+    branches: ["claude/project-thread-rpsmvi"]
+    paths: ["tests/dev/data/kvm_phase2_request.txt"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:                                # $0 checks: one at a time per ref
+  group: kvm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  phase2:
+    if: github.repository == 'pmgarg/asmh'
+    # never on the asmh-paid runner (see kvm-eval-trial.yml)
+    runs-on: [self-hosted, linux, kvm, asmh-free]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # checkpoint 24 / CP23-05: this FREE (push-triggered, branch-code) job proves it cannot open the PAID runner's
+      # state or credentials. Opens only (lstat, open/scandir/O_EXCL create expecting PermissionError or absence);
+      # never reads or prints content. Owner step: set the protected variable ASMH_PAID_STATE_PATHS (':'-separated
+      # absolute paths: the paid account's $HOME, ~/.config/asmh and each file in it, the trial state root, every
+      # archive root, the witness). Unset, run as root, or nothing checkable -> exit 3 (fail closed); the same uid as
+      # the paid state -> exit 1. A pass means something only once the paid runner runs as its own OS user and $HOME.
+      - name: Free runner cannot reach the paid runner's state (separation canary; no content read)
+        env:
+          ASMH_PAID_STATE_PATHS: ${{ vars.ASMH_PAID_STATE_PATHS }}
+        run: |
+          test -f tools/runner_separation_canary.py || { echo "refused: the separation canary is not on this commit (fail closed)"; exit 3; }
+          python3 -I -B tools/runner_separation_canary.py
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: KVM evidence provenance (the checkout's commit, tree and run, taken before any test runs)
+        run: |
+          mkdir -p "$RUNNER_TEMP/kvm-results"
+          uv run --frozen python -I -B tools/requirement_execution.py provenance --out "$RUNNER_TEMP/kvm-results/provenance.json"
+      - name: Host prerequisites
+        run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Runner and Pi images
+        id: ready
+        run: |
+          bash tools/build_runner_image.sh
+          bash tools/build_pi_image.sh
+      - name: A comparison-arm session in its own microVM
+        if: always() && steps.ready.outcome == 'success'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench"
+          uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/ka --junitxml="$RUNNER_TEMP/kvm-results/arm-session.xml" tests/dev/kvm_arm_session.py
+      - name: The research experiment and its replay in microVMs
+        if: always() && steps.ready.outcome == 'success'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench"
+          uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/ke --junitxml="$RUNNER_TEMP/kvm-results/research-experiment.xml" tests/dev/kvm_research_experiment.py
+      - name: Discovery rootfs
+        id: rootfs
+        if: always() && steps.ready.outcome == 'success'
+        run: |
+          bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+          bash asmh/verify/images/repo-python/rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: The discovered commands of the evaluation repositories in microVMs
+        if: always() && steps.rootfs.outcome == 'success'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          mkdir -p "$HOME/.cache/asmh-eval-repos"
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_REPO_ROOTFS="$RUNNER_TEMP/rootfs/repo-rootfs.ext4"
+          export ASMH_EVAL_REPO_CACHE="$HOME/.cache/asmh-eval-repos"
+          uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/kd --junitxml="$RUNNER_TEMP/kvm-results/repo-discovery.xml" tests/dev/kvm_repo_discovery.py
+      - name: KVM evidence artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kvm-results-kvm-phase2
+          path: ${{ runner.temp }}/kvm-results
+          if-no-files-found: error
