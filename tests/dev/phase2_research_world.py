@@ -23,12 +23,21 @@ DIRECTORY = Directory({"olivia": {"kind": "human", "roles": ["owner"]}, "pat": {
                        "rita": {"kind": "human", "roles": ["reviewer"]}, "quinn": {"kind": "human", "roles": ["qa"]},
                        "builder-1": {"kind": "agent_role", "roles": ["owner"]}})
 QUESTION = "Does the Serializable isolation level of PostgreSQL 16 prevent lost updates?"
+LAB, LAB_DOC = "Isolation Lab", "https://lab.example.org/study/iso.html"
+LAB_NO = "Under Serializable isolation we still observed lost updates in three workloads."
 EXPERIMENT_BUDGET = {"tokens": 0, "cost_usd": 0.5, "wall_seconds": 600}
 
 
 def settings(pages=None, transport=None, **kw):
     return ResearchSettings(catalog=R.SourceCatalog.from_mapping(CATALOG),
                             transport=transport or DictTransport({PG_DOC: PG_TEXT} if pages is None else pages),
+                            claim_check_budget=dict(IF.BUDGET), **kw)
+
+
+def contested_settings(**kw):
+    """Two catalogued publishers whose pages disagree."""
+    return ResearchSettings(catalog=R.SourceCatalog.from_mapping({**CATALOG, LAB: {"quality": "PRIMARY_PEER_REVIEWED", "domains": ["lab.example.org"]}}),
+                            transport=DictTransport({PG_DOC: PG_TEXT, LAB_DOC: f"A field study.\n{LAB_NO}\nEND"}),
                             claim_check_budget=dict(IF.BUDGET), **kw)
 
 
@@ -164,6 +173,21 @@ class Plane:
         assert ack["status"] == "ACCEPTED", ack
         assert self.finish(tid, run, tok) == "SUCCEEDED", self.result
         return run, text
+
+    def contested_research(self, tid):
+        """A checked level 1 answer with eligible evidence on both sides (`contested_settings`): CLM-1 is CONTESTED."""
+        w = self.bodies()
+        claim = w.pg_claim(subtasks=["Q"], contradicting=[w.passage("SRC-2", LAB_NO)])
+        run, tok = self.start(tid)
+        for url in (PG_DOC, LAB_DOC):
+            self.research.fetch(run, tok, url)
+        lab = {"source_id": "SRC-2", "version": "1", "origin_experiment": "o-lab", "identity": {"authors_or_org": LAB, "url": LAB_DOC}}
+        ack = self.propose(tid, run, tok, "research_evidence.add", self.evidence_body(run, [claim], [w.pg_source(), lab]))
+        assert ack["status"] == "ACCEPTED", ack
+        assert self.finish(tid, run, tok) == "SUCCEEDED", self.result
+        self.step()
+        self.check_run(tid, ScriptedJudge(entail={(claim["statement"], LAB_NO): "CONTRADICTS"}))
+        self.step()
 
     def check_job(self):
         return next(t.entity_id for t in self.p.tasks("VERIFICATION_JOB") if t.data.get("assurance_type") == "CLAIM_CHECK"

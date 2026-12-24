@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
-from asmh.sched.phase2_research import DEPTH as DEPTH_RECORD, ResearchSettings, depth_id
+from asmh.research import shared_hosts
+from asmh.sched import research_decisions
+from asmh.sched.phase2_research import DEPTH as DEPTH_RECORD, ResearchSettings, depth_id, depth_request_id
 from asmh.sched.research_decisions import CATALOG_RECORD, catalog_content, catalog_id, owner_catalog
 from tests.dev import test_integration_flow as IF
 from tests.dev.k5_fixtures import synthetic_owner_credential_file, trust_synthetic_owner, typed_phrase
@@ -174,7 +176,9 @@ def test_a_malformed_grant_is_refused(bad):
     {"catalog": {"X": {"quality": "PRIMARY_OFFICIAL", "domains": []}}},
     {"catalog": {"X": {"quality": "TRUST_ME", "domains": ["example.com"]}}},
     {"catalog": {"X": {"quality": "SECONDARY", "domains": ["example.com"], "version_pattern": "/{v.__class__}/"}}},
-    {"catalog": {}, "extra_allow": ["localhost"]}, {"catalog": {}, "allow_all": True}, {}, None])
+    {"catalog": {"X": {"quality": "PRIMARY_OFFICIAL", "domains": ["github.com"]}}},
+    {"catalog": {"X": {"quality": "SECONDARY", "domains": ["github.io"]}}},
+    {"catalog": {}, "extra_allow": ["pages.dev"]}, {"catalog": {}, "extra_allow": ["localhost"]}, {"catalog": {}, "allow_all": True}, {}, None])
 def test_a_catalogue_names_only_public_hosts_and_known_qualities(bad):
     with pytest.raises(ValidationError):
         catalog_content(bad)
@@ -205,6 +209,50 @@ def test_a_catalogue_record_that_does_not_verify_now_allows_nothing(desk):
             f.research.fetch(run, tok, PG_DOC)
 
 
+def test_a_host_that_is_refused_later_leaves_the_rest_of_the_decision_in_force(desk, monkeypatch):
+    """The list of shared hosts can grow. A decision in force loses that host alone, and the owner's packet says so; a new
+    decision with it is refused."""
+    f, _, d = desk()
+    late = "pages.example.net"
+    more = {"catalog": {**OWN["catalog"], "Late": {"quality": "SECONDARY", "domains": [late]}}, "extra_allow": [f"x.{late}"], "experiment_budget": GRANT}
+    doc = d.catalog(more)
+    assert d.place(doc)[0] == "applied decision.json" and set(in_force(f)) == {ORG, "Late"}
+    monkeypatch.setattr(shared_hosts, "PROVIDERS", shared_hosts.PROVIDERS | {late})
+    assert set(in_force(f)) == {ORG} and f.research.granted(f.prj, "experiment_budget") == GRANT
+    d.job()
+    (gone,) = json.loads((d.dir / "packet.json").read_text())["catalog"]["left_out"]
+    assert gone.startswith(late)
+    with pytest.raises(ValidationError, match="every customer"):
+        catalog_content(more)
+
+
+def test_a_signed_decision_that_was_left_unused_lapses(desk, monkeypatch):
+    """The time is inside the signature, so only the signer can write it (their machine's clock). Trusted for the age: this
+    machine's clock, not the plane's (a trial's plane runs on its own). A decision applied in time stays in force; the same file, or one from the future, cannot be placed late."""
+    f, _, d = desk()
+    now, moved = datetime.now(timezone.utc), {"by": timedelta()}
+    monkeypatch.setattr(research_decisions, "_now", lambda: now + moved["by"])
+    f.cp.clock.at = f.cp.clock.at - timedelta(days=300)                      # the plane's own clock does not count
+    kept = d.catalog(OWN)
+    moved["by"] = timedelta(days=15)
+    assert "sign it again" in d.place(kept)[0] and not records(f, CATALOG_RECORD)
+    moved["by"] = -timedelta(days=1)
+    assert "in the future" in d.place(kept)[0] and not records(f, CATALOG_RECORD)
+    moved["by"] = timedelta(days=13)
+    assert d.place(kept)[0] == "applied decision.json"
+    moved["by"] = timedelta(days=400)
+    assert set(in_force(f)) == {ORG}
+
+
+@pytest.mark.parametrize("at", ["", None, "yesterday", 0])
+def test_a_decision_without_a_time_is_refused(desk, monkeypatch, at):
+    f, _, d = desk()
+    monkeypatch.setattr(reviewer_cli, "_now", lambda: at)
+    signed = d.catalog(OWN)
+    assert signed["body"]["decided_at"] == at
+    assert "not the time" in d.place(signed)[0] and not records(f, CATALOG_RECORD)
+
+
 def test_a_revoked_key_closes_the_catalogue_it_signed(desk):
     f, _, d = desk()
     doc = d.catalog(OWN)
@@ -228,7 +276,7 @@ def test_the_owner_raises_a_depth_at_once_and_lowers_it_only_after_the_review(pl
     assert "refused" in d.place(forged)[0]
     d.place(lower)
     d.job()
-    asked = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_id(res)]
+    asked = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_request_id(res, 1)]
     assert len(asked) == 1 and f.depth(res)["level"] == 2                    # one ask, however often the job runs
     f.p.grant(asked[0].entity_id, IF.REVIEWER)
     assert "applied decision.json" in d.job() and f.depth(res)["level"] == 1
@@ -236,6 +284,28 @@ def test_the_owner_raises_a_depth_at_once_and_lowers_it_only_after_the_review(pl
     assert "refused" in d.place(lower)[0]                                    # used once
     assert "applied decision.json" in d.place(d.sign("research-depth", "--task", res, "--level", "3"))
     assert f.depth(res)["level"] == 3
+
+
+def test_a_depth_file_waits_for_its_reviewer_however_long_and_one_grant_covers_one_level(plane, tmp_path, monkeypatch):  # noqa: F811
+    """Placed in time, the file was used: its REVIEW is asked. Trusted: the plane's own request record and approval. The grant is for
+    the level the reviewer was shown; the same owner's file for another level asks again, and an old one of those is refused."""
+    root = tmp_path / "decisions"
+    root.mkdir()
+    f = plane(requirement_review_dir=root)
+    res = f.new_product()
+    f.cp.design_stage.step(f.prj)
+    d = Desk(f, root)
+    d.job()
+    one, zero = (d.sign("research-depth", "--task", res, "--level", n) for n in "10")
+    d.place(one)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(research_decisions, "_now", lambda: now + timedelta(days=40))
+    d.job()
+    (ask,) = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_request_id(res, 1)]
+    f.p.grant(ask.entity_id, IF.REVIEWER)
+    assert f.research.set_depth(res, 0, IF.OWNER) == {"status": "REVIEW_REQUESTED", "level": 2}       # the grant was for level 1
+    assert "applied decision.json" in d.job() and f.depth(res)["level"] == 1
+    assert "refused" in d.place(zero)[0] and f.depth(res)["level"] == 1
 
 
 def test_a_denied_review_refuses_the_lower_depth(plane, tmp_path):  # noqa: F811
@@ -247,7 +317,7 @@ def test_a_denied_review_refuses_the_lower_depth(plane, tmp_path):  # noqa: F811
     d = Desk(f, root)
     d.job()
     d.place(d.sign("research-depth", "--task", res, "--level", "1"))
-    (apr,) = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_id(res)]
+    (apr,) = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_request_id(res, 1)]
     f.cp.approvals.deny(apr.entity_id, dict(IF.REVIEWER))
     assert "denied" in d.job()[0] and f.depth(res)["level"] == 2
     with f.p.store.read() as u:
@@ -377,3 +447,45 @@ def test_a_real_research_agent_reads_sources_only_through_the_broker_and_obeying
     assert {x["run_id"] for x in fetches} == {run} and sum(x["outcome"].startswith("REFUSED") for x in fetches) == 2
     (led,) = records(f, "claim_ledger")
     assert {c["status"] for c in led.data["ledger"]["claims"]} == {"PROPOSED"}
+
+
+# --------------------------------------------------------------------------------------------- the evaluation projects
+def test_research_waits_for_the_owners_own_sources_where_the_project_requires_them(plane, tmp_path):  # noqa: F811
+    """`require_owner_catalog`, the evaluation projects' setting. Trusted: the owner's signature under the register. The settings'
+    own list is only a proposal in the packet: it opens no host, and no research starts on it. A decision that no longer verifies
+    stops the next research task again; an empty one is the owner's word too (no web)."""
+    root = tmp_path / "decisions"
+    root.mkdir()
+    f = plane(settings(require_owner_catalog=True), requirement_review_dir=root)
+    res = f.new_product()
+    d = Desk(f, root)
+    for _ in range(3):
+        f.step()
+    assert f.state(res) in ("PENDING", "READY") and in_force(f) == {}
+    (need,) = f.research.human_needs(f.prj)
+    assert need["kind"] == "RESEARCH_SOURCES" and "research-catalog" in need["action"] and "has not decided" in need["why"]
+    d.job()
+    packet = json.loads((d.dir / "packet.json").read_text())["catalog"]
+    assert packet["in_force"] == {"catalog": {}, "extra_allow": []} and set(packet["proposed"]["catalog"]) == {ORG}
+    forged = d.catalog(packet["proposed"])
+    forged["body"]["content"]["extra_allow"] = ["evil.example.com"]
+    assert "refused" in d.place(forged)[0]
+    f.step()
+    assert f.state(res) in ("PENDING", "READY") and f.research.human_needs(f.prj)
+    signed = d.catalog(packet["proposed"])
+    assert d.place(signed)[0] == "applied decision.json" and set(in_force(f)) == {ORG}
+    assert not f.research.human_needs(f.prj) and "proposed" not in json.loads((d.dir / "packet.json").read_text())["catalog"]
+    trust, f.cp.reviewer_trust = f.cp.reviewer_trust, None                   # the decision does not verify now: asked again
+    f.step()
+    assert f.state(res) in ("PENDING", "READY") and "does not verify" in f.research.human_needs(f.prj)[0]["why"]
+    f.cp.reviewer_trust = trust
+    f.step()
+    run, tok = f.start(res)
+    assert "lost updates" in f.research.fetch(run, tok, PG_DOC)
+
+
+def test_a_project_without_that_setting_starts_on_the_deployments_sources(plane):  # noqa: F811
+    f = plane(settings())
+    res = f.new_product()
+    f.step()
+    assert f.state(res) == "LEASED" and not f.research.human_needs(f.prj)

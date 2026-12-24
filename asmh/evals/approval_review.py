@@ -6,8 +6,8 @@ compatibility reviews, constraint and trajectory reviews, escalations. An evalua
 so this module carries each of those decisions in and out, in the pattern of :mod:`asmh.evals.source_review`:
 
 * :class:`RunnerApprovalReviewer` is a conductor human port around another one (``op``). What ``op`` decides, it decides.
-  What ``op`` leaves open is written as ``<review dir>/<approval id>/packet.json`` (the approval, what it binds, and the
-  content under review as the controller's store holds it) and stays open until a signed ``decision.json`` lies beside it.
+  What ``op`` leaves open, or decides and the guards refuse, is written as ``<review dir>/<approval id>/packet.json`` (the
+  approval, what it binds, and the content under review as the controller's store holds it) and stays open until a signed ``decision.json`` lies beside it.
   The run ends AWAITING_HUMAN when nobody answers; a resumed run writes the same packet and reads the decision then.
 * The person signs on their OWN machine (``tools/reviewer_cli.py approval-review``) after typing the phrase shown.
   Nothing here holds or makes a key.
@@ -213,9 +213,9 @@ class RunnerApprovalReviewer:
         a, key = thaw(a), (str(a["id"]), str(a.get("binds_digest")))
         if key not in self._left:           # asked once per content: the operator logs and decides each ask once
             d = self.op.decide(a)
-            if d is not None:
+            self._left.add(key)             # also when it answers: asked again with this content still open, the guards
+            if d is not None:               # refused its answer, so the approval is the person's
                 return d
-            self._left.add(key)
         if (a.get("kind"), (a.get("subject") or {}).get("type")) in ELSEWHERE or a.get("required_role") not in SIGNERS:
             return None
         packet = self._packet(a)
@@ -291,7 +291,10 @@ class RunnerApprovalReviewer:
             return known
         d = self.dir / a["id"]
         content, related = content_of(self.p.store, getattr(self.p.cp, "protected_store_of", None), a)
-        packet = {"format": PACKET_FORMAT, "effect": EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
+        research = getattr(self.p.cp, "phase2_research", None)
+        more, effect = research.review_content(str(a.get("project_id")), a) if research is not None else ({}, "")
+        content.update(json.loads(json.dumps(more, default=str)))
+        packet = {"format": PACKET_FORMAT, "effect": effect or EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
                   "content": content, "related": related}

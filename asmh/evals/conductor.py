@@ -715,7 +715,7 @@ class Conductor:
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
         if getattr(self.cp, "phase2_research", None) is not None:
-            out["claim check"] = self.cp.phase2_research.human_needs        # SR-12: the person's, never an approval
+            out["research"] = self.cp.phase2_research.human_needs     # C09.15 sources, SR-12 claim checks: a person's, no approval
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
@@ -858,8 +858,12 @@ class Conductor:
             key = f"{a['id']}:{a['binds_digest']}" + self._review_gate_key(a)
             if key in self._answered:
                 continue                 # asked once per (approval, binds): no re-asking the human every round
+            try:
+                d = self.human.decide(a)
+            except AsmhError as exc:     # not answered: this one is asked again next round, the others now
+                out.append(f"left open {a['id']}: its reviewer could not decide: {type(exc).__name__}: {exc}"[:2000])
+                continue
             self._answered.add(key)
-            d = self.human.decide(a)
             if d is None:
                 if getattr(self.human, "reask_open", False):
                     # checkpoint 19 review CP19-01/05: a port that reads the person's signed decision from a file
@@ -871,13 +875,23 @@ class Conductor:
             if _requirement_review(a):
                 out.append(self._decide_requirement_review(a, d))
                 continue
-            if d.grant:
-                self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
-                                        acknowledged_assumptions=d.acknowledged_assumptions)
-                out.append(f"granted {a['id']} by {d.principal.get('id')}")
-            else:
-                self.cp.approvals.deny(a["id"], dict(d.principal))
-                out.append(f"denied {a['id']} by {d.principal.get('id')}")
+            try:
+                if d.grant:
+                    self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
+                                            acknowledged_assumptions=d.acknowledged_assumptions)
+                else:
+                    self.cp.approvals.deny(a["id"], dict(d.principal))
+            except AsmhError as exc:
+                # the guards refused this decision: the approval is still open and the others are still asked. A port that
+                # takes a person's answer is asked again (it puts to the person what its operator could not decide); before,
+                # the approval counted as answered, so nobody was ever asked and the trial stopped for good
+                if getattr(self.human, "reask_open", False):
+                    self._answered.discard(key)
+                failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
+                out.append(f"left open {a['id']}: the decision by {d.principal.get('id')} was refused: {exc}"
+                           f"{f' {failed}' if failed else ''}"[:2000])
+                continue
+            out.append(f"{'granted' if d.grant else 'denied'} {a['id']} by {d.principal.get('id')}")
         return out
 
     def _review_gate_key(self, a: Mapping[str, Any]) -> str:

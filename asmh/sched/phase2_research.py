@@ -30,10 +30,11 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.adapters.api import run_result_of
 from asmh.arch.api import CapabilityRegister
+from asmh.context.api import CONSUMES, contains_secret
 from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
                            Unavailable, ValidationError, new_id, record_digest, reserve_separate, settle_separate, thaw)
 from asmh.research import api as R
-from asmh.sched.design_stage import content_digest, granted_on
+from asmh.sched.design_stage import adr_evidence, content_digest, granted_on
 from asmh.sched.leases import lease_of
 from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
@@ -42,6 +43,8 @@ from asmh.security.api import ResearchEgress, experiment_dependency_committers, 
 from asmh.verify.api import CLAIM_CHECK_ORDER, ClaimCheckJobService
 
 DEPTH = "research_depth"
+DEPTH_REQUEST = "research_depth_request"
+WITHHELD = "(withheld: it looks like it holds a secret)"
 EXPERIMENT_BUDGET = "experiment_budget"
 SPIKE_REPLAY = "spike_replay"
 CONTROL_PLANE = dict(CONTROL_PLANE_PRINCIPAL)
@@ -56,6 +59,13 @@ STATUS_RULE = {
     "UNSUPPORTED": "UNSUPPORTED, no eligible evidence: do not rely on it",
     "SOURCE_UNAVAILABLE": "SOURCE_UNAVAILABLE, not checkable: do not rely on it",
     "PROPOSED": "PROPOSED, not checked yet: do not rely on it"}
+EXPERIMENT_RULE = (
+    "The experiments of this research task, as the controller recorded them. REPLAYED_CONSISTENT says only that the reported commands "
+    "give the same numbers again. It does not say that they compute them: read `commands` and `committed_files`. `copied_from` "
+    "names committed files in which a reported number already stands; an empty list proves nothing (a number can be written in other "
+    "ways, and `files_not_read` files were not searched). A number that the commands only copy, print or read back was not "
+    "measured: what rests on it alone is NEUTRAL for a passage and UNSUPPORTED for a report statement.")
+EXPERIMENT_CHARS = 60_000
 PASSAGE_WINDOW = 1500                     # characters of the snapshot shown around a quote
 
 
@@ -64,6 +74,9 @@ class ResearchSettings:
     """Deployment policy of research (a person decides it; absent = the refusing default).
 
     catalog: the curated source catalog; its domains are the fetch allow-list. extra_allow: further hosts, UNVERIFIED.
+    require_owner_catalog: no research task starts before an owner's decision on the sources is in force (the evaluation projects:
+    what may be read is the owner's word, not the script's). `catalog` and `extra_allow` are then only the proposal the owner's
+    packet shows; nothing is read from them.
     approved_stack(project) -> names of the approved stack documents (rule 1 of C09.1).
     claim_check_budget: K5 budget of one claim-check job (default: the project's planning budget or budget).
     experiment_budget: K5 grant of one experiment task; without it no experiment is leased (G03).
@@ -73,6 +86,7 @@ class ResearchSettings:
     datasets(project_id) -> {sha256 digest: host file}: the approved datasets an experiment may read."""
     catalog: R.SourceCatalog = field(default_factory=R.SourceCatalog)
     extra_allow: tuple[str, ...] = ()
+    require_owner_catalog: bool = False
     approved_stack: Callable[[str], Iterable[str]] = lambda _pid: ()
     indexed_repositories: Callable[[str], Iterable[str]] = lambda _pid: ()
     claim_check_budget: Mapping[str, Any] | None = None
@@ -84,6 +98,25 @@ class ResearchSettings:
 
 def compose_research(cp: Any) -> "ResearchPlane | None":
     return ResearchPlane(cp, cp.research_settings or ResearchSettings()) if cp.deployed_phase >= 2 else None
+
+
+def _catalog_content(catalog: R.SourceCatalog, extra: Iterable[str]) -> dict[str, Any]:
+    """The sources in the form an owner's decision has."""
+    return {"catalog": {e.org: {"quality": e.quality, "domains": list(e.domains), "version_pattern": e.version_pattern,
+                                **({"current_version": e.current_version} if e.current_version is not None else {})}
+                        for e in catalog.entries}, "extra_allow": sorted(extra)}
+
+
+def _claim_rows(ledger: Mapping[str, Any] | None, claims: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Claims with their status and the quotes on both sides."""
+    urls = {s["source_id"]: (s.get("identity") or {}).get("url") for s in (ledger or {}).get("sources") or ()}
+    return [{**{k: c[k] for k in ("id", "status", "statement", "materiality", "resolution") if c.get(k)},
+             **{side: [{"url": urls.get(p["source_id"]), "quote": p.get("quote")} for p in c.get(side) or ()]
+                for side in ("supporting", "contradicting") if c.get(side)}} for c in claims]
+
+
+def depth_request_id(task_id: str, level: Any) -> str:
+    return R.derived_id("art", f"{DEPTH_REQUEST}:{task_id}:{level}")
 
 
 def depth_id(task_id: str) -> str:
@@ -152,11 +185,28 @@ class ResearchPlane:
     def sources(self, project_id: str) -> tuple[R.SourceCatalog, tuple[str, ...]]:
         """(curated catalog, further UNVERIFIED hosts) of a project, read at every use: the owner's signed decision when
         there is one (asmh.sched.research_decisions; one that does not verify allows nothing), else the deployment
-        policy of `ResearchSettings`."""
+        policy of `ResearchSettings`, unless that policy is to wait for the owner."""
         decided, c = owner_catalog(self.cp, project_id)
-        if not decided:
+        if not decided and not self.s.require_owner_catalog:
             return self.s.catalog, tuple(self.s.extra_allow)
         return (R.SourceCatalog(), ()) if c is None else (R.SourceCatalog.from_mapping(c["catalog"]), tuple(c["extra_allow"]))
+
+    def proposed_sources(self, project_id: str) -> dict[str, Any] | None:
+        """What the owner is asked to decide when the project must wait for their decision and there is none: the sources the
+        deployment proposes, in the form of a decision."""
+        if not self.s.require_owner_catalog or owner_catalog(self.cp, project_id)[0]:
+            return None
+        return _catalog_content(self.s.catalog, self.s.extra_allow)
+
+    def sources_wait(self, project_id: str, view: Any = None) -> str | None:
+        """Why no research of this project may start yet: the owner's decision on its sources is required and none is in force."""
+        if not self.s.require_owner_catalog:
+            return None
+        decided, content = owner_catalog(self.cp, project_id, view)
+        if content is not None:
+            return None
+        return ("the owner's decision on the research sources does not verify now: sign it again" if decided
+                else "the owner has not decided the research sources of this project yet")
 
     def granted(self, project_id: str, key: str, view: Any = None) -> Any:
         """`approved_stack` or `experiment_budget` of the owner's decision in force (one that does not verify grants
@@ -171,9 +221,7 @@ class ResearchPlane:
     def catalog_view(self, project_id: str) -> dict[str, Any]:
         """The sources in force, in the form an owner's decision has."""
         cat, extra = self.sources(project_id)
-        return {"catalog": {e.org: {"quality": e.quality, "domains": list(e.domains), "version_pattern": e.version_pattern,
-                                    **({"current_version": e.current_version} if e.current_version is not None else {})}
-                            for e in cat.entries}, "extra_allow": sorted(extra),
+        return {**_catalog_content(cat, extra),
                 **{k: thaw(v) if isinstance(v, Mapping) else list(v) for k in OPTIONAL_KEYS
                    if (v := self.granted(project_id, k))}}
 
@@ -206,6 +254,8 @@ class ResearchPlane:
             lvl = selected_level(ctx.view, str(d.get("project_id")), tid)
             if type(lvl) is not int:
                 return False, "C09.1: the controller has not selected the depth of this research task yet"
+            if tid == ctx.entity.entity_id and (why := self.sources_wait(str(d.get("project_id")), ctx.view)):
+                return False, f"C09.15: {why}"
             return self._level2.capability_available(ctx) if lvl >= 2 else (True, "")
         return {"capability_available": capability_available}
 
@@ -354,25 +404,33 @@ class ResearchPlane:
         return ResearchDecisions(self.cp, self.cp.requirement_review_dir).step(project_id)
 
     def human_needs(self, project_id: str) -> list[dict[str, Any]]:
-        """The claim checks only a person can decide now (SR-12), for a trial that would else end as stalled."""
+        """What only a person can decide now, for a trial that would else end as stalled: the sources research must wait for
+        (C09.15) and the claim checks (SR-12)."""
         with self.cp.store.read() as u:
             rows = [p for p in u.projections.list(f"record:{R.CLAIM_CHECK}")
                     if p.data.get("project_id") == project_id and p.data.get("status") == "AWAITING_HUMAN"]
         root = self.cp.requirement_review_dir
         packet = None if root is None else str(ResearchDecisions(self.cp, root).directory(project_id) / "packet.json")
+        cli = lambda cmd, name: (f"copy {packet} to your own machine; there: python tools/reviewer_cli.py {cmd} --packet packet.json "  # noqa: E731
+                                 f"--credential-file <your key> --out {name}; copy only {name} back beside the packet")
         out = []
+        why = self.sources_wait(project_id)
+        if why and any(not t.data.get(R.RESEARCH_OF) and t.state not in TERMINAL_TASK for t in self._research_tasks(project_id)):
+            out.append({"kind": "RESEARCH_SOURCES", "why": why, "packet": packet, "action":
+                        f"projects/{project_id}/research-sources" if packet is None else
+                        "write the sources you accept to catalog.yaml (packet.json proposes some under catalog.proposed); "
+                        + cli("research-catalog --catalog catalog.yaml", "catalog.json")})
         for p in sorted(rows, key=lambda p: p.entity_id):
             job = (p.data.get("checker") or {}).get("job_id")
             out.append({"kind": "CLAIM_CHECK", "job_id": job, "check_id": p.entity_id, "packet": packet, "action":
                         f"verification-jobs/{job}:human-decision" if packet is None else
-                        f"copy {packet} to your own machine; there: python tools/reviewer_cli.py claim-check --packet packet.json "
-                        f"--job {job} --verdict PASS|FAIL --rationale TEXT --credential-file <your key> --out claim-check.json; "
-                        f"copy only claim-check.json back beside the packet"})
+                        cli(f"claim-check --job {job} --verdict PASS|FAIL --rationale TEXT", "claim-check.json")})
         return out
 
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, Any]) -> dict[str, Any]:
         """C09.1 override by an authenticated human. Raising applies at once. Lowering below the rule result needs a
-        GRANTED REVIEW bound to the current depth record: the first call requests it and changes nothing."""
+        GRANTED REVIEW bound to the current depth record AND the level asked for (`record:research_depth_request`): the first call
+        requests it and changes nothing. A grant for one level lowers to no other."""
         rid = depth_id(task_id)
         with self.cp.store.read() as u:
             p = u.projections.get(f"record:{DEPTH}", rid)
@@ -380,7 +438,10 @@ class ResearchPlane:
             if p is None or t is None:
                 raise NotFound(f"no selected research depth for task {task_id}")
             pid = p.data["project_id"]
-            ok = granted_on(ReadView(u), pid, "REVIEW", rid, content_digest(p.data), self.cp.clock.dt())
+            q = u.projections.get(f"record:{DEPTH_REQUEST}", depth_request_id(task_id, level))
+            ask = self._lower_request(task_id, level, p)
+            ok = q is not None and thaw(q.data) == {**ask, "project_id": pid} \
+                and granted_on(ReadView(u), pid, "REVIEW", q.entity_id, content_digest(q.data), self.cp.clock.dt())
         if t.state in TERMINAL_TASK:
             raise Conflict(f"task {task_id} has ended")
         d = thaw(p.data["derived"])
@@ -391,11 +452,14 @@ class ResearchPlane:
                                    review_granted_for=d["signals_digest"] if ok else None)
         except PolicyDenied:
             if type(level) is int and level < derived.level and set(roles) & {"owner", "architect", "expert"} and not ok:
-                asked = self._asked("REVIEW", rid, content_digest(p.data))
+                if q is None or thaw(q.data) != {**ask, "project_id": pid}:
+                    self._put(DEPTH_REQUEST, depth_request_id(task_id, level), ask, pid, q)
+                    q = self._record(DEPTH_REQUEST, depth_request_id(task_id, level))
+                asked = self._asked("REVIEW", q.entity_id, content_digest(q.data))
                 if asked == "DENIED":
                     raise PolicyDenied(f"the REVIEW of lowering the research depth of {task_id} was denied (C09.1)")
                 if asked != "REQUESTED":                 # none, or a grant that has expired: ask (again), once
-                    self._request(pid, "REVIEW", rid, content_digest(p.data), [f"human:{actor['id']}"])
+                    self._request(pid, "REVIEW", q.entity_id, content_digest(q.data), [f"human:{actor['id']}"])
                 return {"status": "REVIEW_REQUESTED", "level": p.data["level"]}
             raise
         self._put(DEPTH, rid, {**{k: v for k, v in thaw(p.data).items() if k != "project_id"}, "level": new.level,
@@ -403,6 +467,21 @@ class ResearchPlane:
                                                               "signals_digest": new.signals_digest}}, pid, p)
         self._depth(pid, t)
         return {"status": "APPLIED", "level": new.level}
+
+    @staticmethod
+    def _lower_request(task_id: str, level: Any, depth: Any) -> dict[str, Any]:
+        """What the reviewer of a lower depth judges, and all that their grant covers."""
+        d = thaw(depth.data)
+        return {"task_id": task_id, "requested_level": level, "current_level": d.get("level"), "rule_result": {
+            k: d["derived"].get(k) for k in ("level", "rule", "detail")}, "depth_record": {"id": depth.entity_id, "digest": content_digest(depth.data)}}
+
+    def depth_review_asked(self, task_id: str, level: Any) -> bool:
+        """The REVIEW of lowering this task to exactly this level, from its current depth, waits or was granted."""
+        with self.cp.store.read() as u:
+            p = u.projections.get(f"record:{DEPTH}", depth_id(task_id))
+            q = u.projections.get(f"record:{DEPTH_REQUEST}", depth_request_id(task_id, level))
+        return p is not None and q is not None and q.data["depth_record"]["digest"] == content_digest(p.data) \
+            and self._asked("REVIEW", q.entity_id, content_digest(q.data)) in ("REQUESTED", "GRANTED")
 
     # ------------------------------------------------------------------ 2. experiments (G03, SR-16)
     def _experiment(self, project_id: str, task: Any) -> list[str]:
@@ -476,6 +555,32 @@ class ResearchPlane:
         self._put(SPIKE_REPLAY, spike.entity_id, {"spike_id": spike.entity_id, "task_id": exp.entity_id, "run_id": run_id,
                                                   **got}, project_id, self._record(SPIKE_REPLAY, spike.entity_id))
         return {"rel_tol": self.ctl.spike_rel_tol_max, "metrics": got["metrics"]}
+
+    def experiments_of(self, project_id: str, task_id: str) -> list[dict[str, Any]]:
+        """Every spike of a research task as who judges its claims must see it (FR-RS-08, SR-16): what the run reports, what the
+        replay's commands gave, and the committed files those commands could read. REPLAYED_CONSISTENT means only that the
+        commands give the same numbers again; `copied_from` names the committed files in which a reported number already
+        stands, which the commands may have copied instead of computing it. Commands and files are the agent's: data."""
+        def clean(x: Any) -> Any:                # one string that looks like a secret would refuse the whole context of the check
+            if isinstance(x, Mapping):
+                return {k: clean(v) for k, v in x.items()}
+            if isinstance(x, (list, tuple)):
+                return [clean(v) for v in x]
+            return WITHHELD if isinstance(x, str) and contains_secret(x) else x
+        out = []
+        for sid in self.ctl.control(project_id, task_id)["spikes"]:
+            p, r = self._record(R.SPIKE, sid), self._record(SPIKE_REPLAY, sid)
+            if p is None or p.data.get("project_id") != project_id:
+                continue
+            rep, rp = thaw(p.data["report"]), thaw(r.data) if r is not None else {}
+            files = rp.get("inputs")
+            out.append(clean({"spike_id": sid, "status": p.data.get("status"), **{k: rep.get(k) for k in (
+                "subtask_id", "hypothesis", "setup", "commands", "metrics", "conclusion") if rep.get(k) is not None},
+                "replay": {"metrics": rp.get("metrics"), "problem": rp.get("problem")} if rp else None,
+                "copied_from": sorted({f["path"] for f in files if f["holds"]}) if files is not None else None,
+                "files_not_read": sum(not f["read"] for f in files) if files is not None else None,
+                "committed_files": files if files is not None else "not recorded: judge the commands as if they copied the numbers"}))
+        return out
 
     def _record(self, rt: str, rid: str) -> Any:
         with self.cp.store.read() as u:
@@ -553,6 +658,8 @@ class ResearchPlane:
                     at = (text or "").find(quote)
                     around = (text or "")[max(0, at - PASSAGE_WINDOW):at + len(quote) + PASSAGE_WINDOW] if quote and at >= 0 \
                         else "(the quote is not in the stored snapshot: valid_quote is false)"
+                    if contains_secret(around):          # an example key in a page would refuse the whole context of the check
+                        around = WITHHELD
                     src = R.FetchedSource(str(dg), urls.get(p["source_id"], ""), "", str(dg), "", "text/plain",
                                           f"QUOTE: {quote}\n\nSNAPSHOT AROUND IT:\n{around}")
                     passages.append(f"Passage {n}:\n{R.as_model_input(src)}")
@@ -572,14 +679,23 @@ class ResearchPlane:
         body = {"how_to_deliver": howto, "questions": b["subtasks"], "claims": claims,
                 **({"report": rep["report"]} if rep else {})}
         text = (rep or {}).get("body")
-        extra = [("claim-check-report", R.as_model_input(R.FetchedSource(
+        experiments = self.experiments_of(str(task.get("project_id")), str(order["task_id"]))
+        extra = []
+        if experiments:
+            dg = record_digest({"experiments": experiments})
+            extra = [("claim-check-experiments", EXPERIMENT_RULE + "\n" + R.as_model_input(R.FetchedSource(
+                dg, "", "", dg, "", "text/plain", json.dumps(
+                    {"experiments": [{k: v for k, v in e.items() if k != "committed_files"} for e in experiments],     # first: never cut off by files
+                     "committed_files": {e["spike_id"]: e["committed_files"] for e in experiments}}, indent=1, ensure_ascii=False)), max_chars=EXPERIMENT_CHARS))]
+        extra += [("claim-check-report", R.as_model_input(R.FetchedSource(
             rep["report"]["body_digest"], "", "", rep["report"]["body_digest"], "", "text/plain", text)))] if text else []
         return [*extra, ("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]
 
     def findings(self, task: Mapping[str, Any]) -> list[tuple[str, str]]:
         """(ref, text) context of a task that builds on research (FR-RS-02, FR-RS-06; C09.5 "the writer may only cite SUPPORTED
         claims as facts and must label CONTESTED ones"): one item per research task it depends on; for DESIGN, per research
-        task of the project. Outside the envelope stand only the controller's words: outcome, claim ids and the status the
+        task of the project; and for every other task that is shown the project's decisions, one item per ADR that cites claims
+        (an ADR carries claim ids and prose, no status: a contested claim reached the builder unlabelled through it). Outside the envelope stand only the controller's words: outcome, claim ids and the status the
         independent check gave them. Statements, quotes and a resolution are the research agent's and the web's: data. Every
         claim is named, contested ones first, whatever its status: a contested or refused claim is never left out silently."""
         pid, kind = str(task.get("project_id")), task.get("kind")
@@ -592,19 +708,32 @@ class ResearchPlane:
                 continue
             led, _ = self.ctl.ledger(self.ctl.control(pid, t.entity_id)["ledger_id"])
             claims = sorted((led or {}).get("claims") or (), key=lambda c: (c["status"] != "CONTESTED", c["status"] != "CONTRADICTED"))
-            urls = {s["source_id"]: (s.get("identity") or {}).get("url") for s in (led or {}).get("sources") or ()}
             by: dict[str, list[str]] = {}
             for c in claims:
                 by.setdefault(c["status"], []).append(c["id"])
-            body = json.dumps({"question": t.data.get("objective"), "claims": [
-                {**{k: c[k] for k in ("id", "status", "statement", "materiality", "resolution") if c.get(k)},
-                 **{side: [{"url": urls.get(p["source_id"]), "quote": p.get("quote")} for p in c.get(side) or ()]
-                    for side in ("supporting", "contradicting") if c.get(side)}} for c in claims]}, indent=1, ensure_ascii=False)
+            body = json.dumps({"question": t.data.get("objective"), "claims": _claim_rows(led, claims)}, indent=1, ensure_ascii=False)
             dg = record_digest(led or {})
             text = [f"Research evidence of task {t.entity_id}: outcome {self.ctl.outcome(pid, t.entity_id)}.",
                     *(f"- {STATUS_RULE[s]}: {', '.join(i)}" for s, i in by.items())]
             out.append((f"research-findings/{t.entity_id}", "\n".join(text if claims else [*text, "- It has no claim: it settles nothing."])
                         + ("\n" + R.as_model_input(R.FetchedSource(dg, "", "", dg, "", "text/plain", body)) if claims else "")))
+        return out + (self._adr_claims(pid) if kind != "DESIGN" and "design" in CONSUMES.get(str(kind), ()) else [])
+
+    def _adr_claims(self, project_id: str) -> list[tuple[str, str]]:
+        with self.cp.store.read() as u:
+            rows = adr_evidence(ReadView(u), project_id, self.cp.clock.dt())
+        out = []
+        for p, status, statements in rows:
+            by: dict[str, list[str]] = {}
+            for c, st in status.items():
+                by.setdefault(st, []).append(c)
+            order = sorted(by, key=lambda st: (st != "CONTESTED", st == "SUPPORTED", st))
+            body = json.dumps({"claims": statements}, indent=1, ensure_ascii=False)
+            dg = record_digest({"claims": statements})
+            out.append((f"adr-evidence/{p.entity_id}", "\n".join([
+                f"Architecture decision {p.entity_id} rests on research claims, whose status now is:",
+                *(f"- {STATUS_RULE[st]}: {', '.join(by[st])}" for st in order)])
+                + "\n" + R.as_model_input(R.FetchedSource(dg, "", "", dg, "", "text/plain", body))))
         return out
 
     def committers(self) -> dict[str, Callable]:
@@ -659,6 +788,28 @@ class ResearchPlane:
         self._request(project_id, kind, rec.entity_id, dg,
                       sorted(f"research:{r}" for r in self.ctl.control(project_id, task.entity_id)["run_ids"]))
         return [f"{kind} requested {rec.entity_id} ({out})"]
+
+    def review_content(self, project_id: str, approval: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+        """(what else the person must see to decide this approval, what a grant does); empty for one that is not about research.
+        The record under review names its claim ledger by digest only: the claims, the quotes on both sides, the status the independent
+        check gave them and the experiments are what a REVIEW or RISK_ACCEPTANCE of unresolved research is about (FR-RS-06, -11)."""
+        sid = str((approval.get("subject") or {}).get("id"))
+        q = self._record(DEPTH_REQUEST, sid)
+        if q is not None and q.data.get("project_id") == project_id:
+            return {}, (f"APPROVE lowers the research depth of task {q.data['task_id']} from {q.data['current_level']} to "
+                        f"{q.data['requested_level']}, and to no other level; DENY keeps it")
+        for t in self._research_tasks(project_id):
+            rec = None if t.data.get(R.RESEARCH_OF) else self.ctl.resolution_subject(project_id, t.entity_id)
+            led, _ = self.ctl.ledger(self.ctl.control(project_id, t.entity_id)["ledger_id"]) if rec is not None and rec.entity_id == sid \
+                else (None, None)
+            if led is None:
+                continue
+            return {f"research/{t.entity_id}": {"question": t.data.get("objective"), "outcome": self.ctl.outcome(project_id, t.entity_id),
+                                                "claims": _claim_rows(led, led.get("claims") or ()),
+                                                "experiments": self.experiments_of(project_id, t.entity_id)}}, \
+                ("APPROVE lets the work that depends on this research start although it is not settled: disputed claims stay marked as "
+                 "disputed; DENY keeps that work blocked")
+        return {}, ""
 
     def _asked(self, kind: str, subject: str, digest: str) -> str | None:
         """The state of the last REQUESTED, GRANTED or DENIED approval of `kind` for exactly this content, or None."""

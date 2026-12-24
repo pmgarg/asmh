@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from asmh.core.api import PolicyDenied, Unavailable, ValidationError
+from asmh.core.api import PolicyDenied, Unavailable, ValidationError, thaw
 from asmh.research import api as R
 from tests.dev.research_world import AGENT, PG_DOC, World
 
@@ -68,9 +68,43 @@ def test_snapshot_and_fetch_log():
 
 def test_extra_allow_list_entries_must_be_public_names():
     w = World()
-    for bad in ("169.254.169.254", "metadata.google.internal", "localhost"):
+    for bad in ("169.254.169.254", "metadata.google.internal", "localhost", "github.io", "co.uk", "amazonaws.com"):
         with pytest.raises(ValidationError):
             R.ResearchBroker(w.engine, w.transport, w.catalog, extra_allow=(bad,))
+
+
+def test_a_shared_host_never_carries_an_organisations_quality():
+    """A catalogue entry covers the domain and its subdomains, so a host where anyone can publish cannot be one: neither the
+    owner's decision nor the deployment's settings can hold it. One tenant's own subdomain can."""
+    def cat(domain):
+        return R.SourceCatalog.from_mapping({"PG": {"quality": "PRIMARY_OFFICIAL", "domains": [domain]}})
+    for bad in ("github.com", "raw.githubusercontent.com", "GitHub.io", "github.io.", "googleapis.com", "windows.net", "co.uk", "medium.com",
+                "gist.github.com", "team.medium.com", "github.com."):
+        with pytest.raises(ValidationError, match="anyone can publish|every customer|registry"):
+            cat(bad)
+    for own in ("docs.github.com", "docs.gitlab.com", "bucket.s3.amazonaws.com", "developers.google.com"):       # the organisation's own
+        assert cat(own).domains() == {own}
+    assert cat("postgres.github.io").domains() == {"postgres.github.io"} and cat("bbc.co.uk").domains() == {"bbc.co.uk"}
+    w = World()
+    b = R.ResearchBroker(w.engine, w.transport, w.catalog, extra_allow=("github.com",))        # readable, UNVERIFIED
+    assert b.decide("https://github.com/postgres/postgres")[0]
+
+
+def test_an_address_is_not_a_way_to_send_text_out():
+    """What a run puts in a URL reaches the host. Refused: a secret (plain or percent-encoded), a long address or query. The
+    refusal is logged without the secret."""
+    w = World()
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    ok = BASE + "a.html?q=isolation"
+    assert w.broker.decide(ok)[0]
+    for url in (BASE + "a.html?q=" + key, BASE + "a.html?q=" + "".join(f"%{ord(c):02x}" for c in key), BASE + key + "/a.html",
+                BASE + "a.html?q=" + "x" * 600, BASE + "a.html#" + "x" * 600, BASE + "x" * 3000, "https://evil.example.com/?k=" + key):
+        with pytest.raises(PolicyDenied):
+            w.broker.fetch(project_id=w.prj, task_id=w.task, run_id=w.run, url=url)
+    assert not w.transport.calls
+    with w.engine.store.read() as u:
+        rows = [thaw(p.data) for p in u.projections.list("record:research_fetch")]
+    assert len(rows) == 7 and key not in str(rows) and all(r["outcome"].startswith("REFUSED") for r in rows), rows
 
 
 def test_derive_source_quality_and_freshness():

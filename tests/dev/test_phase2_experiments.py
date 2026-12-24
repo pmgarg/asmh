@@ -17,7 +17,8 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.adapters.container.stores import workspace_problems as adapter_workspace_problems
-from asmh.adapters.experiments import MODES
+from asmh.adapters.experiments import (INPUTS, MAX_READ_BYTES, MAX_READ_FILES, METRICS_FILE, MODES, NOTE_FILE, SCRATCH,
+                                       ExperimentWorkspaces)
 from asmh.core.api import InMemoryStateStore, PolicyDenied, PreconditionFailed, thaw
 from asmh.research import api as R
 from asmh.sched.phase2_research import ResearchSettings
@@ -351,3 +352,87 @@ def test_a_dataset_that_is_not_the_approved_file_starts_no_experiment(lab, tmp_p
     with pytest.raises(PolicyDenied, match="not the approved file"):
         prepared(x)
     assert x.t.experiments.record(x.task) is None
+
+
+def test_a_spike_that_only_copies_its_answer_is_shown_as_such(lab):
+    """SR-16 compares numbers, so a command that copies a committed file replays consistently. What the reviewer is shown comes from
+    the commit's own blobs, read by the controller before the commands ran; the agent can write the files, not this record.
+    Probed: an invented number copied from a file, a link, a binary file and a file that holds none of the numbers."""
+    x = lab()
+    saved = json.dumps([{"name": "p95_ms", "option": "postgres", "value": 12.75}])
+    got = run(x, call("write", path="saved.json", content=saved), call("write", path="notes.md", content="112.75 or 12.9 are other numbers"),
+              shell("ln -s /etc/passwd link; printf 'a\\0b' > blob.bin; cp saved.json metrics.json"),
+              submit(report(x, value=12.75, commands=["cp saved.json metrics.json"])))
+    assert '"ACCEPTED"' in got[-1], got
+    ended(x)
+    assert spikes(x) == ["REPLAYED_CONSISTENT"]
+    (e,) = x.f.research.experiments_of(x.f.prj, x.res)
+    assert e["commands"] == ["cp saved.json metrics.json"] and e["copied_from"] == ["saved.json"], e
+    files = {f["path"]: f for f in e["committed_files"]}
+    assert set(files) == {"saved.json", "notes.md", "link", "blob.bin", NOTE_FILE} and e["committed_files"][0]["path"] == "saved.json"
+    assert files["saved.json"]["holds"] == ["p95_ms/postgres"] and json.loads(files["saved.json"]["text"])[0]["value"] == 12.75
+    assert files["link"]["kind"] == "link" and files["link"]["text"] == "/etc/passwd" and files["blob.bin"]["text"] is None
+    assert files["notes.md"]["holds"] == []
+
+
+# ------------------------------------------------------------------------- what the controller reads of a commit (no container)
+COPY = json.dumps([{"name": "p95_ms", "option": "postgres", "value": 12.75}])
+CLAIMED = {"metrics": json.loads(COPY)}
+
+
+def committed(root, *commits):
+    """A repository with these commits, one after another ({path: content}). Returns (directory, last commit)."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+    root.mkdir(parents=True, exist_ok=True)
+    git("init", "-q")
+    for files in commits:
+        for name, text in files.items():
+            (root / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+    return root, git("rev-parse", "HEAD")
+
+
+def read_of(root, files, report=CLAIMED):
+    return {r["path"]: r for r in ExperimentWorkspaces._inputs(*committed(root, files), report)}
+
+
+def test_no_other_file_hides_the_one_that_holds_the_answer(tmp_path):
+    """Everything here is the agent's to write. A large file, many files and the controller's own note file are the ways around."""
+    big = read_of(tmp_path / "big", {"a.bin": b"x" * (MAX_READ_BYTES + 1), "saved.json": COPY})
+    assert big["saved.json"]["holds"] == ["p95_ms/postgres"] and big["a.bin"]["read"] is False
+    many = read_of(tmp_path / "many", {**{f"f{i:04}": COPY[:9] * 9 for i in range(MAX_READ_FILES + 20)}, "z.json": COPY})
+    assert many["z.json"]["holds"] and any(not r["read"] for r in many.values())
+    assert read_of(tmp_path / "note", {NOTE_FILE: COPY})[NOTE_FILE]["holds"] == ["p95_ms/postgres"]
+    forms = read_of(tmp_path / "forms", {"unit": "12.75ms", "digit": "12.7500001", "end": "12.75.", "other": "12.9 or 112.75", "id": "a12.75 12abcdef"})
+    assert {n for n, r in forms.items() if r["holds"]} == {"unit", "digit", "end"}
+
+
+def test_a_file_that_holds_a_secret_is_named_and_its_text_withheld(tmp_path):
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    row = read_of(tmp_path / "s", {"conf": f"aws_key = {key}\n12.75"})["conf"]
+    assert key not in json.dumps(row) and "withheld" in row["text"] and row["holds"] and row["digest"]
+
+
+@pytest.mark.parametrize("command,problem", [
+    (f"cp {NOTE_FILE} metrics.json", None),                                       # replays, and the file is shown
+    ("git show HEAD:metrics.json > m2 && mv m2 metrics.json", "ended with exit code"),
+    ("git show HEAD~1:old.json > metrics.json", "ended with exit code")])
+def test_the_replay_gives_the_commands_only_files_the_reviewer_is_shown(tmp_path, command, problem):
+    """The controller's own replay, with a local process in the container's place: the committed metrics and earlier commits are
+    neither in the tree nor in a history the commands could read."""
+    root, tid = tmp_path / "root", "tsk_1"
+    (root / INPUTS / tid).mkdir(parents=True)
+    _, commit = committed(root / SCRATCH / tid, {"old.json": COPY}, {"old.json": "", NOTE_FILE: COPY, METRICS_FILE: COPY})
+
+    def run_once(_image, argv, _flags, _timeout):
+        (clone,) = (root / INPUTS / tid).glob(".replay-*/workspace")
+        r = subprocess.run(argv, cwd=clone, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": str(root)})
+        return r.returncode, r.stdout + r.stderr
+    w = ExperimentWorkspaces(SimpleNamespace(), SimpleNamespace(rt=SimpleNamespace(run_once=run_once), image="i", network="none"), root=root)
+    w.record = lambda _t: {"environment_digest": "d"}
+    got = w.replay(tid, commit, {**CLAIMED, "environment_digest": "d", "commands": [command]})
+    assert problem in got["problem"] if problem else got["metrics"] == CLAIMED["metrics"]
+    assert {r["path"]: r["holds"] for r in got["inputs"]}[NOTE_FILE] == ["p95_ms/postgres"]

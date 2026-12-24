@@ -94,7 +94,17 @@ def answer(g: dict, root: Path, cred: Path, register: Path, machine: Path, asked
         sign("approval-review", Path(w["packet"]), cred, machine / w["approval"], "--verdict", "APPROVE")
         asked.append(f"{w['kind']} {_what(w, p)}")
         n += 1
-    for w in g.get("claim_checks_waiting") or ():
+    for w in g.get("research_waiting") or ():
+        if w["kind"] == "RESEARCH_SOURCES":
+            packet = json.loads(Path(w["packet"]).read_text())["catalog"]
+            assert packet["proposed"]["catalog"] and not packet["in_force"]["catalog"], packet
+            chosen = machine / "catalog.yaml"
+            machine.mkdir(parents=True, exist_ok=True)
+            chosen.write_text(json.dumps(packet["proposed"]))
+            sign("research-catalog", Path(w["packet"]), cred, machine / "sources", "--catalog", str(chosen))
+            asked.append("research-sources")
+            n += 1
+            continue
         shown = json.loads(Path(w["packet"]).read_text())["claim_checks"]
         assert [c for c in shown if c["job_id"] == w["job_id"]][0]["claims"], shown
         machine_dir = machine / w["job_id"]
@@ -170,11 +180,12 @@ def test_the_real_model_composition_runs_the_phase_2_trial_on_real_pi_containers
 
 
 def test_the_research_slice_pauses_for_its_claim_check_and_then_runs_the_paired_baseline_once(tmp_path):
-    """S2.7.6 through the paid slice's own harness, one process per generation, scripted model in both arms: the claim check
-    that nobody signed yet pauses the run (it is no approval: the run ended STALLED for good), the signed file applies it in
+    """S2.7.6 through the paid slice's own harness, one process per generation, scripted model in both arms: no research starts
+    before the owner signed its sources (finding 6 of review 3: the script's own list was used); the claim check that nobody signed yet pauses the run (it is no approval: the run ended STALLED for good), the signed file applies it in
     the next generation, and the baseline (its sessions in containers) runs once, after the full run has ended."""
     asked, g, state = drive(tmp_path, research=True)
-    assert g["report"]["outcome"] == "DONE" and "claim-check" in asked, (asked, g)
+    assert g["report"]["outcome"] == "DONE", (asked, g)
+    assert asked.count("research-sources") == 1 and asked.index("research-sources") < asked.index("claim-check"), asked
     archives = list((tmp_path / "r" / "slices").iterdir())
     assert [str(a) for a in archives] == [g["slice_archive"]]
     assert g["baseline"]["status"] == "FINISHED" and g["baseline"]["budget_usd"] == g["report"]["trial_budget_usd"] == 5.0

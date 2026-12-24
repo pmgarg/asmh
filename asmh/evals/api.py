@@ -32,3 +32,5 @@ __all__ = ["ReplayGateError", "require_paid_composition", "RequirementReviewChan
            "verify_preregistration"]
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic  # noqa: E402  (signed owner decisions)
 __all__ += ["move_aside", "refuse_aside", "write_json_atomic"]
+from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust  # noqa: E402  (whose signature counts)
+__all__ += ["OWNER_APPROVER", "ReviewerRegister", "ReviewerTrust"]

@@ -52,7 +52,7 @@ from asmh.schemas.registry import k5
 
 RESEARCH_PLAN = "research_plan"
 # phase 2 (C09): what a RISK_ACCEPTANCE or REVIEW of level 1 research, or a REVIEW that lowers a depth, binds
-RESEARCH_SUBJECTS = ("research_evidence", "research_control", "research_depth")
+RESEARCH_SUBJECTS = ("research_evidence", "research_control", "research_depth_request")
 CLAIM_LEDGER = "claim_ledger"
 ADR = "architecture_decision"
 ADR_ACCEPTANCE = "adr_acceptance"
@@ -334,6 +334,26 @@ def _claims(view, project_id: str, now: datetime, refs: Iterable[str] = ()) -> d
             for d in (out, named) if led.entity_id in refs else (out,):
                 d[c.get("id")] = worst(d.get(c.get("id")), st)
     return {**out, **named}
+
+
+def adr_evidence(view, project_id: str, now: datetime) -> list[tuple[Any, dict[str, str], dict[str, list[str]]]]:
+    """(record, {cited claim id: its status now}, {claim id: its statements}) of each ADR of the project that cites a claim. The
+    status is the one SR-04 decided the ADR with (`_claims`); a cited id that no ledger defines has the status UNSUPPORTED."""
+    out = []
+    for p in _records(view, ADR, project_id):
+        body = thaw(p.data)
+        cited = sorted({c for o in body.get("options") or () for c in o.get("evidence_claims") or ()})
+        if not cited:
+            continue
+        refs = {str(r.get("id")) for r in body.get("evidence_refs") or ()}
+        status = _claims(view, project_id, now, refs)
+        texts: dict[str, dict[bool, list[str]]] = {}
+        for led in _records(view, CLAIM_LEDGER, project_id):
+            for c in thaw(led.data).get("ledger", {}).get("claims", []):
+                texts.setdefault(c.get("id"), {True: [], False: []})[led.entity_id in refs].append(str(c.get("statement")))
+        out.append((p, {c: status.get(c) or "UNSUPPORTED" for c in cited},
+                    {c: texts[c][True] or texts[c][False] for c in cited if c in texts}))
+    return out
 
 
 def _adr_body(p) -> dict:
