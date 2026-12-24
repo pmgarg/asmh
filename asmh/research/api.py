@@ -21,6 +21,7 @@ from asmh.research.semantics import AUTOMATED_LEVEL2_FROM_PHASE  # noqa: F401
 from asmh.research.depth import DepthDecision, DepthSignals, apply_override, select_depth  # noqa: F401
 from asmh.research.broker import (CatalogEntry, FetchedSource, ResearchBroker, SourceCatalog,  # noqa: F401
                                   as_model_input, derive_source, fetch_log, snapshot_text)
+from asmh.research.shared_hosts import shared_domain, shared_provider  # noqa: F401
 from asmh.research.checker import ClaimChecker, Judge, quote_in_snapshot  # noqa: F401
 from asmh.research.controller import (CLAIM_CHECK, CONTROLLER, EXPERIMENT_PROFILE, LEVEL1_NODE, RESEARCH_OF,  # noqa: F401
                                       SPIKE, ResearchController, plan_record_digest, subtask_subject)
@@ -38,7 +39,7 @@ __all__ = ["ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accepted_subtasks
            "sr09_research_plan", "sr12_claims", "sr13_report", "sr16_spike", "subtask_spec_digest",
            "DepthDecision", "DepthSignals", "apply_override", "select_depth",
            "CatalogEntry", "FetchedSource", "ResearchBroker", "SourceCatalog", "as_model_input", "derive_source",
-           "fetch_log", "snapshot_text", "ClaimChecker", "Judge", "quote_in_snapshot",
+           "fetch_log", "snapshot_text", "shared_domain", "shared_provider", "ClaimChecker", "Judge", "quote_in_snapshot",
            "CONTROLLER", "EXPERIMENT_PROFILE", "ResearchController", "plan_record_digest", "subtask_subject",
            "ExperimentPlan", "check_experiment_plan", "experiment_dependency_scope_ok", "iso_problems",
            "required_profile", "PROPOSAL_KINDS", "proposal_committers", "research_dependency", "research_resolved",

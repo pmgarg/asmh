@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -174,7 +174,9 @@ def test_a_malformed_grant_is_refused(bad):
     {"catalog": {"X": {"quality": "PRIMARY_OFFICIAL", "domains": []}}},
     {"catalog": {"X": {"quality": "TRUST_ME", "domains": ["example.com"]}}},
     {"catalog": {"X": {"quality": "SECONDARY", "domains": ["example.com"], "version_pattern": "/{v.__class__}/"}}},
-    {"catalog": {}, "extra_allow": ["localhost"]}, {"catalog": {}, "allow_all": True}, {}, None])
+    {"catalog": {"X": {"quality": "PRIMARY_OFFICIAL", "domains": ["github.com"]}}},
+    {"catalog": {"X": {"quality": "SECONDARY", "domains": ["github.io"]}}},
+    {"catalog": {}, "extra_allow": ["pages.dev"]}, {"catalog": {}, "extra_allow": ["localhost"]}, {"catalog": {}, "allow_all": True}, {}, None])
 def test_a_catalogue_names_only_public_hosts_and_known_qualities(bad):
     with pytest.raises(ValidationError):
         catalog_content(bad)
@@ -203,6 +205,31 @@ def test_a_catalogue_record_that_does_not_verify_now_allows_nothing(desk):
         assert in_force(f) == {} and f.research.source_hosts(run) == {}
         with pytest.raises(PolicyDenied, match="default deny"):
             f.research.fetch(run, tok, PG_DOC)
+
+
+def test_a_signed_decision_that_was_left_unused_lapses(desk):
+    """The time is inside the signature, so only the signer can write it (their machine's clock). Trusted for the age: the plane's
+    clock. A decision applied in time stays in force; the same file, or one from the future, cannot be placed late."""
+    f, _, d = desk()
+    clock, now = f.cp.clock, f.cp.clock.at
+    kept = d.catalog(OWN)
+    clock.at = now + timedelta(days=15)
+    assert "sign it again" in d.place(kept)[0] and not records(f, CATALOG_RECORD)
+    clock.at = now - timedelta(days=1)
+    assert "in the future" in d.place(kept)[0] and not records(f, CATALOG_RECORD)
+    clock.at = now + timedelta(days=13)
+    assert d.place(kept)[0] == "applied decision.json"
+    clock.at = now + timedelta(days=400)
+    assert set(in_force(f)) == {ORG}
+
+
+@pytest.mark.parametrize("at", ["", None, "yesterday", 0])
+def test_a_decision_without_a_time_is_refused(desk, monkeypatch, at):
+    f, _, d = desk()
+    monkeypatch.setattr(reviewer_cli, "_now", lambda: at)
+    signed = d.catalog(OWN)
+    assert signed["body"]["decided_at"] == at
+    assert "not the time" in d.place(signed)[0] and not records(f, CATALOG_RECORD)
 
 
 def test_a_revoked_key_closes_the_catalogue_it_signed(desk):

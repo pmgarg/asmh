@@ -6,6 +6,8 @@ Research roles reach the web ONLY through this broker. The broker
 * refuses cloud metadata endpoints in any spelling (B's deny floor, asmh.security.api.is_metadata_host) and every
   host not on its allow-list (default deny; the allow-list is policy: the curated source catalog's domains plus any
   hosts the project's research policy adds, which stay UNVERIFIED unless the catalog lists them);
+* refuses an address that carries a secret, or more than MAX_URL characters or MAX_QUERY of query: the allow-list says who may be
+  read, and a URL is also what the run sends there;
 * never follows a redirect (a 3xx answer is SOURCE_UNAVAILABLE), caps the body size and accepts text-like content only;
 * snapshots every fetched body to the controller's store by content digest (record:research_source) and logs the
   fetch per (task, run) (record:research_fetch). Claim checks read the snapshot, never the live web, so they are
@@ -29,14 +31,18 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
+from asmh.context.api import contains_secret
 from asmh.core.api import PolicyDenied, Unavailable, ValidationError, bytes_digest, new_id, thaw
 from asmh.research.semantics import canon_name, derived_id, url_host
+from asmh.research.shared_hosts import shared_domain, shared_provider
 from asmh.security.api import canonical_host, is_metadata_host
 
 SOURCE_RECORD = "research_source"
 FETCH_RECORD = "research_fetch"
 BROKER = {"id": "asmh-research-broker", "kind": "service"}
 MAX_BYTES = 2 * 1024 * 1024
+MAX_URL, MAX_QUERY = 2048, 512       # characters: an address, not a message to the host (what a URL carries is sent out)
+SECRET_URL = "the address carries what looks like a secret"
 TEXT_TYPES = ("text/", "application/json", "application/xml", "application/xhtml+xml")
 ENVELOPE = "untrusted-source"
 
@@ -56,6 +62,12 @@ class CatalogEntry:
 class SourceCatalog:
     """The curated source catalog (C09.15): only a human adds an organisation; unknown publishers stay UNVERIFIED."""
     entries: tuple[CatalogEntry, ...] = ()
+
+    def __post_init__(self):
+        for e in self.entries:
+            for d in e.domains:
+                if why := shared_domain(d):
+                    raise ValidationError(f"catalogue domain {d!r} of {e.org!r}: {why}")
 
     @classmethod
     def from_mapping(cls, m: Mapping[str, Mapping[str, Any]]) -> "SourceCatalog":
@@ -106,6 +118,10 @@ def as_model_input(src: FetchedSource, max_chars: int = 20_000, first: int = 0) 
             f"{body}{trunc}\n</{ENVELOPE}>")
 
 
+def _secret(url: str) -> bool:
+    return contains_secret(url) or contains_secret(urllib.parse.unquote_plus(url))
+
+
 def _host_allowed(host: str, allow: Iterable[str]) -> bool:
     return any(host == d or host.endswith("." + d) for d in allow)
 
@@ -126,6 +142,8 @@ class ResearchBroker:
             ch = canonical_host(h)
             if is_metadata_host(ch) or not url_host(f"https://{ch}/"):
                 raise ValidationError(f"research allow-list entry {h!r} is not a plain public DNS name")
+            if why := shared_provider(ch):
+                raise ValidationError(f"research allow-list entry {h!r}: {why}")
             extra.add(ch)
         self._allow = frozenset(self.catalog.domains() | extra)
 
@@ -139,14 +157,20 @@ class ResearchBroker:
             return False, host, "cloud metadata endpoint (deny floor)"
         if not _host_allowed(host, self._allow):
             return False, host, "host not on the research fetch allow-list (default deny)"
+        parts = urllib.parse.urlsplit(url)
+        if len(url) > MAX_URL or len(parts.query) + len(parts.fragment) > MAX_QUERY:
+            return False, host, f"the address is longer than {MAX_URL} characters or its query than {MAX_QUERY}"
+        if _secret(url):
+            return False, host, SECRET_URL
         return True, host, "allow-listed"
 
     # ------------------------------------------------------------------ fetch
     def fetch(self, *, project_id: str, task_id: str, run_id: str, url: str) -> FetchedSource:
         ok, host, why = self.decide(url)
         if not ok:
-            self._log(project_id, task_id, run_id, url, host, None, f"REFUSED: {why}")
-            raise PolicyDenied(f"research broker: {why}", issues=[url])
+            shown = f"https://{host}/[withheld]" if _secret(str(url)) else str(url)[:MAX_URL]
+            self._log(project_id, task_id, run_id, shown, host, None, f"REFUSED: {why}")
+            raise PolicyDenied(f"research broker: {why}", issues=[shown])
         try:
             status, ctype, body = self.transport(url)
         except Exception as e:  # noqa: BLE001 - any transport failure is SOURCE_UNAVAILABLE, never success

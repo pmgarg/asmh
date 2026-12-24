@@ -26,6 +26,7 @@ of the plane only (no agent, file or proposal reaches `put_record`).
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -46,6 +47,8 @@ OPTIONAL_KEYS = ("approved_stack", "experiment_budget")
 ENTRY_KEYS = {"quality", "domains", "current_version", "version_pattern"}
 
 
+MAX_AGE, MAX_SKEW = timedelta(days=14), timedelta(hours=1)     # of an unused signed decision; a signer's clock ahead of the plane's
+
 def catalog_id(project_id: str) -> str:
     return R.derived_id("art", f"{CATALOG_RECORD}:{project_id}")
 
@@ -55,6 +58,13 @@ def _host(h: Any) -> str:
     if not c or c != h or is_metadata_host(c) or "." not in c or R.url_host(f"https://{c}/") != c:
         raise ValidationError(f"{h!r} is not a plain public DNS name in lower case")
     return c
+
+
+def _checked(h: Any, problem: Callable[[str], str | None]) -> str:
+    host = _host(h)
+    if why := problem(host):
+        raise ValidationError(f"{h!r}: {why}")
+    return host
 
 
 def catalog_content(content: Any) -> dict[str, Any]:
@@ -76,9 +86,9 @@ def catalog_content(content: Any) -> dict[str, Any]:
             raise ValidationError(f"catalogue entry {org!r}: version_pattern holds {{v}} exactly once")
         if cur is not None and not isinstance(cur, str):
             raise ValidationError(f"catalogue entry {org!r}: current_version is text")
-        out[org] = {"quality": e["quality"], "domains": [_host(d) for d in e["domains"]], "version_pattern": pat,
+        out[org] = {"quality": e["quality"], "domains": [_checked(d, R.shared_domain) for d in e["domains"]], "version_pattern": pat,
                     **({"current_version": cur} if cur is not None else {})}
-    checked: dict[str, Any] = {"catalog": out, "extra_allow": sorted({_host(h) for h in content.get("extra_allow", [])})}
+    checked: dict[str, Any] = {"catalog": out, "extra_allow": sorted({_checked(h, R.shared_provider) for h in content.get("extra_allow", [])})}
     if "approved_stack" in content:
         stack = content["approved_stack"]
         if not isinstance(stack, (list, tuple)) or any(not isinstance(n, str) or not n.strip() for n in stack):
@@ -118,6 +128,20 @@ def verify_decision(signed: Any, trust: Any, human_roles: Callable[[str], Any], 
             or not isinstance(body["content"], Mapping):
         raise ValidationError("research decision: unknown decision or missing content")
     return body
+
+
+def _fresh(decided_at: Any, now: datetime) -> None:
+    """An unused decision lapses: a file signed long ago and never placed is not what the owner wants today. One that was applied in
+    time stays in force until the owner replaces it. The signature covers the time; the clock is the signer's own machine's."""
+    try:
+        at = datetime.fromisoformat(str(decided_at).replace("Z", "+00:00"))
+        at = at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise ValidationError(f"research decision: {decided_at!r} is not the time it was taken") from None
+    if now - at > MAX_AGE:
+        raise PolicyDenied(f"research decision: it was signed on {decided_at}, more than {MAX_AGE.days} days ago: sign it again")
+    if at - now > MAX_SKEW:
+        raise PolicyDenied(f"research decision: it is dated {decided_at}, in the future")
 
 
 def state_of(p: Any) -> dict[str, Any]:
@@ -218,6 +242,7 @@ class ResearchDecisions:
     def apply(self, project_id: str, signed: Any) -> str:
         """APPLIED, or REVIEW_REQUESTED: a depth below the rule result waits for a GRANTED REVIEW (LLD C09.1)."""
         body = verify_decision(signed, self.cp.reviewer_trust, self.cp.directory.human_roles, project_id=project_id)
+        _fresh(body["decided_at"], self.cp.clock.dt())
         if body["decision"] == CATALOG:
             catalog_content(body["content"])
             rid = catalog_id(project_id)
