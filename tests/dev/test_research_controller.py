@@ -8,13 +8,13 @@ import copy
 
 import pytest
 
-from asmh.core.api import NotFound, PolicyDenied, ValidationError
+from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError
 from asmh.research import api as R
 from tests.dev.research_world import AGENT, PG_DOC, QA, ScriptedJudge, World
 
 
 def test_happy_path_reaches_sufficient_and_resolves():
-    w = World()
+    w = World(phase=5)
     w.happy_path()
     assert w.claims()["CLM-1"]["status"] == "SUPPORTED"
     assert w.claims()["CLM-1"]["checked_by"]["method"] == "HUMAN"          # before phase 4 a QA decision applies it
@@ -58,7 +58,7 @@ def test_uncalibrated_check_waits_for_human_and_only_qa_decides():
 
 
 def test_seeded_contradiction_gives_contested_and_not_sufficient():
-    w = World()
+    w = World(phase=5)
     w.commit(w.std_plan())
     w.fetch()
     con = w.passage("SRC-1", "The Serializable isolation level provides the strictest transaction isolation.")
@@ -78,12 +78,13 @@ def test_checker_must_be_independent_and_bound_to_current_ledger():
     w.fetch()
     w.add_evidence(w.ledger([w.pg_claim()], [w.pg_source()]))
     with pytest.raises(PolicyDenied, match="independent verifier"):
-        w.check(session=w.run)                                   # the research agent's own session
+        w.check(job_run=(w.order_job(), w.run))                  # the research agent's own session
     b = w.ctl.claim_check_input(w.prj, w.task)
+    job, run = w.job_run()
     res = w.checker().check(b)
     w.add_evidence(w.ledger([w.pg_claim(statement="Serializable isolation prevents lost updates.")], [w.pg_source()]))
     with pytest.raises(ValidationError, match="superseded ledger"):
-        w.ctl.submit_claim_check(project_id=w.prj, task_id=w.task, result=res, idempotency_key="stale")
+        w.submit(res, job, run)
 
 
 def test_quote_not_in_snapshot_is_invalid():
@@ -309,7 +310,7 @@ def test_agent_cannot_submit_replayed_spike():
 
 # ---------------------------------------------------------------- AT-FR-RS-14 (H06) through the controller
 def test_report_after_audit_blocks_until_audited_again():
-    w = World()
+    w = World(phase=5)
     p = w.happy_path()
     assert w.ctl.outcome(w.prj, w.task) == "SUFFICIENT"
     w.report(recommendation="Use SQLite")
@@ -330,7 +331,7 @@ def test_writer_may_not_set_audit_fields():
 
 # ---------------------------------------------------------------- AT-FR-RS-11 failed research (negatives.failed_research)
 def test_failed_research_blocks_until_risk_acceptance_bound_to_plan():
-    w = World()
+    w = World(phase=5)
     p = w.std_plan()
     w.commit(p)
     p = w.set(p, ["ST-1"], **{"ST-1": "FAILED"})
@@ -365,7 +366,7 @@ def test_source_unavailable_never_resolves():
 
 
 def test_budget_exhausted_resolves_only_with_risk_acceptance():
-    w = World()
+    w = World(phase=5)
     rec = w.commit(w.std_plan())
     w.ctl.mark(project_id=w.prj, task_id=w.task, flag="budget_exhausted", idempotency_key="m")
     assert w.ctl.outcome(w.prj, w.task) == "BUDGET_EXHAUSTED"
@@ -381,27 +382,98 @@ def test_no_plan_and_no_tasks_do_not_resolve():
 
 
 # ---------------------------------------------------------------- AT-FR-RS-02 level 1 evidence
+def level1(w=None, claims=None, judge=None, check=True):
+    w = w or World()
+    w.fetch()
+    w.add_evidence(w.ledger(claims if claims is not None else [w.pg_claim(subtasks=[])], [w.pg_source()]))
+    if check:
+        w.check(judge=judge)
+    return w
+
+
 def test_level1_research_evidence_with_sources():
-    w = World()
+    """AT-FR-RS-02 and R7: phase 2 level 1 research resolves without a human REVIEW once every claim is independently
+    checked and its evidence is linked."""
     d = R.select_depth(R.DepthSignals(touched_areas=("psycopg", "fastapi"), approved_stack=("FastAPI",)))
     assert (d.level, d.rule, d.detail) == (1, "unfamiliar_area", ("psycopg",))
+    w = World()
     assert not w.ctl.level1_linked(w.prj, w.task)
-    w.fetch()
-    w.add_evidence(w.ledger([w.pg_claim(subtasks=[])], [w.pg_source()]))
+    level1(w, check=False)
+    assert w.ctl.outcome(w.prj, w.task) == "IN_PROGRESS" and not w.ctl.resolution(w.prj, w.task)[0]
     w.check()
-    rec = w.ctl.record_level1_evidence(project_id=w.prj, task_id=w.task, run_id=w.run, question="How does psycopg isolate?",
-                                       stopping_reason="one primary source", created_by=R.CONTROLLER, idempotency_key="e1")
-    ev = rec.data
+    ev = w.ctl.resolution_subject(w.prj, w.task).data
     assert ev["level"] == 1 and ev["outcome"] == "SUFFICIENT" and ev["sources"][0]["credibility"] == "PRIMARY"
     assert ev["sources"][0]["source_type"] == "OFFICIAL_DOCS" and ev["claim_ledger"]["artifact_id"]
-    assert w.ctl.level1_linked(w.prj, w.task)
+    assert w.ctl.level1_linked(w.prj, w.task) and w.approvals.rows == {}
+    assert w.ctl.resolution(w.prj, w.task) == (True, "") and w.ctl.project_resolved(w.prj, [w.task]) == (True, "")
 
 
-def test_level1_without_fetch_has_no_evidence():
+def test_level1_is_not_automated_when_the_level_is_unknown_higher_or_the_phase_is_1():
+    for kw in ({"selected": None}, {"selected": 2}, {"selected": 3}, {"phase": 1}):
+        w = level1(World(**kw))
+        assert w.ctl.outcome(w.prj, w.task) == "EXPERT_REVIEW_REQUIRED", kw
+        assert not w.ctl.resolution(w.prj, w.task)[0], kw
+
+
+def test_level1_needs_an_answer_to_the_tasks_own_question():
+    """Trusted: the committed task objective. Not SUFFICIENT: a claim that does not answer it, a changed objective, a
+    claim that is only context, an unsupported decisive claim beside a supported one."""
+    class Off(ScriptedJudge):
+        def relevance(self, statement, question, unknowns):
+            return "DOES_NOT_ANSWER", None
+    assert (w := level1(judge=Off())).ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
+    w = level1()
+    w.put("task", w.task, "RUNNING", {"objective": "another question"})
+    assert w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
     w = World()
-    with pytest.raises(ValidationError, match="no fetched source"):
-        w.ctl.record_level1_evidence(project_id=w.prj, task_id=w.task, run_id=w.run, question="q", stopping_reason="r",
-                                     created_by=R.CONTROLLER, idempotency_key="e1")
+    level1(w, [w.pg_claim(materiality="CONTEXT")])
+    assert w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
+    w = World()
+    level1(w, [w.pg_claim(), w.pg_claim("CLM-2", statement="Serializable is free")],
+           judge=ScriptedJudge(entail={("Serializable is free", "lost"): "NEUTRAL"}))
+    assert w.claims()["CLM-2"]["status"] == "UNSUPPORTED" and w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
+
+
+def test_level1_failed_research_resolves_only_with_the_bound_risk_acceptance():
+    w = level1(judge=ScriptedJudge(entail={("Serializable isolation prevents lost updates", "lost"): "NEUTRAL"}))
+    rec = w.ctl.resolution_subject(w.prj, w.task)
+    assert rec.entity_type == "record:research_evidence" and w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
+    w.approvals.grant("REVIEW", rec.entity_id, R.plan_record_digest(rec.data))
+    assert not w.ctl.resolution(w.prj, w.task)[0]
+    w.approvals.grant("RISK_ACCEPTANCE", rec.entity_id, R.plan_record_digest(rec.data))
+    assert w.ctl.resolution(w.prj, w.task) == (True, "")
+    w.add_evidence(w.ledger([w.pg_claim(statement="Serializable isolation prevents lost updates!")], [w.pg_source()]))
+    assert not w.ctl.resolution(w.prj, w.task)[0]                # new evidence: the approval no longer binds
+
+
+def test_level1_sources_unavailable_or_task_ended_without_evidence():
+    w = World(pages={})
+    with pytest.raises(Unavailable):
+        w.fetch()
+    assert w.ctl.outcome(w.prj, w.task) == "SOURCE_UNAVAILABLE"            # the broker's own log says so
+    w = World()
+    assert w.ctl.outcome(w.prj, w.task) == "IN_PROGRESS" and w.ctl.record_level1_evidence(project_id=w.prj, task_id=w.task) is None
+    w.put("task", w.task, "FAILED_TERMINAL", {})
+    assert w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE" and not w.ctl.resolution(w.prj, w.task)[0]
+    w.put("task", w.task, "FAILED_TERMINAL", {"last_failure_class": "BUDGET_EXHAUSTED"})
+    assert w.ctl.outcome(w.prj, w.task) == "BUDGET_EXHAUSTED"
+
+
+def test_level1_ended_task_waits_for_its_check_and_ends_when_the_check_does():
+    w = level1(check=False)
+    w.put("task", w.task, "SUCCEEDED", {})
+    assert w.ctl.outcome(w.prj, w.task) == "IN_PROGRESS"                    # its check is still to be ordered
+    job = w.order_job()
+    assert w.ctl.outcome(w.prj, w.task) == "IN_PROGRESS"
+    w.put("task", job, "FAILED_TERMINAL", {})
+    assert w.ctl.outcome(w.prj, w.task) == "INCONCLUSIVE"
+
+
+def test_foreign_project_and_non_research_task_never_resolve():
+    w = level1()
+    assert w.ctl.resolution(w.prj, w.task)[0]
+    assert not w.ctl.resolution("prj_other", w.task)[0]
+    assert not w.ctl.resolution(w.prj, w.order_job())[0]
 
 
 def test_unknown_claim_check_and_ledger():

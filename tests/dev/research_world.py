@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from asmh.core.api import InMemoryStateStore, bytes_digest, new_id
 from asmh.core.transitions import TransitionEngine
 from asmh.research import api as R
+from asmh.verify.api import ClaimCheckJobService
+from tests.dev.k5_fixtures import K5_RUN_STARTED, k5_project, k5_run, k5_task
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 PG_ORG = "PostgreSQL Global Development Group"
@@ -68,7 +70,9 @@ class ScriptedJudge:
 class World:
     pages: dict = field(default_factory=lambda: {PG_DOC: PG_TEXT})
     judge_route: str = "HUMAN_REVIEW"
-    phase: int = 5                       # the automated level 2 route; phase-gating is tested separately
+    phase: int = 2                       # the deployed phase of these stories: level 1 is the automated route; a plan
+    #                                      (K5: level 2 or 3) is automated only from phase 5 (tests say phase=5)
+    selected: int | None = 1             # the depth the controller selected (C09.1); None = not selected
 
     def __post_init__(self):
         self.store = InMemoryStateStore()
@@ -83,8 +87,42 @@ class World:
         self.ctl = R.ResearchController(self.engine, catalog=self.catalog, approvals=self.approvals,
                                         judge_route=lambda fam, judge: self.judge_route,
                                         human_roles=lambda pid: ("qa",) if pid == "quinn" else (), clock=lambda: NOW,
-                                        phase=self.phase)
+                                        phase=self.phase, selected_level=lambda view, prj, task: self.selected)
         self.n = 0
+        self.jobs = ClaimCheckJobService(self.engine, clock=lambda: "2026-12-14T12:00:00.000Z")
+        self.put("project", self.prj, "RESEARCH", k5_project())
+        self.put("task", self.task, "RUNNING", k5_task(kind="RESEARCH", role="research", current_run_id=self.run))
+        self.put("execution_run", self.run, "RUNNING", k5_run(self.task, **K5_RUN_STARTED))
+
+    def put(self, machine, eid, state, data, actor=None):
+        """Place an entity in a K2 state (the machine's own transitions are tested in the scheduler suites). The K5
+        check of the engine applies."""
+        from asmh.core.transitions import Command
+        actor = actor or {"id": "fixture", "kind": "service"}
+        with self.engine.store.transaction() as u:
+            cur = u.projections.get(machine, eid)
+            v = cur.version if cur else 0
+            old = dict(cur.data) if cur else {}
+            self.engine._write_entity(u, Command(machine, eid, "", v, actor, "", self.prj), machine, eid, state,
+                                      {**old, **data, "project_id": self.prj}, v, causation_id=None, note="fixture")
+
+    def order_job(self):
+        """The controller's CLAIM_CHECK job for the current ledger and report (a real order through asmh.verify)."""
+        b = self.ctl.claim_check_input(self.prj, self.task)
+        rep = b["report"] or {}
+        return self.jobs.order(project_id=self.prj, research_task_id=self.task, ledger_id=b["ledger_id"],
+                               ledger_digest=b["ledger_digest"], request_id=b["request"]["artifact_id"],
+                               request_digest=b["request"]["digest"], report_id=rep.get("report_id"),
+                               report_digest=rep.get("report_version_digest"),
+                               budget={"cost_usd": 1, "tokens": 1000, "wall_seconds": 60})
+
+    def job_run(self, job=None, lease_s=600, **run):
+        job = job or self.order_job()
+        rid = new_id("run")
+        self.put("execution_run", rid, "RUNNING", {**k5_run(job, **K5_RUN_STARTED), **run})
+        self.put("task", job, "RUNNING", {"current_run_id": rid, "lease_token": 1, "lease_id": f"{job}#1",
+                                          "lease_expires": NOW.timestamp() + lease_s})
+        return job, rid
 
     def key(self):
         self.n += 1
@@ -151,20 +189,27 @@ class World:
     def fetch(self, url=PG_DOC, run=None):
         return self.broker.fetch(project_id=self.prj, task_id=self.task, run_id=run or self.run, url=url)
 
-    def checker(self, judge=None, session="job-cc-1"):
+    def checker(self, judge=None, session="job"):
         return R.ClaimChecker("claim-checker", session, judge if judge is not None else ScriptedJudge(),
                               snapshot=lambda d: R.snapshot_text(self.engine, d))
 
-    def check(self, judge=None, statements=None, qa=True, session="job-cc-1"):
+    def check(self, judge=None, statements=None, qa=True, job_run=None, change=None):
         b = self.ctl.claim_check_input(self.prj, self.task)
-        res = self.checker(judge, session).check(b)
-        if statements is not None:
-            res["report_statements"] = statements
-            res["report_digest"] = b["report"]["report_version_digest"] if b["report"] else None
-        cid = self.ctl.submit_claim_check(project_id=self.prj, task_id=self.task, result=res, idempotency_key=self.key())
+        job, run = job_run or self.job_run()
+        res = self.checker(judge, run).check(b)
+        if b["report"] is not None:
+            res["report_statements"] = self.GOOD_STATEMENTS if statements is None else statements
+            res["report_digest"] = b["report"]["report_version_digest"]
+        if change is not None:
+            change(res)
+        cid = self.submit(res, job, run)
         if qa and self.judge_route != "JUDGE":
             self.ctl.decide_claim_check(project_id=self.prj, check_id=cid, decision="PASS", principal=QA, idempotency_key=self.key())
         return cid
+
+    def submit(self, res, job, run):
+        return self.ctl.submit_claim_check(project_id=self.prj, task_id=self.task, job_id=job, run_id=run, result=res,
+                                           idempotency_key=self.key())
 
     def claims(self):
         led, _ = self.ctl.ledger(self.ctl.control(self.prj, self.task)["ledger_id"])

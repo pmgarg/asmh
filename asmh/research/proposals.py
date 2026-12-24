@@ -85,7 +85,8 @@ def proposal_committers(controller: ResearchController, *,
 
     def evidence(ctx, art, actor, key):
         return controller.add_evidence(project_id=ctx.run.project_id, task_id=ctx.run.task_id, run_id=ctx.run.run_id,
-                                       ledger=art, actor=actor, idempotency_key=key)
+                                       ledger=art, actor=actor, idempotency_key=key,
+                                       stopping_reason=thaw(ctx.body).get("stopping_reason"))
 
     def spike(ctx, art, actor, key):
         prof = run_profile(ctx.run) if run_profile is not None else None

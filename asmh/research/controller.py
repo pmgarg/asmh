@@ -17,7 +17,8 @@ Records (all `record:<type>`, project-scoped, versioned, hash-chained):
 * claim_check        {ledger_id, ledger_digest, verdicts, relevance, report_statements, report_digest, checker, status}.
 * spike_report       {report, status, spec_digest, subtask_spec_digest, experiment_digest, task_id}.
 * research_report    {report, status, audit, extraction_report_digest, audit_claims_digest, task_id}.
-* research_evidence  K5 ResearchEvidence entity body (level 1 output, FR-RS-02).
+* research_evidence  K5 ResearchEvidence entity body (level 1 output, FR-RS-02), one per task. A K5 research plan
+                     starts at level 2, so a level 1 task has no plan: its question is the task's objective.
 
 Ports (composed by workstream A; absent = fail closed):
   approvals.granted(project_id, kinds, subject_id, digest) -> approval id | None   (GRANTED, current, bound)
@@ -31,9 +32,11 @@ import copy
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import RUNTIME_PHASE, NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, NotFound, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.research import semantics as S
-from asmh.research.broker import SourceCatalog, derive_source, fetch_log
+from asmh.research import quantities as Q
+from asmh.research.broker import FETCH_RECORD, SourceCatalog, derive_source, fetch_log, snapshot_text
+from asmh.research.checker import APPLICABILITY, ENTAILMENTS, RELEVANCE, passage_problem
 from asmh.schemas.registry import k5
 
 RESEARCH_PLAN = "research_plan"
@@ -46,8 +49,13 @@ EVIDENCE = "research_evidence"
 CONTROLLER = {"id": "asmh-research-controller", "kind": "service"}
 CLAIM_CHECK_FAMILY = "claim_check"
 CHECKER_ROLE = "verifier"                 # semantic_judge profile, a different role and session (FR-RS-06)
+JOB_ORDERER = {"id": "asmh-verification-controller", "kind": "service"}        # AUTH-4: the only orderer of a job
+JOB_BINDING = "claim_check_order"         # job task data: {task_id, ledger_id, ledger_digest, report_id, report_digest}
+LIVE_JOB_RUN = frozenset({"RUNNING", "SUSPENDED", "RESUMING"})
 QA_ROLES = frozenset({"qa", "owner"})
 EXPERIMENT_PROFILE = "research_experiment"
+LEVEL1_NODE = "LEVEL-1"                   # the task's own question, for level 1 research (no plan)
+ENDED = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 AGENT_CLAIM_FIELDS = ("answers", "passage_verdicts", "independent_origins", "checked_by")
 
 
@@ -75,12 +83,16 @@ class ResearchController:
                  human_roles: Callable[[str], Iterable[str]] = lambda _id: (),
                  indexed_repositories: Callable[[str], Iterable[str]] = lambda _pid: (),
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE):
+                 spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE,
+                 selected_level: Callable[[Any, str, str], int | None] | None = None):
         self.engine, self.catalog, self.approvals = engine, catalog, approvals
         self.judge_route = judge_route or (lambda family, judge: "HUMAN_REVIEW")
         self.human_roles, self.indexed_repositories, self.clock = human_roles, indexed_repositories, clock
         self.spike_rel_tol_max = spike_rel_tol_max
         self.phase = phase
+        # C09.1: (view, project_id, task_id) -> the depth the CONTROLLER selected for the task, None = not selected yet.
+        # Without the port nothing says a task is level 1, so a task without a plan is on the expert route.
+        self.selected_level = selected_level
 
     # ================================================================== store helpers
     _view: Any = None                         # a ReadView when bound by on_view (guards read the transaction's view)
@@ -134,6 +146,43 @@ class ResearchController:
         rec = self._get(RESEARCH_PLAN, (c.data.get("plan_id") if c else None))
         return thaw(rec.data["plan"]) if rec is not None else None
 
+    # ================================================================== research level (C09.1)
+    def _task(self, task_id: str):
+        if self._view is not None:
+            return self._view.projection("task", task_id)
+        with self.engine.store.read() as u:
+            return u.projections.get("task", task_id)
+
+    def _selected(self, project_id: str, task_id: str) -> int | None:
+        if self.selected_level is None:
+            return None
+        if self._view is not None:
+            v = self.selected_level(self._view, project_id, task_id)
+        else:
+            with self.engine.store.read() as u:
+                v = self.selected_level(ReadView(u), project_id, task_id)
+        return v if type(v) is int and 0 <= v <= 3 else None
+
+    def level(self, project_id: str, task_id: str) -> int | None:
+        """The level that decides the route: the higher of the controller's selection and the committed plan's (a K5
+        research plan is level 2 or 3; level 1 research has no plan, its output is ResearchEvidence, FR-RS-02). An
+        agent's plan can raise the level, never lower it. None = unknown: never the automated route."""
+        plan = self.plan(task_id)
+        sel = self._selected(project_id, task_id)
+        if plan is not None:
+            return max(int(plan.get("level") or 0), sel or 0)
+        return sel
+
+    def _nodes(self, task_id: str) -> dict[str, dict]:
+        """The questions a claim may answer, by id: the plan's subtasks, or for level 1 the task's own objective (read
+        from the committed task, so the agent cannot swap it for an easier question)."""
+        plan = self.plan(task_id)
+        if plan is not None:
+            return {x["id"]: x for x in plan.get("subtasks") or []}
+        t = self._task(task_id)
+        q = str((t.data.get("objective") if t is not None else None) or "")
+        return {LEVEL1_NODE: {"id": LEVEL1_NODE, "question": q, "type": "READ", "addresses": [LEVEL1_NODE]}} if q else {}
+
     def ledger(self, ledger_id: str | None) -> tuple[dict | None, dict]:
         rec = self._get(CLAIM_LEDGER, ledger_id)
         if rec is None:
@@ -172,6 +221,9 @@ class ResearchController:
             raise ValidationError("the research plan names another project")
         c = self.control(project_id, task_id)
         E = S.plan_check(plan) + S.plan_history_problems(plan, c["history"])
+        sel = self._selected(project_id, task_id)
+        if sel is not None and int(plan.get("level") or 0) < sel:
+            E.append(f"C09.1: the controller selected level {sel}; a plan of level {plan.get('level')} lowers it")
         plan_id = c["plan_id"] or new_id("art")
         nodes = {x["id"]: x for x in plan.get("subtasks") or []}
         for x in plan.get("subtasks") or []:
@@ -211,7 +263,7 @@ class ResearchController:
 
     # ================================================================== research_evidence.add (claim ledger)
     def add_evidence(self, *, project_id: str, task_id: str, run_id: str, ledger: Mapping, actor: Mapping,
-                     idempotency_key: str):
+                     idempotency_key: str, stopping_reason: str | None = None):
         """The research agent's claim ledger (AT-FR-RS-06): claims must be PROPOSED; answer links, passage verdicts,
         origins and checker fields are dropped; applicability is reset to UNKNOWN until the independent check;
         source quality and freshness are re-derived from the catalog and THIS run's fetch log."""
@@ -224,6 +276,10 @@ class ResearchController:
         if led.get("project_id") != project_id:
             raise ValidationError("the claim ledger names another project")
         c = self.control(project_id, task_id)
+        prior, _ = self.ledger(c["ledger_id"])
+        E = S.ledger_shape_problems(led) + S.dropped_contradictions(prior, led)
+        if E:
+            raise ValidationError("claim ledger refused: " + "; ".join(E), issues=E)
         fetched = {r["url"]: r["digest"] for r in fetch_log(self.engine, project_id, task_id, run_id)}
         replayed = self._replayed_origins(c)
         derivations = {}
@@ -239,12 +295,17 @@ class ResearchController:
             for k in AGENT_CLAIM_FIELDS:
                 cl.pop(k, None)
             cl["applicability"] = dict(cl.get("applicability") or {}, match="UNKNOWN")
+            if c["plan_id"] is None:                 # level 1: every claim is judged against the task's own question
+                cl["subtask_ids"] = [LEVEL1_NODE]
         self._validate("claim-ledger", led)
         lid = c["ledger_id"] or new_id("art")
         rec = self._put(CLAIM_LEDGER, lid, {"ledger": led, "derivations": derivations, "task_id": task_id},
                         project_id, actor, idempotency_key)
         c.update(ledger_id=lid, run_ids=sorted(set(c["run_ids"]) | {run_id}))
+        if stopping_reason:
+            c["stopping_reason"] = str(stopping_reason)
         self._put_control(project_id, task_id, c, f"ledger:{idempotency_key}")
+        self.record_level1_evidence(project_id=project_id, task_id=task_id)
         return rec
 
     def _replayed_origins(self, c: Mapping) -> set[str]:
@@ -261,14 +322,19 @@ class ResearchController:
         rec = self._get(CLAIM_LEDGER, c["ledger_id"])
         if rec is None:
             raise NotFound(f"task {task_id} has no claim ledger")
-        plan = self.plan(task_id) or {"subtasks": []}
         return {"project_id": project_id, "task_id": task_id, "ledger_id": rec.entity_id,
                 "ledger_digest": ledger_digest(rec.data), "ledger": thaw(rec.data["ledger"]),
                 "snapshots": {sid: d.get("snapshot_digest") for sid, d in thaw(rec.data.get("derivations") or {}).items()},
                 "subtasks": [{"id": s["id"], "question": s.get("question"), "type": s.get("type"),
                               "addresses": s.get("addresses"), "spec_digest": S.subtask_spec_digest(s)}
-                             for s in plan.get("subtasks") or []],
+                             for s in self._nodes(task_id).values()],
+                "request": self._check_request(c, task_id),
                 "report": self._latest_report_for_check(project_id, task_id)}
+
+    def _check_request(self, c: Mapping, task_id: str) -> dict:
+        """What the check is requested for: the research plan, or the task's research record at level 1 (no plan)."""
+        r = self._get(RESEARCH_PLAN, c["plan_id"]) or self._get(CONTROL, control_id(task_id))
+        return {"artifact_id": r.entity_id, "digest": plan_record_digest(r.data)}
 
     def _latest_report_for_check(self, project_id, task_id):
         reps = [r for r in self._list(REPORT, project_id) if r.data.get("task_id") == task_id]
@@ -278,33 +344,111 @@ class ResearchController:
         rep = thaw(r.data["report"])
         return {"report_id": r.entity_id, "report": rep, "report_version_digest": S.report_version_digest(rep)}
 
-    def submit_claim_check(self, *, project_id: str, task_id: str, result: Mapping, idempotency_key: str):
-        """A CLAIM_CHECK job's result. The checker must be a different role and session from the research agent.
-        With a calibrated claim-check judge the verdicts apply at once; otherwise (always before phase 4) the check
-        is stored AWAITING_HUMAN and only a QA decision applies it."""
+    def claim_check_job(self, project_id: str, task_id: str, job_id: str, run_id: str) -> dict:
+        """The CLAIM_CHECK job behind a submission, from committed state only (AUTH-4, FR-RS-06). Trusted: the task and
+        run projections and the task's first event. Refused: no such job or run; another project's; a task of another
+        kind, role or assurance type; a job not created and ordered by the verification controller; a job bound to
+        another research task; a run that is not the job's current live run under a live lease; the research agent's
+        own run. Returns the job's order (its ledger and report binding) and the run's committed judge identity."""
+        with self.engine.store.read() as u:
+            t, r = u.projections.get("task", str(job_id)), u.projections.get("execution_run", str(run_id))
+        if t is None or r is None:
+            raise PolicyDenied("FR-RS-06: a claim check is submitted only by a committed CLAIM_CHECK job and its run",
+                               issues=[f"job={job_id} run={run_id}"])
+        d, rd = t.data, r.data
+        basis = d.get("authorization_basis") or {}
+        order = thaw(d.get(JOB_BINDING) or {})
+        first = self.engine.store.entity_history("task", t.entity_id)[0]
+        checks = {
+            "the job belongs to this project": d.get("project_id") == project_id == rd.get("project_id"),
+            "a VERIFICATION_JOB of type CLAIM_CHECK with role verifier":
+                (d.get("kind"), d.get("assurance_type"), d.get("role")) == ("VERIFICATION_JOB", "CLAIM_CHECK", CHECKER_ROLE),
+            "ordered and created by the verification controller":
+                basis.get("kind") == "ASSURANCE_ORDER" and dict(basis.get("ordered_by") or {}) == JOB_ORDERER
+                and dict(d.get("created_by") or {}) == JOB_ORDERER and dict(first.actor or {}) == JOB_ORDERER,
+            "ordered for this research task": order.get("task_id") == task_id and bool(order.get("ledger_digest")),
+            "the run is the job's current live run": rd.get("task_id") == t.entity_id
+                and d.get("current_run_id") == r.entity_id and t.state == "RUNNING" and r.state in LIVE_JOB_RUN,
+            "the job's lease is live": isinstance(d.get("lease_expires"), (int, float))
+                and d["lease_expires"] > self.clock().timestamp(),
+            "an independent verifier session, not the research agent's":
+                t.entity_id != task_id and r.entity_id not in self.control(project_id, task_id)["run_ids"]}
+        bad = [k for k, ok in checks.items() if not ok]
+        if bad:
+            raise PolicyDenied("FR-RS-06: the claim check is not from an independent verifier job: not " + "; not ".join(bad),
+                               issues=bad)
+        return {"order": order, "checker": {"identity": f"{CHECKER_ROLE}:{r.entity_id}", "session_id": r.entity_id,
+                                            "job_id": t.entity_id, "role": CHECKER_ROLE,
+                                            "judge": {"model": thaw(rd.get("model") or {})}}}
+
+    def submit_claim_check(self, *, project_id: str, task_id: str, job_id: str, run_id: str, result: Mapping,
+                           idempotency_key: str):
+        """A CLAIM_CHECK job's result. Who checked is read from committed state (`claim_check_job`), never from the
+        submission (a `checker` member is ignored). The controller repeats the deterministic half of the check on its
+        own snapshots: a quote is valid only when the job says so AND `passage_problem` finds nothing. With a
+        calibrated claim-check judge the verdicts apply at once; otherwise (always before phase 4) the check is
+        stored AWAITING_HUMAN and only a QA decision applies it."""
         r = thaw(result)
-        checker = r.get("checker") or {}
-        c = self.control(project_id, task_id)
-        if checker.get("role") != CHECKER_ROLE or not checker.get("session_id") or checker["session_id"] in c["run_ids"]:
-            raise PolicyDenied("FR-RS-06: the claim checker must be an independent verifier session, not the "
-                               "research agent's", issues=[str(checker)])
+        job = self.claim_check_job(project_id, task_id, job_id, run_id)
+        checker, order = job["checker"], job["order"]
         rec = self._get(CLAIM_LEDGER, r.get("ledger_id"))
-        if rec is None or rec.data.get("task_id") != task_id:
+        if rec is None or rec.data.get("task_id") != task_id or rec.data.get("project_id") != project_id:
             raise NotFound("claim check names no ledger of this task")
         if r.get("ledger_digest") != ledger_digest(rec.data):
             raise ValidationError("SR-12: verdicts bound to a superseded ledger digest")
-        route = self.judge_route(CLAIM_CHECK_FAMILY, checker.get("judge") or {})
+        if order.get("ledger_id") != rec.entity_id or order["ledger_digest"] != r["ledger_digest"]:
+            raise ValidationError("SR-12: the job was ordered for another ledger version")
+        ledger, der = thaw(rec.data["ledger"]), thaw(rec.data.get("derivations") or {})
+        relevance = r.get("relevance") or []
+        E = S.verdict_problems(ledger, r.get("verdicts") or [])
+        E += [f"SR-12: unknown verdict value {v}" for v in r.get("verdicts") or []
+              if v.get("entailment") not in ENTAILMENTS or v.get("applicability") not in (None, *APPLICABILITY)]
+        E += [f"J05: unknown relevance value {v}" for v in relevance if v.get("verdict") not in (*RELEVANCE, "ABSTAIN")]
+        E += S.origin_conflicts(r.get("verdicts") or [])
+        rep_dg = r.get("report_digest")
+        if (r.get("report_statements") is None) != (rep_dg is None):
+            E.append("SR-13: report statements and the digest of the report they were extracted from come together")
+        if rep_dg is not None and rep_dg != order.get("report_digest"):
+            E.append("SR-13: the extraction is of another report version than the job was ordered for")
+        if order.get("report_digest") and rep_dg is None:
+            E.append("SR-13: the job was ordered for a report but extracted no statements from it")
+        if E:
+            raise ValidationError("claim check refused: " + "; ".join(E), issues=E)
+        verdicts = self._recheck_passages(ledger, der, r["verdicts"])
+        route = self.judge_route(CLAIM_CHECK_FAMILY, checker["judge"])
         status = "PENDING_APPLY" if route == "JUDGE" else "AWAITING_HUMAN"
-        cid = new_id("art")
+        cid = S.derived_id("art", f"claim_check:{run_id}:{idempotency_key}")
         body = {"task_id": task_id, "ledger_id": rec.entity_id, "ledger_digest": r["ledger_digest"],
-                "verdicts": r.get("verdicts") or [], "relevance": r.get("relevance") or [],
-                "report_statements": r.get("report_statements"), "report_digest": r.get("report_digest"),
+                "verdicts": verdicts, "relevance": relevance,
+                "report_statements": r.get("report_statements"), "report_digest": rep_dg,
                 "checker": checker, "status": status}
-        self._put(CLAIM_CHECK, cid, body, project_id, {"id": checker.get("identity", "claim-checker"), "kind": "service"},
+        self._put(CLAIM_CHECK, cid, body, project_id, {"id": checker["identity"], "kind": "agent_role"},
                   idempotency_key)
         if route == "JUDGE":
             self._apply(project_id, cid, method="ENTAILMENT_JUDGE", key=f"apply:{idempotency_key}")
         return cid
+
+    def _recheck_passages(self, ledger: Mapping, der: Mapping, verdicts: Iterable[Mapping]) -> list[dict]:
+        """Verdict n for (claim, source, side) is about that key's passage n. An invalid quote has no entailment."""
+        queue: dict[tuple, list] = {}
+        for c in ledger.get("claims") or []:
+            for side in ("SUPPORTING", "CONTRADICTING"):
+                for p in c.get(side.lower()) or []:
+                    queue.setdefault((c["id"], p["source_id"], side), []).append((c, p))
+        texts: dict[str, str | None] = {}
+        out = []
+        for v in verdicts:
+            c, p = queue[(v["claim_id"], v["source_id"], v["side"])].pop(0)
+            dg = (der.get(v["source_id"]) or {}).get("snapshot_digest")
+            if v["source_id"] not in texts:
+                texts[v["source_id"]] = snapshot_text(self._view if self._view is not None else self.engine, dg) if dg else None
+            why = passage_problem(c, p, v["side"], der, texts[v["source_id"]])
+            w = dict(v)
+            if why is not None or v.get("valid_quote") is not True:
+                w.update(valid_quote=False, entailment="ABSTAIN")
+                w["invalid_reason"] = why or "the checker found the quote invalid"
+            out.append(w)
+        return out
 
     def decide_claim_check(self, *, project_id: str, check_id: str, decision: str, principal: Mapping,
                            idempotency_key: str):
@@ -331,8 +475,7 @@ class ResearchController:
             raise ValidationError("SR-12: ledger changed since the claim check")
         task_id = chk["task_id"]
         led, der = thaw(rec.data["ledger"]), thaw(rec.data.get("derivations") or {})
-        plan = self.plan(task_id) or {"subtasks": []}
-        nodes = {x["id"]: x for x in plan.get("subtasks") or []}
+        nodes = self._nodes(task_id)
         for cl in led["claims"]:
             ans = []
             for r in chk["relevance"]:
@@ -346,9 +489,7 @@ class ResearchController:
             cl["answers"] = ans
             cl["passage_verdicts"] = [{k: v[k] for k in ("source_id", "side", "valid_quote", "entailment")}
                                       for v in chk["verdicts"] if v["claim_id"] == cl["id"]]
-            ap = [v.get("applicability") for v in chk["verdicts"] if v["claim_id"] == cl["id"] and v.get("applicability")]
-            if ap:
-                cl["applicability"]["match"] = ap[0]
+            cl["applicability"]["match"] = S.worst_applicability(v for v in chk["verdicts"] if v["claim_id"] == cl["id"])
             for v in chk["verdicts"]:
                 if v["claim_id"] == cl["id"] and v.get("checked_origin") and v["source_id"] in der:
                     der[v["source_id"]]["checked_origin"] = str(v["checked_origin"])     # H03: origin by the checker
@@ -367,6 +508,7 @@ class ResearchController:
         chk.pop("project_id", None)
         chk["status"] = "APPLIED"
         self._put(CLAIM_CHECK, check_id, chk, project_id, CONTROLLER, f"{key}:done")
+        self.record_level1_evidence(project_id=project_id, task_id=task_id)
         return out
 
     # ================================================================== research_report.submit and audit (SR-13)
@@ -395,6 +537,11 @@ class ResearchController:
         rv = S.report_version_digest(rep)
         audited = dict(rep, extracted_statements=statements, extraction_report_digest=extraction_digest)
         audit = S.derive_report_audit(dict(audited, report_version_digest=rv), ledger)
+        stated = {c["id"]: c.get("statement") or "" for c in ledger.get("claims") or []}
+        over = [s["text"][:60] for s in statements if s.get("material") and s.get("kind", "FACT") == "FACT"
+                and s.get("verdict") == "SUPPORTED" and not Q.stated(s["text"], stated.get(s.get("matched_claim"), ""))]
+        if over:                                      # a number the claim does not state is not supported by it (R5)
+            audit = {"status": "FAIL", "unsupported": list(audit["unsupported"]) + over}
         self._put(REPORT, r.entity_id, {"report": rep, "status": "AUDITED", "task_id": task_id,
                                         "extracted_statements": statements,
                                         "extraction_report_digest": extraction_digest,
@@ -479,37 +626,91 @@ class ResearchController:
         c["flags"] = dict(c["flags"], **{flag: True})
         self._put_control(project_id, task_id, c, f"flag:{flag}:{idempotency_key}")
 
-    def outcome(self, project_id: str, task_id: str) -> str:
+    def _ended(self, project_id: str, task_id: str) -> bool:
+        """The task ended and no claim check of its current ledger can still change the outcome (a ledger no job has
+        checked yet waits for one: the controller orders it)."""
+        t = self._task(task_id)
+        if t is None or t.state not in ENDED:
+            return False
         c = self.control(project_id, task_id)
-        plan = self.plan(task_id)
+        rec = self._get(CLAIM_LEDGER, c["ledger_id"])
+        if rec is None or not any(x.get("status") == "PROPOSED" for x in rec.data["ledger"].get("claims") or ()):
+            return True
+        dg = ledger_digest(rec.data)
+        checks = [k for k in self._list(CLAIM_CHECK, project_id)
+                  if k.data.get("task_id") == task_id and k.data.get("ledger_digest") == dg]
+        if checks:
+            return all(k.data.get("status") == "REJECTED" for k in checks)
+        jobs = [j for j in self._tasks(project_id) if (j.data.get(JOB_BINDING) or {}).get("task_id") == task_id
+                and j.data[JOB_BINDING].get("ledger_digest") == dg]
+        return bool(jobs) and all(j.state in ENDED for j in jobs)
+
+    def _tasks(self, project_id: str) -> list:
+        if self._view is not None:
+            return [p for p in self._view.projections("task") if p.data.get("project_id") == project_id]
+        with self.engine.store.read() as u:
+            return [p for p in u.projections.list("task") if p.data.get("project_id") == project_id]
+
+    def _observed(self, project_id: str, task_id: str, c: Mapping) -> tuple[bool, bool]:
+        """(budget_exhausted, source_unavailable) from committed records: the controller's flags; the task's own
+        BUDGET_EXHAUSTED suspension or failure (C02.5); a broker log with unavailable fetches and not one FETCHED."""
+        t = self._task(task_id)
+        d = t.data if t is not None else {}
+        spent = bool(c["flags"].get("budget_exhausted")) or "BUDGET_EXHAUSTED" in (
+            (d.get("suspension_reason") if t is not None and t.state == "SUSPENDED" else None),
+            (d.get("last_failure_class") if t is not None and t.state == "FAILED_TERMINAL" else None))
+        log = [str(r.data.get("outcome")) for r in self._list(FETCH_RECORD, project_id) if r.data.get("task_id") == task_id]
+        gone = "FETCHED" not in log and any(o.startswith("UNAVAILABLE") for o in log)
+        return spent, bool(c["flags"].get("source_unavailable")) or gone
+
+    def outcome(self, project_id: str, task_id: str) -> str:
+        """The derived outcome (C09.10). Trusts committed records only. Unknown level, or a level 2 or 3 selection
+        before phase 5 (FR-RS-03, capability research_level2): EXPERT_REVIEW_REQUIRED and a human decision, whatever
+        the evidence derived; the evidence still feeds the expert."""
+        c = self.control(project_id, task_id)
+        plan, lvl = self.plan(task_id), self.level(project_id, task_id)
+        spent, gone = self._observed(project_id, task_id, c)
+        if gone:
+            return "SOURCE_UNAVAILABLE"
         if plan is None:
-            return "IN_PROGRESS"
-        led, _ = self.ledger(c["ledger_id"])
-        out = S.derive_outcome(plan, led, self.audit_pass(project_id, task_id),
-                               budget_exhausted=bool(c["flags"].get("budget_exhausted")),
-                               source_unavailable=bool(c["flags"].get("source_unavailable")),
-                               required_unknowns=c["history"]["unknowns"])
-        # FR-RS-03 / C09.10: before phase 5 (capability research_level2) a level 2 or 3 selection ends with
-        # EXPERT_REVIEW_REQUIRED and a human decision, whatever the evidence derived; the evidence still feeds the
-        # expert. SOURCE_UNAVAILABLE and IN_PROGRESS keep their meaning.
-        if self.phase < S.AUTOMATED_LEVEL2_FROM_PHASE and (plan.get("level") or 0) >= 2 \
-                and out not in ("SOURCE_UNAVAILABLE", "IN_PROGRESS"):
-            return "EXPERT_REVIEW_REQUIRED"
-        return out
+            if lvl is None or lvl >= 2 or self.phase < S.AUTOMATED_LEVEL1_FROM_PHASE:
+                return "IN_PROGRESS" if lvl is None and c["ledger_id"] is None else "EXPERT_REVIEW_REQUIRED"
+            led, _ = self.ledger(c["ledger_id"])
+            out = S.derive_level1_outcome(led, self._nodes(task_id).get(LEVEL1_NODE), budget_exhausted=spent)
+        else:
+            if self.phase < S.AUTOMATED_LEVEL2_FROM_PHASE:
+                return "EXPERT_REVIEW_REQUIRED"
+            led, _ = self.ledger(c["ledger_id"])
+            out = S.derive_outcome(dict(plan, level=lvl), led, self.audit_pass(project_id, task_id), budget_exhausted=spent,
+                                   required_unknowns=c["history"]["unknowns"])
+        return "INCONCLUSIVE" if out == "IN_PROGRESS" and self._ended(project_id, task_id) else out
+
+    def resolution_subject(self, project_id: str, task_id: str):
+        """The record an approval about this research binds: its plan (level 2 or 3), its ResearchEvidence (level 1),
+        or, when it produced neither, the controller's own research record of the task."""
+        c = self.control(project_id, task_id)
+        return self._get(RESEARCH_PLAN, c["plan_id"]) or self._get(EVIDENCE, evidence_id(task_id)) \
+            or self._get(CONTROL, control_id(task_id))
 
     def resolution(self, project_id: str, task_id: str) -> tuple[bool, str]:
-        """FR-RS-11 / P05: the task's plan resolves on SUFFICIENT with a PASSing audit, or with the approval its
-        outcome needs bound to the plan's CURRENT digest; SOURCE_UNAVAILABLE never."""
-        c = self.control(project_id, task_id)
-        rec = self._get(RESEARCH_PLAN, c["plan_id"])
+        """FR-RS-11 / P05: the research resolves on SUFFICIENT with a PASSing audit, or with the approval its outcome
+        needs bound to the CURRENT digest of its subject record; SOURCE_UNAVAILABLE never. Level 1 has no plan and
+        no synthesis report: its audit is the independent check of every claim (SUFFICIENT needs it) and its linked
+        ResearchEvidence, which must be about the current ledger."""
+        t = self._task(task_id)
+        if t is None or t.data.get("project_id") != project_id or t.data.get("kind") != "RESEARCH":
+            return False, f"no research task {task_id} in this project"
+        rec = self.resolution_subject(project_id, task_id)
         if rec is None:
-            return False, f"research task {task_id} has no research plan"
+            return False, f"research task {task_id} has no research plan and no evidence"
         out = self.outcome(project_id, task_id)
         kinds = []
         if self.approvals is not None:
             dg = plan_record_digest(rec.data)
             kinds = [k for k in ("REVIEW", "RISK_ACCEPTANCE") if self.approvals.granted(project_id, (k,), rec.entity_id, dg)]
-        return S.resolution(out, audit_pass=self.audit_pass(project_id, task_id), approval_kinds_bound=kinds)
+        audited = self.audit_pass(project_id, task_id) if self.plan(task_id) is not None \
+            else self.level1_linked(project_id, task_id)
+        return S.resolution(out, audit_pass=audited, approval_kinds_bound=kinds)
 
     def project_resolved(self, project_id: str, research_task_ids: Iterable[str]) -> tuple[bool, str]:
         """The project leaves research only when EVERY required research task resolves (FR-RS-11)."""
@@ -528,23 +729,22 @@ class ResearchController:
         return self.resolution(project_id, research_task_id)
 
     # ================================================================== level 1 output (FR-RS-02)
-    def record_level1_evidence(self, *, project_id: str, task_id: str, run_id: str, question: str,
-                               stopping_reason: str, created_by: Mapping, idempotency_key: str):
-        """ResearchEvidence for a level 1 task: the broker's snapshots of this run as sources, the task's short
-        claim ledger, and a derived outcome (SUFFICIENT only when at least one claim is SUPPORTED by the independent
-        check and no claim is CONTESTED or CONTRADICTED; SOURCE_UNAVAILABLE when nothing could be fetched)."""
-        log = fetch_log(self.engine, project_id, task_id, run_id)
+    def record_level1_evidence(self, *, project_id: str, task_id: str):
+        """The ResearchEvidence of a level 1 task (one record per task, a new version when its content changes): the
+        broker's snapshots of the task's runs as sources, the task's claim ledger by digest and the derived outcome.
+        Written by the controller after every ledger and every applied claim check, never by the agent. None for a task
+        with a plan, without a ledger, or without a single fetched source (K5 needs one: such a task has no evidence and
+        cannot resolve as SUFFICIENT)."""
         c = self.control(project_id, task_id)
-        led, der = self.ledger(c["ledger_id"])
+        lrec = self._get(CLAIM_LEDGER, c["ledger_id"])
+        t = self._task(task_id)
+        if c["plan_id"] is not None or lrec is None or t is None:
+            return None
+        log = [f for f in fetch_log(self.engine, project_id, task_id) if f["run_id"] in c["run_ids"]]
         if not log:
-            outcome = "SOURCE_UNAVAILABLE"
-        elif led and any(cl["status"] == "SUPPORTED" for cl in led["claims"]) \
-                and not any(cl["status"] in ("CONTESTED", "CONTRADICTED", "PROPOSED") for cl in led["claims"]):
-            outcome = "SUFFICIENT"
-        else:
-            outcome = "INCONCLUSIVE"
-        qual = {s["source_id"]: s for s in (led or {}).get("sources") or []}
-        by_url = {(s.get("identity") or {}).get("url"): s for s in qual.values()}
+            return None
+        out = S.derive_level1_outcome(thaw(lrec.data["ledger"]), self._nodes(task_id).get(LEVEL1_NODE))
+        by_url = {(s.get("identity") or {}).get("url"): s for s in lrec.data["ledger"].get("sources") or ()}
         sources, seen = [], set()
         for i, f in enumerate(log, 1):
             if (f["url"], f["digest"]) in seen:
@@ -554,23 +754,31 @@ class ResearchController:
             sources.append({"source_id": (by_url.get(f["url"]) or {}).get("source_id", f"SRC-F{i}"), "url": f["url"],
                             "retrieved_at": f["at"], "content_digest": f["digest"],
                             "source_type": SOURCE_TYPE.get(q, "OTHER"), "credibility": CREDIBILITY.get(q, "TERTIARY")})
-        eid = new_id("art")
-        body = {"id": eid, "version": 1, "project_id": project_id, "data_class": "SPEC", "created_at": _iso(self.clock()),
-                "created_by": dict(created_by), "level": 1, "question": question, "sources": sources,
-                "outcome": outcome, "stopping_reason": stopping_reason}
-        if c["ledger_id"]:
-            body["claim_ledger"] = {"artifact_id": c["ledger_id"], "digest": ledger_digest(self._get(CLAIM_LEDGER, c["ledger_id"]).data)}
-        if not sources:
-            raise ValidationError("FR-RS-02: level 1 research produced no fetched source; ResearchEvidence needs sources")
-        errs = sorted(e.message for e in k5().validator("entities/research-evidence.schema.json").iter_errors(body))
+        eid = evidence_id(task_id)
+        prior = self._get(EVIDENCE, eid)
+        body = {"project_id": project_id, "data_class": "SPEC",
+                "created_at": prior.data["created_at"] if prior is not None else _iso(self.clock()),
+                "created_by": dict(CONTROLLER), "level": 1, "question": str(t.data.get("objective") or ""),
+                "sources": sources, "outcome": "INCONCLUSIVE" if out == "IN_PROGRESS" else out,
+                "stopping_reason": str(c.get("stopping_reason") or "none stated"),
+                "claim_ledger": {"artifact_id": c["ledger_id"], "digest": ledger_digest(lrec.data)},
+                "task_id": task_id}
+        if prior is not None and {k: v for k, v in thaw(prior.data).items() if k in body} == body:
+            return prior
+        errs = sorted(e.message for e in k5().validator("entities/research-evidence.schema.json").iter_errors(
+            {**{k: v for k, v in body.items() if k != "task_id"}, "id": eid, "version": (prior.version if prior else 0) + 1}))
         if errs:
             raise ValidationError(f"research-evidence violates K5: {errs[:3]}")
-        return self._put(EVIDENCE, eid, {**body, "task_id": task_id}, project_id, CONTROLLER, idempotency_key)
+        return self._put(EVIDENCE, eid, body, project_id, CONTROLLER,
+                         f"evidence:{record_digest(body)}:{prior.version if prior else 0}")
 
     def level1_linked(self, project_id: str, task_id: str) -> bool:
-        """AT-FR-RS-02: the level 1 task has linked ResearchEvidence with at least one source."""
-        return any(r.data.get("task_id") == task_id and r.data.get("sources")
-                   for r in self._list(EVIDENCE, project_id))
+        """AT-FR-RS-02: the level 1 task has linked ResearchEvidence with sources, about its CURRENT claim ledger."""
+        r = self._get(EVIDENCE, evidence_id(task_id))
+        lrec = self._get(CLAIM_LEDGER, self.control(project_id, task_id)["ledger_id"])
+        return (r is not None and lrec is not None and r.data.get("project_id") == project_id
+                and r.data.get("task_id") == task_id and bool(r.data.get("sources"))
+                and (r.data.get("claim_ledger") or {}).get("digest") == ledger_digest(lrec.data))
 
 
 SOURCE_TYPE = {"PRIMARY_OFFICIAL": "OFFICIAL_DOCS", "PRIMARY_SOURCE_CODE": "SOURCE_CODE", "PRIMARY_PEER_REVIEWED": "PAPER",
@@ -581,6 +789,10 @@ CREDIBILITY = {"PRIMARY_OFFICIAL": "PRIMARY", "PRIMARY_SOURCE_CODE": "PRIMARY", 
 
 def control_id(task_id: str) -> str:
     return S.derived_id("art", f"research_control:{task_id}")
+
+
+def evidence_id(task_id: str) -> str:
+    return S.derived_id("art", f"research_evidence:{task_id}")
 
 
 def ledger_digest(record_data: Mapping) -> str:
