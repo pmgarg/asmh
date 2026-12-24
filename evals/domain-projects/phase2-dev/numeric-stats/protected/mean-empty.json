@@ -35,6 +35,28 @@
     "field": "exception",
     "expected": "std::invalid_argument"
    }
+  },
+  {
+   "id": "another input",
+   "actions": [
+    {
+     "op": "call",
+     "fn": "mean",
+     "args": [
+      [
+       1,
+       2,
+       6
+      ]
+     ]
+    }
+   ],
+   "oracle": {
+    "type": "NUMERICAL",
+    "field": "result",
+    "reference": 3.0,
+    "abs_tol": 1e-12
+   }
   }
  ]
 }

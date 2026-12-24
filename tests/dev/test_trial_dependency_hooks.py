@@ -26,9 +26,9 @@ def test_a_trial_composes_the_projects_dependency_controller_and_its_merge_reche
             ctl = real(self, pid, **{**kw, "registry": reg.pypi(clock=self.clock.dt)})
             check = ctl.merge_check
 
-            def merge_check(tree, *, subject):
+            def merge_check(tree, *, subject, **more):
                 checked.append(str(tree))
-                return check(tree, subject=subject)
+                return check(tree, subject=subject, **more)
             ctl.merge_check = merge_check
             return ctl
         mp = pytest.MonkeyPatch()

@@ -15,14 +15,17 @@ What a design states, and where (test obligation contract of the design compilat
   transition always needs two exchanges, and the state of an object nobody can name is no observation;
 * ``sequence`` of two or more steps that all read "VERB /path" (with "-> 201" for the answer's status), or that all read
   "SEND <message>" (with "-> <answer>": the product's own TCP protocol, S2.4.4): a MESSAGE_SEQUENCE. A sequence in prose
-  is not executable and is no expectation;
+  is not executable and is no expectation. All steps are about one thing: a ``{name}`` of the paths is one value, what a create
+  answers is the thing below it (:func:`_bound`), and messages name the same first argument (:func:`_subject`). A protocol whose
+  messages name different things by design states the argument itself ("SEND HELLO v1 -> OK"), or stays unproven;
 * both a state path and one "SEND <message> -> <answer>" per transition of it: the transitions of a machine that is driven
   over the wire. The wire shows no state: a transition is seen when its message was answered as the design says;
 * ``sequence`` steps "FLOW POST /orders#amount -> GET /ledger#amount": a DATA_FLOW_ASSERTION. What the first operation was
-  given (or answered) in the field is read back from the field of a later answer of the second one, in the same test, and was
-  not there before;
+  given (or answered) in the field is read back from the field of a later answer of the second one, in the same test, and a
+  reading before the first operation did not show it;
 * ``sequence`` steps "CONCURRENT 2 POST /seats/{id}/book -> 1x201 1x409": an INTERLEAVING. In every round of so many
-  requests to one path that all overlap in time, exactly these answers come back. At least MIN_ROUNDS rounds must be seen. A
+  requests to one path that all overlap in time, exactly these answers come back. At least MIN_ROUNDS rounds must be seen, a request without an answer breaks
+  its round, and a round of another size decides nothing. A
   round is one schedule as the machine happened to run it; the schedules are sampled, not enumerated;
 * ``timing.max_ms``: a TIMING_BOUND over the answers of the sequence's last step that have its status, or of the operation that
   triggers the obligation when the sequence is prose. A limit whose message the design does not name is not checked. The verdict
@@ -44,6 +47,7 @@ import json
 import math
 import re
 from typing import Any, Iterable, Mapping, Sequence
+from urllib.parse import unquote
 
 from asmh.core.api import record_digest
 from asmh.thread.api import trace_behaviour as TB
@@ -483,26 +487,83 @@ def _transitions(paths: Sequence[Sequence[str]], exchanges: Sequence[Mapping[str
     return "PASS", f"observed {[' -> '.join(p) for p in paths]}"
 
 
+_SELF_KEYS = ("id", "uuid", "number", "no", "code", "key", "ref", "reference", "slug", "name", "token", "handle")
+
+
+def _made(body: Any, noun: str) -> set[str]:
+    """What the answer to a create calls the new thing: its own id, number or name (never the id of another thing)."""
+    objs = [body] if isinstance(body, dict) else []
+    objs += [v for o in objs[:1] for k, v in o.items() if isinstance(v, dict) and (k.lower() in _ENVELOPE or _noun(k) == noun)]
+    own = {*_SELF_KEYS, *(noun + k for k in _SELF_KEYS)}
+    return {str(v) for o in objs for k, v in o.items() if re.sub(r"[^a-z0-9]", "", k.lower()) in own
+            and isinstance(v, (str, int)) and not isinstance(v, bool) and v != ""}
+
+
+def _segments(path: str) -> list[str]:
+    return [unquote(p) for p in path.split("?")[0].strip("/").split("/")]
+
+
+def _bound(step: Mapping[str, Any], x: Mapping[str, Any], subject: Mapping[Any, frozenset[str]], rows: Sequence[Mapping[str, Any]]
+           ) -> dict[Any, frozenset[str]] | None:
+    """``subject`` with what this exchange adds: every ``{name}`` of the design's paths, and every place under the same
+    collection, stands for one value over all steps, and what a create answers is the value of the steps below it. None when the
+    exchange is about something else."""
+    out = dict(subject)
+    template, path = _segments(step["path"]), _segments(x["path"])
+    param = lambda a: a[:1] in ("{", ":", "<") and len(a) > 1                                               # noqa: E731
+    below = lambda n: tuple("{}" if param(a) else a for a in template[:n])                                 # noqa: E731
+    for n, (a, b) in enumerate(zip(template, path)):
+        if param(a):
+            for key in (below(n), a.strip("{}:<>").lower()):
+                if key in out and b not in out[key]:
+                    return None
+                out[key] = frozenset({b})
+    if x["method"] == "POST" and isinstance(x.get("status"), int) and 200 <= x["status"] < 300 and not param(template[-1]):
+        made = _made(x.get("body"), _noun(path[-1]).lower())
+        if not made and sum(r["method"] == "POST" and _segments(r["path"]) == path for r in rows) == 1:
+            # it answers no name: with one create in the test, what is first addressed after it (and nothing addressed before)
+            at = lambda r: _segments(r["path"])                                                            # noqa: E731
+            new = lambda rs: {at(r)[len(path)] for r in rs if len(at(r)) > len(path) and at(r)[:len(path)] == path}   # noqa: E731
+            i = next(i for i, r in enumerate(rows) if r is x)
+            made = new(rows[i + 1:]) - new(rows[:i])
+            made = made if len(made) == 1 else set()
+        known = out.get(below(len(template)))
+        out[below(len(template))] = frozenset(made) if known is None else known & made
+    return out
+
+
 def _messages(steps: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
-    """The steps in order within one test. Sent in order but answered with another status: FAIL. Never sent in this
-    order: UNKNOWN, as the test, not the candidate, sends them."""
-    name = lambda s: f"{s['method']} {s['path']}"                                                # noqa: E731
+    """The steps in order within one test and about the same things (:func:`_bound`). Sent in order but answered with another
+    status: FAIL. Never sent in this order: UNKNOWN, as the test, not the candidate, sends them."""
     literal = sorted(steps, key=lambda s: sum(p[:1] in "{:<" for p in s["path"].split("/") if p))
     runs: dict[str, list[dict]] = {}
     for x in exchanges:
-        s = next((s for s in literal if _matches(s, x)), None)
-        if s is not None and isinstance(x.get("status"), int) and ("status" in s or _answered_as(s, x)):     # a refused message without a
-            runs.setdefault(x["test"], []).append({"name": name(s), "status": str(x["status"])})             # stated status shows nothing
-    verdicts = []
-    for run in runs.values():
-        sent = TB.check_message_sequence([{"name": name(s)} for s in steps], run)["verdict"] == "PASS"
-        full = [{"name": name(s)} | ({"status": s["status"]} if "status" in s else {}) for s in steps]
-        verdicts.append(("PASS" if TB.check_message_sequence(full, run)["verdict"] == "PASS" else "FAIL") if sent else "UNKNOWN")
-        if verdicts[-1] == "PASS":
-            return "PASS", "expected messages observed in order"
-    if "FAIL" in verdicts:
+        runs.setdefault(x["test"], []).append(x)
+    sent = False
+    for rows in runs.values():
+        # (steps taken, their things, whether each was answered as stated)
+        states: list[tuple[int, dict, bool]] = [(0, {}, True)]
+        for x in rows:
+            s = next((s for s in literal if _matches(s, x)), None)
+            if s is None or not isinstance(x.get("status"), int) or not ("status" in s or _answered_as(s, x)):
+                continue                                                      # a refused message without a stated status shows nothing
+            for n, things, good in list(states):
+                step = steps[n]
+                if (step["method"], step["path"]) != (s["method"], s["path"]):
+                    continue
+                if (then := _bound(step, x, things, rows)) is None:
+                    continue
+                state = (n + 1, then, good and _answered_as(step, x))
+                if n + 1 == len(steps):
+                    if state[2]:
+                        return "PASS", "expected messages observed in order"
+                    sent = True
+                elif state not in states and len(states) < MAX_EXCHANGES:
+                    states.append(state)
+    if sent:
         return "FAIL", "the messages were sent in order and answered otherwise than the design states"
-    return "UNKNOWN", "no test sent the expected messages in this order"
+    return "UNKNOWN", ("no test sent the expected messages in this order about the same thing (the same {name} in the design's paths "
+                       "stands for one value)")
 
 
 def _named(name: str, line: str) -> bool:
@@ -545,15 +606,47 @@ def conversations(wire: Sequence[Mapping[str, Any]]) -> list[list[tuple[str, lis
     return out
 
 
+_TYPE_KEYS = frozenset({"type", "cmd", "command", "op", "operation", "action", "event", "message", "msg", "kind", "method", "jsonrpc"})
+_COUNTER = re.compile(r"seq(?:uence)?|nonce|txn|transaction|request_?id|re?qid|msg_?id|message_?id|correlation_?id|trace_?id", re.I)
+_NAMING = re.compile(r"(?i).*(?:id|uuid|key|name|number|user|session|imsi|msisdn|imei|ref)")
+
+
+def _subject(line: str, names: Iterable[str]) -> str:
+    """What a message is about: the first argument of a text line, the naming fields of a JSON line (every other field when it
+    has none). "" when it names nothing, or when the design's own step states the argument."""
+    names = [n for n in names if _named(n, line)]
+    if not line.startswith("{"):
+        name = max(names, key=len, default="")
+        return "" if " " in name else " ".join(line.split()[1:2])
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(d, dict):
+        return line
+    flat = {(k, k2): v2 for k, v in d.items() for k2, v2 in (v.items() if isinstance(v, dict) else [("", v)])}
+    if "jsonrpc" in d:
+        flat.pop(("id", ""), None)
+    flat = {(k2 or k): v for (k, k2), v in flat.items() if (k2 or k).lower() not in _TYPE_KEYS and not _COUNTER.fullmatch(k2 or k)
+            and not _VOLATILE.fullmatch(k2 or k) and v not in names}
+    said = {k: v for k, v in flat.items() if _NAMING.fullmatch(k)} or flat
+    return json.dumps(said, sort_keys=True) if said else ""
+
+
 def _wire(steps: Sequence[Mapping[str, Any]], wire: Sequence[Mapping[str, Any]] | None, *, consecutive: bool) -> tuple[str, str]:
-    """The steps in order in one conversation: each message sent, and answered first with the answer the design states.
-    For a machine they must follow each other directly (among the messages about the same subject, i.e. the same first
-    argument). A conversation of exactly these messages with another answer to one: FAIL. Anything else: UNKNOWN, as
+    """The steps in order in one conversation and about one subject (:func:`_subject`): each message sent, and answered first
+    with the answer the design states. For a machine they must follow each other directly among the messages about the same
+    subject. A conversation of exactly these messages with another answer to one: FAIL. Anything else: UNKNOWN, as
     the test, not the candidate, decides what is sent."""
     seen, wrong = [], []
+    names = [s["send"] for s in steps]
     for talk in conversations(wire or ()):
-        subjects = dict.fromkeys(" ".join(m.split()[1:2]) for m, _ in talk)
-        runs = [talk] + [[x for x in talk if " ".join(x[0].split()[1:2]) == s] for s in subjects if len(subjects) > 1]
+        about = [_subject(m, names) for m, _ in talk]
+        subjects = [s for s in dict.fromkeys(about) if s]
+        # with and without the messages that name no subject; everything only when there is one subject
+        runs = [talk] if len(subjects) < 2 else []
+        for s in subjects:
+            runs += [[x for x, a in zip(talk, about) if a in keep] for keep in ((s, ""), (s,))]
         for n, run in enumerate(runs):
             sent = lambda s, x: _named(s["send"], x[0])                                               # noqa: E731
             good = lambda s, x: sent(s, x) and ("answer" not in s or bool(x[1]) and _named(s["answer"], x[1][0]))   # noqa: E731
@@ -563,13 +656,14 @@ def _wire(steps: Sequence[Mapping[str, Any]], wire: Sequence[Mapping[str, Any]] 
             it = iter(run)
             if not consecutive and all(any(good(s, x) for x in it) for s in steps):
                 return "PASS", "the stated messages were answered as stated, in order"
-            if n == 0 and len(run) == len(steps) and all(sent(s, x) for s, x in zip(steps, run)) and any(
+            if len(subjects) < 2 and n == 0 and len(run) == len(steps) and all(sent(s, x) for s, x in zip(steps, run)) and any(
                     "answer" in s and x[1] and not any(_named(s["answer"], a) for a in x[1]) for s, x in zip(steps, run)):
                 wrong.append(run)
         seen.append(talk)
     if wrong:
         return "FAIL", f"observed {wrong[0]}, the design states {[tuple(s.values()) for s in steps]}"
-    return "UNKNOWN", f"no conversation shows {[tuple(s.values()) for s in steps]}; observed {seen[:3] or 'none'}"
+    return "UNKNOWN", (f"no conversation shows {[tuple(s.values()) for s in steps]} about one subject (the first argument); "
+                       f"observed {seen[:3] or 'none'}")
 
 
 def latencies(exchanges: Sequence[Mapping[str, Any]]) -> list[float] | None:
@@ -632,36 +726,56 @@ def _values(body: Any, name: str, depth: int = 0) -> set[str]:
 
 
 def _flows(flows: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
-    """Each flow within one test. What was never read back is UNKNOWN: the test, not the candidate, decides what is read."""
+    """Each flow within one test: a value the second operation did not show in a reading before the first one, and shows after it.
+    Anything else is UNKNOWN: the test, not the candidate, decides what is read. The reading before is an answer of the
+    second operation without the value, or a 404 at the very path that shows it later."""
     label = lambda s: f"{s['method']} {s['path']}#{s['field']}"                                       # noqa: E731
     missing = []
     for f in flows:
         want = [{"producer": label(f["from"]), "event": f["from"]["field"], "consumer": label(f["to"])}]
-        runs: dict[str, tuple[list[dict], set[str]]] = {}
+        op = lambda kind, at, d: {"op": kind, "component": want[0][at], "event": want[0]["event"], "digest": d}     # noqa: E731
+        tests: dict[str, list[dict]] = {}
         for x in exchanges:
-            if not isinstance(x.get("status"), int) or not 200 <= x["status"] < 300:
-                continue
-            ops, before = runs.setdefault(x["test"], ([], set()))
-            if _matches(f["to"], x):
-                got = _values(x.get("body"), f["to"]["field"])
-                ops += [{"op": "CONSUME", "component": want[0]["consumer"], "event": want[0]["event"], "digest": d} for d in sorted(got)]
-                before |= got
-            if _matches(f["from"], x):                       # after the reading: an operation never proves its own flow
+            if isinstance(x.get("status"), int):
+                tests.setdefault(x["test"], []).append(x)
+        shown = False
+        for rows in tests.values():
+            ok = lambda x: 200 <= x["status"] < 300                                                  # noqa: E731
+            reads = [(n, _segments(x["path"]), _values(x.get("body"), f["to"]["field"]) if ok(x) else None)
+                     for n, x in enumerate(rows) if _matches(f["to"], x) and (ok(x) or x["status"] == 404)]
+            for n, x in enumerate(rows):
+                if not _matches(f["from"], x) or not ok(x):
+                    continue
+                before = [r for r in reads if r[0] < n]
                 put = _values(x.get("sent"), f["from"]["field"]) or _values(x.get("body"), f["from"]["field"])
-                ops += [{"op": "PRODUCE", "component": want[0]["producer"], "event": want[0]["event"], "digest": d}
-                        for d in sorted(put - before)]
-        if not any(TB.check_data_flow(want, ops)["verdict"] == "PASS" for ops, _ in runs.values()):
+                put -= set().union(*(got or () for _, _, got in before))
+                for m, at, got in reads:
+                    if m > n and any(b is not None or path == at for _, path, b in before):
+                        ops = [op("PRODUCE", "producer", d) for d in sorted(put)] + [op("CONSUME", "consumer", d) for d in sorted(got or ())]
+                        shown = shown or TB.check_data_flow(want, ops)["verdict"] == "PASS"
+        if not shown:
             missing.append(f"{want[0]['producer']} -> {want[0]['consumer']}")
-    return ("UNKNOWN", f"not read back: {missing}") if missing else ("PASS", f"{len(flows)} flows observed")
+    return ("UNKNOWN", f"not read without the value before and with it after: {missing}") if missing else ("PASS", f"{len(flows)} flows observed")
 
 
 def _rounds(step: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> list[dict]:
-    """The rounds of the step's number of requests to one path, all of which overlap in time, as interleaving results."""
+    """The rounds of requests to one path that all overlap in time, as interleaving results. A request the candidate never answered
+    breaks its round. A round of another size than the step's, or whose overlap was not measured, is undecided; only the step's
+    own number of requests, answered as stated without having overlapped, counts neither way."""
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)       # noqa: E731
     size, groups, out = len(step["answers"]), {}, []
     for x in exchanges:
-        if _matches(step, x) and isinstance(x.get("start_ms"), (int, float)) and isinstance(x.get("ms"), (int, float)):
+        if _matches(step, x):
             groups.setdefault((x["test"], x["path"]), []).append(x)
+    said = lambda r: sorted(str(x.get("status")) for x in r) == step["answers"]                             # noqa: E731
     for (test, path), xs in sorted(groups.items()):
+        name = lambda n: f"{test} {path} {n}"                                                        # noqa: E731
+        if any(x.get("status") is None for x in xs):
+            out.append({"schedule": name("unanswered"), "invariant_held": False})
+            continue
+        if not all(number(x.get("start_ms")) and number(x.get("ms")) for x in xs):
+            out.append({"schedule": name("unmeasured"), "invariant_held": None})
+            continue
         xs.sort(key=lambda x: x["start_ms"])
         rounds: list[list[dict]] = []
         for x in xs:
@@ -669,8 +783,9 @@ def _rounds(step: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> 
                 rounds[-1].append(x)
             else:
                 rounds.append([x])
-        out += [{"schedule": f"{test} {path} {n}", "invariant_held": sorted(str(x.get("status")) for x in r) == step["answers"]}
-                for n, r in enumerate(rounds) if len(r) == size]
+        if len(rounds) > 1 and len(xs) == size and said(xs):
+            continue
+        out += [{"schedule": name(n), "invariant_held": said(r) if len(r) == size else None} for n, r in enumerate(rounds)]
     return out
 
 

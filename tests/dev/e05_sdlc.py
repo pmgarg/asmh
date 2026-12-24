@@ -644,8 +644,8 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
         ctl = real_controller(self, pid, **{**k, "registry": reg.pypi(clock=self.clock.dt)})
         check = ctl.merge_check
 
-        def merge_check(tree, *, subject):
-            out = check(tree, subject=subject)
+        def merge_check(tree, *, subject, **more):
+            out = check(tree, subject=subject, **more)
             dep_checks.append(list(out or []))
             return out
         ctl.merge_check = merge_check

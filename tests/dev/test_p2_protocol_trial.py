@@ -238,7 +238,7 @@ def _frames(*talk, conn=0):
     ([("S", "ATTACH 001\n"), ("R", "ACCEPT 001\n"), ("S", "DETACH 001\n")], "UNKNOWN"),                # never answered
     ([("S", "DETACH 001\n"), ("R", "RELEASED 001\n")], "UNKNOWN"),                                    # the test sent no ATTACH
     ([("S", "ATTACH 1\n"), ("R", "ACCEPT 1\n"), ("S", "DETACH 2\n"), ("R", "ERROR\n"), ("S", "DETACH 1\n"), ("R", "RELEASED 1\n")], "PASS"),
-    ([("S", "ATTACH 1\n"), ("R", "ACCEPT 1\n"), ("S", "DETACH 2\n"), ("R", "RELEASED 2\n")], "PASS"),
+    ([("S", "ATTACH 1\n"), ("R", "ACCEPT 1\n"), ("S", "DETACH 2\n"), ("R", "RELEASED 2\n")], "UNKNOWN"),   # two terminals (review 4, CV6)
 ])
 def test_transitions_are_read_from_messages_and_answers(talk, verdict):
     got = B.judge(CONTRACT, [], _frames(*talk))

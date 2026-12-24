@@ -300,9 +300,13 @@ BEHAVIOUR_RULE = (
     "answers every round of n overlapping requests to one path must get, e.g. \"CONCURRENT 2 POST /seats/{id}/book -> 1x201 "
     "1x409\")." if RUNTIME_PHASE >= 2 else "")
 TEST_BEHAVIOUR_RULE = (
-    "- The controller records the exchanges. For a contract.sequence step \"FLOW A#x -> B#y\", give A a value of x that is new, "
-    "then read B in the same test. For \"CONCURRENT n A -> ...\", send at least 5 rounds of n requests from n threads at once "
-    "(threading.Barrier), each round to one path of its own, and assert the answers of each round. Where the obligation's contract "
+    "- The controller records the exchanges. For a contract.sequence step \"FLOW A#x -> B#y\", read B first (its answer must "
+    "not show the value yet; where the path does not exist before, read it once and expect 404), give A a value of x that is new, then "
+    "read B again, all in the same test. For \"CONCURRENT n A -> ...\", send at least 5 rounds of n requests from n threads at once "
+    "(threading.Barrier), each round to one path of its own that nothing else "
+    "requests, and assert that every request is answered and the answers of each round. Steps in an order (\"VERB /path\", \"SEND "
+    "<message>\") are sent about one and the same thing: the same {name} in the paths is one value, and the messages' first argument is "
+    "the same. Where the obligation's contract "
     "has a timing limit, the controller judges it from the answers: send its request at least 25 times one after the other, read each "
     "whole, and assert what each answers; assert no time of your own." if RUNTIME_PHASE >= 2 else "")
 BUILDER_PROTOCOL_RULE = (

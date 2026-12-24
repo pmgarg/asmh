@@ -146,8 +146,8 @@ def test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer(pol
         ctl = real(self, pid, **{**kw, "registry": reg.pypi(clock=self.clock.dt)})
         check = ctl.merge_check
 
-        def merge_check(tree, *, subject):
-            out = check(tree, subject=subject)
+        def merge_check(tree, *, subject, **more):
+            out = check(tree, subject=subject, **more)
             checked.append({"tree": str(tree), "problems": list(out or [])})
             return out
         ctl.merge_check = merge_check

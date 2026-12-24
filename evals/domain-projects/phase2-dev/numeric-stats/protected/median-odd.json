@@ -40,6 +40,28 @@
     "reference": 2.0,
     "abs_tol": 1e-12
    }
+  },
+  {
+   "id": "another input",
+   "actions": [
+    {
+     "op": "call",
+     "fn": "median",
+     "args": [
+      [
+       9,
+       5,
+       7
+      ]
+     ]
+    }
+   ],
+   "oracle": {
+    "type": "NUMERICAL",
+    "field": "result",
+    "reference": 7.0,
+    "abs_tol": 1e-12
+   }
   }
  ]
 }

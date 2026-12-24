@@ -324,22 +324,65 @@ def test_a_limit_needs_its_message_and_a_step_without_a_status_needs_a_success()
     assert v(refused, [row(0, "POST", "/a", {}), row(1, "GET", "/b", {}, 404)]) == {"MESSAGE_SEQUENCE": "PASS", "TIMING_BOUND": "PASS"}
 
 
+EMPTY = row(0, "GET", "/ledger", [])
 FLOW = {"sequence": ["FLOW POST /orders#amount -> GET /ledger#total"], "expected": {}}
 
 
 @pytest.mark.parametrize("exchanges,verdict", [
-    ([row(0, "POST", "/orders", {"id": 1}, 201, sent={"amount": 41.5}), row(1, "GET", "/ledger", {"rows": [{"total": 41.5}]})], "PASS"),
-    ([row(0, "POST", "/orders", {"amount": 41.5}, 201), row(1, "GET", "/ledger", [{"total": 41.5}])], "PASS"),            # answered
-    ([row(0, "POST", "/orders", {}, 201, sent={"amount": 41.5}), row(1, "GET", "/ledger", [{"total": 40.5}])], "UNKNOWN"),  # changed
-    ([row(0, "POST", "/orders", {}, 201, sent={"amount": 41.5}), row(1, "GET", "/ledger", [{"other": 41.5}])], "UNKNOWN"),
+    ([EMPTY, row(1, "POST", "/orders", {"id": 1}, 201, sent={"amount": 41.5}), row(2, "GET", "/ledger", {"rows": [{"total": 41.5}]})], "PASS"),
+    ([EMPTY, row(1, "POST", "/orders", {"amount": 41.5}, 201), row(2, "GET", "/ledger", [{"total": 41.5}])], "PASS"),            # answered
+    ([EMPTY, row(1, "POST", "/orders", {}, 201, sent={"amount": 41.5}), row(2, "GET", "/ledger", [{"total": 40.5}])], "UNKNOWN"),  # changed
+    ([EMPTY, row(1, "POST", "/orders", {}, 201, sent={"amount": 41.5}), row(2, "GET", "/ledger", [{"other": 41.5}])], "UNKNOWN"),
+    ([row(0, "POST", "/orders", {}, 201, sent={"amount": 41.5}), row(1, "GET", "/ledger", [{"total": 41.5}])], "UNKNOWN"),  # a seeded row?
+    ([row(0, "GET", "/ledger", {}, 500), row(1, "POST", "/orders", {}, 201, sent={"amount": 41.5}),
+      row(2, "GET", "/ledger", [{"total": 41.5}])], "UNKNOWN"),                                                       # no reading
     ([row(0, "GET", "/ledger", [{"total": 41.5}]), row(1, "POST", "/orders", {}, 201, sent={"amount": 41.5})], "UNKNOWN"),
     ([row(0, "GET", "/ledger", [{"total": 41.5}]), row(1, "POST", "/orders", {}, 201, sent={"amount": 41.5}),
       row(2, "GET", "/ledger", [{"total": 41.5}])], "UNKNOWN"),                                                       # it was there before
-    ([row(0, "POST", "/orders", {}, 400, sent={"amount": 41.5}), row(1, "GET", "/ledger", [{"total": 41.5}])], "UNKNOWN"),  # refused
-    ([row(0, "POST", "/orders", {}, 201, sent={"amount": True}), row(1, "GET", "/ledger", [{"total": True}])], "UNKNOWN"),
+    ([EMPTY, row(1, "POST", "/orders", {}, 400, sent={"amount": 41.5}), row(2, "GET", "/ledger", [{"total": 41.5}])], "UNKNOWN"),  # refused
+    ([EMPTY, row(1, "POST", "/orders", {}, 201, sent={"amount": True}), row(2, "GET", "/ledger", [{"total": True}])], "UNKNOWN"),
 ])
 def test_a_data_flow_is_what_was_given_read_back_later(exchanges, verdict):
     assert B.judge(FLOW, exchanges)["checks"]["DATA_FLOW_ASSERTION"]["verdict"] == verdict
+
+
+def test_a_404_before_shows_the_value_absent_only_at_the_very_path_read_later():
+    c = {"sequence": ["FLOW PUT /items/{id}#price -> GET /items/{id}/price#price"], "expected": {}}
+    v = lambda first, then: B.judge(c, [row(0, "GET", f"/items/{first}/price", {}, 404), row(1, "PUT", "/items/7", {}, 200, sent={"price": 9}),  # noqa: E731
+                                        row(2, "GET", f"/items/{then}/price", {"price": 9})])["checks"]["DATA_FLOW_ASSERTION"]["verdict"]
+    assert v(7, 7) == "PASS" and v(8, 7) == "UNKNOWN"
+
+
+def test_messages_in_order_are_about_the_same_thing():
+    """Review 4, CV6 (a): order 1 paid and order 2 shipped is no order paid and then shipped."""
+    v = lambda seq, *ex: B.judge({"sequence": seq, "expected": {}}, list(ex))["checks"]["MESSAGE_SEQUENCE"]["verdict"]     # noqa: E731
+    two = ["POST /orders/{id}/pay", "POST /orders/{id}/ship"]
+    pay, ship = (lambda n, i: row(n, "POST", f"/orders/{i}/pay", {})), (lambda n, i, st=200: row(n, "POST", f"/orders/{i}/ship", {}, st))
+    assert v(two, pay(0, 1), ship(1, 2)) == "UNKNOWN" and v(two, pay(0, 1), ship(1, 1)) == "PASS"
+    assert v(two, pay(0, 1), pay(1, 2), ship(2, 2)) == "PASS"                                    # interleaved things
+    stated = ["POST /orders/{id}/pay -> 200", "POST /orders/{id}/ship -> 200"]
+    assert v(stated, pay(0, 1), ship(1, 1, 409)) == "FAIL" and v(stated, pay(0, 1), ship(1, 2, 409)) == "UNKNOWN"
+    assert v(["POST /orders/{id}/pay", "POST /orders/{order}/ship"], pay(0, 1), ship(1, 2)) == "UNKNOWN"     # one collection, one place
+    assert v(["POST /orders/{oid}/pay", "GET /bills/{oid}"], pay(0, 1), row(1, "GET", "/bills/2", {})) == "UNKNOWN"
+    made = ["POST /orders -> 201", "POST /orders/{id}/pay"]
+    new = lambda n, body: row(n, "POST", "/orders", body, 201)                                   # noqa: E731
+    assert v(made, new(0, {"id": 7}), pay(1, 7)) == "PASS" and v(made, new(0, {"data": {"order_id": "7"}}), pay(1, 7)) == "PASS"
+    assert v(made, new(0, {"id": 7}), pay(1, 1)) == "UNKNOWN" and v(made, new(0, {"customer_id": 1}), pay(1, 1)) == "PASS"
+    assert v(made, new(0, None), pay(1, 7)) == "PASS"                                            # one create, one thing after it
+    assert v(made, new(0, None), new(1, None), pay(2, 7)) == "UNKNOWN" and v(made, pay(0, 7), new(1, None), pay(2, 7)) == "UNKNOWN"
+
+
+def test_a_conversation_about_two_subjects_shows_no_order_and_no_transition():
+    c = {"sequence": ["SEND ATTACH -> ACCEPT", "SEND DETACH -> RELEASED"], "expected": {"state_changes": ["OFF -> ON -> OFF"]}}
+    talk = lambda *said: [{"n": n, "test": "t", "conn": 1, "way": w, "text": t + "\n"} for n, (w, t) in enumerate(said)]   # noqa: E731
+    v = lambda c, *said: {k: r["verdict"] for k, r in B.judge(c, [], talk(*said))["checks"].items()}                       # noqa: E731
+    both = lambda x: {"TRANSITION_SEQUENCE": x, "MESSAGE_SEQUENCE": x}                                                    # noqa: E731
+    js = lambda t, i: json.dumps({"type": t, "ue_id": i, "seq": len(t)})                                                # noqa: E731
+    for a, b in ((("ATTACH ue1", "DETACH ue1"), "PASS"), (("ATTACH ue1", "DETACH ue2"), "UNKNOWN"), (("ATTACH", "DETACH"), "PASS"),
+                 ((js("ATTACH", 1), js("DETACH", 1)), "PASS"), ((js("ATTACH", 1), js("DETACH", 2)), "UNKNOWN")):
+        assert v(c, ("S", a[0]), ("R", "ACCEPT"), ("S", a[1]), ("R", "RELEASED")) == both(b), a
+    named = {"sequence": ["SEND HELLO v1 -> OK", "SEND ATTACH -> ACCEPT"], "expected": {}}
+    assert v(named, ("S", "HELLO v1"), ("R", "OK"), ("S", "ATTACH ue1"), ("R", "ACCEPT")) == {"MESSAGE_SEQUENCE": "PASS"}
 
 
 def test_overlapping_requests_are_judged_round_by_round():
@@ -353,6 +396,15 @@ def test_overlapping_requests_are_judged_round_by_round():
     assert v(rounds(*good, pair(9, (201, 201)))) == "FAIL"                                       # one seat sold twice
     assert v(rounds(*(pair(k, (201, 409), gap=50.0) for k in range(9)))) == "UNKNOWN"            # one after the other
     assert v(rounds(*(pair(k, (201,)) for k in range(9)))) == "UNKNOWN"
+    # review 4, CV6 (c): a request without an answer, a round of another size, one that did not overlap
+    lost = pair(9, (201, 409))
+    lost[1].update(status=None, ms=None)
+    assert v(rounds(*good, lost)) == "FAIL"
+    assert v(rounds(*good, pair(9, (201, 409, 409)))) == v(rounds(*good, pair(9, (201,)))) == "UNKNOWN"
+    assert v(rounds(*good, pair(9, (201, 409), gap=50.0))) == "PASS" and v(rounds(*good, pair(9, (201, 201), gap=50.0))) == "UNKNOWN"
+    blind = pair(9, (201, 201))
+    blind[1]["ms"] = None
+    assert v(rounds(*good, blind)) == "UNKNOWN"
     assert B.judge({"sequence": ["CONCURRENT 2 POST /x -> 1x201"], "expected": {}}, []) is None       # the answers do not add up
 
 
@@ -433,6 +485,7 @@ def book(seat, who):
     except urllib.error.HTTPError as e:
         e.read()
 for n in range(6):
+    urllib.request.urlopen(base + "/seats/%d/holder" % n).read()
     ts = [threading.Thread(target=book, args=(n, "%s%d" % (w, n))) for w in "ab"]
     [t.start() for t in ts]; [t.join() for t in ts]
 for n in range(6):
