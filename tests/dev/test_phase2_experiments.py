@@ -11,6 +11,7 @@ import json
 import re
 import subprocess
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +44,7 @@ def lab(pi, base_registry, tmp_path):  # noqa: F811
     """A plane whose experiment task is leased and prepared, with a product repository, one dataset and a registry."""
     regs = []
 
-    def make(datasets=None):
+    def make(datasets=None, bundles=None):
         repo = tmp_path / "product.git-work"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         (repo / "base.txt").write_text("20\n")
@@ -53,7 +54,7 @@ def lab(pi, base_registry, tmp_path):  # noqa: F811
         store = InMemoryStateStore()
         f, t, model = pi(DictTransport({}), bind={"repo_of": lambda pid: repo}, experiment_budget=EXPERIMENT_BUDGET,
                          datasets=lambda pid: datasets or {DIGEST: tmp_path / "data.txt"},
-                         plane_kw={"store": store, "policy_engine": IF._policy_engine(base_registry, store)})
+                         plane_kw={"store": store, "policy_engine": IF._policy_engine(bundles or base_registry, store)})
         res, _ = level2(f)
         reg = Registry(tmp_path / "registry")
         regs.append(reg)
@@ -213,18 +214,51 @@ def test_the_owners_signed_budget_alone_leads_to_a_leased_run_and_replayed_exper
     assert not (x.root / "scratch" / x.task).exists()
 
 
-def test_no_dependency_reaches_an_experiment_that_the_admission_or_the_deny_floor_refuses(lab):
+def asking(x):
+    """The experiment's live run in its ACTIVE sandbox, and what its proposal endpoint answers."""
+    f = x.f
+    run_id, tok = f.start(x.task)
+
+    def sandbox(profile, actor="asmh-sandbox-manager"):
+        with f.p.store.read() as u:
+            p = u.projections.get("record:sandbox", run_id)
+        f.p.eng.put_record("sandbox", run_id, {"run_id": run_id, "status": "ACTIVE", "profile": profile}, project_id=f.prj,
+                           actor={"id": actor, "kind": "service"}, idempotency_key=f"sb{p.version if p else 0}",
+                           expected_version=p.version if p else 0)
+    sandbox(R.EXPERIMENT_PROFILE)
+    return lambda body, kind="experiment_dependency.add": json.dumps(f.propose(x.task, run_id, tok, kind, body)), sandbox
+
+
+def decisions(f):
+    return [thaw(e.payload) for e in f.p.store.iter_events() if e.type == "policy.decided" and e.payload["action_type"] == "dep.add"]
+
+
+@pytest.fixture
+def proposed_bundle(policy_trust, policy_keys, tmp_path):
+    """The base bundle with the PROPOSED rule of owner decision 10 (copy of cr-drafts/proposed/10-bundle), signed with the
+    synthetic test keys only: the shipped bundle does not have it."""
+    from asmh.policy.api import PolicyBundleRegistry
+    from tests.dev.policy_fixtures import copy_base, set_meta, sign
+    b = copy_base(tmp_path / "bundle-10")
+    src = Path(__file__).parent / "data/proposed/10-bundle"
+    (b / "policy/deps.rego").write_bytes((src / "deps.rego").read_bytes())
+    (b / "tests/main_test.rego").write_bytes((src / "main_test.rego").read_bytes())
+    set_meta(b, version="1.0.0-test.10", serial=2)
+    sign(b, policy_keys)
+    reg = PolicyBundleRegistry(policy_trust)
+    reg.load(b)
+    yield reg
+    reg.close()
+
+
+def test_no_dependency_reaches_an_experiment_that_the_admission_refuses(lab):
     """The scratch twin of RX3-07 through the run's proposal endpoint: a package the registry does not serve, a hash that is
     not the registry's, another source, another scope and a product dependency admit nothing. A package that passes all of
-    that is refused by B's deny floor, which forbids `dep.add` to every RESEARCH task: the floor holds here until the owner
-    decides the difference to AUTH-1 (CR draft experiment-dependency-floor)."""
+    that is still refused under the shipped signed bundle: it has no rule for scratch dependencies (owner decision 10)."""
     x = lab()
     prepared(x)
     f = x.f
-    run_id, tok = f.start(x.task)
-    f.p.eng.put_record("sandbox", run_id, {"run_id": run_id, "status": "ACTIVE", "profile": R.EXPERIMENT_PROFILE}, project_id=f.prj,
-                       actor={"id": "asmh-sandbox-manager", "kind": "service"}, idempotency_key="sb")
-    ask = lambda body, kind="experiment_dependency.add": json.dumps(f.propose(x.task, run_id, tok, kind, body))     # noqa: E731
+    ask, _ = asking(x)
     for body, why in ((dep(x, "reqeusts-totally-real", "99.0.0"), "not the registry's|DENY"),
                       (dep(x, "asmhdep", "2.0.0", integrity_hash="sha256:" + "0" * 64), "not the registry's"),
                       (dep(x, "asmhdemo", "1.0.0"), "not in the locked closure"),
@@ -234,14 +268,42 @@ def test_no_dependency_reaches_an_experiment_that_the_admission_or_the_deny_floo
         assert "ACCEPTED" not in got and re.search(why, got), (body, got)
     product = {k: v for k, v in dep(x, "asmhdep", "2.0.0", direct=True).items() if k != "scope"}
     assert "not permitted" in ask(product, "dependency.add")
-    assert "denied by policy" in ask(dep(x, "asmhdep", "2.0.0"))
-    last = [e.payload for e in f.p.store.iter_events() if e.type == "policy.decided"][-1]
-    assert list(last["reasons"]) == ["deny_floor", "task_kind_forbids:RESEARCH:dep.add"]
+    assert "no rule for scratch experiment dependencies" in ask(dep(x, "asmhdep", "2.0.0"))
     assert not records(f, "dependency_admission") and not list((x.root / "scratch" / x.task).glob("asmh-deps-*"))
 
 
+def test_an_experiment_gets_an_admitted_package_in_its_scratch_and_nowhere_else(lab, proposed_bundle, tmp_path):
+    """Owner decision 10 with the proposed bundle. Trusted: the sandbox record of B's sandbox manager and the admission's own
+    scope. Probed: an agent that sends the policy's own values, a run whose sandbox has another profile, a sandbox record
+    somebody else wrote, and the scratch admission used for a product."""
+    x = lab(bundles=proposed_bundle)
+    prepared(x)
+    f, good = x.f, dep(x, "asmhdep", "2.0.0")
+    ask, sandbox = asking(x)
+    for extra in ({"profile": "research_experiment"}, {"params": {"scope": "SCRATCH", "profile": "research_experiment"}}):
+        assert "ACCEPTED" not in ask({**good, **extra})                                  # the body has no such field
+    for profile, actor in (("research", "asmh-sandbox-manager"), (R.EXPERIMENT_PROFILE, "somebody")):
+        sandbox(profile, actor)
+        assert "ACCEPTED" not in ask(good)
+    assert not decisions(f) and not records(f, "dependency_admission")
+    sandbox(R.EXPERIMENT_PROFILE)
+    got = ask(good)
+    assert "ACCEPTED" in got, got
+    d = decisions(f)[0]
+    assert d["decision"] == "ALLOW" and d["confinement"]["run_profile"] == R.EXPERIMENT_PROFILE
+    asked = d["input_redacted"]
+    assert (asked["action"]["params"]["scope"], asked["action"]["params"]["profile"]) == ("SCRATCH", R.EXPERIMENT_PROFILE)
+    assert asked["subject"]["kind"] == "agent_role" and asked["subject"]["run_id"] == d["run_id"]      # the log names the run
+    (adm,) = records(f, "dependency_admission")
+    ws = x.root / "scratch" / x.task
+    assert [p.name for p in ws.glob("asmh-deps-*")] == [f"asmh-deps-{adm.entity_id}"]
+    ctl = f.cp._dependencies[f.prj]
+    with pytest.raises(PolicyDenied, match="never a product install"):
+        ctl.install(adm.entity_id, tmp_path / "product", subject=asked["subject"])
+
+
 def test_an_admitted_package_is_placed_without_following_what_the_agent_planted(lab, tmp_path):
-    """Component level (the plane refuses the admission before this, see above): the host side of a scratch install."""
+    """Component level (the plane decides the admission before this, see above): the host side of a scratch install."""
     x = lab()
     prepared(x)
     ws, outside = x.root / "scratch" / x.task, tmp_path / "outside"

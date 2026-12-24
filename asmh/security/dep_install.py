@@ -220,6 +220,8 @@ class EngineDependencyAdmissions:
                  str(params.get("registry")))
         if asked not in {(a.name, a.version, a.sha256, a.ecosystem) for a in ca.artifacts}:
             return "the policy decision is not for an artifact of this closure (name, version, hash, registry)"
+        if (params.get("scope") == "SCRATCH") != (ca.scope == "scratch_experiment"):
+            return "the policy decision is for the other scope (a scratch decision never admits a product dependency)"
         if p.get("decision") == "ASK":
             why = granted_problem(u, ca.approval("policy"), project_id=ca.project_id, action="dep.add",
                                   target=str(action.get("target")), params_digest=str(p.get("params_digest")),

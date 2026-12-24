@@ -1163,7 +1163,8 @@ class PolicyEngine:
         payload["enforcement"] = enforcement(stage)    # CP18-03: which mandatory step actually decided, as observed
         if confinement is not None:                    # the trusted roots the floor used, so the decision is auditable
             payload["confinement"] = {"workspace_root": confinement.workspace_root,
-                                      "outputs_root": confinement.outputs_root}
+                                      "outputs_root": confinement.outputs_root,
+                                      **({"run_profile": confinement.run_profile} if confinement.run_profile else {})}
         if audit:                                      # the approval an ASK outcome came from (its grant, its refusal)
             payload["ask_approval"] = dict(audit)
         if project_id is None or not re.match(r"^prj_", project_id):

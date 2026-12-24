@@ -10,6 +10,11 @@ canonicalised first, every IPv4 embedding in IPv6 decoded). Task-kind rules (K2 
 them): pre-specification task kinds and verification jobs never merge, deploy, add dependencies or write the product
 workspace; agent identities never grant approvals or waivers and never change policy (FR-POL-06).
 
+One exception (owner decision 10 of 2026-12-24, AUTH-1, C09.14 G03): `dep.add` of a RESEARCH run, only with
+``params.scope`` SCRATCH and the run's committed profile research_experiment. Both parameters are written by the dependency
+controller, and the parameters alone open nothing: the floor compares them with `Confinement.run_profile`, which the controller
+reads from the run's sandbox record. No request of an agent carries a run profile.
+
 Tool-call parameter shape the shim permission hook supplies (C11): ``{"argv": [..]}`` or ``{"command": ".."}`` for
 command tools, ``{"path": ..}`` / ``{"paths": [..]}`` for file tools. Write roots are NOT parameters: they come from the
 run's trusted `Confinement` (a ``workspace_root`` in the params is refused). No-effect task kinds may only
@@ -31,6 +36,7 @@ from asmh.security.api import canonical_host, is_metadata_host
 PRE_SPEC_KINDS = frozenset({"DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING"})
 NO_EFFECT_KINDS = PRE_SPEC_KINDS | {"VERIFICATION_JOB"}
 EFFECT_ACTIONS = frozenset({"git.merge", "deploy", "dep.add"})
+SCRATCH, EXPERIMENT_PROFILE = "SCRATCH", "research_experiment"
 HUMAN_AUTHORITY_ACTIONS = frozenset({"approval.grant", "waiver.grant", "policy.change"})
 WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "move_file", "apply_patch"})
 COMMAND_TOOLS = frozenset({"shell", "run_tests", "exec"})
@@ -331,9 +337,12 @@ class Confinement:
     `workspace_root`: the run's working directory as the runtime sees it; writes must stay under it.
     `outputs_root`: where the run's declared outputs are written (CR-0014: a test author returns its test as a run
     output by digest); the only place a no-effect task kind may write, as `outputs/<name>`.
-    Both absolute and normalised; anything else is refused when the floor uses them."""
+    Both absolute and normalised; anything else is refused when the floor uses them.
+    `run_profile`: the trust-zone profile of the run's ACTIVE sandbox. Only the dependency controller gives it
+    (`from_mapping`, the path of a run's own requests, never reads one)."""
     workspace_root: str | None = None
     outputs_root: str | None = None
+    run_profile: str | None = None
 
     @staticmethod
     def from_mapping(m: Mapping[str, Any] | None) -> "Confinement":
@@ -388,6 +397,12 @@ def _paths(params: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def _scratch_experiment(task_kind: Any, atype: str, params: Mapping[str, Any], conf: Confinement) -> bool:
+    """The one dependency a RESEARCH run may ask: into the scratch workspace of its own research_experiment sandbox."""
+    return task_kind == "RESEARCH" and atype == "dep.add" and params.get("scope") == SCRATCH \
+        and params.get("profile") == EXPERIMENT_PROFILE and conf.run_profile == EXPERIMENT_PROFILE
+
+
 def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -> str | None:
     """Reason the action is on the deny floor, or None. `inp` is a schema-valid K6 decision input; `confinement` is
     the run's trusted write roots (None: no write is inside any workspace)."""
@@ -398,7 +413,8 @@ def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -
 
     if kind != "human" and atype in HUMAN_AUTHORITY_ACTIONS:
         return f"agent_or_service_cannot:{atype}"
-    if kind == "agent_role" and task_kind in NO_EFFECT_KINDS and atype in EFFECT_ACTIONS:
+    if kind == "agent_role" and task_kind in NO_EFFECT_KINDS and atype in EFFECT_ACTIONS \
+            and not _scratch_experiment(task_kind, atype, params, conf):
         return f"task_kind_forbids:{task_kind}:{atype}"
 
     for s in _strings(params):                                   # command patterns anywhere in the parameters

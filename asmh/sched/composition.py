@@ -101,7 +101,7 @@ from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
-                               dependency_committers, require_paid_composition, sandbox_effects, transport_paid)
+                               dependency_committers, require_paid_composition, run_profile_of, sandbox_effects, transport_paid)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              obligation_set_problem,
                              thread_effects, trace_guards,
@@ -3267,7 +3267,8 @@ class ControlPlane:
                                                               admission=effect_admission),
                                    approvals=self.approvals, registry=registry, org=org,
                                    admission_policy=admission_policy, wheelhouse=wheelhouse,
-                                   policy_input=policy_input, environment=environment, clock=self.clock.dt)
+                                   policy_input=policy_input, environment=environment, clock=self.clock.dt,
+                                   run_profile_of=run_profile_of(self.engine))
         self._dependencies[project_id] = ctl
         return ctl
 
