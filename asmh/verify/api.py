@@ -276,7 +276,8 @@ __all__ += ["ABI_CLASS", "ABI_TOOL", "AbiAnalyzer", "analyze_library_change", "r
             "tool_identity"]
 
 # S2.7.4: native (C and C++) products in the verifier, and protected tests the controller's test host runs
-from asmh.verify.capabilities import PROTOCOL_TEST, TEST_HOST_CHECK, native_library, protocol_obligation  # noqa: E402
+from asmh.verify.capabilities import PROTOCOL_TEST, TEST_HOST_CHECK, judged_apart, native_library, protocol_obligation  # noqa: E402
+from asmh.verify.http_timing import FORMAT as HTTP_TIMING_FORMAT, HttpTimingCalibrations, executor_digest  # noqa: E402
 from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnvironment  # noqa: E402
 from asmh.verify.obligations import is_tested_command  # noqa: E402
 from asmh.verify.performance_calibration import PerformanceCalibrations  # noqa: E402  (owner decision 9, CR-0022)
@@ -285,7 +286,8 @@ from asmh.verify.testhost_tests import (CLI_EXAMPLE as TESTHOST_CLI_EXAMPLE, EXA
 
 __all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_CLI_EXAMPLE", "is_tested_command", "TESTHOST_EXAMPLE", "TESTHOST_LANGUAGE",
             "TESTHOST_MEMBER_EXAMPLE", "TEST_HOST_CHECK", "VerifierEnvironment", "native_library", "PROTOCOL_TEST",
-            "protocol_obligation", "PerformanceCalibrations"]
+            "protocol_obligation", "PerformanceCalibrations", "HTTP_TIMING_FORMAT", "HttpTimingCalibrations", "executor_digest",
+            "judged_apart"]
 from asmh.verify.behaviour import OBSERVER_DIGEST, expectation_digest, expectations  # noqa: E402  (S2.7.5)
 from asmh.verify.behaviour import stated as behaviour_stated  # noqa: E402
 from asmh.verify.behaviour import stated_on_wire, submitted_behaviour, submitted_steps  # noqa: E402

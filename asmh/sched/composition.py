@@ -111,7 +111,7 @@ from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation
-from asmh.verify.api import PROTECTED_SUITE_ID
+from asmh.verify.api import PROTECTED_SUITE_ID, judged_apart
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
@@ -3428,10 +3428,10 @@ class ControlPlane:
         return verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=require_microvm)
 
     def timing_of(self, project_id: str) -> Any:
-        """Owner decision 9: the routers' ``timing`` port of the project's performance calibrations (None: no plane, no signer register or
+        """Owner decision 9: the routers' ``timing`` port of the project's calibrations, native calls and HTTP answers (None: no plane, no signer register or
         phase 1, so every time bound stays refused)."""
         cal = self.calibration_ports.get(project_id)
-        return None if cal is None else cal.timing_problem
+        return None if cal is None else cal.port
 
     def verification(self, verifier: Any, publisher: Any) -> VerificationController:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
@@ -4084,14 +4084,18 @@ class ControlPlane:
             return False
         from asmh.req.api import criterion_facets
         crit = self._criterion(project_id, str(facts.get("criterion")))
-        fac = criterion_facets(crit) if crit is not None else None
+        texts, timing = self._criteria_texts(project_id), self.timing_of(project_id)
+        # a time limit the controller judges itself is no value and no refusal case the test must show
+        plain = judged_apart(ob, comp, {**texts, **({} if crit is None else {str(facts.get("criterion")): crit})},
+                             self.deployed_phase, timing)[1]
+        fac = criterion_facets(plain[str(facts.get("criterion"))]) if crit is not None else None
         pol = next((x for x in ("REFUSAL", "ERROR", "LIMIT") if x in ((fac or {}).get("polarity") or ())), None)
         store.analyse_test(PROTECTED_CONTROLLER, handle, obligation=ob, compilation=comp,
-                           criteria_texts=self._criteria_texts(project_id),
+                           criteria_texts=texts,
                            # the values the test must OBSERVE (the Then's); the Given/When values are setup a
                            # black-box test may not be able to name (e.g. a file the installer wrote)
                            values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol,
-                           phase=self.deployed_phase, timing=self.timing_of(project_id))
+                           phase=self.deployed_phase, timing=timing)
         vac = self.vacuity_of(project_id)                  # N2-15: this project's own executor and test port
         if vac is not None:
             self._vacuity_run(store, handle, *vac)

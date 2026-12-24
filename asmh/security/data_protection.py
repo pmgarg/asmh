@@ -97,7 +97,7 @@ _SPEC += ("design_catalogue", "design_coverage_report", "design_implementation_s
 _TEST_DATA += ("regression_scenario",)
 _EVIDENCE_AUDIT += ("constraint_evaluation", "constraint_check_request", "impact_analysis", "trace_validation_report",
                     "defect_route", "library_compat", "analyzer_qualification", "quality_evaluation", "quality_route",
-                    "performance_calibration", "performance_measurement")     # decision 9: the bound and the candidate it was used for
+                    "performance_calibration", "performance_measurement", "http_timing_calibration")     # decision 9: the bound and the candidate it was used for
 _SPEC += ("spike_report", "research_report", "research_evidence", "research_source")
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},

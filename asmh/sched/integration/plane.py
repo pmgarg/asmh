@@ -31,6 +31,7 @@ from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, PerformanceCalibrations, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, cxx_profile, test_plan, verification_config, verification_versions)
+from asmh.verify.api import HttpTimingCalibrations, executor_digest
 from asmh.verify.api import COLLECTOR_DIGEST, NATIVE_COLLECTOR_DIGEST, OBSERVER_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
@@ -165,8 +166,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: NativeToolchain().identity()["native_image_id"],
                                                cp.clock.dt)
         native = NativeToolchain(place_archive=place, calibrations=calibrations)
+        calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), cp.clock.dt)
         cp.calibration_ports[project_id] = calibrations
-    timing = None if calibrations is None else calibrations.timing_problem
+    timing = None if calibrations is None else calibrations.port
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds
         config = verification_config_of or (lambda: verification_config(harness_version))
         verification_config_of = lambda: {**config(), "driver_observer": OBSERVER_DIGEST,                       # noqa: E731
@@ -178,7 +180,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     verifier = VerifierService(executor, store, work / "verify", native=native,
                                **({"dependencies": dependencies} if dependencies is not None else {}),
                                semantic_review=semantic, identity_of=env.verification_identity,
-                               phase=deployed)
+                               phase=deployed, http_timing=None if calibrations is None else calibrations.http)
     # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
     # later activation is bound by later records); `policy` is used only by a plane without a policy engine
     in_force = getattr(cp, "policy_bundle_in_force", None) if getattr(cp, "policy_engine", None) is not None else None

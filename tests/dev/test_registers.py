@@ -845,6 +845,25 @@ def _probe_performance_calibration():
     return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
 
 
+def _probe_http_timing():
+    """CR-0022: a web service's time limit is met only by enough whole answers within it, under a current calibration."""
+    from asmh.verify.http_timing import HttpTimingCalibrations
+    env = {"body_digest": "d", "body": {"worst_ms": 3.0, "min_limit_ms": 12.0}}
+    limit = {"timing": {"max_ms": 100}, "sequence": ["GET /a"]}
+
+    def outcome(n=20, current=(env, ""), contract=limit, last=None):
+        cal = HttpTimingCalibrations(None, "prj", None, None, None)
+        cal.current = lambda w: current
+        rows = [{"n": i, "method": "GET", "path": "/a", "status": 200, "ms": 5.0, "whole": True} for i in range(n)]
+        return cal.judge_answers(contract, [*rows[:-1], {**rows[-1], **(last or {})}] if rows else None)[0]
+    assert outcome() == "PASS"
+    cases = {"no calibration": {"current": (None, "none")}, "nothing seen": {"n": 0}, "few": {"n": 19}, "no message": {"contract": {
+        "timing": {"max_ms": 100}}}, "limit too small": {"contract": {**limit, "timing": {"max_ms": 11}}}, "slow": {"last": {"ms": 104.0}},
+        "in the noise": {"last": {"ms": 101.0}}, "no time": {"last": {"ms": None}}, "NaN": {"last": {"ms": float("nan")}},
+        "not whole": {"last": {"whole": False}}, "never answered": {"last": {"status": None}}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
 def _probe_cxx_profile_check():
     """Owner decision 7: a mandatory C++ check passes only when the build, the own suite and every protected test ran under the check,
     nothing was reported and every compiled unit and installed file shows it."""
@@ -880,6 +899,7 @@ def _probe_cxx_profile_check():
 PROBES = {
     "verify.cxx_profile:run_check": _probe_cxx_profile_check,
     "verify.performance_calibration:PerformanceCalibrations.judge": _probe_performance_calibration,
+    "verify.http_timing:HttpTimingCalibrations.judge_answers": _probe_http_timing,
     "verify.behaviour:judge": _probe_behaviour_judge,
     "verify.testhost_tests:judge": _probe_testhost_judge,
     "verify.native_verify:NativeSession.own_tests": _probe_native_own_tests,

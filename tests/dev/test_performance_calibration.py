@@ -294,7 +294,7 @@ def test_a_time_bounded_obligation_routes_only_with_its_own_current_calibration(
     crit = ob["criteria"][0]
     texts = {**RT.TEXTS, crit: {**RT.TEXTS[crit], "then": "it returns 21.1 within 200 ms"}}
     port = p.cp.timing_of(p.prj)
-    assert port == cal.timing_problem
+    assert port == cal.port and port.http(ob, texts)                                           # no HTTP limit is answered for by it
     for owner in (p.cp.design_stage, p.cp.design_compiler, p.cp.verification_controller):
         assert owner.timing_of(p.prj) == port
 
