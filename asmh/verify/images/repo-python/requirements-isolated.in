@@ -1,3 +1,0 @@
-# Build back ends a repository may ask for in a version that cannot be installed beside the image's own: they are only in the image's
-# wheel folder, where an isolated build (`python -m build`, `pip install -e .`) finds them without network.
-flit-core>=4,<5

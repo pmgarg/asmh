@@ -1,7 +1,8 @@
 """S2.4.4, AT-FR-AC-07 on the running control plane, phase 2: two non-web domain profiles compile AND verify with the unchanged
 core. A TELECOM_PROTOCOL product (a TCP signalling server: two protocol messages and the state machine they drive) and a
 SCIENTIFIC_COMPUTING product (C++ numeric routines) go from an accepted request to a verified increment, driven only by the
-conductor.
+conductor. The two products are the projects of evals/domain-projects/phase2-dev (request, requirements, design, protected tests,
+solution); test_p2_domain_projects.py runs their wrong variants.
 
 What is real: the control plane, the design compiler, P07 with the verifier's route register, the protected store, the test
 analysis and its null candidates, the verifier's candidate and driver containers, the mutants, the merge, the MERGE_CANDIDATE
@@ -19,46 +20,17 @@ import pytest
 from asmh.core.api import thaw
 from asmh.verify import behaviour as B
 from asmh.verify.api import PROTOCOL_TEST, TEST_HOST_CHECK, design_routes, obligation_route
+from tests.dev import domain_project_world as W
 from tests.dev import phase2_trial as P2T
-from tests.dev import test_integration_flow as IF
 from tests.dev import test_p2_native_trial as NT
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtures)
-from tests.dev.test_native_verify import CMAKE, RUN_TESTS, needs_native
-from tests.dev.test_verify_protected_store import ptest
+from tests.dev.test_native_verify import needs_native
 from tests.dev.test_verify_service import needs_grader
 
-REQUEST = {"text": "Build a TCP server of the NAS attach procedure, one text message per line. It answers ATTACH 001 with "
-                   "ACCEPT 001. After that it answers DETACH 001 with RELEASED 001. It answers DETACH 002 of an unknown "
-                   "subscriber with ERROR unknown subscriber 002."}
-SPEC = [  # title, request parts, given, when, then, sent, answered
-    ("Attach", ("S1.a", "S2.a"), "a running server of the NAS attach procedure on TCP", "the client sends ATTACH 001",
-     "the server answers ACCEPT 001", ["ATTACH 001"], ["ACCEPT 001"]),
-    ("Detach", ("S3.a",), "a client attached with ATTACH 001", "the client sends DETACH 001",
-     "the server answers RELEASED 001", ["ATTACH 001", "DETACH 001"], ["ACCEPT 001", "RELEASED 001"]),
-    ("Unknown subscriber", ("S4.a",), "a running server that knows no subscriber", "the client sends DETACH 002",
-     "the server answers ERROR unknown subscriber 002", ["DETACH 002"], ["ERROR unknown subscriber 002"]),
-]
-SERVER = '''import os, socketserver
-def answer(line, known):
-    verb, _, imsi = line.partition(" ")
-    if verb == "ATTACH":
-        known.add(imsi)
-        return "ACCEPT " + imsi
-    if verb == "DETACH" and imsi in known:
-        known.discard(imsi)
-        return "RELEASED " + imsi
-    return "ERROR unknown subscriber " + imsi
-class H(socketserver.StreamRequestHandler):
-    def handle(self):
-        known = set()                                  # the procedure of ONE connection: nothing is kept after it
-        for raw in self.rfile:
-            self.wfile.write((answer(raw.decode().strip(), known) + "\\n").encode())
-class S(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
-if __name__ == "__main__":
-    S(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
-'''
+TCP, NUMERIC = W.PROJECTS["nas-attach"], W.PROJECTS["numeric-stats"]
+SERVER, PACKAGING = TCP["solution"]["server.py"], {k: v for k, v in TCP["solution"].items() if k != "server.py"}
+_manifest = W.manifest(TCP)
 
 
 def _message(name, realises):
@@ -69,20 +41,6 @@ def _message(name, realises):
 def _machine(realises, transitions=None):
     return P2T.iface("IF-SUBSCRIBER", "STATE_MACHINE", {"states": ["DETACHED", "ATTACHED"], "transitions": transitions or [
         {"from": "DETACHED", "on": "ATTACH", "to": "ATTACHED"}, {"from": "ATTACHED", "on": "DETACH", "to": "DETACHED"}]}, realises, pure=True)
-
-
-def _elicitation(p, t):
-    return [("requirement.draft", "artifact", {
-        "title": title, "statement": f"The server supports: {title.lower()}.", "kind": "FUNCTIONAL", "priority": "MANDATORY",
-        "acceptance_criteria": [{"given": g, "when": w, "then": th}], "prohibitions": [], "source_refs": IF._cite(p, *parts),
-        "assumption_ids": []}) for title, parts, g, w, th, *_ in SPEC] \
-        + [("elicitation_report.submit", "artifact", {"report": IF.elicitation_report(p.prj)})]
-
-
-def _design(p, t):
-    by = lambda word: sorted(c for c, x in NT._criteria(p).items() if word in x["when"])      # noqa: E731
-    return [("design_compilation.submit", "artifact", {"compilation": P2T.submission(p, [
-        _message("ATTACH", by("ATTACH")), _message("DETACH", by("DETACH")), _machine(by("DETACH 001"))], "TELECOM_PROTOCOL")})]
 
 
 def _body(sent, answered):
@@ -96,50 +54,9 @@ def _body(sent, answered):
             "            assert f.readline().rstrip() == answer\n").encode()
 
 
-def _author(p, t):
-    d = thaw(t.data)
-    o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
-    c = o["criteria"][0]
-    crit = NT._criteria(p)[c]
-    sent, answered = next((x[5], x[6]) for x in SPEC if x[3] == crit["when"])
-    neg = (o.get("contract") or {}).get("polarity", "POSITIVE")
-    body = _body(sent, answered)
-    if neg == "NEGATIVE":
-        body = body.replace(b"            assert f.readline().rstrip() == answer\n",
-                            f"            assert f.readline().rstrip() == {answered[-1]!r}\n".encode())
-    req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
-    test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj, mode="BLACK_BOX", body=body)
-    test["requirement"]["version"] = req["version"]
-    test["authoring"]["job_task_id"] = t.entity_id
-    test["contract"] = dict(test["contract"], polarity=neg)
-    return [("protected_test.submit", "artifact", {"test": test}, [body])]
-
-
-def _manifest(criteria, *, prohibitions=(), interfaces=None):
-    m = IF.trial_manifest(criteria)
-    m["readiness"] = {"port": 8080, "transport": "TCP", "timeout_s": 20}
-    m["interfaces"]["api"] = []
-    m["profile"] = {"category": "EMBEDDED_OR_PROTOCOL", "adapters": ["API"], "oracles": ["PROTOCOL"]}
-    m["checks"] = [{"id": "attach-detach", "criteria": sorted(criteria), "channel": "API", "mandatory": True,
-                    "actions": [{"op": "api", "send": ["DETACH 002", "ATTACH 001", "DETACH 001"]}],
-                    "oracle": {"type": "PROTOCOL", "field": "message", "initial": "ERROR unknown subscriber 002",
-                               "transitions": [["ERROR unknown subscriber 002", "ACCEPT 001"], ["ACCEPT 001", "RELEASED 001"]],
-                               "final": "RELEASED 001", "required": ["ACCEPT 001"]}}]
-    return m
-
-
-PACKAGING = {"build.sh": IF.TRIAL_FILES["build.sh"].replace("server.py calc", "server.py"),
-             "install.sh": IF.TRIAL_FILES["install.sh"].replace('cp -R "$1/server.py" "$1/calc"', 'cp -R "$1/server.py"')}
-
-
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_a_tcp_protocol_product_reaches_a_verified_increment(store, evidence, base_registry, tmp_path, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(IF, "TRIAL_REQUEST", REQUEST)
-    monkeypatch.setattr(IF, "dev_qa_manifest", _manifest)
-    p, rec, op, agents = IF.trial(
-        store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry,
-        script=NT._script(ELICITATION=_elicitation, DESIGN=_design, VERIFICATION_JOB=_author,
-                          IMPLEMENTATION=NT._builder(lambda p, t: {"server.py": SERVER, **PACKAGING})))
+    p, rec, op, agents = W.run(monkeypatch, TCP, store, evidence, base_registry, tmp_path / "w")
     assert not rec.errors, rec.errors
     assert all(st == "ACCEPTED" for _, _, st, _ in agents.acks), [a for a in agents.acks if a[2] != "ACCEPTED"]
     assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.actions[-12:])
@@ -154,7 +71,7 @@ def test_a_tcp_protocol_product_reaches_a_verified_increment(store, evidence, ba
     # the same design submitted again is another record (its interfaces are REUSED now), not another product: every link
     # holds, nobody is asked to confirm the unchanged mapping again, and no new work is opened
     tasks = len(p.listing("task"))
-    p.cp.design_compiler.commit(p.prj, _design(p, None)[0][2]["compilation"], by={"id": "planner", "kind": "agent_role"},
+    p.cp.design_compiler.commit(p.prj, W.design(TCP)(p, None)[0][2]["compilation"], by={"id": "planner", "kind": "agent_role"},
                                 idempotency_key="again")
     assert {i["reuse"]["decision"] for i in p.cp._compilation(p.prj)["interfaces"]} == {"REUSED"}
     for _ in range(2):
@@ -180,21 +97,7 @@ def behaviour_shown(p, comp):
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_a_numeric_product_reaches_a_verified_increment(store, evidence, base_registry, tmp_path, monkeypatch):  # noqa: F811
-    def design(p, t):
-        by = lambda word: sorted(c for c, x in NT._criteria(p).items() if word in x["when"])      # noqa: E731
-        routine = lambda iid, sym: dict(P2T.iface(  # noqa: E731
-            iid, "NUMERIC_ROUTINE", {"symbol": sym, "inputs": [{"name": "xs", "type": "vector<double>"}], "outputs": ["double"],
-                                     "units": "1", "tolerance": 1e-12}, by(sym), pure=True),
-            binding={"language": "CPP", "encoding": "BINARY"})
-        return [("design_compilation.submit", "artifact", {"compilation": P2T.submission(p, [
-            routine("IF-MEDIAN", "numlib::median"), routine("IF-MEAN", "numlib::mean")], "SCIENTIFIC_COMPUTING")})]
-    NT.choose_cxx_profile(monkeypatch)
-    monkeypatch.setattr(IF, "TRIAL_REQUEST", NT.LIB)
-    monkeypatch.setattr(IF, "TRIAL_PRODUCT", NT.PRODUCT)
-    monkeypatch.setattr(IF, "dev_qa_manifest", NT._manifest)
-    files = {**NT._files(NT.TTH.SAMPLE), "CMakeLists.txt": CMAKE, "run-tests.sh": RUN_TESTS}
-    p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry,
-                                  script=NT._script(DESIGN=design, IMPLEMENTATION=NT._builder(lambda p, t: files)))
+    p, rec, op, agents = W.run(monkeypatch, NUMERIC, store, evidence, base_registry, tmp_path / "w")
     assert not rec.errors, rec.errors
     assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.actions[-12:])
     comp = p.cp._compilation(p.prj)
@@ -292,7 +195,7 @@ def test_the_product_session_speaks_the_protocol(tmp_path, change, verdict):
 
 
 # ------------------------------------------------------------------------------------------------ behaviour on the wire
-CRIT = [{"id": f"req_{n}.AC1", "given": g, "when": w, "then": t} for n, (_, _, g, w, t, *_) in enumerate(SPEC)]
+CRIT = [{"id": f"req_{n}.AC1", **{k: r[k] for k in ("given", "when", "then")}} for n, r in enumerate(TCP["requirements"])]
 DESIGN = [_message("ATTACH", []), _message("DETACH", []), _machine([])]
 ATTACH_DETACH = {"sequence": ["SEND ATTACH -> ACCEPT", "SEND DETACH -> RELEASED"], "state_changes": ["DETACHED -> ATTACHED -> DETACHED"]}
 

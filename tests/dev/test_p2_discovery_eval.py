@@ -26,7 +26,8 @@ LOCAL = {"invoice-incident": False, "expense-approval": True, "md-table-injectio
 
 
 def runner():
-    return ExecutorCommandRunner(DockerExecutor(image=python_image()), {"cxx": DockerExecutor(image=NATIVE_IMAGE)})
+    py = DockerExecutor(image=python_image())
+    return ExecutorCommandRunner(py, {"python": py, "cxx": DockerExecutor(image=NATIVE_IMAGE)})
 
 
 def run(root: Path, timeout_s: int = 300):
@@ -83,7 +84,7 @@ def test_the_test_finds_what_the_install_made_and_the_source_stays_as_it_was(tmp
     make_repo(root, {**PKG, "Makefile": "test:\n\tpytest -q\nbuild:\n\techo x > src/p/__init__.py\n"})
     _d, got = run(root)
     by = {tuple(c.argv): o for c, o in got}
-    assert by[("python", "-m", "pip", "install", "-e", ".")].exit_code == 0, got
+    assert by[("python", "-m", "pip", "install", "--no-build-isolation", "-e", ".")].exit_code == 0, got
     assert by[("python", "-m", "build", ".")].exit_code == 0, got
     assert by[("make", "-C", ".", "build")].exit_code == 0            # it writes into its scratch copy
     assert (root / "src/p/__init__.py").read_text() == '"""d"""\nV = 1\n'
@@ -101,6 +102,48 @@ def test_a_command_that_fails_hangs_or_wants_the_network_is_a_failure(tmp_path):
         assert got[-1][0].kind == "TEST" and got[-1][1].exit_code != 0 and got[-1][1].log_tail is not None, (name, got[-1])
         assert got[-1][1].timed_out is (name == "hangs")
         assert [o.exit_code for _c, o in got[:-1]] == [0, 0], (name, got)
+
+
+UV = PKG["pyproject.toml"] + '[dependency-groups]\ntests = ["pytest"]\n[tool.uv]\ndefault-groups = ["tests"]\n'
+
+
+def test_a_package_locked_with_uv_runs_without_the_locks_downloads(tmp_path):
+    """The uv commands are named, not proposed; a workspace or a project without a build system has nothing else, so they stay (and fail
+    offline, named by their run)."""
+    make_repo(tmp_path / "r", {**PKG, "pyproject.toml": UV, "uv.lock": "version = 1\n",
+                               ".github/workflows/c.yml": "jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv run pytest\n"})
+    d, got = run(tmp_path / "r")
+    assert [(" ".join(c.argv), o.exit_code) for c, o in got] == [("python -m pip install --no-build-isolation -e .", 0),
+                                                                ("python -m build .", 0), ("python -m pytest -q", 0)], got
+    assert [s["source"] for s in d.skipped] == ["pyproject.toml", ".github/workflows/c.yml#jobs.t.steps[0]"]
+    assert all("uv" in s["reason"] and "no network" in s["reason"] for s in d.skipped)
+    for name, body in (("ws", UV + "[tool.uv.workspace]\nmembers = [\"a\"]\n"), ("app", '[project]\nname = "p"\nversion = "1"\n[tool.uv]\n')):
+        make_repo(tmp_path / name, {**PKG, "pyproject.toml": body})
+        d = discover(tmp_path / name)
+        assert ["uv", "sync", "--frozen"] in [c.argv for c in d.commands] and not d.skipped
+
+
+def test_a_build_gets_the_back_end_version_the_project_asks_for_and_no_other(tmp_path):
+    """flit-core 3 is what the image has installed; a project that asks for 4 is built with 4, one that asks for a version the image has
+    no wheel of fails."""
+    for name, want, code in (("new", "flit_core>=4,<5", 0), ("none", "flit_core>=99", 1)):
+        make_repo(tmp_path / name, {**PKG, "pyproject.toml": PKG["pyproject.toml"].replace("flit_core<4", want)})
+        _d, got = run(tmp_path / name)
+        ((c, o),) = [(c, o) for c, o in got if c.kind == "BUILD"]
+        assert (c.argv, o.exit_code) == (["python", "-m", "build", "."], code), o.log_tail
+
+
+def test_a_make_target_of_the_developers_home_is_named_and_not_proposed(tmp_path):
+    make_repo(tmp_path / "r", {**PKG, "Makefile": "venv = ~/.virtualenvs/p\npython=$(venv)/bin/python\nbuild: ## it\n\t@$(python) -m build\n\n"
+                                                  "test:\n\tpython -m pytest -q\n\nlint:\n\t${HOME}/bin/lint .\n"
+                                                  "install:\n\tcp a ~/bin/\n"})
+    d = discover(tmp_path / "r")
+    assert {a[-1] for a in (c.argv for c in d.commands) if a[0] == "make"} == {"test"}
+    assert [s["reason"].split(",")[0] for s in d.skipped] == ["make build: its recipe starts ~/.virtualenvs/p/bin/python",
+                                                              "make lint: its recipe starts ${HOME}/bin/lint"]
+    # a variable with two values is not read: the target stays, its run decides
+    make_repo(tmp_path / "t", {"Makefile": "python=~/a/python\npython=python3\ntest:\n\t$(python) t.py\n"})
+    assert [c.argv for c in discover(tmp_path / "t").commands] == [["make", "-C", ".", "test"]]
 
 
 def test_a_planted_result_is_not_read(tmp_path):

@@ -5,11 +5,18 @@ set -euo pipefail
 out="$(cd "${1:?output directory}" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 from="${ASMH_TRIAL_ROOTFS_IMAGE:-asmh-trial-rootfs:dev}"
+base="python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 tools="ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
 docker image inspect "$from" > /dev/null
 bash "$here/../cxx/pull.sh"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-bash "$here/fetch.sh" "$work"
+mkdir "$work/wheels"
+docker run --rm -v "$here:/ctx:ro" -v "$work/wheels:/wheels" -e HOST_UID="$(id -u)" "$base" sh -euc '
+  for r in requirements.txt requirements-backends.txt; do
+    pip download --quiet --only-binary=:all: --require-hashes -r "/ctx/$r" -d /wheels
+  done
+  chown -R "$HOST_UID" /wheels'
+cp "$here/Dockerfile.rootfs" "$here/requirements.txt" "$work/"
 docker build --network none -q --build-arg "BASE=$from" -f "$work/Dockerfile.rootfs" -t asmh-repo-rootfs:dev "$work" > "$out/repo-image-id.txt"
 cid=$(docker create asmh-repo-rootfs:dev /asmh-init); trap 'rm -rf "$work"; docker rm "$cid" > /dev/null' EXIT
 rm -f "$out/repo-rootfs.ext4"

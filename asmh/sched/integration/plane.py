@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -30,7 +31,7 @@ from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, PerformanceCalibrations, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
-                             system_jobs, cxx_profile, test_plan, verification_config, verification_versions)
+                             system_jobs, cxx_profile, discovery_toolchains, test_plan, verification_config, verification_versions)
 from asmh.verify.api import COLLECTOR_DIGEST, NATIVE_COLLECTOR_DIGEST, OBSERVER_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
@@ -123,7 +124,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     environment reads STALE at every gate; ``environment_ttl_s`` bounds how long a read identity is reused.
 
     ``repository_toolchains`` (S2.1.1): {"cxx" | "python": executor} the repository index job runs a baseline's own build and
-    test commands with, for repositories ``executor``'s image cannot build."""
+    test commands with. Default: the pinned discovery images, or their microVM rootfs when ``executor`` is the microVM executor
+    (asmh.verify.discovery_toolchains); ``executor`` itself never runs them unless it is named here."""
     _need(executor=executor, workdir=workdir, evidence_producer=evidence_producer, evidence_store_of=evidence_store_of,
           evidence_status=evidence_status, policy=policy, harness_version=harness_version, product_of=product_of,
           repo_of=repo_of, run_result_of=run_result_of, system_repo_of=system_repo_of,
@@ -214,6 +216,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                                         phase=deployed,
                                                                         native=(product_of(pid) or {}).get("native") is not None)
     system.environments_of = lambda: test_plan.runner_environments(executor, native)
+    if getattr(cp, "phase2", None) is not None:
+        system.quality_of = cp.phase2.gates.system_targets               # S2.2.3: QLT-1 over the release scope
     if native is not None:                                               # owner decision 7: the C++ profile's mandatory checks
         system.profile_checks = {cxx_profile.PROFILE: lambda repo, commit, plan: cxx_profile.profile_checks(
             verifier, repo, commit, plan)}
@@ -235,11 +239,16 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                         environment_digest_of=env_of)
     if phase >= 2:      # C08, S2.1.1, S2.1.2
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
+        if repository_toolchains is None:
+            repository_toolchains = discovery_toolchains(executor, work / "repository")
+        traced = host is not None and cp.phase2 is not None
         plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
                                                    workdir=work / "repository", clock=cp.clock.iso,
                                                    runner=ExecutorCommandRunner(executor, repository_toolchains),
-                                                   executed_of=lambda base: {} if host is None or cp.phase2 is None else
-                                                   cp.phase2.trace.run_of(project_id, base, host))      # C08.2
+                                                   executed_of=(lambda base: cp.phase2.trace.run_of(
+                                                       project_id, base, host)) if traced else None,      # C08.2
+                                                   trace_of=(lambda base: cp.phase2.trace.links_of(
+                                                       project_id, base)) if traced else None)      # C08.3
         plane.build_job = plane.repository.build_job(build_job)
         plane.system_job = plane.repository.system_job(system_job)
         register = getattr(cp, "register_repository", None)
@@ -299,8 +308,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         vc.human_wait_of[project_id] = phase2.trajectory.human_wait
     cp.external_operations({"MERGE": cp.merge_adapter(host, project_id=project_id, repo=repo_name,
                                                       protected=set(protected_branches))})
+    job_with_targets = (lambda _t, job: job) if phase2 is None else partial(phase2.gates.with_targets, project_id)        # S2.2.3
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,
-                                     job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
+                                     job_of=lambda t: job_with_targets(t, build_job({"subject": {"id": t}})), clock=cp.clock.iso, product=pv,
                                      waits=getattr(cp, "waits", None),               # checkpoint 23 B7
                                      publisher=publisher,      # CR-0030: merge-tree attempts with per-test evidence
                                      mutation_scope_of=plane.repository.mutation_scope if plane.repository else None,

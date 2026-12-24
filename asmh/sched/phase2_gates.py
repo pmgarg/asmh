@@ -13,7 +13,13 @@ GateService evaluates them with the merge request as the subject.
   controller measured are used, never a number the candidate printed.
 * Quality targets (S2.2.3): the APPROVED NON_FUNCTIONAL requirements (asmh.verify.test_plan.nfrs_of). The checks of phase 2
   (asmh.verify.quality_route): what the controller counts in the tree, and what the verifier observed while the protected tests of the
-  target's own criteria ran against the exact merge tree: response time, memory of the product's sandbox, throughput. A target nothing can measure in phase 2 is listed as UNVERIFIABLE with that reason: it is no pass, and
+  target's own criteria ran against the exact merge tree: response time, memory of the product's sandbox, throughput. A value is over ALL the target covers or there is none: every
+  obligation of its criteria that the controller observes has a PASS run on this exact tree (:meth:`GateControl.measure`), and a count of the
+  tree speaks for every source file (:func:`tree_counts`). While a criterion of the target belongs to a task that is not merged yet, no tree
+  can show the target: it is listed UNVERIFIABLE (never PASS, the QUALITY gate of that merge request does not pass) and does not hold that
+  merge, as the missing task may depend on it. The merge that brings the last criterion, and every later one, runs all the target's tests
+  on its merge tree (:meth:`with_targets`) and needs it PASS; the system verification of the release scope measures every target again
+  and is never PASS with an unmeasured or missed one (:meth:`system_targets`). A target nothing can measure in phase 2 is listed as UNVERIFIABLE with that reason: it is no pass, and
   as QLT-1 is mandatory it holds the QUALITY gate until the target changes or the owner waives the item. A target set after
   coding of this change started FAILS (FR-AC-03 "before coding"). The merge decision reads the same rows (`unmet`): a tree
   whose measured target is missed does not merge. Every target is a row of the signed evidence's evaluation
@@ -24,20 +30,26 @@ from __future__ import annotations
 import ast
 import json
 import time
+from dataclasses import replace
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from asmh.arch.api import (compile_adr_checks, adr_check_items, import_graph, quality_gate, rule_spec_problems,
-                           run_adr_check, adr_suite_problems, set_before_coding)
+from asmh.arch.api import (compile_adr_checks, adr_check_items, current_design_record, import_graph, quality_gate, rule_spec_problems,
+                           run_adr_check, adr_suite_problems, set_before_coding, unread_source)
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw
 from asmh.gates.api import ApplicabilityContext, GateInputs
-from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, content_digest
+from asmh.repo.api import UNKNOWN_LANGUAGE, source_language
+from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, compilation_of, content_digest
+from asmh.sched.integration.githost import GitHost
 from asmh.sched.phase2_constraints import VERIFIER, derived
-from asmh.verify.api import MEASURED, SIZES, Reason, measures, of_run, of_tree
+from asmh.verify.api import (CAPABILITIES, MEASURED, SIZES, Reason, attempt_tests, criteria_texts, expected_obligations, measured_by, measures,
+                             obligation_route, of_run, of_tree)
 
 RULE_SPEC, EVALUATION = "architecture_rule_spec", "quality_evaluation"
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
 COMMAND_TIMEOUT_S = 600
+WORSE = {"UNVERIFIABLE": 0, "PASS": 1, "FAIL": 2}          # an evaluation that measured replaces one that could not
 NOTHING_MEASURES = ("nothing in phase 2 measures this metric (measured are, over the tests of its criteria, a bound on the response time or "
                     "memory from above and on the throughput from below, and per tree: " + ", ".join((*MEASURED, *SIZES)) + ")")
 
@@ -46,27 +58,58 @@ def tree_digest(tree: str) -> str:
     return record_digest({"git_tree": tree})
 
 
+def tree_counts(files: Mapping[str, str]) -> tuple[dict[str, int], dict[str, str]]:
+    """({metric: count}, {metric: why it is not counted}) of a tree's source. Modules' lines are counted in every known source language;
+    functions, imports and syntax are read in Python only, so with source of another language those metrics have no value here (the ones
+    that name Python have). A file that may be source and is not known to be blocks every count: what it holds is in none of them. The
+    language comes from the file's name, then its content (asmh.repo.sources), both the candidate's: what is not trusted to be data stops the
+    count, but code kept under a data file's name (.txt, .json) without a "#!" line is taken for data, as the repository index takes it."""
+    other = unread_source(files)
+    if unknown := [p for p, lang in other.items() if lang == UNKNOWN_LANGUAGE]:
+        return {}, dict.fromkeys(MEASURED, f"{len(unknown)} files of the tree are of no known kind and may hold source: {unknown[:10]}")
+    graph, bad = import_graph(files)
+    python = {p: t for p, t in files.items() if p not in other and source_language(p, t) == "python"}
+    source = [len(t.splitlines()) for t in (*python.values(), *(files[p] for p in other))]
+    if not source:
+        return {}, dict.fromkeys(MEASURED, "the tree has no source file")
+    out = {"max module lines": max(source)}
+    why = dict.fromkeys(("python modules", "python lines", "max python function lines", "python import cycles"), "the tree has no Python file")
+    if python:
+        out |= {"python modules": len(python), "python lines": sum(len(t.splitlines()) for t in python.values())}
+        why = dict.fromkeys(("max python function lines", "python import cycles"), f"Python files that do not parse: {bad[:10]}")
+        if not bad:
+            out |= {"python import cycles": _cycles(graph), "max python function lines": max((
+                n.end_lineno - n.lineno + 1 for t in python.values() for n in ast.walk(ast.parse(t))
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), default=0)}
+    if other:
+        partly = f"it is read in Python only and the tree has source it does not read: {[f'{p} ({lang})' for p, lang in other.items()][:10]}"
+        return out, {**why, **dict.fromkeys(("max function lines", "import cycles", "unparsable files"), partly)}
+    out["unparsable files"] = len(bad)
+    if not bad:
+        out |= {"max function lines": out["max python function lines"], "import cycles": out["python import cycles"]}
+    return out, why | ({"max function lines": why["max python function lines"], "import cycles": why["python import cycles"]} if bad else {})
+
+
 def static_metrics(files: Mapping[str, str]) -> dict[str, int]:
-    """What the controller measures itself from the tree. No Python file: nothing is measured."""
-    py = {p: t for p, t in files.items() if p.endswith(".py")}
-    if not py:
-        return {}
-    graph, bad = import_graph(py)
-    longest = 0
-    for p, t in py.items():
-        if p not in bad:
-            longest = max([longest, *(n.end_lineno - n.lineno + 1 for n in ast.walk(ast.parse(t))
-                                      if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))])
-    out = {"python modules": len(py), "python lines": sum(len(t.splitlines()) for t in py.values()),
-           "max module lines": max(len(t.splitlines()) for t in py.values()), "unparsable files": len(bad)}
-    return out if bad else out | {"max function lines": longest, "import cycles": _cycles(graph)}
+    """What the controller measures itself from the tree (:func:`tree_counts`); a metric without a value is not in it."""
+    return tree_counts(files)[0]
+
+
+def _entries(host: Any, tree: str) -> list[list[str]]:
+    """[mode, type, object, size, path] of every entry of a tree."""
+    return [[*r.split("\t", 1)[0].split(), r.split("\t", 1)[1]] for r in host._git("ls-tree", "-r", "-l", "-z", tree).stdout.split("\0") if r]
 
 
 def tree_sizes(host: Any, tree: str) -> dict[str, int]:
     """Count and bytes of the files of a tree, from Git's own object sizes (every file, whatever its language)."""
-    rows = [r.split("\t", 1)[0].split() for r in host._git("ls-tree", "-r", "-l", "-z", tree).stdout.split("\0") if r]
-    sizes = [int(r[3]) for r in rows if r[1] == "blob"]
+    sizes = [int(r[3]) for r in _entries(host, tree) if r[1] == "blob"]
     return {"files": len(sizes), "source size": sum(sizes), "largest file size": max(sizes)} if sizes else {}
+
+
+def outside(host: Any, tree: str, files: Mapping[str, str]) -> list[str]:
+    """What the tree only points at, so that no count of it covers the product: submodules and Git LFS pointers."""
+    return [r[4] for r in _entries(host, tree) if r[1] == "commit"] + sorted(
+        p for p, t in files.items() if t.startswith("version https://git-lfs.github.com/spec/"))
 
 
 def _cycles(graph: Mapping[str, set[str]]) -> int:
@@ -177,7 +220,10 @@ class GateControl:
         adrs, specs, _ = self.rules(view, project_id)
         return {ARCH_SUITE: record_digest({"adrs": [[a["id"], a["version"], a.get("checks") or []] for a in adrs],
                                            "specs": specs}),
-                QUALITY_SUITE: record_digest({"targets": self.targets(view, project_id)}),
+                QUALITY_SUITE: record_digest({"targets": (ts := self.targets(view, project_id)), "obligations": [
+                    [o["id"], o.get("tier"), sorted(o.get("criteria") or ()), sorted(o.get("interfaces") or ())]
+                    for o in self._design(view, project_id).get("test_obligations") or ()
+                    if set(o.get("criteria") or ()) & set().union(*(self._criteria(view, t["id"]) for t in ts))] if ts else []}),
                 TRACE_SUITE: self.cp.phase2.trace.baseline_digest(view, project_id)}
 
     # ------------------------------------------------------------------------------------------- evidence
@@ -220,19 +266,21 @@ class GateControl:
         out = []
         if not {"ARC-1", "ARC-3"} <= have:
             checks, gaps = compile_adr_checks(adrs, specs)
-            comp, metrics, runner = self.cp._compilation(project_id), static_metrics(files), self._runner(project_id, root)
-            results = [run_adr_check(c, files=files, compilation=comp, runner=runner, metrics=metrics) for c in checks]
+            files = {**files, **{f"{p}/(elsewhere)": "not in this tree" for p in outside(self.composed[project_id]["host"], tree, files)}}
+            comp, (metrics, why), runner = self.cp._compilation(project_id), tree_counts(files), self._runner(project_id, root)
+            results = [run_adr_check(c, files=files, compilation=comp, runner=runner, metrics=metrics, unmeasured=why) for c in checks]
             items = adr_check_items(results, sorted({*problems, *gaps, *adr_suite_problems(adrs, checks)}))
             for item, r in items.items():
                 self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "ARCHITECTURE", "item": item}, commit=commit,
                              tree=tree, outcome=r["verdict"], suite={"suite_id": ARCH_SUITE, "digest": suites[ARCH_SUITE]},
                              details="; ".join(r["evidence"] + [e for x in results for e in x["evidence"]]))
                 out.append({"action": "GATE_EVIDENCE", "merge_request": mr.id, "item": item, "result": r["verdict"]})
-        if "QLT-1" not in have:
-            targets = self.dated(targets, mr.task)
-            q = quality_gate(targets, self.measure(project_id, mr, targets, files))
+        if "QLT-1" not in have or self._superseded(project_id, mr, suites[QUALITY_SUITE]):
+            targets, host = self.dated(targets, mr.task), self.composed[project_id]["host"]
+            runs = self.cp.phase2.trace.runs_of(project_id, {"tree": tree, "merge_request": mr.id}, host)
+            q = quality_gate(targets, self.measure(project_id, targets, files, tree, host, runs))
             verdict = q["verdict"] if any(r["verdict"] == "FAIL" for r in q["rows"]) or q["verdict"] == "PASS" else "UNVERIFIABLE"
-            listing = self._listing(project_id, mr.id, commit, tree, suites[QUALITY_SUITE], verdict, q["rows"])
+            listing = self._listing(project_id, mr, commit, tree, suites[QUALITY_SUITE], verdict, q["rows"])
             self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "QUALITY", "item": "QLT-1"}, commit=commit,
                          tree=tree, outcome=verdict, suite={"suite_id": QUALITY_SUITE, "digest": suites[QUALITY_SUITE]},
                          details=f"{len(q['rows'])} targets in {EVALUATION} {listing}: " + (
@@ -262,63 +310,181 @@ class GateControl:
                 t["late"] = why[0]
         return out
 
-    def measure(self, project_id: str, mr: Any, targets: Sequence[Mapping[str, Any]], files: Mapping[str, str]) -> dict[str, dict]:
-        """{target id: {value, by, ref, why}} the controller measured, or {why} when nothing measures the target."""
-        tree, host, out = mr.integration.record["tree"], self.composed[project_id]["host"], {}
-        metrics = {**static_metrics(files), **tree_sizes(host, tree)}
-        comp = self.cp._compilation(project_id) or {}
-        run = self.cp.phase2.trace.run_of(project_id, {"tree": tree, "merge_request": mr.id}, host)
+    @staticmethod
+    def _design(view: Any, project_id: str) -> dict[str, Any]:
+        return compilation_of(current_design_record(view, project_id))[0] or {}
+
+    @staticmethod
+    def _criteria(view: Any, requirement: str) -> set[str]:
+        return {str(c if isinstance(c, str) else c.get("id")) for c in thaw(view.projection("requirement", requirement).data).get("criteria") or []}
+
+    def _scope(self, view: Any, project_id: str, target: str) -> dict[str, Any]:
+        """What a target measured in a run covers under the CURRENT design: {obligations: [ids], bare: [criteria], criteria}. The
+        obligations are those of its criteria whose route the controller observes; one that only the candidate's own process reports (an
+        in-process unit test) shows nothing of the product's time or memory and is no part of it, and one without any route counts, so
+        that it is missed. ``bare``: criteria with no such obligation. ``criteria``: every criterion these obligations serve, as an
+        obligation runs only once all of them are built."""
+        comp, own, texts = self._design(view, project_id), self._criteria(view, target), criteria_texts(view, project_id)
+        obls = []
+        for o in comp.get("test_obligations") or []:
+            if set(o.get("criteria") or ()) & own:
+                route, _ = obligation_route(o, comp, criteria_texts=texts, phase=self.cp.deployed_phase)
+                if route is None or CAPABILITIES[route]["channel"] == "CONTROLLER_OBSERVED":
+                    obls.append(o)
+        served = {c for o in obls for c in o["criteria"]}
+        return {"obligations": sorted(o["id"] for o in obls), "bare": sorted(own - served), "criteria": own | served}
+
+    @staticmethod
+    def _delivered(view: Any, project_id: str, task_id: str | None) -> set[str]:
+        """The criteria of the tasks the product holds once ``task_id`` merges: those of the MERGED merge requests and its own."""
+        tasks = {str(p.data["task"]) for p in view.projections("record:merge_request")
+                 if p.data.get("project_id") == project_id and p.data.get("status") == "MERGED"} | ({task_id} if task_id else set())
+        return {c for i in tasks if (t := view.projection("task", i)) is not None for c in t.data.get("acceptance_criteria_refs") or ()}
+
+    def measure(self, project_id: str, targets: Sequence[Mapping[str, Any]], files: Mapping[str, str], tree: str, host: Any,
+                runs: Sequence[Mapping[str, Any]]) -> dict[str, dict]:
+        """{target id: {value, by, ref, why}} the controller measured, or {why, ref?} when it could not. ``runs``: the controller's
+        verifications of exactly this tree, oldest first, each {attempt, outcome, tests}. A target of a run needs, in the LATEST one,
+        for every criterion an obligation the controller observes and for every such obligation a PASS with the observation; what is
+        missing is named, and ``ref`` names only what ran. Every run that observed all of it counts: the worst value stands."""
+        (counts, why), out = tree_counts(files), {}
+        metrics = {**counts, **tree_sizes(host, tree)}
+        if away := outside(host, tree, files):
+            metrics, why = {}, dict.fromkeys((*MEASURED, *SIZES), f"the tree only points at a part of the product: {away[:10]}")
         with self.cp.store.read() as u:
             view = ReadView(u)
             kinds = {t["id"]: measures(thaw(view.projection("requirement", t["id"]).data)) for t in targets}
-            criteria = {t["id"]: {c if isinstance(c, str) else c.get("id") for c in thaw(view.projection(
-                "requirement", t["id"]).data).get("criteria") or []} for t in targets}
+            scopes = {t: self._scope(view, project_id, t) for t, how in kinds.items() if how not in (None, "TREE")}
         for t in targets:
             how = kinds[t["id"]]
             if how is None:
                 out[t["id"]] = {"why": NOTHING_MEASURES}
-                continue
-            if how == "TREE":
+            elif how == "TREE":
                 value = of_tree(t["metric"], t["unit"], metrics)
-                out[t["id"]] = {"why": "the tree has nothing this metric counts"} if value is None else {
+                out[t["id"]] = {"why": why.get(str(t["metric"]).strip().lower(), "the tree has nothing this metric counts")} if value is None else {
                     "value": value, "by": VERIFIER["id"], "ref": f"tree {tree}"}
-                continue
-            obls = sorted(o["id"] for o in comp.get("test_obligations") or [] if set(o.get("criteria") or ()) & criteria[t["id"]])
-            ran = [x for o in obls for x in run["tests"].get(o) or ()]
-            value, why = of_run(t["metric"], t["operator"], t["unit"], [x.get("behaviour") for x in ran])
-            out[t["id"]] = {"why": why} if value is None else {
-                "value": value, "by": VERIFIER["id"], "ref": f"attempt {run['attempt']} obligations {obls}", "why": why}
+            else:
+                out[t["id"]] = self._of_runs(t, scopes[t["id"]], runs)
         return out
 
-    def unmet(self, project_id: str, tree: str) -> list[Reason]:
-        """The merge decision's port: why the targets this gate measures do not let the tree merge. A target counts once
-        a protected test of its criteria is in force for the current design (that test's PASS would otherwise stand for
-        the target); a target nothing measures is the capability register's gap and the QUALITY gate's."""
+    @staticmethod
+    def _of_runs(t: Mapping[str, Any], scope: Mapping[str, Any], runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        if not runs or runs[-1]["outcome"] not in ("PASS", "UNVERIFIABLE"):
+            return {"why": "the verifier has no completed run of this tree" if not runs else f"the last run of this tree ended {runs[-1]['outcome']}"}
+
+        def read(run: Mapping[str, Any]) -> tuple[list[str], list[str], float | None, str]:
+            missing = [f"criterion {c} has no obligation the verifier observes" for c in scope["bare"]]
+            ran, seen = [], []
+            for o in scope["obligations"]:
+                rows = run["tests"].get(o) or ()
+                if not rows:
+                    missing.append(f"obligation {o} has no run on this tree")
+                    continue
+                ran.append(o)
+                if bad := sorted({str(x.get("outcome")) for x in rows} - {"PASS"}):
+                    missing.append(f"obligation {o} ended {', '.join(bad)}")
+                elif (got := of_run(t["metric"], t["operator"], t["unit"], [x.get("behaviour") for x in rows]))[0] is None:
+                    missing.append(f"obligation {o}: {got[1]}")
+                seen += [x.get("behaviour") for x in rows]
+            value, why = (None, "") if missing or not seen else of_run(t["metric"], t["operator"], t["unit"], seen)
+            return missing or ([] if value is not None else [why or "nothing was observed"]), ran, value, why
+        missing, ran, value, why = read(runs[-1])
+        ref = f"attempt {runs[-1]['attempt']} obligations {ran}"
+        if missing:
+            return {"why": "not measured, as a value of a part is none: " + "; ".join(missing), **({"ref": ref} if ran else {})}
+        whole = [(value, why, ref)] + [(v, w, f"attempt {r['attempt']} obligations {o}") for r in runs[:-1] for m, o, v, w in [read(r)] if not m]
+        value, why, ref = (max if t["operator"] in ("<", "<=") else min)(whole, key=lambda x: x[0])
+        return {"value": value, "by": VERIFIER["id"], "ref": ref, "why": why + (f", the worst of {len(whole)} runs" if len(whole) > 1 else "")}
+
+    def with_targets(self, project_id: str, task_id: str, job: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+        """The merge-tree verification job of a task, with the obligations of every target whose criteria are all in the product once
+        this task merges: their tests run on the merge tree too and are expected there like the task's own (a FAIL refuses the merge,
+        an undecided one is verified again)."""
+        if not job:
+            return job
         with self.cp.store.read() as u:
             view = ReadView(u)
-            mine = {}
+            have, extra = self._delivered(view, project_id, task_id), {}
+            comp = self._design(view, project_id)
+            by_id = {o["id"]: o for o in comp.get("test_obligations") or []}
             for t in self.targets(view, project_id):
-                d = thaw(view.projection("requirement", t["id"]).data)
-                if measures(d):
-                    mine[t["id"]] = {c if isinstance(c, str) else c.get("id") for c in d.get("criteria") or []}
+                if measured_by(view, project_id, thaw(view.projection("requirement", t["id"]).data)) in (None, "TREE"):
+                    continue
+                s = self._scope(view, project_id, t["id"])
+                if not s["bare"] and s["criteria"] <= have:
+                    extra.update({o: tuple(by_id[o]["criteria"]) for o in s["obligations"]})
+            for o in {e["id"] for e in job.get("expected") or ()} & set(extra):
+                del extra[o]
+            versions = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
+                        if set(p.data.get("criteria") or ()) & {c for cs in extra.values() for c in cs} and p.state == "APPROVED"}
+        if not extra:
+            return job
+        more = [e for e in expected_obligations(comp, {c for cs in extra.values() for c in cs}) if e["id"] in extra]
+        return {**job, "plan": replace(job["plan"], target_obligations=tuple(sorted(extra.items()))),
+                "expected": [*(job.get("expected") or ()), *more],
+                "requirement_versions": {**versions, **job["requirement_versions"]},
+                "obligation_criteria": {**(job.get("obligation_criteria") or {}), **{o: list(cs) for o, cs in extra.items()}}}
+
+    def system_targets(self, project_id: str, repo: Any, commit: str, attempt: str, run: Any) -> tuple[str, list[str], list[dict], list[dict]]:
+        """QLT-1 over the release scope: (worst outcome, problems, failures, rows) of every approved target on the integrated candidate,
+        from the system run that verified it. (When a target was set is judged at the merges, on the change that was coded then.)"""
+        host = GitHost(Path(repo))
+        with self.cp.store.read() as u:
+            targets = self.targets(ReadView(u), project_id)
+        if not targets:
+            return "PASS", [], [], []
+        tree = host._git("rev-parse", f"{commit}^{{tree}}").stdout.strip()
+        rows = quality_gate(targets, self.measure(project_id, targets, self.cp.phase2.files(host, tree), tree, host, [
+            {"attempt": attempt, "outcome": run.outcome, "tests": attempt_tests(run)}]))["rows"]
+        missed = [r for r in rows if r["verdict"] == "FAIL"]
+        return ("FAIL" if missed else "PASS" if all(r["verdict"] == "PASS" for r in rows) else "UNVERIFIABLE",
+                [f"QLT-1: target {r['target']} is {r['verdict']}: {r['why']}"[:600] for r in rows if r["verdict"] != "PASS"],
+                [{"obligation_id": f"QLT-1-{r['target']}", "failure_class": "TEST_FAILED"} for r in missed], rows)
+
+    def unmet(self, project_id: str, tree: str, task_id: str | None = None) -> list[Reason]:
+        """The merge decision's port: why the targets this gate measures do not let the tree merge. A target counts once
+        a protected test of its criteria is in force for the current design (that test's PASS would otherwise stand for
+        the target); a target nothing measures is the capability register's gap and the QUALITY gate's. A target listed UNVERIFIABLE
+        on this tree does not hold the merge of ``task_id`` while a criterion of its tests is of a task that is neither merged nor this
+        one: no tree before that task's can show it, and that task may wait for this merge. The merge of that task has no such excuse."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            comp, mine = self._design(view, project_id), {}
+            for t in self.targets(view, project_id):
+                if how := measures(thaw(view.projection("requirement", t["id"]).data)):
+                    mine[t["id"]] = how
             suite = self.suites(view, project_id)[QUALITY_SUITE] if mine else None
-            rows = {r["target"]: r for p in view.projections(f"record:{EVALUATION}") if p.data.get("project_id") == project_id
-                    and p.data["tree"] == tree and p.data["suite"] == suite for r in thaw(p.data)["targets"]}
-        covered = {c for o in (self.cp._compilation(project_id) or {}).get("test_obligations") or [] for c in o.get("criteria") or ()}
+            covered = {c for o in comp.get("test_obligations") or [] for c in o.get("criteria") or ()}
+            mine = {t: how for t, how in mine.items() if self._criteria(view, t) & covered}
+            have = self._delivered(view, project_id, task_id)
+            later = {t for t, how in mine.items() if how != "TREE" and self._scope(view, project_id, t)["criteria"] - have}
+            rows: dict[str, dict] = {}
+            for p in view.projections(f"record:{EVALUATION}"):
+                if (p.data.get("project_id"), p.data["tree"], p.data["suite"]) == (project_id, tree, suite):
+                    for r in thaw(p.data)["targets"]:                  # several evaluations of one tree: a miss is never outvoted
+                        if r["target"] not in rows or WORSE[r["verdict"]] > WORSE[rows[r["target"]]["verdict"]]:
+                            rows[r["target"]] = r
         out = []
-        for t in sorted(i for i, crit in mine.items() if crit & covered):
+        for t in sorted(mine):
             r = rows.get(t)
             if r is None:
                 out.append(Reason("QUALITY_NOT_MEASURED", f"QLT-1: target {t} is not measured on this tree yet"))
-            elif r["verdict"] != "PASS":
+            elif r["verdict"] == "FAIL" or r["verdict"] != "PASS" and t not in later:
                 out.append(Reason("QUALITY_TARGET_MISSED" if r["verdict"] == "FAIL" else "QUALITY_NOT_MEASURED",
                                   f"QLT-1: target {t} is {r['verdict']}: {r['why']}"))
         return out
 
-    def _listing(self, project_id: str, mr_id: str, commit: str, tree: str, suite: str, verdict: str, rows: list) -> str:
+    def _superseded(self, project_id: str, mr: Any, suite: str) -> bool:
+        """Whether this merge request's targets were evaluated on this tree over an earlier verification than its latest one."""
+        with self.cp.store.read() as u:
+            seen = {p.data.get("attempt") for p in ReadView(u).projections(f"record:{EVALUATION}") if (p.data.get("project_id"), p.data.get(
+                "merge_request"), p.data.get("tree"), p.data.get("suite")) == (project_id, mr.id, mr.integration.record["tree"], suite)}
+        return bool(seen) and mr.integration.attempt_id not in seen
+
+    def _listing(self, project_id: str, mr: Any, commit: str, tree: str, suite: str, verdict: str, rows: list) -> str:
         """The evaluation as a record (every target, whole); returns "<record id> <digest>"."""
-        body = {"project_id": project_id, "merge_request": mr_id, "commit": commit, "tree": tree, "suite": suite,
-                "verdict": verdict, "targets": rows}
+        body = {"project_id": project_id, "merge_request": mr.id, "attempt": mr.integration.attempt_id, "commit": commit, "tree": tree,
+                "suite": suite, "verdict": verdict, "targets": rows}
         dg = record_digest(body)
         rid = derived("art", EVALUATION, project_id, dg)
         with self.cp.store.read() as u:

@@ -1,0 +1,10 @@
+{
+ "id": "phase2-domain-projects-dev",
+ "version": 1,
+ "purpose": "DEVELOPMENT",
+ "note": "Development projects of non-web domains, written by the implementation; no acceptance or held-out set. They are not in evals/corpus: its validity pipeline (asmh/evals/validity.py) admits a task by pytest runs of a Python repository in the offline runner image, which has no C++ toolchain, and starts no server a test could speak a protocol with; its registry is also fixed for the sets it names. Here the validity of a project is shown on the plane: the reference solution reaches a verified increment and every wrong variant is refused (tests/dev/test_p2_domain_projects.py).",
+ "projects": {
+  "nas-attach": "sha256:266ae221d78944c54258e1ed228df84897ceba5c9ed0f8b7758ea84baa30be28",
+  "numeric-stats": "sha256:ab4c3ce381ca926872d17f06390910c41eb771fad9902fa3e6a1748d6ead71f3"
+ }
+}

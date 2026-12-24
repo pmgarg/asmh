@@ -6,6 +6,7 @@ A container is no sandbox for `validate` (MICROVM only), so on a container plane
 the commands of exactly that record are then run through `plane.repository.runner`. Nothing here can write VALIDATED."""
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from asmh.core.api import InMemoryStateStore, thaw
 from asmh.evals.corpus import apply_solution, load_task, materialise_start
 from asmh.sched.integration.plane import verification_plane
 from asmh.sched.phase2_repo import INDEX_RECORD
+from asmh.verify.discovery_toolchains import PYTHON_DISCOVERY_IMAGE
 from asmh.verify.native_verify import NATIVE_IMAGE
 from asmh.verify.service import DockerExecutor
 from tests.dev import test_integration_flow as IF
@@ -20,17 +22,19 @@ from tests.dev.repo_fixture import git
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "evals/corpus"
-PYTHON_IMAGE = "asmh-repo-python:dev"
-# start states with a seeded defect the project's own suite reports: the test command works and ends with a failure that names it
-SEEDED_RED = {"tenacity-backoff-incident": "test_exponential_skips_power_after_reaching_max"}
+RECIPE = ROOT / "asmh/verify/images/repo-python"
 ICTL = {"id": "asmh-integration-controller", "kind": "service"}
 
 
 def python_image() -> str:
-    """The Python discovery image, built from its committed, hash-pinned recipe when this host does not have it."""
-    if subprocess.run(["docker", "image", "inspect", PYTHON_IMAGE], capture_output=True).returncode:
-        subprocess.run(["bash", str(ROOT / "asmh/verify/images/repo-python/build.sh"), PYTHON_IMAGE], check=True)
-    return PYTHON_IMAGE
+    """The Python discovery image of the committed, hash-pinned recipe; built when this host has none or one of another recipe (build.sh
+    labels the image with the recipe's digest: a test on an old image would prove nothing about the recipe)."""
+    recipe = hashlib.sha256(b"".join(p.read_bytes() for p in [RECIPE / "Dockerfile", *sorted(RECIPE.glob("requirements*.txt"))])).hexdigest()
+    has = subprocess.run(["docker", "image", "inspect", "-f", '{{index .Config.Labels "asmh.recipe"}}', PYTHON_DISCOVERY_IMAGE],
+                         capture_output=True, text=True).stdout.strip()
+    if has != recipe:
+        subprocess.run(["bash", str(RECIPE / "build.sh"), PYTHON_DISCOVERY_IMAGE], check=True)
+    return PYTHON_DISCOVERY_IMAGE
 
 
 def commit_tree(root: Path) -> str:

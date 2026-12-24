@@ -43,8 +43,47 @@
     ],
     "signature": {
      "operation": "^GET /approvers"
-    }
+    },
+    "accepts": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       1200,
+       "1200"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": "(?i)approver|count|number|required|needed",
+      "whole": true,
+      "holds": [
+       2,
+       "2 approvers"
+      ],
+      "refuses": [
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)\\btwo\\b|\\b2\\b|second|limit|above|exceed"
+    ]
    }
+  },
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "\\b2 approvers\\b"
+   ]
   },
   "sources": [
    {
