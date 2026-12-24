@@ -1,6 +1,6 @@
 """S2.1.1, AT-FR-RU-01 on the owner's KVM runner only (named kvm_*.py so the CI suite never collects it): the composed plane's
-repository index job itself runs the discovered commands in Firecracker microVMs and records them VALIDATED. Written on a machine without
-/dev/kvm: NEVER RUN when it was committed.
+repository index job itself runs the discovered commands in Firecracker microVMs and records them VALIDATED. It passed for
+all seven evaluation repositories on 2026-12-24 (workflow kvm-phase2, run 51644017287, commit 88057f08).
 
     tools/build_trial_rootfs.sh OUT && asmh/verify/images/repo-python/rootfs.sh OUT
     ASMH_BENCH_ARTEFACTS=<bench_env fetch dir> ASMH_REPO_ROOTFS=OUT/repo-rootfs.ext4 ASMH_EVAL_REPO_CACHE=<dir> \\

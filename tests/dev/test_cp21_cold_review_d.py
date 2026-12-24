@@ -50,8 +50,8 @@ def test_every_covered_criterion_needs_its_own_current_pass_record(q, monkeypatc
     extra = q.crit[:-1] + "9"                                    # a second criterion TO-ADD covers
     real_scope, real_crit = PQ.system_scope, PQ.in_scope_criteria
 
-    def scope(comp_, criteria):
-        sc = real_scope(comp_, tuple(c for c in criteria if c != extra))
+    def scope(comp_, criteria, **kw):
+        sc = real_scope(comp_, tuple(c for c in criteria if c != extra), **kw)
         sc["obligation_criteria"]["TO-ADD"] = sc["obligation_criteria"]["TO-ADD"] + [extra]
         return sc
 

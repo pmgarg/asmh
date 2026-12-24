@@ -321,7 +321,8 @@ class TransitionEngine:
     def __init__(self, store: StateStore, *, guards: Mapping[str, GuardFn], effects: Mapping[str, EffectFn],
                  model: K2Model | None = None, partner_fields: Mapping[tuple[str, str], str] | None = None,
                  partner_resolvers: Mapping[tuple[str, str], Callable[[ReadView, Projection], str | None]] | None = None,
-                 enabled_phase: int = RUNTIME_PHASE, entity_overlays: Mapping[str, Overlay] | None = None):
+                 enabled_phase: int = RUNTIME_PHASE, entity_overlays: Mapping[str, Overlay] | None = None,
+                 deployed_phase: int | None = None):
         self.store, self.k2 = store, model or k2()
         # checkpoint 24 (FR-DT-01): every core-entity write is validated against its K5 schema before its event is
         # appended (asmh.core.entities). `entity_overlays`: owner-approved schema overlays by entity type (CR-0012)
@@ -333,6 +334,9 @@ class TransitionEngine:
         self.state_recorders: dict[str, Callable[[ReadView, Command, Projection, Mapping[str, Any]],
                                                  Mapping[str, Any] | None]] = {}
         self.enabled_phase = enabled_phase          # later phases only in contract tests (asmh.core.enablement)
+        # the phase the control plane is deployed at: its rules decide how a committed design is read (is_tested_command) and what an
+        # agent is told. A plane of phase 1 can run on code that already has phase 2
+        self.deployed_phase = enabled_phase if deployed_phase is None else deployed_phase
         self.guards, self.effects = dict(guards), dict(effects)
         self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
         self.partner_resolvers = {("project", "release"): promoting_release, **dict(partner_resolvers or {})}

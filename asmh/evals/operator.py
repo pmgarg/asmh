@@ -170,6 +170,7 @@ class EvaluationOperator:
         self.reviews = tuple(next((d["subjects"] for d in self.rule["decides"] if d["kind"] == "REVIEW"), ()))
         named = next((d["grant_when"] for d in self.rule["decides"] if d["kind"] == "TEST_REVIEW"), ())
         self.tier_check = PHASE2_TIER_CHECK if PHASE2_TIER_CHECK in named else TIER_CHECK
+        self.phase = 2 if PHASE2_TIER_CHECK in named else 1          # the phase the approved rule was written for
         self.log: list[OperatorDecision] = []
         self._acted: set[tuple[str, str]] = set()
 
@@ -556,7 +557,7 @@ class EvaluationOperator:
             return out
         crit = approved_criteria(view, pid)
         # C10.19: whether an ALTERNATIVE selection is approved is the architecture review's decision; P07 checks both
-        cov = derive_coverage(comp, crit, alternatives_approved=True) if crit else {"verdict": "NO_CRITERIA"}
+        cov = derive_coverage(comp, crit, alternatives_approved=True, phase=self.phase) if crit else {"verdict": "NO_CRITERIA"}
         out["design_coverage_complete"] = "" if cov.get("verdict") == "COMPLETE" else (
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))

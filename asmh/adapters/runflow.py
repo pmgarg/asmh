@@ -554,7 +554,7 @@ class EngineRunSink:
                 return [f"no task {run.task_id}"]
             try:
                 return submission_findings(ReadView(u), {**thaw(task.data), "id": task.entity_id},
-                                           str(p.get("kind")), p.get("body"), run_id=run.run_id)
+                                           str(p.get("kind")), p.get("body"), run_id=run.run_id, phase=self.engine.deployed_phase)
             except (KeyError, TypeError, ValueError) as e:         # a malformed body: the pipeline's K5 check names it
                 return [] if p.get("kind") else [f"proposal has no kind ({e!r})"]
 

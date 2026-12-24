@@ -231,7 +231,7 @@ def score_case(case: Mapping[str, Any], seen: Mapping[str, Any] | None) -> dict[
                             *vacuous(comp), *([] if ifaces else ["the design has no interface"])])
 
     # ---- SR-10 over every approved criterion
-    problems, cli = [], cli_only_criteria(comp)
+    problems, cli = [], cli_only_criteria(comp, phase=2)
     levels = ref.get("levels") or {}
     for key, c in sorted(keys.items()):
         exp = expected_obligations(comp, [c])

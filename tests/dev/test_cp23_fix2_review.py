@@ -347,8 +347,8 @@ def test_an_owner_grant_of_a_capability_gap_is_the_owners_listed_change():
 
 
 def test_agents_are_told_up_front_that_phase_1_cannot_verify_nfr_targets():
-    from asmh.context.task_context import DELIVERABLES, NFR_PHASE1_RULE
-    assert NFR_PHASE1_RULE in DELIVERABLES["ELICITATION"] and NFR_PHASE1_RULE in DELIVERABLES["DESIGN"]
+    from asmh.context.task_context import NFR_PHASE1_RULE, deliverables
+    assert all(NFR_PHASE1_RULE in deliverables(1)[k] for k in ("ELICITATION", "DESIGN"))
 
 
 # --------------------------------------------------------------------------------------------- Fruntime-02 composed

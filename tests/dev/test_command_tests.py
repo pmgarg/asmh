@@ -5,8 +5,10 @@ controller's runner. The candidate supplies only the installed file. Probed: a s
 command that writes files, a Python command, a served interface, and phase 1."""
 from __future__ import annotations
 
+import ast
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +17,11 @@ from asmh.verify import testhost_tests as T
 from asmh.verify.api import TEST_HOST_CHECK, cli_only_criteria, obligation_route, is_tested_command
 from asmh.verify.manifest import cli_only_errors
 from asmh.verify.obligations import command_criteria
+from asmh.verify.system import system_scope
+from asmh.core.api import InMemoryStateStore
+from tests.dev import test_integration_flow as IF
+
+ROOT = Path(__file__).resolve().parents[2]
 
 OK = {"status": "PASS", "exit_code": 0, "stdout": "5\n", "stderr": "", "json": 5, "crash": False, "timed_out": False}
 CMD = {"id": "IF-T", "kind": "CLI_COMMAND", "name": "total", "realises": ["R.AC1"], "binding": {"language": "CPP", "encoding": "BINARY"},
@@ -107,3 +114,42 @@ def test_coverage_needs_a_tier_2_obligation_and_product_validation_still_observe
     assert cli_only_errors({}, comp["interfaces"], lambda x: True, cli_checks=True)               # no journey or check: refused
     two = {**comp, "interfaces": comp["interfaces"] + [{**copy.deepcopy(CMD), "id": "IF-I", "semantics": {"pure": False, "state_effects": ["installs"]}}]}
     assert COV.cli_only_criteria(two) == cli_only_criteria(two["interfaces"]) == {"R.AC1"}             # one of its commands writes
+
+
+# ------------------------------------------------------------------ review 4, D-6: a plane of phase 1 on this code
+def test_at_phase_1_a_pure_native_command_keeps_the_journey_in_every_reader():
+    """What phase 1's line decides: the criterion belongs to CR-0018's product-validation journey (and P07
+    refuses the design, because phase 1 builds Python only). Trusted: the plane's deployed phase."""
+    comp, ob = _design()
+    i = comp["interfaces"][0]
+    assert not is_tested_command(i, phase=1) and not COV.is_tested_command(i, phase=1)
+    assert cli_only_criteria([i], phase=1) == COV.cli_only_criteria(comp, phase=1) == {"R.AC1"}
+    assert "runs Python only" in obligation_route(ob, comp, criteria_texts=TEXTS, phase=1)[1]        # the journey's route, then its needs
+    scope = {p: system_scope(comp, ("R.AC1",), phase=p) for p in (1, 2)}
+    assert [e["id"] for e in scope[1]["expected"]] == [] and [e["id"] for e in scope[2]["expected"]] == ["TO-1"]
+    ob["tier"] = 1
+    assert COV.derive_coverage(comp, ["R.AC1"], phase=1)["criteria_without_test_obligation"] == []
+    assert COV.derive_coverage(comp, ["R.AC1"], phase=2)["criteria_without_test_obligation"] == ["R.AC1"]
+
+
+READERS = {"is_tested_command", "cli_only_criteria", "current_cli_only_criteria", "derive_coverage", "satisfaction", "check_submitted_report", "system_scope",
+           "task_expected", "configuration_problems", "criteria_by_product_validation", "submission_findings", "instruction_lines", "objective_text"}
+
+
+def test_every_reader_of_a_design_in_the_product_code_says_the_phase():
+    """A call that leaves the phase out reads the design by this code's newest phase, whatever the plane is deployed at."""
+    seen, silent = set(), []
+    for f in sorted((ROOT / "asmh").rglob("*.py")):
+        for n in ast.walk(ast.parse(f.read_text())):
+            if isinstance(n, ast.Call) and (name := getattr(n.func, "id", getattr(n.func, "attr", None))) in READERS:
+                seen.add(name)
+                if "phase" not in {k.arg for k in n.keywords}:
+                    silent.append(f"{f.relative_to(ROOT)}:{n.lineno} {name}")
+    assert silent == [] and seen >= READERS - {"satisfaction", "criteria_by_product_validation"}
+
+
+@pytest.mark.parametrize("phase", [1, 2])
+def test_the_plane_hands_its_deployed_phase_to_every_reader(phase, base_registry):  # noqa: F811
+    store = InMemoryStateStore()
+    p = IF.Platform(store, policy_engine=IF._policy_engine(base_registry, store), deployed_phase=phase)
+    assert p.cp.engine.deployed_phase == phase

@@ -566,9 +566,9 @@ class DesignCompiler:
             cat = build_catalogue(view, pid, repo)
             res, errs = compile_proposal(view, pid, proposal, cat["entries"], version=version, at=at)
             if res is not None and not errs:
-                errs = list(validate_design_compilation(res.compilation)) or DS.configuration_problems(res.compilation)
+                errs = list(validate_design_compilation(res.compilation)) or DS.configuration_problems(res.compilation, phase=2)
                 # an undecided ALTERNATIVE is no error of the author: P07 keeps it closed until its review (C10.19)
-                cov = derive_coverage(res.compilation, DS.approved_criteria(view, pid), alternatives_approved=True)
+                cov = derive_coverage(res.compilation, DS.approved_criteria(view, pid), alternatives_approved=True, phase=2)
                 errs += [f"{k}: {v}" for k, v in cov.items() if v and k not in ("verdict", "unresolved_low_confidence")]
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
@@ -729,7 +729,7 @@ class DesignCompiler:
             if comp is None or not crit or (prior is not None and self._report_problem(view, pid, rec, comp, crit,
                                                                                       alt, verdict=False) is None):
                 return []
-        report, findings = coverage_report(comp, crit, project_id=pid, version=prior.version + 1 if prior else 1,
+        report, findings = coverage_report(comp, crit, phase=2, project_id=pid, version=prior.version + 1 if prior else 1,
                                            compilation_ref={"artifact_id": rec.entity_id, "digest": record_digest(comp)},
                                            alternatives_approved=alt, now=self.clock())
         k5().validate("artifacts/design-coverage-report.schema.json", report)
@@ -834,8 +834,8 @@ class DesignCompiler:
         if (rep.get("compilation") or {}).get("digest") != record_digest(comp) \
                 or rep["compilation"].get("artifact_id") != rec.entity_id:
             return "the controller's coverage report is of another version of the design"
-        bad = check_submitted_report(rep, comp, criteria, alt)
-        if bad or rep.get("verdict") != derive_coverage(comp, criteria, alt)["verdict"]:
+        bad = check_submitted_report(rep, comp, criteria, alt, phase=2)
+        if bad or rep.get("verdict") != derive_coverage(comp, criteria, alt, phase=2)["verdict"]:
             return "the coverage report is stale: " + "; ".join(bad[:4] or ["verdict"])
         return f"design coverage is {rep['verdict']}" if verdict and rep.get("verdict") != "COMPLETE" else None
 

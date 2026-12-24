@@ -787,7 +787,7 @@ def _reaches(route: str, interface: Mapping, compilation: Mapping) -> bool:
     if route == BLACK_BOX_TEST and served_over_network(interface):
         return True
     if route == TEST_HOST_CHECK and kind == "CLI_COMMAND":
-        return is_tested_command(interface)
+        return is_tested_command(interface, phase=NATIVE_PHASE)                # only that phase has the route
     return kind in CAPABILITIES[route].get("interface_kinds", frozenset())
 
 
@@ -802,7 +802,7 @@ def _can_trigger(route: str, interface: Mapping, compilation: Mapping) -> str | 
     if route == BLACK_BOX_TEST and not served_over_network(interface):
         return (f"it is a {kind} interface not served over the candidate's network interface, so a controller-observed "
                 "test cannot call it")
-    if route == TEST_HOST_CHECK and kind == "CLI_COMMAND" and not is_tested_command(interface):
+    if route == TEST_HOST_CHECK and kind == "CLI_COMMAND" and not is_tested_command(interface, phase=NATIVE_PHASE):
         return "it is a CLI_COMMAND the design does not declare pure and without state effects, in C or C++"
     if route == PRODUCT_JOURNEY and kind != "CLI_COMMAND":
         return f"it is a {kind} interface, and a product-validation journey triggers only CLI_COMMAND interfaces"
@@ -1298,10 +1298,10 @@ def _choose(obligation: Mapping, compilation: Mapping, phase: int = 1) -> tuple[
     crit = list(obligation.get("criteria") or ())
     ifs = _interfaces(obligation, compilation)
     kinds = {i.get("kind") for i in ifs}
-    if crit and set(crit) <= cli_only_criteria(compilation.get("interfaces")):
+    if crit and set(crit) <= cli_only_criteria(compilation.get("interfaces"), phase=phase):
         return PRODUCT_JOURNEY, None                                     # CR-0018
     if phase >= NATIVE_PHASE and ifs and (all(native_library(i) for i in ifs) or all(
-            is_tested_command(i) and not served_over_network(i) for i in ifs)):
+            is_tested_command(i, phase=phase) and not served_over_network(i) for i in ifs)):
         return TEST_HOST_CHECK, None                                     # S2.7.4; its needs are checked like any route's
     if phase >= PROTOCOL_PHASE and _speaks_protocol(ifs, compilation) and (tier != 1 or any(
             i.get("kind") == "PROTOCOL_MESSAGE" for i in ifs)):

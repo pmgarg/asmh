@@ -75,7 +75,7 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
         if comp is None:
             problems.append(f"no current design compilation: {why}")
         else:
-            sc = system_scope(comp, criteria)
+            sc = system_scope(comp, criteria, phase=phase)
             cli = tuple(sc["cli_criteria"])
             by_id = {o["id"]: o for o in comp.get("test_obligations") or () if isinstance(o, Mapping) and o.get("id")}
             texts = criteria_texts(view, project_id)     # N4-04: routed with the approved criteria texts

@@ -987,7 +987,7 @@ class ControlPlane:
         # FR-DT-01: every core-entity write is validated against its K5 schema (asmh.core.entities); B's CR-0012
         # overlay decides an approval the evaluation operator decided; the requirement's approver is recorded at Q02
         # (B: the current SPEC approval's) and Q06 (C: the derivation's)
-        self.engine = TransitionEngine(self.store, guards=guards, effects=effects,
+        self.engine = TransitionEngine(self.store, guards=guards, effects=effects, deployed_phase=self.deployed_phase,
                                        entity_overlays={"approval": approval_operator_overlay,
                                                         "waiver": approval_operator_overlay})
         # owner decision 4 (CR-0039 item 1): a started run's model and settings are recorded by R04 (the runtime's start
@@ -2103,7 +2103,7 @@ class ControlPlane:
         crit = approved_criteria(view, project_id)
         alt_ok = DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,                 # P07's rule
                                        compiler=self.design_compiler).alternatives_approved(view, project_id, rec, comp, crit)
-        cov = derive_coverage(comp, crit, alternatives_approved=alt_ok)
+        cov = derive_coverage(comp, crit, alternatives_approved=alt_ok, phase=self.deployed_phase)
         report = {"artifact_type": "DesignCoverageReport", "compilation": ref, "verdict": cov["verdict"],
                   "checked_by": {"id": "asmh-control-plane", "kind": "service"}}
 

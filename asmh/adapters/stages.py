@@ -261,7 +261,7 @@ def _body_schema_rel(kind: str) -> str:
     return "proposals/" + kind.replace(".", "-").replace("_", "-") + ".schema.json"
 
 
-def _derived(view, task, kind, body) -> list[str]:
+def _derived(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     try:
         return derived_field_findings(_body_schema_rel(kind), thaw(body))
     except (OSError, KeyError, IndexError):
@@ -271,7 +271,7 @@ def _derived(view, task, kind, body) -> list[str]:
 MAX_PLAN_DEPTH = 3                  # LLD C09.2 rule 2 (d(v) <= 3)
 
 
-def _research_plan(view, task, kind, body) -> list[str]:
+def _research_plan(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     plan = thaw(body).get("plan") if isinstance(body, Mapping) else None
     if not isinstance(plan, Mapping):
         return []
@@ -328,7 +328,7 @@ def _research_plan(view, task, kind, body) -> list[str]:
     return out
 
 
-def _design_coverage(view, task, kind, body) -> list[str]:
+def _design_coverage(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """SR-01 coverage (A's derive_coverage, the function P07 and the rework controller use) of the submitted
     compilation against the project's APPROVED criteria. An ALTERNATIVE realisation is counted as approved here (it
     needs a comparison approval the run cannot give); P07 stays the strict check."""
@@ -342,14 +342,14 @@ def _design_coverage(view, task, kind, body) -> list[str]:
     crit = approved_criteria(view, str(task.get("project_id")))
     if crit:
         try:
-            cov = derive_coverage(comp, crit, alternatives_approved=True)
+            cov = derive_coverage(comp, crit, alternatives_approved=True, phase=phase)
         except (KeyError, TypeError) as e:
             return out + [f"coverage cannot be derived: {e!r}"]
         out += [f"{k}: {v}" for k, v in cov.items() if k != "verdict" and v]
     return out
 
 
-def _report_review(view, task, kind, body) -> list[str]:
+def _report_review(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """What the automated specification review finds once this elicitation report is the linked one, beyond what
     it finds on the requirements alone: OPEN BLOCKING/MAJOR ambiguities, OPEN conflicts, UNANSWERED questions."""
     from asmh.req.api import check_set, review_sets
@@ -362,7 +362,7 @@ def _report_review(view, task, kind, body) -> list[str]:
     return [f for f in check_set(reqs, rep)["findings"] if f not in before]
 
 
-def _draft_review(view, task, kind, body) -> list[str]:
+def _draft_review(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """requirement.draft: what the review newly finds with this draft added (or replacing the draft it revises),
     against the other drafts AND the requirements already submitted (run 10: the SPEC can be submitted mid-run)."""
     from asmh.req.api import added_findings, review_sets, revisable_draft
@@ -374,11 +374,11 @@ def _draft_review(view, task, kind, body) -> list[str]:
     return added_findings(submitted + drafts, [{**thaw(body), "id": "this draft"}])
 
 
-def _constraint_entity(view, task, kind, body) -> list[str]:
+def _constraint_entity(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """constraint.add: refused while no evaluator for its check is registered (CR-0023: none in phase 1); then the
     checker name must be one the K5 constraint entity allows (the proposal body schema does not carry the enum)."""
     from asmh.req.api import constraint_refusal
-    why = constraint_refusal(body)                       # CR-0023: refused while no evaluator is registered
+    why = constraint_refusal(body, phase=phase)                       # CR-0023: refused while no evaluator is registered
     if why:
         return [why]
     b = thaw(body) if isinstance(body, Mapping) else {}
@@ -395,15 +395,15 @@ def CONSTRAINT_CHECKERS() -> tuple[str, ...]:                            # noqa:
     return tuple(ent["properties"]["checker"]["properties"]["name"]["enum"])
 
 
-# check name -> (proposal kind it applies to or "*", function(view, task, kind, body) -> findings). Names without an
+# check name -> (proposal kind it applies to or "*", function(view, task, kind, body, phase) -> findings). Names without an
 # entry here are owners' committer checks (listed in the table for the inventory; they already refuse in-run).
-def _id_refs(view, task, kind, body) -> list[str]:
+def _id_refs(view, task, kind, body, phase=RUNTIME_PHASE) -> list[str]:
     """Real-model run 9: every id-pattern field (body and committed schema), naming the allowed ids."""
     from asmh.adapters.id_refs import id_findings
     return id_findings(view, task, task.get("current_run_id"), kind, body)
 
 
-CHECKS: dict[str, tuple[str, Callable[[Any, Mapping[str, Any], str, Any], list[str]]]] = {
+CHECKS: dict[str, tuple[str, Callable[[Any, Mapping[str, Any], str, Any, int], list[str]]]] = {
     "id_refs": ("*", _id_refs),
     "derived_fields": ("*", _derived),
     "research_plan": ("research_plan.update", _research_plan),
@@ -432,8 +432,8 @@ CHECK_TEXT = {
     "discovery_intake": "the discovery rules above (the accepted request, personas, seed references)",
     "draft_review": "the specification review rules above for each draft",
     "report_review": "the report adds no specification-review finding (open ambiguity, conflict or question)",
-    "constraint_entity": ("no constraint.add in phase 1 (CR-0023): rules go in criteria or prohibitions"
-                          if RUNTIME_PHASE < 2 else "a constraint.add whose check this deployment evaluates (CR-0023)"),
+    "constraint_entity": ("no constraint.add in phase 1 (CR-0023): rules go in criteria or prohibitions",         # below phase 2, from phase 2
+                          "a constraint.add whose check this deployment evaluates (CR-0023)"),
     "research_plan": "the plan check above",
     "design_coverage": "the coverage check above",
     "planner_admission": "the task-graph admission checks (objectives, links, acyclic graph, risk, priorities)",
@@ -447,8 +447,8 @@ CHECK_TEXT = {
 }
 
 
-def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any, run_id: str | None = None
-                        ) -> list[str]:
+def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any, run_id: str | None = None,
+                        *, phase: int = RUNTIME_PHASE) -> list[str]:
     """Deterministic findings for a proposal of `kind` from a run of `task`, before the pipeline commits it. A task
     with no (enabled) row gets one finding: its proposals are refused."""
     ob = obligation_of(task)
@@ -460,18 +460,18 @@ def submission_findings(view: Any, task: Mapping[str, Any], kind: str, body: Any
     for name in ob.submission_checks:
         applies, fn = CHECKS.get(name, (None, None))
         if fn is not None and applies in ("*", kind):
-            out += fn(view, task, kind, body)
+            out += fn(view, task, kind, body, phase)
     return out
 
 
-def instruction_lines(task: Mapping[str, Any]) -> list[str]:
+def instruction_lines(task: Mapping[str, Any], *, phase: int = RUNTIME_PHASE) -> list[str]:
     """The generated part of a task's instruction: what completes the run and how it is checked (from the table)."""
     ob = obligation_of(task)
     if ob is None or not ob.enabled:
         return [f"This task kind ({stage_key(task)}) has no stage obligation: its runs are refused."]
     lines = [f"Completion: {ob.completion}. The harness refuses to complete the run before that; after 2 refused "
              "completions the run fails."]
-    named = [CHECK_TEXT.get(c, c.replace("_", " ")) for c in ob.submission_checks]
+    named = [t if isinstance(t, str) else t[phase >= 2] for t in (CHECK_TEXT.get(c, c.replace("_", " ")) for c in ob.submission_checks)]
     lines.append("Checked when you submit (a REJECTED answer lists every finding; fix and resend): "
                  + "; ".join(named) + ".")
     lines.append(f"Then: {ob.independent_decision}.")

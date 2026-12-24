@@ -1,5 +1,6 @@
 """S2.6.1 (FR-RS-08, AT-FR-RS-08; LLD C09.14 G03; SR-16): the research_experiment profile in Firecracker microVMs, on the owner's KVM
-runner only (named kvm_*.py: never collected by the suite). It has NOT been run. No provider call: the model is scripted.
+runner only (named kvm_*.py: never collected by the suite). It passed on 2026-12-24 (workflow kvm-phase2, runs
+51631859075 and 51644017287). No provider call: the model is scripted.
 
   ASMH_BENCH_ARTEFACTS=<dir with firecracker and the kernel> \\
   python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/ke tests/dev/kvm_research_experiment.py

@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import PolicyDenied, ReadView, Unavailable, new_id, thaw
+from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ReadView, Unavailable, new_id, thaw
 from asmh.verify.behaviour import expectations
 from asmh.verify.capabilities import unrouted_obligations
 from asmh.verify.native_verify import native_plan
@@ -125,14 +125,15 @@ def downstream_criteria(view: Any, task_id: str, project_id: str) -> set[str]:
             for c in tasks[tid].get("acceptance_criteria_refs") or ()}
 
 
-def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) -> list[dict]:
+def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping, *,
+                  phase: int = RUNTIME_PHASE) -> list[dict]:
     """C13.2 required obligations of one build task (run 19, three IMPLEMENTATION tasks from the planner): the test
     obligations covering the task's OWN criteria. An obligation that also covers a criterion realised by a task that
     depends on this one (it comes later in the plan) is verified there, not here, so the first task is never held to
     behaviour its successors build. When that would leave the task with no obligation at all, nothing is dropped (an
     empty set is never verifiable, INV-14): such a plan has tasks that cannot be verified on their own."""
     criteria = tuple(task.get("acceptance_criteria_refs") or ())
-    cli_only = cli_only_criteria(compilation.get("interfaces"))
+    cli_only = cli_only_criteria(compilation.get("interfaces"), phase=phase)
     # CR-0018: obligations of CLI-only criteria are satisfied only by the MERGE_CANDIDATE product-validation journey
     cli_obs = {o["id"] for o in compilation.get("test_obligations") or [] if cli_only_obligation(o, cli_only)}
     full = [e for e in expected_obligations(compilation, criteria) if e["id"] not in cli_obs]
@@ -160,7 +161,7 @@ def committed_task_expected(engine: Any, task_id: str) -> list[str] | None:
         comp, _why = _compilation(current_design_record(view, d["project_id"]))
         if comp is None:
             return None
-        return sorted(e["id"] for e in task_expected(view, comp, task_id, d))
+        return sorted(e["id"] for e in task_expected(view, comp, task_id, d, phase=engine.deployed_phase))
 
 
 def expected_set_problem(given: Any, committed: list[str]) -> str | None:
@@ -226,7 +227,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             run_id = d.get("current_run_id")
             result = run_result_of(view, d, run_id)
             comp, _why = _compilation(current_design_record(view, d["project_id"]))
-            expected = task_expected(view, comp, tid, d) if comp is not None else None
+            expected = task_expected(view, comp, tid, d, phase=engine.deployed_phase) if comp is not None else None
             approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
                         if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
             open_reviews = awaited_reviews_open(view, d)
@@ -256,7 +257,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         all_criteria = tuple(d.get("acceptance_criteria_refs") or ())
         # CR-0018: a CLI-only criterion has no protected test; the MERGE_CANDIDATE product-validation journey verifies it,
         # so level 2 does not look for one and a claim naming it is left to that journey (never a pass here)
-        cli_only = cli_only_criteria(comp.get("interfaces"))
+        cli_only = cli_only_criteria(comp.get("interfaces"), phase=engine.deployed_phase)
         criteria = tuple(c for c in all_criteria if c not in cli_only)
         # run 29: a protected test is filed under ONE criterion of its obligation; an expected obligation that also covers
         # a criterion of another task (TO-HEALTH: health + port) has its test filed there, so level 2, which selects

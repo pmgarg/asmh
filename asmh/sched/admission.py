@@ -335,7 +335,7 @@ class PlannerAdmission:
         approved = {r["id"]: r["version"] for r in approved_requirement_refs(view, pid)}
         project = view.projection("project", pid)
         request_ok = project is not None and project.data.get("request_accepted") is True
-        cli_only = current_cli_only_criteria(view, pid)
+        cli_only = current_cli_only_criteria(view, pid, phase=self.engine.deployed_phase)
         project_risk = None if project is None else project.data.get("risk_class")
         if project_risk not in RISK_ORDER:
             errs.append(f"risk: project risk class {project_risk!r} is not a known class (fail closed)")
