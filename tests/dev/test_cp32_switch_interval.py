@@ -56,3 +56,42 @@ def test_lock_handovers_behind_a_busy_thread_wait_far_less_under_the_bound(inter
     bound_switch_interval()
     fast = _handovers_behind_a_busy_thread()
     assert slow > 0.1 and fast < slow / 3, (slow, fast)
+
+
+@pytest.fixture
+def thresholds():
+    import gc
+    before = gc.get_threshold()
+    yield
+    gc.set_threshold(*before)
+
+
+def test_full_collections_are_bounded_never_lowered_or_disabled(thresholds):
+    import gc
+    from asmh.adapters.endpoints import FULL_COLLECTION_EVERY, bound_full_collections
+    gc.set_threshold(700, 10, 10)
+    assert bound_full_collections() == (700, 10, FULL_COLLECTION_EVERY)
+    gc.set_threshold(700, 10, 5000)
+    assert bound_full_collections() == (700, 10, 5000)
+    assert gc.isenabled()
+
+
+def test_full_collections_are_rarer_under_the_bound(thresholds):
+    """Long-lived churn (records that survive the young collections, as the conductor's rounds load) triggers far
+    fewer full collections under the bound."""
+    import gc
+    from asmh.adapters.endpoints import bound_full_collections
+
+    def full_collections() -> int:
+        before = gc.get_stats()[2]["collections"]
+        keep: list = []
+        for i in range(200_000):
+            keep.append({"i": i, "v": [i]})
+            if len(keep) > 20_000:
+                keep = keep[10_000:]
+        return gc.get_stats()[2]["collections"] - before
+    gc.set_threshold(700, 10, 10)
+    default = full_collections()
+    bound_full_collections()
+    bounded = full_collections()
+    assert default >= 2 and bounded < default, (default, bounded)

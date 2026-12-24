@@ -258,3 +258,20 @@ def test_permission_timing_records_each_answer_unchanged_and_summarises(monkeypa
     sink["runs"]["run_y"] = [{"ms": 300.0}, {"ms": 160.0}]
     s = timing_summary(sink)
     assert s["over_220_ms"] == 1 and s["over_150_ms"] == 2 and s["max_ms"] == 300.0
+
+
+def test_the_second_request_keeps_the_requirements_prohibitions_and_target():
+    """KVM 51647524400: the changed requirement carried the request's prohibitions; its new version must keep them
+    (and an NFR target), or the request coverage check refuses the spec."""
+    from tests.dev.e05_sdlc import SECOND_REQUEST, changed_body
+    d = {"title": "t", "kind": "NON_FUNCTIONAL", "priority": "MANDATORY", "source_refs": ["S6"], "assumption_ids": [],
+         "statement": "No other endpoints, no persistence, no authentication.",
+         "acceptance_criteria": [{"id": "R.C1", "given": "g", "when": "w", "then": "t"}],
+         "prohibitions": [{"id": "R.PR1", "rule": "no persistence"}, {"id": "R.PR2", "rule": "no authentication"}],
+         "quality_characteristic": "security", "target": {"metric": "m"}}
+    b = changed_body(d)
+    assert b["prohibitions"] == ["no persistence", "no authentication"]
+    assert b["statement"].endswith(SECOND_REQUEST)
+    assert b["acceptance_criteria"] == [{"given": "g", "when": "w", "then": "t"}]
+    assert (b["quality_characteristic"], b["target"]) == ("security", {"metric": "m"})
+    assert "prohibitions" not in changed_body({**d, "prohibitions": []})
