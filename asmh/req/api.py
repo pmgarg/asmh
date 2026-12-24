@@ -78,3 +78,8 @@ from asmh.req.trajectory import controller_events as trajectory_events, norm_hos
 
 __all__ += ["CheckEvidence", "ConstraintRegister", "constraint_evaluation_record", "diff_evidence", "norm_host",
             "trajectory_events", "trajectory_failures"]
+
+# S2.7.2: a run's controller events as an archive, and the trajectory monitor over it
+from asmh.req.trajectory_replay import read_log as read_event_log, replay as replay_event_log, write_log  # noqa: E402
+
+__all__ += ["read_event_log", "replay_event_log", "write_log"]

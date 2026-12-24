@@ -20,8 +20,10 @@ import pytest
 
 import asmh.verify.api as VAPI
 
+from asmh.core.api import ValidationError
 from asmh.evals import run_archive as RA
 from asmh.evals.run_archive import INVALIDATIONS_FORMAT, load, replay, write_archive
+from asmh.req.api import read_event_log, replay_event_log
 from asmh.thread.evidence import sign_revocation
 from asmh.verify.api import CONTROLLER
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -112,6 +114,18 @@ def test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_case
             assert b["problems"] == [] and b["attempt_id"] == t["attempt"] and b["obligation_id"] == t["obligation"]
             assert {"handle": t["handle"], "test_digest": t["test_digest"], "outcome": "PASS"} in [
                 {k: v for k, v in x.items() if k != "behaviour"} for x in b["tests"]]      # phase 2: what the verifier observed
+    # S2.7.2: the run's own event log is archived whole; the monitor reads it, and only it says what the run exercised
+    text = (d / "events.jsonl").read_text()
+    with p.store.read() as u:
+        head = u.events.since(0, project_id=p.prj)[-1].envelope["hash"]
+    log = read_event_log(text, expected_head=head)
+    assert {e["project_id"] for e in log} == {p.prj} and replay_event_log(log)["verdict"] != "FAIL"
+    with pytest.raises(ValidationError):
+        read_event_log("".join(text.splitlines(True)[:-1]), expected_head=head)
+    cut = tmp_path / "cut" / "run-t1"
+    shutil.copytree(d, cut)
+    (cut / "events.jsonl").unlink()
+    assert any("events.jsonl" in x or "seal" in x for x in RA.archive_problems(cut))
     assert set(a["evidence"]["records"]) == set(a["expected"]["evidence_ids"]) and not a["evidence"]["not_in_store"]
     assert set(a["evidence"]["tests"]) == set(a["evidence"]["records"])
     # CP21 P2-5: sealed with the runner key and verified at replay; every case of the real flow is a bound positive

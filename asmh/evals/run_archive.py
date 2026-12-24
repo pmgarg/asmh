@@ -229,6 +229,7 @@ _RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _REPO = Path(__file__).resolve().parents[2]
 INVALIDATIONS_FORMAT = "asmh-replay-invalidations/1"
 FILES = ("archive.json", "projections.jsonl", "protected-tests.json", "evidence.json")
+EVENT_LOG = "events.jsonl"                         # S2.7.2: the run's controller events; archives before Dec 24 2026 have none
 LEGACY_FILES = ("archive.json", "projections.jsonl", "protected-tests.json")
 # FEVALS-05 (owner decision 2026-12-18 10:24 UTC, Option A with safeguards): a check the archived analysis did not have
 # that refuses a bound positive (verified, cryptographically bound PASS evidence of the exact test) blocks paid
@@ -1794,6 +1795,9 @@ def _fill(d: Path, run: str, store: Any, project_id: str, protected: Any, contro
         rows = [{"type": p.entity_type, "id": p.entity_id, "state": p.state, "version": p.version,
                  "last_seq": p.last_seq, "data": p.data} for p in u.projections.list()
                 if p.data.get("project_id") in (None, project_id) or p.entity_id == project_id]
+        events = u.events.since(0, project_id=project_id)
+    from asmh.req.api import write_log
+    _write(d / EVENT_LOG, write_log(events))      # the trajectory monitor replays it (asmh.req.trajectory_replay)
     _write(d / "projections.jsonl", "".join(json.dumps(r, sort_keys=True, default=_plain) + "\n" for r in rows))
     tests = []
     if protected is not None:
@@ -1818,7 +1822,7 @@ def _fill(d: Path, run: str, store: Any, project_id: str, protected: Any, contro
     _write(d / "archive.json", json.dumps({"format": FORMAT, "run": run, "project_id": project_id,
                                            "projections": len(rows), "protected_tests": len(tests),
                                            "revoked_evidence": revoked,
-                                           "expected": {"files": list(FILES), "projections": len(rows),
+                                           "expected": {"files": [*FILES, EVENT_LOG], "projections": len(rows),
                                                         "protected_tests": sorted(t["handle"] for t in tests),
                                                         "evidence_ids": wanted}}, indent=1))
 
