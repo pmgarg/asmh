@@ -17,9 +17,11 @@ in the checkpoint's kvm-cells.md).
 Checkpoint 31, phase 1 exit gate E05 ("$0 full product SDLC", independent review of checkpoint 30): the last test runs
 tests/dev/e05_sdlc.py run_e05 on the same composition (every agent run in B's Firecracker microVM, every verification
 step on D's microVM executor, the scripted model behind the budgeted gateway): greenfield with a stop and restart
-while an approval waits, the owner's brownfield second request on the same project as a three-task DAG with a routed
-regression, signed evidence per criterion, the sealed run archive replayed at no model cost, zero charge and no
-dependency downgrade. Its per-scenario outcomes are added to the same report as its "E05" object (no other key is
+while an approval waits, the owner's brownfield second request on the same project as a four-task diamond DAG with a
+routed regression, signed evidence per criterion, the sealed run archive replayed at no model cost (and an altered or
+re-sealed archive refused), zero charge reconciled against the budget ledger and no downgrade of the admitted
+dependency. The E05 object also lists every stand-in and test port (stand_ins) and the fail-closed DENYs per run
+(fail_closed_retries). Its per-scenario outcomes are added to the same report as its "E05" object (no other key is
 written). ASMH_E05_LOCAL=1 runs that one test on Docker instead (Pi containers, the container verifier) for local
 development: `ASMH_E05_LOCAL=1 python -m pytest tests/dev/kvm_eval_trial.py -k e05`.
 The file has 7 tests; the workflow's pytest summary must say "7 passed".
