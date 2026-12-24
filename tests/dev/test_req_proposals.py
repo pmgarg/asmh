@@ -172,9 +172,18 @@ def test_discovery_is_judged_brownfield_from_committed_project_data(p):
         assert out["entity"] == "project" and thaw(p.proj("project", p.prj).data)["discovery_report_digest"]
 
 
-def test_phase1_refuses_constraint_add_and_records_nothing(p):
+@pytest.fixture
+def p1(store, tmp_path):
+    """The phase 1 plane: no constraint register evaluates anything on it."""
+    plat = Platform(store, workspace_of=lambda run: _workspace(tmp_path), deployed_phase=1)
+    plat.c = proposal_committers(plat.req)
+    return plat
+
+
+def test_phase1_refuses_constraint_add_and_records_nothing(p1):
     """CR-0023: the committer refuses every constraint in phase 1 (author-fixable ValidationError, so the ack is
     REJECTED with the message), and nothing is recorded."""
+    p = p1
     elic = to_requirements(p).entity_id
     body = {"statement": "No authentication.", "priority": "MANDATORY", "check_kind": "MANUAL",
             "evidence_type": "DIFF"}
@@ -185,9 +194,10 @@ def test_phase1_refuses_constraint_add_and_records_nothing(p):
         assert not list(u.projections.list("record:constraint"))
 
 
-def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p, monkeypatch):
+def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p1, monkeypatch):
     """With an evaluator registered for its check (a later phase), the committer records a valid K5 constraint."""
     import asmh.req.records as R
+    p = p1
     monkeypatch.setattr(R, "CONSTRAINT_EVALUATORS", frozenset({("RULE", "command_presence"), ("RULE", None)}))
     elic = to_requirements(p).entity_id
     body = {"statement": "Never call the payment provider from tests.", "priority": "MANDATORY",

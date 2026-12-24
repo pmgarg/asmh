@@ -1,4 +1,4 @@
-"""CR-0047: phase 2 runs with exactly the phase 1 data limits; phase 3 has no profile (nothing is admitted)."""
+"""CR-0048: phase 2 runs with exactly the phase 1 data limits; phase 3 has no profile (nothing is admitted)."""
 import dataclasses
 
 import pytest

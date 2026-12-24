@@ -681,7 +681,9 @@ def test_the_elicitation_instruction_names_the_review_rules_and_the_schemas_chec
     ent = json.loads((Path(__file__).resolve().parents[2]
                       / "asmh/schemas/k5/entities/constraint.schema.json").read_text())
     assert ent["properties"]["checker"]["properties"]["name"]["enum"]
-    assert "Do not send `constraint.add`" in text and "CR-0023" in text          # CR-0023: refused in phase 1
+    from asmh.context.task_context import CONSTRAINT_RULE_PHASE1, CONSTRAINT_RULE_PHASE2
+    assert "Do not send `constraint.add`" in CONSTRAINT_RULE_PHASE1 and "CR-0023" in CONSTRAINT_RULE_PHASE1
+    assert CONSTRAINT_RULE_PHASE2 in text and "check_kind MANUAL" in text and "rewrite it ONCE" in text      # phase 2
     for must in ("Given", "When", "Then", "observable outcome", "vague", "`quality_characteristic`", "`target`",
                  "title", "`assumption_ids`", "first report", "UNANSWERED"):
         assert must in text, must
@@ -1206,3 +1208,21 @@ def test_every_kind_a_phase_2_stage_row_names_has_a_committer_on_the_phase_2_pla
     for key, text in PHASE2_DELIVERABLES.items():
         named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & CONTRACT_KINDS
         assert named and named <= set(composed), (key, sorted(named - set(composed)))
+
+
+def test_a_compiled_design_refers_to_the_criteria_instead_of_repeating_their_words():
+    from asmh.context.task_context import design_view
+    given = "Claims of one cost centre are decided by the line manager of the claimant"
+    crit = {"R.AC1": {"id": "R.AC1", "given": given, "when": "approved", "then": "one audit entry"}}
+    contract = {"preconditions": [given], "trigger": {"ref": "POST /x"}}
+    d = {"nodes": [{"id": "RN-1", "scenarios": [{"criterion": "R.AC1", "steps": [{"given": given, "when": "approved"}]}]}],
+         "interfaces": [{"id": "IF-1", "name": given}],
+         "test_obligations": [{"id": "T2", "tier": 2, "criteria": ["R.AC1"], "contract": contract},
+                              {"id": "T1", "tier": 1, "criteria": ["R.AC1"], "contract": contract}]}
+    v = design_view(d, crit)
+    assert v["nodes"][0]["scenarios"][0]["steps"][0] == {"given": "[R.AC1 given]", "when": "approved"}
+    t2, t1 = v["test_obligations"]
+    assert t2["contract"] == {"preconditions": ["[R.AC1 given]"], "trigger": {"ref": "POST /x"}}
+    # what the design owner writes (tier 1 obligations, interfaces) is shown exactly as committed
+    assert t1 == d["test_obligations"][1] and v["interfaces"] == d["interfaces"] and "criterion_text" in v
+    assert design_view(d, {}) == d

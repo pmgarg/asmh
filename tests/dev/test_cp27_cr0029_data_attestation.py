@@ -282,7 +282,7 @@ def test_a_statement_for_another_project_or_repository_is_refused(tmp_path, iden
     with pytest.raises(PolicyDenied, match="repository"):  # AT-NFR-PR-06: NEGATIVE statement-for-another-repository-refused
         b.cp.admit_project_data(b.prj, st_b)
     packet = b.cp.data_admission_packet(b.prj, provenance="SYNTHETIC_FIXTURE", dataset=FIXTURE)
-    for field, value in (("phase", 2), ("phase_profile_digest", "sha256:" + "0" * 64)):
+    for field, value in (("phase", RUNTIME_PHASE + 1), ("phase_profile_digest", "sha256:" + "0" * 64)):
         other = json.loads(json.dumps(packet))
         other["statement"][field] = value
         from asmh.core.api import record_digest
@@ -365,9 +365,9 @@ def test_the_governance_profile_is_the_pinned_one_and_names_its_cr():
     assert prof.problem is None and "CUSTOMER_DATA" in prof.refused_classes
     cr = (DA.PHASE_PROFILE_PATH.parents[1] / "governance/change-requests/CR-0029.md").read_text(encoding="utf-8")
     assert cr.splitlines()[0].startswith("# CR-0029 ") and "(APPROVED)" in cr.splitlines()[0]
-    now = (DA.PHASE_PROFILE_PATH.parents[1] / "governance/change-requests/CR-0047.md").read_text(encoding="utf-8")
+    now = (DA.PHASE_PROFILE_PATH.parents[1] / "governance/change-requests/CR-0048.md").read_text(encoding="utf-8")
     assert "governance/phase-profile.json" in cr and "(APPROVED)" in now.splitlines()[0]
-    assert DA.PHASE_PROFILE_DIGEST in now and doc["phases"]["2"] == doc["phases"]["1"]      # CR-0047: phase 2 as phase 1
+    assert DA.PHASE_PROFILE_DIGEST in now and doc["phases"]["2"] == doc["phases"]["1"]      # CR-0048: phase 2 as phase 1
     overlay = "CR-0029.nfr-pr-06-phase1-data-admission.md"
     assert overlay in cr and "Owner-signed attestation" in cr and "2026-12-21 11:07:43 UTC" in cr
     text = (DA.PHASE_PROFILE_PATH.parents[1] / "governance/change-requests" / overlay).read_text(encoding="utf-8")

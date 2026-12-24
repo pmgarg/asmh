@@ -258,7 +258,7 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         records.check_proposer("constraint.add", t.get("role"), t.get("kind"))
         key, seed = _key(ctx, "constraint.add")
         intake = getattr(svc, "constraint_intake", None)          # phase 2: the plane's constraint register
-        why = records.constraint_refusal(ctx.body, **({"phase": records.CONSTRAINT_PHASE} if intake else {}))  # CR-0023
+        why = records.constraint_refusal(ctx.body, phase=records.CONSTRAINT_PHASE if intake else 1)  # CR-0023: only what this plane evaluates
         if why:                                          # kept (never dropped) for its one rewrite (CR-0024)
             rid = stable_id("con", seed)
             with svc.engine.store.read() as u:

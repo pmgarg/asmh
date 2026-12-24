@@ -51,7 +51,7 @@ class Flow:
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
         store = InMemoryStateStore()
         self.p = p = IF.Platform(store, evidence=self.evidence, policy_engine=IF._policy_engine(registry, store),
-                                 **({"deployed_phase": phase} if phase else {}))
+                                 deployed_phase=phase or 1)
         self.acks = []
         original = IF.to_requirements
 

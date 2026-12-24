@@ -193,6 +193,9 @@ def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_ca
     constraint.add is refused in run whatever its check, with a message naming an acceptance criterion and a
     requirement prohibition. The stage text no longer offers it."""
     import asmh.req.records as R
+    from asmh.context.task_context import CONSTRAINT_RULE_PHASE1
+    refusal = R.constraint_refusal
+    monkeypatch.setattr("asmh.req.api.constraint_refusal", lambda body: refusal(body, phase=1))      # as phase 1 runs it
     t = _task("ELICITATION")
     for body in ({"statement": "x", "priority": "MANDATORY", "check_kind": "RULE",
                   "checker": {"name": "path_filter", "params": {}}},
@@ -202,8 +205,7 @@ def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_ca
         assert "CR-0023" in f and "acceptance criterion" in f and "`prohibitions`" in f, f
     assert "constraint.add` for" not in DELIVERABLES["ELICITATION"]          # no longer offered
     assert "If a `constraint.add` was refused" in DELIVERABLES["ELICITATION"]   # CR-0024: the one rewrite
-    assert "Do not send `constraint.add`" in DELIVERABLES["ELICITATION"] and "`prohibitions`" in DELIVERABLES[
-        "ELICITATION"]
+    assert "Do not send `constraint.add`" in CONSTRAINT_RULE_PHASE1 and "`prohibitions`" in CONSTRAINT_RULE_PHASE1
     # a later phase that registers an evaluator lifts the refusal for that check only; the checker enum still applies
     monkeypatch.setattr(R, "CONSTRAINT_EVALUATORS", frozenset({("RULE", "path_filter"), ("RULE", "endpoint_surface_test")}))
     assert "path_filter" in CONSTRAINT_CHECKERS()

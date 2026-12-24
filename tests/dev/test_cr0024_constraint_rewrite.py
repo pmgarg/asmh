@@ -20,7 +20,7 @@ def crit(given, when, then):
 
 
 LIMIT = {"statement": "The service accepts at most 100 requests per minute from one client.", "priority": "MANDATORY",
-         "check_kind": "MANUAL", "evidence_type": "DIFF"}
+         "check_kind": "TEST", "evidence_type": "DIFF"}
 
 
 def refuse(p, elic, body=LIMIT, key="c1"):
@@ -101,14 +101,14 @@ def test_a_rewrite_that_changes_the_meaning_is_refused_and_escalates_never_loopi
 def test_a_reversed_prohibition_is_refused(p):
     elic = to_requirements(p).entity_id
     cid = refuse(p, elic, {"statement": "The service never writes files to disk.", "priority": "MANDATORY",
-                           "check_kind": "MANUAL", "evidence_type": "DIFF"}, key="c2")
+                           "check_kind": "TEST", "evidence_type": "DIFF"}, key="c2")
     body = draft_body(title="Files", statement="The service stores data.", source_refs=cite(cid),
                       acceptance_criteria=[crit(given="the service runs", when="a client posts data",
                                                 then="the service writes files to disk")])
     with pytest.raises(ValidationError, match="REVERSED|MISSING"):
         p.c["requirement.draft"](ctx(p, elic, "requirement.draft", body, key="d1"))
     ok_cid = refuse(p, elic, {"statement": "No authentication is required.", "priority": "MANDATORY",
-                              "check_kind": "MANUAL", "evidence_type": "DIFF"}, key="c3")
+                              "check_kind": "TEST", "evidence_type": "DIFF"}, key="c3")
     body = draft_body(title="No auth", statement="Every endpoint is open.", source_refs=cite(ok_cid),
                       prohibitions=["no authentication is required for any endpoint"])
     p.c["requirement.draft"](ctx(p, elic, "requirement.draft", body, key="d2"))

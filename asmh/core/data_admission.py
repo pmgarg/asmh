@@ -57,9 +57,9 @@ ADMISSION_RECORD = "data_admission"            # record:data_admission, id = the
 # ------------------------------------------------------------------------------------------- the phase profile
 PHASE_PROFILE_FORMAT = "asmh-phase-profile/1"
 PHASE_PROFILE_PATH = Path(__file__).resolve().parents[2] / "governance" / "phase-profile.json"
-# CR-0029, CR-0047 (phase 2 entry): the sha256 of governance/phase-profile.json as the owner approved it. Changed only
+# CR-0029, CR-0048 (phase 2 entry): the sha256 of governance/phase-profile.json as the owner approved it. Changed only
 # together with that file (an owner-reviewed governance change) by a reviewed code change.
-PHASE_PROFILE_DIGEST = "sha256:9f762ed887037b55334ffb17d1521fb170c1c62318fb5012ad3bdb8f69146df4"
+PHASE_PROFILE_DIGEST = "sha256:51c64c12e20d3ad42bdcae3800c75d82d1dd405e84abbd9e2383557d158f73a7"
 PROFILE_MAX_BYTES = 65536
 # K5 data classes (asmh/schemas/k5 common dataClass); SECRET is refused everywhere by its own rule (vault only)
 K5_DATA_CLASSES = frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET",

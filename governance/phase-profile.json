@@ -3,7 +3,7 @@
  "description": "The data-admission profile of each runtime phase (owner-protected; the code pins this file's sha256 in asmh/core/data_admission.py PHASE_PROFILE_DIGEST and refuses every data admission when it differs). admitted_provenance: what a project owner's signed data-admission statement may attest. admitted_classes: the K5 data classes the phase's stores accept and the model gateway may carry; every other class is refused on every route and by every store whatever the data protection status (SECRET lives only in the vault).",
  "format": "asmh-phase-profile/1",
  "owner_decision": "2026-12-21 11:07:43 UTC decision card (CP26-02): Owner-signed attestation - You sign a data statement per project with your owner key; the phase profile moves to a governance file. Stores also refuse customer data in phase 1.",
- "owner_decision_phase_2": "2026-12-24 04:40:05 UTC decision card (CR-0047): Yes, same data limits as phase 1 - I add a phase 2 entry to your protected data profile and set the code to run as phase 2, on the phase 2 branch only. You still merge the governance change.",
+ "owner_decision_phase_2": "2026-12-24 04:40:05 UTC decision card (CR-0048): Yes, same data limits as phase 1 - I add a phase 2 entry to your protected data profile and set the code to run as phase 2, on the phase 2 branch only. You still merge the governance change.",
  "phases": {
   "1": {
    "admitted_classes": [

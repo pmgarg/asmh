@@ -638,6 +638,8 @@ def requirement_view(data: Mapping[str, Any]) -> dict[str, Any]:
     made each item ~50 KB (cp21 scale preflight). The report's own verdict, findings and digests are kept."""
     from asmh.req.api import carrier_refs
     d = {k: v for k, v in thaw(data).items() if k != "project_id"}
+    if isinstance(d.get("review_set"), list):          # the ids of the whole set, the same on every requirement
+        d["review_set"] = f"{len(d['review_set'])} requirements reviewed together"
     review = d.get("review")
     cov = review.get("coverage") if isinstance(review, Mapping) else None
     if isinstance(cov, Mapping) and isinstance(cov.get("parts"), list):
@@ -647,6 +649,50 @@ def requirement_view(data: Mapping[str, Any]) -> dict[str, Any]:
         d["review"] = {**review, "coverage": {**{k: v for k, v in cov.items() if k not in ("parts", "requirements")},
                                               "parts_total": len(cov["parts"]), "parts_cited": cited}}
     return d
+
+
+CRITERION_TEXT_NOTE = ("In `nodes[].scenarios` and tier 2 `test_obligations` (both written by the design compiler, never part of "
+                       "a submission) the words of an acceptance criterion are shown as [<criterion id> given|when|then]; "
+                       "read them in that requirement's criteria.")
+MIN_SHARED_TEXT = 40
+
+
+def design_view(content: Mapping[str, Any], criteria: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """A compiled design as its context item shows it. The compiler repeats each criterion's given/when/then up to five
+    times (scenario, scenario step, contract), so the scale preflight's design (32 requirements x 3 criteria) was 269 KB
+    and the item cap cut its test obligations off. The repeated words are replaced by a reference to the criterion;
+    everything the design itself decides (ids, interfaces, signatures, triggers, tiers, order) is shown in full."""
+    d = dict(thaw(content))
+    used = False
+
+    def short(value, texts):
+        nonlocal used
+        if isinstance(value, Mapping):
+            return {k: short(v, texts) for k, v in value.items()}
+        if isinstance(value, list):
+            return [short(v, texts) for v in value]
+        if isinstance(value, str):
+            for text, mark in texts:
+                if text in value:
+                    value, used = value.replace(text, mark), True
+        return value
+
+    def texts_of(ids):
+        found = [(str(criteria[c][k]), f"[{c} {k}]") for c in ids if c in criteria for k in ("given", "when", "then")
+                 if len(str(criteria[c].get(k) or "")) >= MIN_SHARED_TEXT]
+        return sorted(found, key=lambda x: -len(x[0]))
+
+    d["nodes"] = [{**n, "scenarios": [short(sc, texts_of([sc.get("criterion")])) for sc in n.get("scenarios") or ()]}
+                  if n.get("scenarios") else n for n in d.get("nodes") or ()]
+    def tier2(o):        # its scenario_step only restates the criterion it names; empty contract members say nothing
+        o = {k: v for k, v in o.items() if k != "scenario_step"}
+        if isinstance(o.get("contract"), Mapping):
+            o["contract"] = {k: v for k, v in o["contract"].items() if v not in ([], {}, None)}
+        return short(o, texts_of(o.get("criteria") or ()))
+
+    d["test_obligations"] = [tier2(o) if o.get("tier") == 2 and set(o.get("criteria") or ()) & set(criteria) else o
+                             for o in d.get("test_obligations") or ()]
+    return {"criterion_text": CRITERION_TEXT_NOTE, **d} if used else dict(thaw(content))
 
 
 def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str]) -> str:
@@ -1041,9 +1087,20 @@ class TaskContext:
 
     def _design(self, u, pid, pdata, task) -> list[CandidateItem]:
         out = []
+        criteria = {c["id"]: c for r in self._project_requirements(u, pid) for c in r.data.get("acceptance_criteria") or ()
+                    if isinstance(c, Mapping) and c.get("id")}
+
+        def shown(rt, p):
+            d = {k: v for k, v in dict(p.data).items() if k != "project_id"}
+            if rt != "design_compilation" or not isinstance(d.get("content"), Mapping):
+                return d
+            compiled = d.get("compiled")
+            if isinstance(compiled, Mapping):            # the submission it was compiled from: the content shows its parts
+                d["compiled"] = {k: v for k, v in compiled.items() if k != "proposal"}
+            return {**d, "content": design_view(d["content"], criteria)}
         for rt, kind in zip(DESIGN_RECORDS, ("HANDOFF_SUMMARY", "INTERFACE_CONTRACT", "HANDOFF_SUMMARY")):
             out += [self._item(kind, f"{rt}/{p.entity_id}@{p.version}", rt.replace("_", " ").capitalize(), p.state,
-                               {k: v for k, v in dict(p.data).items() if k != "project_id"})
+                               shown(rt, p))
                     for p in self._records(u, rt, pid)]
         return out
 

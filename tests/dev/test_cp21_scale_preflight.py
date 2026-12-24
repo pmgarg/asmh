@@ -196,7 +196,7 @@ def build_project() -> dict[str, Any]:
     ifs, obs, nodes = [], [], []
     for i, rid in enumerate(rids):
         op = f"POST /cost-centres/cc{i:02d}/claims/{{claim_id}}/decision"
-        ifs.append(dict(iface0, id=f"IF-CC{i:02d}", name=f"decide a claim of CC-{i:02d}",
+        ifs.append(dict(iface0, id=f"IF-CC{i:02d}", kind="API_OPERATION", name=f"decide a claim of CC-{i:02d}",
                         location=f"service/decisions/cc{i:02d}.py", realises=crits_of[rid],
                         requirement_nodes=[f"RN-{i}"], signature={"operation": op, "event_in": f"IF-CC{i:02d}.requested", "event_out": f"IF-CC{i:02d}.done"},
                         semantics=dict(iface0["semantics"], operation=op, postconditions=[
@@ -211,7 +211,7 @@ def build_project() -> dict[str, Any]:
     comp["domain_profile"] = "GENERIC"
     rec = p.cp.design_compiler.commit(p.prj, comp, by=F.DESIGNER, idempotency_key="design-1")
     comp = F.thaw(rec.data)["content"]           # the obligations of both tiers and the order are the compiler's
-    p.cp.design_stage.step(p.prj)
+    F.review_compiled_design(p, rec.entity_id)
     # D's protected-test orders: one TEST_AUTHORING verification job per obligation (SR-15)
     orders = p.cp.protected_test_jobs({"tokens": 100000, "cost_usd": 1.0, "wall_seconds": 600}).order_missing(p.prj)
     assert sum(o.get("action") == "ORDERED" for o in orders) == len(comp["test_obligations"]) >= N_REQUIREMENTS, orders[:3]
@@ -327,6 +327,14 @@ def test_the_preflight_project_is_large_and_every_growing_stage_is_over_the_argu
         reqs = [r for r in u.projections.list("requirement") if r.data.get("project_id") == p.prj]
         designs = [x for t in ("design_compilation", "interface_contract", "architecture_decision")
                    for x in u.projections.list(f"record:{t}") if x.data.get("project_id") == p.prj]
+    # the compiled design reaches every stage that reads it whole: no obligation is lost to the per-item cap
+    for stage in ("DESIGN", "PLANNING", "IMPLEMENTATION", "REPAIR"):
+        (item,) = [v for k, v in json.loads(project["bundles"][stage].blob)["contents"].items()
+                   if k.startswith("design_compilation/")]
+        shown = json.loads(item.split("\n", 1)[1])["content"]
+        assert not CUT.search(item) and [o["id"] for o in shown["test_obligations"]] == [
+            o["id"] for o in project["design"]["test_obligations"]], stage
+        assert len(json.dumps(shown)) < len(json.dumps(project["design"])) / 2
     assert len(reqs) >= 30 and all(r.state == "APPROVED" and len(r.data["criteria"]) == N_CRITERIA for r in reqs)
     assert len(project["request"]) > 10000 and "Łukasz" in project["request"]
     assert len(designs) >= 10, len(designs)
@@ -343,7 +351,7 @@ def test_the_preflight_project_is_large_and_every_growing_stage_is_over_the_argu
                          for k in sorted({v["kind"] for v in cut.values()})},
             largest_cut_of=max((v["of"] for v in cut.values()), default=0))
         if stage in GROWING:
-            assert len(b.blob) > MAX_ARG_STRLEN + 60_000, (stage, len(b.blob))     # run 46's prompt: ~142 KB
+            assert len(b.blob) > MAX_ARG_STRLEN + 40_000, (stage, len(b.blob))     # run 46's prompt: ~142 KB
 
 
 # ------------------------------------------------------------------------------------------------ real Pi runs

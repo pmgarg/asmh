@@ -539,7 +539,8 @@ def protected_tests(p, content):
         req = reqs.get(c.split(".")[0])
         if req is None:                     # a criterion of no APPROVED requirement: no test (P07 stays closed)
             continue
-        t = ptest(criterion=c, req=req.entity_id, oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
+        t = ptest(criterion=c, req=req.entity_id, oid=o["id"], interface=o["interfaces"][0], project_id=p.prj,
+                  polarity=(o.get("contract") or {}).get("polarity") or "POSITIVE")
         t["requirement"]["version"] = req.data.get("version", 1)
         s.admit(PROTECTED_CONTROLLER, t, BODY, obligation=o, approved_criteria=p.criteria(),
                 critical=False)
@@ -553,14 +554,19 @@ def accepted_design(p, content=None, *, interfaces=("IF-APPROVE",)):
         return manual_design(p, content, interfaces=interfaces)
     rec = p.cp.design_compiler.commit(p.prj, content or compilation(p, interfaces), by=DESIGNER,
                                       idempotency_key=new_id("evt"))
+    review_compiled_design(p, rec.entity_id)
+    protected_tests(p, thaw(rec.data)["content"])
+    return rec.entity_id
+
+
+def review_compiled_design(p, rid):
+    """The design stage asks for the reviews, the reviewer grants them, the stage then registers the checks."""
     p.cp.design_stage.step(p.prj)
     for a in p.listing("approval"):
         if a.state == "REQUESTED" and a.data["kind"] == "REVIEW" and a.data["required_role"] == "reviewer" \
-                and a.data["subject"]["id"] == rec.entity_id:
+                and a.data["subject"]["id"] == rid:
             p.grant(a.entity_id, REVIEWER)
     p.cp.design_stage.step(p.prj)
-    protected_tests(p, thaw(rec.data)["content"])
-    return rec.entity_id
 
 
 def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
