@@ -15,7 +15,7 @@
   run 9: a DESIGN run refused at its run-token cap had no checkpoint, so the suspension was refused and the task stayed
   RUNNING with nothing able to move it). If no checkpoint can be taken (no port, no recorded context, no work tree) the
   suspension is still refused, the call is still refused (BudgetExhausted with `suspended: False` and the reason), and
-  every later reservation keeps failing, so nothing is spent past the limit.
+  every later reservation keeps failing, so nothing is spent past the limit. The owner is told at once (`tell`), once for the task.
 """
 from __future__ import annotations
 
@@ -57,6 +57,8 @@ class BudgetControl:
         # forwards nothing, and `stopped(run_id)` (the plane's suspension of a stopped run) runs under the plane lock.
         self.admission: Any = None
         self.stopped: Callable[[str], Any] | None = None
+        # (project_id, task_id, why): the owner is told of a task whose suspension for budget was refused, once for the task
+        self.tell: Callable[[str, str, str], Any] | None = None
 
     def compose_admission(self, admission: Any, stopped: Callable[[str], Any] | None = None) -> None:
         self.admission, self.stopped = admission, stopped
@@ -105,7 +107,20 @@ class BudgetControl:
                 exc.extensions["suspended"] = False
                 exc.extensions["suspension_refused"] = f"{type(why).__name__}: {why.detail}"
                 exc.extensions["suspension_failed"] = list(why.extensions.get("failed") or [])
+                self._tell(task_id, exc.extensions["suspension_refused"])
         raise exc
+
+    def _tell(self, task_id: str, why: str) -> None:
+        """Without this the owner would hear of the exhausted budget only after the lease expired and the task was started again up to
+        its limit. A task that is no longer running or verifying was moved by another writer: nothing to tell."""
+        with self.engine.store.read() as u:
+            t = ReadView(u).projection("task", task_id)
+        if self.tell is None or t is None or t.state not in ("RUNNING", "VERIFYING"):
+            return
+        try:
+            self.tell(t.data["project_id"], task_id, why)
+        except AsmhError:                     # the call stays refused; the next refused reservation tells again
+            pass
 
     def exhausted(self, task_id: str, *, reasons: list[str], need: Mapping[str, Any] | None = None) -> dict:
         """`need`: the reservation that was refused. T07 records it on the task (`suspension_need`), and the T11/T22

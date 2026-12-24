@@ -152,15 +152,24 @@ def scoped_mutants(generate: "Callable[..., list[Mutant]]", files: Mapping[str, 
 
 def change_covered(result: "MutationResult", results: Iterable[tuple[Mutant, str]], drawn: Iterable[Mutant],
                    rec: dict | None) -> tuple["MutationResult", dict | None]:
-    """(the result, the recorded scope with ``mutants_in_change``: how many judged mutants stand on a line the change touched). A change
-    that has mutation sites, of which none was judged, is not shown to be tested: never a PASS (owner decision 8)."""
+    """(the result, the recorded scope with ``mutants_in_change``: how many judged mutants stand on a line the change touched, and
+    ``killed_in_change``: how many of them the tests noticed). A change that has mutation sites, of which none was judged, is not shown
+    to be tested: never a PASS (owner decision 8). One whose mutants all survived is not tested, whatever the code around it scores:
+    FAIL. A single survivor alone decides nothing, as it may be equivalent; the record shows it."""
     if rec is None or "changed" not in rec:
         return result, rec
+    results = list(results)
     n = sum(1 for m, r in results if m.in_change and r in ("KILLED", "SURVIVED"))
+    k = sum(1 for m, r in results if m.in_change and r == "KILLED")
     if not n and result.outcome == "PASS" and any(m.in_change for m in drawn):
         result = replace(result, outcome="UNVERIFIABLE", failure_class="NOT_RUN",
                          detail="no mutant on the lines the task changed could be judged")
-    return result, {**rec, "mutants_in_change": n}
+    if n >= 2 and not k and result.outcome in ("PASS", "UNVERIFIABLE"):
+        result = replace(result, outcome="FAIL", failure_class="MUTATION_SCORE_LOW",
+                         detail=f"none of the {n} mutants on the lines the task changed was noticed by a test; survived: "
+                                + "; ".join(f"{m.path}:{m.line} {m.operator} {m.description}" for m, r in results
+                                            if m.in_change and r == "SURVIVED")[:600])
+    return result, {**rec, "mutants_in_change": n, "killed_in_change": k}
 
 
 def _drawn(sites: list, max_mutants: int, in_change: Callable[[Any], bool]) -> list:

@@ -53,6 +53,13 @@ class Deployment:
     dependency_config: str | os.PathLike | None
     problems: list[str] = field(default_factory=list)
 
+    def qualified_problems(self) -> list[str]:
+        """What a qualified trial still misses on this plane now: the event log's anchor, data protection, the model inventory. They
+        are ports or later steps of the caller (``log_anchor``, ``compose_data_protection``, the model gateway), and without them a
+        qualified trial refuses the plane (asmh.evals.production). Without the anchor a cut event log is not noticed, so the policy
+        bundle's rollback protection holds only against a changed log, not against an older copy of the whole store."""
+        return [*self.cp.recovery_problems(), *self.cp.data_protection_problems(), *self.cp.model_inventory_problems()]
+
     def verification_plane_of(self, *, qa_signers: ProtectedQaSigners, **ports: Any) -> Callable[[str], Any]:
         if qa_signers.checkout != self.checkout:
             raise PolicyDenied("the QA signers' register is checked against another checkout than this deployment's")
@@ -151,6 +158,8 @@ def main() -> int:
     print(f"the control plane starts; policy bundle in force: {d.registry.active()[0].version}")
     for why in d.problems:
         print(f"missing: {why}")
+    for why in d.qualified_problems():
+        print(f"a qualified trial also needs, composed by the runner: {why}")
     d.registry.close()
     return 0
 
