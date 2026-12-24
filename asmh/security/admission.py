@@ -28,6 +28,7 @@ POLICY_KEY = "dependencies.admission_policy"
 NA = "NOT_APPLICABLE"
 RANK = {"PERMITTED": 4, "ASSESSMENT_REQUIRED": 3, "UNKNOWN": 2, "PROHIBITED": 1, "NO_PERMISSION": 1}
 _EXACT = {"pypi": re.compile(r"^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?(\.post[0-9]+)?(\.dev[0-9]+)?$", re.I),
+          "other": re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}$"),       # a source archive: "<commit>.<tree>" (owner decision 6)
           "npm": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")}
 _SPDX_TOKEN = re.compile(r"\(|\)|[A-Za-z0-9.+:-]+")
 
@@ -169,6 +170,8 @@ class OrgContext:
     # pins ("github:owner/repo:workflow"), checked against verified provenance.
     registry_sources: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     trusted_publishers: Mapping[str, str] = field(default_factory=dict)
+    # owner decision 6 (2026-12-24): the only repositories a source archive may come from, "owner/name" exactly
+    source_repositories: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

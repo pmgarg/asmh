@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError, record_digest, thaw
+from asmh.verify import cxx_profile
 
 LEVELS3 = ("LOW", "MEDIUM", "HIGH")
 ISO25010 = ("FUNCTIONAL_SUITABILITY", "PERFORMANCE_EFFICIENCY", "COMPATIBILITY", "INTERACTION_CAPABILITY", "RELIABILITY",
@@ -62,8 +63,13 @@ WEB_SAAS_CHECK_ENV = {"browser-e2e": "browser", "accessibility-scan-wcag-2.2-aa"
 WEB_SAAS_CHECK_ITEMS = {"browser-e2e": "WEB-FUN-1", "api-contract-tests": "WEB-FUN-1",
                         "accessibility-scan-wcag-2.2-aa": "WEB-QLT-1", "load-and-resilience": "WEB-QLT-2",
                         "asvs-derived-security-requirements": "WEB-SEC-1", "multi-tenancy-isolation": "WEB-SEC-2"}
-CHECK_ENV = {"web-saas": WEB_SAAS_CHECK_ENV}
-CHECK_ITEMS = {"web-saas": WEB_SAAS_CHECK_ITEMS}
+CHECK_ENV = {"web-saas": WEB_SAAS_CHECK_ENV}                 # the one profile of phase 1 (CR-0046)
+CHECK_ITEMS = {"web-saas": WEB_SAAS_CHECK_ITEMS, cxx_profile.PROFILE: cxx_profile.CHECK_ITEMS}
+PHASE2_CHECK_ENV = {**CHECK_ENV, cxx_profile.PROFILE: cxx_profile.CHECK_ENV}       # owner decision 7: from phase 2 only
+# parts of a profile whose check is not defined yet: named in every plan record, never with an outcome (owner decision 7)
+NOT_YET_DEFINED = {cxx_profile.PROFILE: cxx_profile.NOT_YET_DEFINED}
+# profiles whose mandatory check without a result FAILS (owner decision 7); Web/SaaS keeps UNVERIFIABLE (phase 1)
+NO_RESULT_FAILS = frozenset({cxx_profile.PROFILE})
 OUTCOME_RANK = {"PASS": 0, "UNVERIFIABLE": 1, "FAIL": 2}
 
 
@@ -160,9 +166,9 @@ def derive_test_plan(project_id: str, risks: Iterable[Mapping], nfrs: Iterable[M
     pid = None
     if profile_definition is not None:
         pid = str(profile_definition.get("profile_id", "")).strip().lower()
-        env_of, item_of = CHECK_ENV.get(pid), CHECK_ITEMS.get(pid)
+        env_of, item_of = PHASE2_CHECK_ENV.get(pid), CHECK_ITEMS.get(pid)
         if env_of is None:
-            raise ValidationError(f"no executable domain profile {pid!r} (phase 1 has web-saas)")
+            raise ValidationError(f"no executable domain profile {pid!r} (there are {sorted(PHASE2_CHECK_ENV)})")
         checks = list(profile_definition.get("extra_checks") or [])
         unknown = [c for c in checks if c not in env_of]
         if unknown or set(env_of) - set(checks):
@@ -184,7 +190,7 @@ def plan_current(plan: TestPlan, risks, nfrs, profile_definition) -> bool:
 def profile_check_outcomes(plan: TestPlan, environments: Mapping[str, bool],
                            results: Mapping[str, str]) -> dict[str, tuple[str, str | None]]:
     """check -> (outcome, failure class). Environment unavailable (or not reported) -> FAIL ENVIRONMENT_UNAVAILABLE;
-    no controller result -> UNVERIFIABLE; only an explicit PASS is PASS."""
+    no controller result -> UNVERIFIABLE, or FAIL for a profile of ``NO_RESULT_FAILS``; only an explicit PASS is PASS."""
     out = {}
     for o in plan.mandatory_checks():
         if environments.get(o.environment) is not True:
@@ -192,7 +198,7 @@ def profile_check_outcomes(plan: TestPlan, environments: Mapping[str, bool],
             continue
         r = results.get(o.ref)
         out[o.ref] = ("PASS", None) if r == "PASS" else ("FAIL", "CHECK_FAILED") if r in ("FAIL", "ERROR") \
-            else ("UNVERIFIABLE", "NO_RESULT")
+            else ("FAIL" if plan.profile in NO_RESULT_FAILS else "UNVERIFIABLE", "NO_RESULT")
     return out
 
 
@@ -247,11 +253,13 @@ def risks_of(engine: Any, project_id: str) -> list[dict]:
     return sorted(RiskRegister(engine, project_id=project_id, now=lambda: "").entries(), key=lambda r: r["risk_key"])
 
 
-def profile_definition_of(profiles: Iterable[str]) -> Mapping | None:
+def profile_definition_of(profiles: Iterable[str], phase: int = 1) -> Mapping | None:
     """The definition of the active executable domain profile from its packaged, digest-checked bundle (None: no
-    profile active). More than one executable profile is refused (phase 1 has web-saas only)."""
+    profile active). More than one executable profile is refused; so is one whose bundle is not packaged (the C++ profile until
+    the owner merges its definition)."""
     from asmh.gates.api import builtin_bundle_path, read_bundle
-    names = sorted({str(p).strip().lower() for p in profiles or () if str(p).strip().lower() in CHECK_ENV})
+    executable = PHASE2_CHECK_ENV if phase >= 2 else CHECK_ENV
+    names = sorted({str(p).strip().lower() for p in profiles or () if str(p).strip().lower() in executable})
     if not names:
         return None
     if len(names) > 1:
@@ -259,12 +267,14 @@ def profile_definition_of(profiles: Iterable[str]) -> Mapping | None:
     return thaw(read_bundle(builtin_bundle_path(names[0])).definition)
 
 
-def runner_environments(executor: Any) -> dict[str, bool]:
+def runner_environments(executor: Any, native: Any = None) -> dict[str, bool]:
     """The environments the verification runner reports (``executor.environments()`` -> {name: bool}); a runner that
-    reports none has none: every domain environment is then unavailable (only an explicit True counts)."""
+    reports none has none: every domain environment is then unavailable (only an explicit True counts). ``native`` (phase 2):
+    the C++ toolchain, whose environment is there when its pinned image is."""
     fn = getattr(executor, "environments", None)
     env = fn() if callable(fn) else {}
-    return {str(k): v is True for k, v in dict(env or {}).items()}
+    out = {str(k): v is True for k, v in dict(env or {}).items()}
+    return out if native is None else {**out, **cxx_profile.environments(native)}
 
 
 @dataclass(frozen=True)
@@ -274,11 +284,11 @@ class ProjectPlan:
     profile: str | None
 
 
-def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str]) -> ProjectPlan:
+def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str], phase: int = 1) -> ProjectPlan:
     """The test plan in force for a project now, from committed state only (module doc). ``problem`` when the inputs
     refuse a plan (an unmeasurable NFR, two profiles, an unknown profile)."""
     try:
-        definition = profile_definition_of(profiles)
+        definition = profile_definition_of(profiles, phase)
         risks, nfrs = risks_of(engine, project_id), nfrs_of(view, project_id)
         if definition is None and not risks and not nfrs:
             return ProjectPlan(None, None, None)          # nothing to plan from: no plan obligation is added
@@ -309,5 +319,6 @@ def plan_problems(pp: ProjectPlan, environments: Mapping[str, bool], results: Ma
     rec = {"digest": pp.plan.digest(), "inputs_digest": pp.plan.inputs_digest, "profile": pp.profile,
            "obligations": [o.id for o in pp.plan.obligations],
            "checks": {c: {"outcome": o, "failure_class": cls} for c, (o, cls) in sorted(checks.items())},
-           "environments": dict(sorted(environments.items()))}
+           "environments": dict(sorted(environments.items())),
+           **({"not_defined": dict(NOT_YET_DEFINED[pp.profile])} if pp.profile in NOT_YET_DEFINED else {})}
     return worst, probs, fails, rec

@@ -47,7 +47,10 @@ _EXACT = re.compile(r"^(?:[0-9]+!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*(?:(
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 ADMISSION_RECORD = "dependency_admission"
 REVOCATION_RECORD = "dependency_admission_revocation"
-SCOPES = ("product", "scratch_experiment")
+TEST_SCOPE = "test_only"       # owner decision 6: a source archive placed for the test command, never installed into anything
+SCOPES = ("product", "scratch_experiment", TEST_SCOPE)
+SOURCE_ECOSYSTEM = "other"
+SOURCE_PIN = re.compile(r"^[0-9a-f]{40}\.[0-9a-f]{40}$")      # "<commit>.<tree>" (git object ids)
 REVOKERS = frozenset({"owner", "security_approver"})
 ADMISSION_ACTOR = {"id": "asmh-dependency-admission", "kind": "service"}
 
@@ -241,6 +244,8 @@ class EngineDependencyAdmissions:
                                   binds_digest=self._admission_binds(u, ca), now=self.clock())
             if why:
                 return f"ASK closure without a current granted review of its exact view: {why}"
+            if ca.scope == TEST_SCOPE and u.projections.get("approval", ca.approval("admission")).data.get("required_role") != "owner":
+                return "a source archive (unknown licence or facts) needs the owner's recorded decision"
         else:
             return f"closure decision {ca.decision} never authorises installation"
         if {k for k, _ in ca.approvals} - {"policy", "admission"} or len(ca.approvals) != len(set(ca.approvals)):
@@ -264,7 +269,7 @@ class EngineDependencyAdmissions:
             raise InstallRefused(f"closure decision {ca.decision}: never installable {list(ca.rules)[:10]}")
         if view is not None and record_digest(dict(view)) != ca.view_digest:
             raise InstallRefused("the dependency view does not match the admission's view digest")
-        _locked_checks(ca.artifacts)
+        _locked_checks(ca.artifacts, ca.scope)
         with self.engine.store.read() as u:
             why = self._authority(u, ca)
         if why:
@@ -314,7 +319,7 @@ class EngineDependencyAdmissions:
             why = self._authority(u, ca)
         if why:
             raise InstallRefused(f"admission {admission_id}: {why}")
-        _locked_checks(ca.artifacts)
+        _locked_checks(ca.artifacts, ca.scope)
         return ca
 
 
@@ -347,8 +352,14 @@ class InstallReport:
     command: tuple[str, ...]
 
 
-def _locked_checks(arts: Iterable[AdmittedArtifact]) -> None:
+def _locked_checks(arts: Iterable[AdmittedArtifact], scope: str = "product") -> None:
     for a in arts:
+        if (a.ecosystem == SOURCE_ECOSYSTEM) != (scope == TEST_SCOPE):
+            raise InstallRefused(f"{a.name}: a source archive is admitted with scope {TEST_SCOPE} only, and nothing else is")
+        if a.ecosystem == SOURCE_ECOSYSTEM:
+            if not a.name or not SOURCE_PIN.match(a.version) or not _SHA.match(a.sha256):
+                raise InstallRefused(f"{a.name or '?'}: a source archive is pinned by commit, tree and sha256")
+            continue
         if a.ecosystem != "pypi":
             raise InstallRefused(f"{a.name}: ecosystem {a.ecosystem!r} has no admission-bound installer in phase 1")
         if not a.name or not _EXACT.match(a.version):
@@ -429,6 +440,8 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     directory) from `wheelhouse`, the directory where the controller downloaded the artifacts it admitted. Raises
     InstallRefused and leaves `target` empty on any refusal."""
     ca = admissions.load(admission_id)
+    if ca.scope == TEST_SCOPE:
+        raise InstallRefused(f"admission {admission_id} is a source archive for tests: it is never installed")
     target = Path(target)
     if target.exists() and any(target.iterdir()):
         raise ValidationError(f"install target {target} is not empty")

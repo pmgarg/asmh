@@ -98,7 +98,7 @@ from asmh.sched.budget import BudgetControl
 from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
-from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
+from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials, SourceArchiveController,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
                                dependency_committers, require_paid_composition, sandbox_effects, transport_paid)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
@@ -1072,6 +1072,7 @@ class ControlPlane:
         self._gates: dict[str, GateService] = {}
         self._integration: dict[str, IntegrationController] = {}
         self._dependencies: dict[str, DependencyController] = {}
+        self._source_archives: dict[str, SourceArchiveController] = {}       # owner decision 6 (phase 2)
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
         self._data_protection: Any = None                  # compose_data_protection (cp22 Fpolicy-05)
@@ -3276,6 +3277,28 @@ class ControlPlane:
         merge tree: fail closed, never an unchecked merge)."""
         ctl = self._dependencies.get(project_id)
         return ctl.merge_check if ctl is not None else None
+
+    def source_archives(self, project_id: str, *, registry: Any, org: Any, wheelhouse: Any) -> Any:
+        """Owner decision 6 (phase 2): the project's controller for source archives its test command reads (B's
+        SourceArchiveController). It decides with the policy enforcement, admission policy and data admission of the project's
+        dependency controller, which must be composed first; the verification plane places what it admitted. Once per project."""
+        if self.deployed_phase < 2:
+            raise ValidationError("source archives for tests start in phase 2 (owner decision 6)")
+        base = self._dependencies.get(project_id)
+        if base is None:
+            raise ValidationError(f"source_archives: project {project_id} has no dependency controller (fail closed)")
+        if project_id in self._source_archives:
+            raise Conflict(f"project {project_id} already has a source archive controller")
+        ctl = SourceArchiveController(self.engine, project_id=project_id, pep=base.pep, approvals=self.approvals,
+                                      registry=registry, org=org, admission_policy=base.doc, wheelhouse=wheelhouse,
+                                      policy_input=base.policy_input, environment=base.env, clock=self.clock.dt)
+        self._source_archives[project_id] = ctl
+        return ctl
+
+    def source_archive_place(self, project_id: str) -> Callable[..., Any] | None:
+        """The verification plane's port: ``place(admission_id, target, subject=)`` of the project's source archive controller."""
+        ctl = self._source_archives.get(project_id)
+        return ctl.place if ctl is not None else None
 
     def _merge_binding_current(self, ctx: Any):
         """B's I01 MERGE check: the recheck of the intent's project's integration controller (none: refused)."""

@@ -1,0 +1,83 @@
+{
+  "artifact_type": "ProfileDefinition",
+  "schema_version": "1.0.0-draft.3",
+  "project_id": "prj_00000000000000000000000000",
+  "version": 1,
+  "created_at": "2026-12-24T00:00:00Z",
+  "produced_by": {
+    "principal": {
+      "id": "asmh-implementation",
+      "kind": "service"
+    }
+  },
+  "profile_id": "cpp-native",
+  "kind": "DOMAIN",
+  "domain": "CLI_OR_LIBRARY",
+  "interface_kinds": [
+    "LIBRARY_API",
+    "CLI_COMMAND"
+  ],
+  "layer_order": [
+    [
+      "LIBRARY_API"
+    ],
+    [
+      "CLI_COMMAND"
+    ]
+  ],
+  "test_levels": [
+    "unit",
+    "system"
+  ],
+  "verification_methods": [
+    {
+      "interface_kind": "LIBRARY_API",
+      "methods": [
+        "test-host-check",
+        "static-analysis",
+        "address-sanitizer",
+        "undefined-behaviour-sanitizer",
+        "thread-sanitizer"
+      ]
+    },
+    {
+      "interface_kind": "CLI_COMMAND",
+      "methods": [
+        "cli-output-check",
+        "static-analysis",
+        "address-sanitizer",
+        "undefined-behaviour-sanitizer",
+        "thread-sanitizer"
+      ]
+    }
+  ],
+  "extra_checks": [
+    "static-analysis",
+    "address-sanitizer",
+    "undefined-behaviour-sanitizer",
+    "thread-sanitizer"
+  ],
+  "gate_additions": [
+    {
+      "gate": "QUALITY",
+      "item": "CPP-QLT-1",
+      "mandatory": true
+    },
+    {
+      "gate": "QUALITY",
+      "item": "CPP-QLT-2",
+      "mandatory": true
+    },
+    {
+      "gate": "QUALITY",
+      "item": "CPP-QLT-3",
+      "mandatory": true
+    },
+    {
+      "gate": "QUALITY",
+      "item": "CPP-QLT-4",
+      "mandatory": true
+    }
+  ],
+  "removes_core_control": false
+}
