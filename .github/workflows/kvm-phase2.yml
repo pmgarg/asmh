@@ -77,7 +77,22 @@ jobs:
           mkdir -p "$HOME/.cache/asmh-eval-repos"
           export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_REPO_ROOTFS="$RUNNER_TEMP/rootfs/repo-rootfs.ext4"
           export ASMH_EVAL_REPO_CACHE="$HOME/.cache/asmh-eval-repos"
-          uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/kd --junitxml="$RUNNER_TEMP/kvm-results/repo-discovery.xml" tests/dev/kvm_repo_discovery.py
+          uv run --frozen python -m pytest -q -s -p no:cacheprovider --basetemp=/tmp/kd --junitxml="$RUNNER_TEMP/kvm-results/repo-discovery.xml" -k "not cxx" tests/dev/kvm_repo_discovery.py
+      - name: C++ discovery rootfs
+        id: cxxroot
+        if: always() && steps.rootfs.outcome == 'success'
+        run: |
+          bash asmh/verify/images/cxx-verifier/build.sh
+          bash asmh/verify/images/cxx-verifier/rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: The discovered commands of the C++ library and of simdjson in microVMs
+        if: always() && steps.cxxroot.outcome == 'success'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_REPO_ROOTFS="$RUNNER_TEMP/rootfs/repo-rootfs.ext4"
+          export ASMH_REPO_CXX_ROOTFS="$RUNNER_TEMP/rootfs/repo-cxx-rootfs.ext4" ASMH_DISCOVERY_TESTS=tests/dev/kvm_repo_discovery.py
+          PYTHON="$PWD/.venv/bin/python" bash tools/discovery_eval_repos.sh "$HOME/.cache/asmh-simdjson" -q -s --basetemp=/tmp/kx \
+            --junitxml="$RUNNER_TEMP/kvm-results/cxx-discovery.xml" -k cxx
       - name: KVM evidence artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

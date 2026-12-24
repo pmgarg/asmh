@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # AT-FR-RU-01 on the upstream evaluation repositories in one command (S2.1.1): fetch the pinned commits from github.com into CACHE_DIR, then
 # index them and run their discovered commands in the discovery containers. Extra arguments go to pytest (-k simdjson, -s, ...).
+# ASMH_DISCOVERY_TESTS=tests/dev/kvm_repo_discovery.py runs the microVM legs instead (KVM machine, with the variables that file names).
 # Usage: tools/discovery_eval_repos.sh CACHE_DIR [pytest arguments]
 # simdjson's commit is the protocol's (SLICE-2), its data the one its own dependencies/CMakeLists.txt pins.
 set -euo pipefail
@@ -22,4 +23,4 @@ data=$(sed -n 's/^import_dependency(simdjson-data simdjson\/simdjson-data \([0-9
 fetch https://github.com/simdjson/simdjson-data "${data:?no pinned commit of simdjson-data}" "$cache/simdjson-data"
 mkdir -p "$cache/upstream"
 ASMH_EVAL_REPO_CACHE="$cache/upstream" ASMH_SIMDJSON_GIT="$cache/simdjson" ASMH_SIMDJSON_DATA="$cache/simdjson-data" PYTHONPATH="$PWD" \
-  exec "$py" -m pytest -p no:cacheprovider "$@" tests/dev/discovery_eval_repos.py
+  exec "$py" -m pytest -p no:cacheprovider "$@" "${ASMH_DISCOVERY_TESTS:-tests/dev/discovery_eval_repos.py}"
