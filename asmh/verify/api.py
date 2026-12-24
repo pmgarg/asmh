@@ -209,10 +209,12 @@ from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
                                       unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
                                       criterion_text_entry)
+from asmh.verify.quality_route import (MEASURED, latency, measured_by, measures, open_route, route_open)  # noqa: E402
 
 __all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable",
-            "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry"]
+            "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry",
+            "MEASURED", "latency", "measured_by", "measures", "open_route", "route_open"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
 from asmh.verify.disk import (SCOPES as DISK_SCOPES, SIDE_EFFECT_CLASSES, STARTS as DISK_STARTS,  # noqa: E402
@@ -257,12 +259,12 @@ __all__ += ["CLAIM_CHECK_ORDER", "ClaimCheckJobService"]
 # phase 2 product validation (S2.8.1, S2.8.3, S2.7.4), composed by asmh.sched.phase2_product
 from asmh.verify.phase2_product import PHASE as PHASE2_PRODUCT, Phase2Product, native_adapter  # noqa: E402
 from asmh.verify.product_validation import SESSION_RECORD, TICKET_RECORD  # noqa: E402
-from asmh.verify.regression_scenarios import SCENARIO_RECORD, RegressionSuite, committed_writes, route_work_item  # noqa: E402
+from asmh.verify.regression_scenarios import REVIEW_ROLES, SCENARIO_RECORD, RegressionSuite, committed_writes, route_work_item  # noqa: E402
 from asmh.verify.service import CONTROLLER as VERIFICATION_CONTROLLER  # noqa: E402
 from asmh.verify.test_jobs import request_test_review  # noqa: E402
 
 __all__ += ["PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
-            "RegressionSuite", "committed_writes", "route_work_item", "VERIFICATION_CONTROLLER", "request_test_review"]
+            "REVIEW_ROLES", "RegressionSuite", "committed_writes", "route_work_item", "VERIFICATION_CONTROLLER", "request_test_review"]
 
 # phase 2 (S2.7.4, K06): the ABI_API analyzer and its seeded qualification, composed by asmh.sched.phase2_compat
 from asmh.verify.abi_analyzer import (ANALYZER_CLASS as ABI_CLASS, TOOL as ABI_TOOL, AbiAnalyzer,  # noqa: E402,F401

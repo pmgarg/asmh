@@ -398,13 +398,16 @@ REQUIREMENT_KINDS = ("BUSINESS", "FUNCTIONAL", "NON_FUNCTIONAL")
 REQUIREMENT_TEXT_FIELDS = ("statement", "quality_characteristic", "target")
 
 
-def criterion_text_entry(criterion: Mapping, requirement_id: str, version: Any, requirement: Mapping) -> dict:
+def criterion_text_entry(criterion: Mapping, requirement_id: str, version: Any, requirement: Mapping,
+                         measured: str | None = None) -> dict:
     """One approved criterion text as routing reads it: the criterion's id and given/when/then, and the binding of the
     requirement it belongs to {id, version, kind, statement, quality_characteristic, target}, every field taken from
-    the same committed requirement record (``requirement``: its data) as the version (no field from anywhere else)."""
+    the same committed requirement record (``requirement``: its data) as the version (no field from anywhere else).
+    ``measured``: how the project's QUALITY gate measures the target (asmh.verify.quality_route measured_by)."""
     return {**{k: criterion.get(k) for k in ("id", "given", "when", "then")},
             "requirement": {"id": requirement_id, "version": int(version), "kind": requirement.get("kind"),
-                            **{k: requirement.get(k) for k in REQUIREMENT_TEXT_FIELDS}}}
+                            **{k: requirement.get(k) for k in REQUIREMENT_TEXT_FIELDS},
+                            **({"measured": measured} if measured else {})}}
 
 
 def _requirement_strings(t: Any) -> list[str]:
@@ -412,13 +415,16 @@ def _requirement_strings(t: Any) -> list[str]:
     req = t.get("requirement") if isinstance(t, Mapping) else None
     if not isinstance(req, Mapping):
         return []
-    return [str(req.get(k)) for k in REQUIREMENT_TEXT_FIELDS if isinstance(req.get(k), str) and req.get(k).strip()]
+    return [str(req.get(k)) for k in REQUIREMENT_TEXT_FIELDS if isinstance(req.get(k), str) and req.get(k).strip()
+            and not (k == "target" and req.get("measured"))]       # S2.2.3: the QUALITY gate's to measure, not a test's need
 
 
 def _nfr(t: Any) -> str | None:
     """Why the criterion's requirement is a non-functional one (None: it is not)."""
     req = t.get("requirement") if isinstance(t, Mapping) else None
     if not isinstance(req, Mapping):
+        return None
+    if req.get("measured"):        # S2.2.3: measured by the QUALITY gate on the merge tree, which the merge decision needs
         return None
     if req.get("kind") == "NON_FUNCTIONAL":
         return f"NON_FUNCTIONAL requirement {req.get('id')} v{req.get('version')}"

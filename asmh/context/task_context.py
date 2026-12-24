@@ -43,6 +43,12 @@ def merge_source_branch(run_id: str, task_id: str) -> str:
     return f"task/{task_id}/{run_id}"
 
 
+# S2.5.1 (LLD C18.3): the builder states what its code implements; the harness checks it and never takes it as proof
+PROVENANCE_RULE = ("- Before the `merge.request`, send one `implementation_provenance.submit` with `source_commit` = that same "
+                   "commit: one region per function, class or handler that IS a design interface, with its `path`, `lines`, "
+                   "`symbol` and `realises` = the interface id. Leave helpers out. It is a statement, not evidence.")
+
+
 def _merge_rule(run: Mapping[str, Any], task: Mapping[str, Any]) -> CandidateItem:
     """Real-model run 29: both builders committed on `main` and sent merge.request with source_branch == target_branch
     == main, which the integration controller refuses when it brings the candidate in, so nothing merged. The rule
@@ -57,7 +63,8 @@ def _merge_rule(run: Mapping[str, Any], task: Mapping[str, Any]) -> CandidateIte
         f"`source_branch` = `{branch}` and `target_branch` = `{MERGE_TARGET}`. The integration host creates "
         f"`{branch}` at exactly that commit; a request whose source branch is `{MERGE_TARGET}` (or any branch other "
         "than this run's) is refused, and nothing merges.",
-        "- A retry of this task is a new run with its own branch name; never reuse an earlier run's branch."])
+        "- A retry of this task is a new run with its own branch name; never reuse an earlier run's branch.",
+        *((PROVENANCE_RULE,) if RUNTIME_PHASE >= 2 else ())])
     return CandidateItem("CONSTRAINTS", "merge-request-rule", text, "SPEC", pinned=True)
 
 

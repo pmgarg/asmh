@@ -34,7 +34,7 @@ from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
 from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
                                    start_attempt)
-from asmh.verify.build_jobs import SUITE_ID
+from asmh.verify.build_jobs import SUITE_ID, stated_contracts
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, derive_obligations, expected_obligations
@@ -142,7 +142,8 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
             native=native_plan(product, phase),
-            obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(scope["obligation_criteria"].items())))
+            obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(scope["obligation_criteria"].items())),
+            obligation_contracts=stated_contracts(comp))                            # S2.7.5 (used from phase 2)
         return {"candidate": candidate, "repo": repo, "plan": plan, "requirement_versions": versions,
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}, "criteria": criteria, "tree": tree,
                 "expected": scope["expected"], "cli_criteria": scope["cli_criteria"], "uncovered": scope["uncovered"],

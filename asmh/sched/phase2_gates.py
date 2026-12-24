@@ -11,29 +11,36 @@ GateService evaluates them with the merge request as the subject.
   reviewer (`register_rule_spec`). A check without a usable spec is a suite gap, which fails ARC-1.
 * Commands run in the verifier's isolated executor on the exported tree; only the exit code and the duration the
   controller measured are used, never a number the candidate printed.
-* Quality targets: the APPROVED NON_FUNCTIONAL requirements (asmh.verify.test_plan.nfrs_of). Measured are the metrics
-  the controller computes from the tree (MEASURED below). Every other target has no measurement: UNVERIFIABLE.
+* Quality targets (S2.2.3): the APPROVED NON_FUNCTIONAL requirements (asmh.verify.test_plan.nfrs_of). Two kinds of check
+  exist in phase 2: a metric the controller computes from the tree (asmh.verify.quality_route MEASURED), and a response time, measured by
+  the verifier's driver while the protected tests of the target's own criteria ran against the exact merge tree
+  (:func:`latency`). A target nothing can measure in phase 2 is listed as UNVERIFIABLE with that reason: it is no pass, and
+  as QLT-1 is mandatory it holds the QUALITY gate until the target changes or the owner waives the item. A target set after
+  coding of this change started FAILS (FR-AC-03 "before coding"). The merge decision reads the same rows (`unmet`): a tree
+  whose measured target is missed does not merge. Every target is a row of the signed evidence's evaluation
+  record (record:quality_evaluation, never shortened), which the evidence names by digest.
 """
 from __future__ import annotations
 
 import ast
 import json
 import time
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from asmh.arch.api import (compile_adr_checks, adr_check_items, import_graph, quality_gate, rule_spec_problems,
-                           run_adr_check, adr_suite_problems)
+                           run_adr_check, adr_suite_problems, set_before_coding)
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, new_id, record_digest, thaw
 from asmh.gates.api import ApplicabilityContext, GateInputs
 from asmh.sched.design_stage import ADR, ADR_ACCEPTANCE, acceptance_id, content_digest
 from asmh.sched.phase2_constraints import VERIFIER, derived
+from asmh.verify.api import MEASURED, Reason, latency, measures
 
-RULE_SPEC = "architecture_rule_spec"
+RULE_SPEC, EVALUATION = "architecture_rule_spec", "quality_evaluation"
 ARCH_SUITE, QUALITY_SUITE, TRACE_SUITE = "asmh-architecture-checks", "asmh-quality-targets", "asmh-trace-validation"
 GATES = ("REQUIREMENTS", "ARCHITECTURE", "QUALITY")
 COMMAND_TIMEOUT_S = 600
-MEASURED = {"python modules": "count", "python lines": "count", "max module lines": "count",
-            "max function lines": "count", "import cycles": "count", "unparsable files": "count"}
+NOTHING_MEASURES = ("nothing in phase 2 measures this metric (measured are the response time over the tests of its criteria, "
+                    "and per tree: " + ", ".join(MEASURED) + ")")
 
 
 def tree_digest(tree: str) -> str:
@@ -216,18 +223,102 @@ class GateControl:
                              details="; ".join(r["evidence"] + [e for x in results for e in x["evidence"]]))
                 out.append({"action": "GATE_EVIDENCE", "merge_request": mr.id, "item": item, "result": r["verdict"]})
         if "QLT-1" not in have:
-            metrics = static_metrics(files)
-            measured = {t["id"]: {"value": metrics[m], "by": VERIFIER["id"], "ref": f"tree {tree}"} for t in targets
-                        if (m := str(t["metric"] or "").strip().lower()) in metrics and t["unit"] == MEASURED[m]}
-            q = quality_gate(targets, measured)
+            targets = self.dated(targets, mr.task)
+            q = quality_gate(targets, self.measure(project_id, mr, targets, files))
             verdict = q["verdict"] if any(r["verdict"] == "FAIL" for r in q["rows"]) or q["verdict"] == "PASS" else "UNVERIFIABLE"
+            listing = self._listing(project_id, mr.id, commit, tree, suites[QUALITY_SUITE], verdict, q["rows"])
             self.publish(project_id, scope="GATE_ITEM", gate_item={"gate": "QUALITY", "item": "QLT-1"}, commit=commit,
                          tree=tree, outcome=verdict, suite={"suite_id": QUALITY_SUITE, "digest": suites[QUALITY_SUITE]},
-                         details=json.dumps(q["rows"], sort_keys=True) if q["rows"] else "; ".join(q["failures"]))
+                         details=f"{len(q['rows'])} targets in {EVALUATION} {listing}: " + (
+                             "; ".join(f"{r['target']} {r['verdict']}" for r in q["rows"]) or "; ".join(q["failures"])))
             out.append({"action": "GATE_EVIDENCE", "merge_request": mr.id, "item": "QLT-1", "result": verdict})
         if out:
             out += self.evaluate(project_id, mr.id)
         return out
+
+    # ------------------------------------------------------------------------------------------- quality targets
+    def dated(self, targets: Sequence[Mapping[str, Any]], task_id: str) -> list[dict]:
+        """Each target with ``set_at`` (the time its requirement version was first APPROVED) and, when coding of this
+        change had started before that, ``late``. Both times are the event log's; a target without one is late."""
+        ids = {t["id"]: int(t["version"] or 1) for t in targets}
+        set_at: dict[str, str] = {}
+        start = None
+        for e in self.cp.store.iter_events() if targets else ():
+            sub, proj = e.envelope["subject"], (e.payload or {}).get("projection") or {}
+            if sub["id"] == task_id and sub["type"] == "task" and start is None and proj.get("state") in ("LEASED", "RUNNING"):
+                start = str(e.envelope["ts"])
+            elif sub["id"] in ids and sub["type"] == "requirement" and proj.get("state") == "APPROVED" and sub["id"] not in set_at \
+                    and int((proj.get("data") or {}).get("version") or 1) == ids[sub["id"]]:
+                set_at[sub["id"]] = str(e.envelope["ts"])
+        out = [{**t, "set_at": set_at.get(t["id"])} for t in targets]
+        for t in out:
+            if why := set_before_coding([t], start):
+                t["late"] = why[0]
+        return out
+
+    def measure(self, project_id: str, mr: Any, targets: Sequence[Mapping[str, Any]], files: Mapping[str, str]) -> dict[str, dict]:
+        """{target id: {value, by, ref, why}} the controller measured, or {why} when nothing measures the target."""
+        tree, metrics, out = mr.integration.record["tree"], static_metrics(files), {}
+        comp = self.cp._compilation(project_id) or {}
+        run = self.cp.phase2.trace.run_of(project_id, {"tree": tree, "merge_request": mr.id}, self.composed[project_id]["host"])
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            criteria = {t["id"]: {c if isinstance(c, str) else c.get("id") for c in thaw(view.projection(
+                "requirement", t["id"]).data).get("criteria") or []} for t in targets}
+        for t in targets:
+            name = str(t["metric"] or "").strip().lower()
+            if name in metrics and t["unit"] == MEASURED[name]:
+                out[t["id"]] = {"value": metrics[name], "by": VERIFIER["id"], "ref": f"tree {tree}"}
+                continue
+            obls = sorted(o["id"] for o in comp.get("test_obligations") or [] if set(o.get("criteria") or ()) & criteria[t["id"]])
+            ran = [x for o in obls for x in run["tests"].get(o) or ()]
+            rows = [(x.get("behaviour") or {}).get("latency_ms") for x in ran]
+            got = latency(t["metric"], t["unit"], [v for r in rows if r for v in r])
+            if got is None or t["operator"] not in ("<", "<="):
+                out[t["id"]] = {"why": NOTHING_MEASURES}
+            elif got[0] is None or None in rows:
+                out[t["id"]] = {"why": got[1] if got[0] is None else "a test of this target's criteria has no recorded answer times"}
+            else:
+                out[t["id"]] = {"value": got[0], "by": VERIFIER["id"], "ref": f"attempt {run['attempt']} obligations {obls}", "why": got[1]}
+        return out
+
+    def unmet(self, project_id: str, tree: str) -> list[Reason]:
+        """The merge decision's port: why the targets this gate measures do not let the tree merge. A target counts once
+        a protected test of its criteria is in force for the current design (that test's PASS would otherwise stand for
+        the target); a target nothing measures is the capability register's gap and the QUALITY gate's."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            mine = {}
+            for t in self.targets(view, project_id):
+                d = thaw(view.projection("requirement", t["id"]).data)
+                if measures(d):
+                    mine[t["id"]] = {c if isinstance(c, str) else c.get("id") for c in d.get("criteria") or []}
+            suite = self.suites(view, project_id)[QUALITY_SUITE] if mine else None
+            rows = {r["target"]: r for p in view.projections(f"record:{EVALUATION}") if p.data.get("project_id") == project_id
+                    and p.data["tree"] == tree and p.data["suite"] == suite for r in thaw(p.data)["targets"]}
+        covered = {c for o in (self.cp._compilation(project_id) or {}).get("test_obligations") or [] for c in o.get("criteria") or ()}
+        out = []
+        for t in sorted(i for i, crit in mine.items() if crit & covered):
+            r = rows.get(t)
+            if r is None:
+                out.append(Reason("QUALITY_NOT_MEASURED", f"QLT-1: target {t} is not measured on this tree yet"))
+            elif r["verdict"] != "PASS":
+                out.append(Reason("QUALITY_TARGET_MISSED" if r["verdict"] == "FAIL" else "QUALITY_NOT_MEASURED",
+                                  f"QLT-1: target {t} is {r['verdict']}: {r['why']}"))
+        return out
+
+    def _listing(self, project_id: str, mr_id: str, commit: str, tree: str, suite: str, verdict: str, rows: list) -> str:
+        """The evaluation as a record (every target, whole); returns "<record id> <digest>"."""
+        body = {"project_id": project_id, "merge_request": mr_id, "commit": commit, "tree": tree, "suite": suite,
+                "verdict": verdict, "targets": rows}
+        dg = record_digest(body)
+        rid = derived("art", EVALUATION, project_id, dg)
+        with self.cp.store.read() as u:
+            known = u.projections.get(f"record:{EVALUATION}", rid) is not None
+        if not known:
+            self.cp.engine.put_record(EVALUATION, rid, {**body, "digest": dg}, project_id=project_id, actor=VERIFIER,
+                                      idempotency_key=f"quality:{rid}", expected_version=0)
+        return f"{rid} {dg}"
 
     def held(self, project_id: str, commit: str, tree: str, suites: Mapping[str, str]) -> list[dict]:
         """Gate items of exactly this commit, tree and rule set that already have usable evidence."""

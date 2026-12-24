@@ -30,7 +30,9 @@ from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
-                             system_jobs, test_plan, verification_versions)
+                             system_jobs, test_plan, verification_config, verification_versions)
+from asmh.verify.behaviour import OBSERVER_DIGEST
+from asmh.verify.own_coverage import COLLECTOR_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -143,15 +145,20 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
-    phase = getattr(cp, "deployed_phase", RUNTIME_PHASE) if phase is None else phase
+    phase = deployed = int(phase if phase is not None else getattr(cp, "deployed_phase", RUNTIME_PHASE) or RUNTIME_PHASE)
     native = NativeToolchain() if phase >= NATIVE_PHASE else None        # S2.7.4: C and C++ products
+    if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds
+        config = verification_config_of or (lambda: verification_config(harness_version))
+        verification_config_of = lambda: {**config(), "driver_observer": OBSERVER_DIGEST,                       # noqa: E731
+                                          "execution_recorder": COLLECTOR_DIGEST}
     env = EnvironmentCurrency(cp.engine, project_id, VerifierEnvironment(executor, native, project_id, product_of),
                               lockfile=dependency_lockfile,
                               config_of=verification_config_of, harness_version=harness_version, clock=cp.clock.iso,
                               **({"ttl_s": environment_ttl_s} if environment_ttl_s is not None else {}))
     verifier = VerifierService(executor, store, work / "verify", native=native,
                                **({"dependencies": dependencies} if dependencies is not None else {}),
-                               semantic_review=semantic, identity_of=env.verification_identity)
+                               semantic_review=semantic, identity_of=env.verification_identity,
+                               phase=deployed)
     # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
     # later activation is bound by later records); `policy` is used only by a plane without a policy engine
     in_force = getattr(cp, "policy_bundle_in_force", None) if getattr(cp, "policy_engine", None) is not None else None
@@ -244,6 +251,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if phase2 is not None:
         from asmh.sched.phase2_constraints import merge_port
         graph_of = merge_port(phase2.constraints, pv.prohibition_review)
+        merge_ports = {"quality_targets_of": phase2.gates.unmet, **dict(merge_ports or {})}
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
                                 policy_version=lambda: (bundle_of() or {}).get("version"), protected_store_of=store_of,

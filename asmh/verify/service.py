@@ -46,10 +46,12 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest, tree_archive
 from asmh.schemas import k5
+from asmh.verify import behaviour as BEHAVIOUR
 from asmh.verify import disk as DISK
 from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
 from asmh.verify import mutation as MU
+from asmh.verify import own_coverage as COVERAGE
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
 from asmh.verify.policy import in_domain, policy_threshold
@@ -296,6 +298,9 @@ class ExecResult:
     # CR-0022: the controller's listings of the candidate's working directory {"start": listing, "end": listing} (a
     # listing as asmh/verify/guest/disk_list.py prints it), or {"error": why}; None when the test has no disk expectation
     disk_listing: Mapping | None = None
+    # S2.7.5: the driver's own record of its exchanges with the candidate (asmh.verify.behaviour), as text; None: none
+    exchanges: str | None = None
+    executed: str | None = None          # S2.5.1: what each own test executed (asmh.verify.own_coverage), as text
 
 
 class Executor(Protocol):
@@ -303,10 +308,10 @@ class Executor(Protocol):
     # folder, the build's ASMH_BUILD_OUT; a temporary one when None)
     def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult: ...
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
-               protected: Path | None = None) -> ExecResult: ...
+               protected: Path | None = None, record: bool = False) -> ExecResult: ...
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
                  timeout_s: int, launch_env: Mapping[str, str] | None = None,
-                 disk: Mapping | None = None) -> ExecResult: ...
+                 disk: Mapping | None = None, observe: bool = False) -> ExecResult: ...
     def identity(self) -> dict: ...
 
 
@@ -329,9 +334,22 @@ def _trusted_report(out: Path) -> str | None:
         return None
 
 
+def _recorded(out: Path, name: str = BEHAVIOUR.RECORD_FILE) -> str | None:
+    """A record a job left in its output folder; absent, a link or oversized: None."""
+    f = out / name
+    try:
+        if f.is_symlink() or not f.is_file() or f.stat().st_size > BEHAVIOUR.MAX_RECORD:
+            return None
+        return f.read_text(errors="replace")
+    except OSError:
+        return None
+
+
 @dataclass
 class DockerExecutor:
     image: str = RUNNER_IMAGE
+    observes_exchanges = True            # blackbox(observe=True): the driver records its exchanges (S2.7.5)
+    records_execution = True             # pytest(record=True): own tests record what they executed (S2.5.1)
 
     def identity(self) -> dict:
         r = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", self.image], capture_output=True,
@@ -420,7 +438,7 @@ class DockerExecutor:
 
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
                  timeout_s: int, launch_env: Mapping[str, str] | None = None,
-                 disk: Mapping | None = None) -> ExecResult:
+                 disk: Mapping | None = None, observe: bool = False) -> ExecResult:
         """candidate_blackbox: start the candidate's service, drive it with the protected test from a separate driver
         container over a per-run internal network. The candidate holds no test file and no route anywhere else.
         `launch_env` (CR-0020): the startup settings the controller validated for this test, set as environment
@@ -428,7 +446,8 @@ class DockerExecutor:
         `disk` (CR-0022): the test's disk expectation. The candidate then runs with its working directory on a fresh
         size-capped volume at /work (empty or a copy of the candidate, per ``start``); after the driver finished the
         controller stops the candidate (SIGTERM, writes at shutdown count) and lists the volume with its own program.
-        Both listings come back in ``disk_listing``; :func:`asmh.verify.disk.judge` decides."""
+        Both listings come back in ``disk_listing``; :func:`asmh.verify.disk.judge` decides.
+        `observe` (S2.7.5): the driver also records its exchanges with the candidate (``exchanges``)."""
         import uuid
         self.identity()
         tag = uuid.uuid4().hex[:12]
@@ -485,7 +504,8 @@ class DockerExecutor:
                    "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "ASMH_TARGET_HOST=candidate",
                    "-e", f"ASMH_TARGET_PORT={int(port)}", "-e", f"ASMH_TARGET=http://candidate:{int(port)}",
                    *(["-e", "ASMH_TARGET_PORTS=" + ",".join(map(str, extra_ports))] if extra_ports else []),
-                   self.image, "timeout", "-s", "KILL", str(timeout_s), "python", "-I", "-c", DRIVER_BOOT,
+                   self.image, "timeout", "-s", "KILL", str(timeout_s), "python", "-I", "-c",
+                   BEHAVIOUR.observing_boot(DRIVER_BOOT) if observe else DRIVER_BOOT,
                    "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--noconftest", "-c", "/dev/null",
                    "--rootdir", "/protected", "--junitxml=/out/junit.xml", *targets]
             ISO.enforce(cmd, "blackbox_driver", internal_networks=nets)
@@ -508,7 +528,7 @@ class DockerExecutor:
                 tail = "candidate service never became ready on its test interface\n" + tail
             return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail, not_ready,
                               (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "",
-                              listing)
+                              listing, _recorded(out) if observe else None)
         finally:
             subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
             subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
@@ -518,7 +538,8 @@ class DockerExecutor:
             shutil.rmtree(out, ignore_errors=True)
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
-               protected: Path | None = None) -> ExecResult:
+               protected: Path | None = None, record: bool = False) -> ExecResult:
+        """``record`` (own tests only, S2.5.1): each test's executed functions come back in ``executed``."""
         out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
         out.chmod(0o777)
         try:
@@ -526,9 +547,10 @@ class DockerExecutor:
             args = ["-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--import-mode=importlib",
                     "--rootdir", "/ws"]
             if protected is None:            # the candidate's own tests (level 1): candidate code throughout
-                argv = ["python", "-P", "-s", "-c", BOOT, ":".join(f"/ws/{p}" for p in pythonpath), *args,
-                        "--junitxml=/out/junit.xml", *targets]
-                return self._run(mounts, argv, timeout_s, out, "candidate_own_tests")
+                argv = ["python", "-P", "-s", "-c", COVERAGE.collecting_boot(BOOT) if record else BOOT,
+                        ":".join(f"/ws/{p}" for p in pythonpath), *args, "--junitxml=/out/junit.xml", *targets]
+                res = self._run(mounts, argv, timeout_s, out, "candidate_own_tests")
+                return replace(res, executed=_recorded(out, COVERAGE.RECORD_FILE)) if record else res
             # protected tests (levels 2 and 3): the trusted runner keeps candidate code out of the test process
             out.chmod(0o1777)                # sticky: the candidate side cannot rename or replace the runner's report dir
             mounts += ["-v", f"{protected}:/protected:ro", "-v", f"{RUNNER_SCRIPT}:/runner/inproc_runner.py:ro"]
@@ -646,6 +668,8 @@ class CheckResult:
     disk: str | None = None        # CR-0022: disk expectation digest of the test (black-box tests that declare one)
     disk_observation: Mapping | None = None  # CR-0022: the controller's diff of the working directory
     test_digest: str | None = None  # CP20-04: digest of the protected test body this level 2 result ran
+    executed: Mapping | None = None  # S2.5.1: {test: [functions executed]} of a level 1 test file
+    behaviour: Mapping | None = None  # S2.7.5: what the controller observed of the obligation's stated behaviour
 
 
 # LLD C13.1/C13.3: results produced in the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT.
@@ -737,6 +761,9 @@ class VerificationPlan:
     # S2.7.4 (phase 2): a C or C++ product {build_command, artifact, install_script, test_command}, from the trusted product
     # configuration (asmh.verify.native_verify.native_plan); None: a Python product
     native: Mapping | None = None
+    # S2.7.5: (obligation id, its contract) of the CURRENT design, for the obligations that state a behaviour in
+    # executable form: what the controller's own observation is judged against (never the authored test's copy)
+    obligation_contracts: tuple[tuple[str, Mapping], ...] = ()
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -846,6 +873,14 @@ class _StoppableExecutor:
         if self.stop():
             raise VerificationStopped("verification stopped by the controller")
 
+    @property
+    def records_execution(self) -> bool:
+        return bool(getattr(self.inner, "records_execution", False))
+
+    @property
+    def observes_exchanges(self) -> bool:
+        return bool(getattr(self.inner, "observes_exchanges", False))
+
     def identity(self) -> dict:
         return self.inner.identity()
 
@@ -941,6 +976,8 @@ class VerifierService:
     # with a native product cannot run (ExecutorUnavailable: infrastructure, never a result)
     native: Any = None
     _session: Any = field(default=None, repr=False)     # the native candidate this verification built and installed
+    # S2.7.5: observe the behaviour a design states from phase 2 (phase 1 runs exactly as before)
+    phase: int = 1
     _deps: Any = field(default=None, repr=False)
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
@@ -1014,9 +1051,10 @@ class VerifierService:
             for t in reg.tests:
                 src = (fc.root / t).read_text(errors="replace")
                 res = me.executor.pytest(me._ws(fc, base / f"l1-{len(results)}"), [t], list(plan.pythonpath),
-                                           plan.timeout_s)
+                                           plan.timeout_s, **({"record": True} if self.phase >= 2 and getattr(
+                                               self.executor, "records_execution", False) else {}))
                 o, fcls, d = _suite_outcome(res, declared_tests(src))
-                results.append(CheckResult(1, t, o, fcls, d))
+                results.append(CheckResult(1, t, o, fcls, d, executed=COVERAGE.read_record(res.executed) or None))
         if 2 in levels:
             results += me._level2(fc, base, plan, build_ok, set(protected_handles))
         if 3 in levels:
@@ -1250,7 +1288,7 @@ class VerifierService:
         """One black-box run of one protected test against the candidate (level 2, and level 3 on ``mutant``) in a
         fresh read-only tree at ``to``, made (:meth:`_ws`) only once the controller's launch and disk checks passed:
         (outcome, failure class, detail, launch digest, applied settings, disk expectation digest, disk observation,
-        not-ready facts), or a CheckResult when the controller refuses to run it."""
+        not-ready facts, observed behaviour), or a CheckResult when the controller refuses to run it."""
         # CR-0020: the controller re-checks the test's launch settings against the approved design's
         # declarations and the sandbox profile before it applies them (never trusted from admission alone)
         try:
@@ -1274,6 +1312,10 @@ class VerifierService:
         ws = self._ws(fc, to, mutant)
         # the disk rewrite (relative candidate paths -> /ws) first: the dependency bootstrap carries the script path
         svc = DISK.service_command_for(plan.service_command, kw["disk"], ws) if "disk" in kw else list(plan.service_command)
+        watch = self.phase >= 2 and mutant is None
+        contract = dict(plan.obligation_contracts).get(rec.get("obligation_id")) if watch else None
+        if watch and getattr(self.executor, "observes_exchanges", False):
+            kw["observe"] = True
         res = self.executor.blackbox(ws, PD.with_dependencies(svc, self._deps),
                                      port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
         src = body.decode(errors="replace")
@@ -1296,12 +1338,21 @@ class VerifierService:
                 d = f"{d}; {dwhy}"[:2000]
             elif dv == "UNVERIFIABLE" and o == "PASS":
                 o, fcls, d = "UNVERIFIABLE", "DISK_UNOBSERVED", dwhy
+        # S2.7.5: a behaviour the controller saw going wrong is a FAIL whatever the test asserted; one it did not see
+        # leaves the outcome alone and is never behavioural evidence (the trace validator reads ``seen``)
+        exchanges = BEHAVIOUR.read_record(res.exchanges)
+        seen = BEHAVIOUR.judge(contract, exchanges) if contract is not None else None
+        wrong = [f"{k}: {c['why']}" for k, c in (seen or {}).get("checks", {}).items() if c["verdict"] == "FAIL"]
+        if wrong and o in ("PASS", "UNVERIFIABLE"):
+            o, fcls, d = "FAIL", "TEST_FAILED", ("the observed behaviour is not the design's: " + "; ".join(wrong))[:500]
+        if exchanges:                      # S2.2.3: the answer times a latency target is measured with
+            seen = {**(seen or {}), "latency_ms": BEHAVIOUR.latencies(exchanges)}
         facts = None
         if fcls == SERVICE_NOT_READY:
             facts = {"service_command": list(plan.service_command), "port": port,
                      "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
                      "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
-        return o, fcls, d, launch, env, dd, dobs, facts
+        return o, fcls, d, launch, env, dd, dobs, facts, seen
 
     def _level2_criterion(self, fc, base, plan, build_ok, handles, crit, *, only: str | None = None) -> list[CheckResult]:
         out: list[CheckResult] = []
@@ -1338,9 +1389,9 @@ class VerifierService:
                 if isinstance(got, CheckResult):
                     out.append(replace(got, obligation_id=rec["obligation_id"], criterion=crit))
                     continue
-                o, fcls, d, launch, env, dd, dobs, facts = got
+                o, fcls, d, launch, env, dd, dobs, facts, seen = got
                 out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
-                                       launch, dict(env), dd, dobs))
+                                       launch, dict(env), dd, dobs, behaviour=seen))
                 continue
             res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
                                                                       f"/protected/test_zcanary_{nonce}.py"],

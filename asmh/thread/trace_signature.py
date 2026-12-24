@@ -101,12 +101,20 @@ def _symbol_name(v: Any) -> list[str]:
     return [x for x in re.split(r"[.:/#]+", str(v or "").split("(", 1)[0].strip()) if x]
 
 
+def _module(path: str) -> list[str]:
+    """The name parts a file gives its symbols: calc.py, calc/__init__.py and src/calc.hpp end in `calc`."""
+    path = re.sub(r"\.[A-Za-z]+$", "", re.sub(r"(?:^|/)(?:__init__\.py|index\.[cm]?[jt]sx?|mod\.rs)$", "", path))
+    return _symbol_name(path)
+
+
 def _named(symbol: Mapping[str, Any], stated: Any) -> bool:
-    """`calc.add` names `add` of calc.py and of the package file calc/__init__.py."""
-    want = _symbol_name(stated)
-    have = _symbol_name(re.sub(r"(?:(?:^|/)__init__)?\.py$", "", str(symbol.get("file") or ""))) + _symbol_name(symbol.get("qualname")
-                                                                                       or symbol.get("name"))
-    return bool(want) and have[-len(want):] == want
+    """`calc.add` names `add` of calc.py, of the package file calc/__init__.py and of calc.cpp, calc.go or calc/index.ts;
+    the file's folders and name are only ever read as leading parts of the name."""
+    want, path = _symbol_name(stated), str(symbol.get("file") or "")
+    own = _symbol_name(symbol.get("qualname") or symbol.get("name"))
+    # outside Python a file's name is no part of a symbol's name (a Go package or Java package is its folder)
+    haves = [_module(path) + own] + ([_module(path)[:-1] + own] if not path.endswith(".py") else [])
+    return bool(want) and any(have[-len(want):] == want for have in haves)
 
 
 def match(interface: Mapping[str, Any], symbol: Mapping[str, Any]) -> bool | None:

@@ -113,9 +113,10 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
         raise
     from asmh.verify.attempts import attempt_tests, finish_attempt
     from asmh.verify.environments import record_environment
+    from asmh.verify.own_coverage import attempt_coverage
     record_environment(engine, project_id, dict(run.executor))
     finish_attempt(engine, project_id, aid, "EXECUTED", clock=clock, executor=dict(run.executor), evidence_ids=ids,
-                   outcome=run.outcome, tests=attempt_tests(run))
+                   outcome=run.outcome, tests=attempt_tests(run), coverage=attempt_coverage(run))
     return IntegrationVerification(rec, run.outcome, run.results, attempt_id=aid, commit=prospective)
 
 

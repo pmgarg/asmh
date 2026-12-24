@@ -67,8 +67,9 @@ def set_before_coding(targets: Iterable[Mapping[str, Any]], first_implementation
 
 
 def quality_gate(targets: Iterable[Mapping[str, Any]], measurements: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """`measurements`: target id -> {value, ref, by} from the verification controller. Returns QLT-1 with one row per
-    target and per-characteristic coverage."""
+    """`measurements`: target id -> {value, ref, by, why?} from the verification controller (`why`: how it was measured, or
+    why it could not be). `late` on a target: why it was not set before coding (FR-AC-03), which fails it. Returns QLT-1
+    with one row per target and per-characteristic coverage."""
     rows, bad = [], []
     ts = list(targets)
     for t in ts:
@@ -77,16 +78,20 @@ def quality_gate(targets: Iterable[Mapping[str, Any]], measurements: Mapping[str
         val = m.get("value")
         if probs:
             verdict, why = "FAIL", "; ".join(probs)
+        elif t.get("late"):
+            verdict, why = "FAIL", str(t["late"])
         elif m.get("by") != "asmh-verification-controller":
-            verdict, why = "UNVERIFIABLE", "no controller measurement"
+            verdict, why = "UNVERIFIABLE", str(m.get("why") or "no controller measurement")
         elif not finite(val):
             verdict, why = "UNVERIFIABLE", "measurement is not a finite number"
         else:
             ok = OPS[t["operator"]](val, t["value"])
             verdict, why = ("PASS" if ok else "FAIL"), f"{t['metric']} = {val} {t['unit']} (target {t['operator']} {t['value']})"
+            why += f"; {m['why']}" if m.get("why") else ""
         rows.append({"target": t.get("id"), "version": t.get("version"), "characteristic": characteristic(t.get("characteristic")),
                      "metric": t.get("metric"), "check": dict(t.get("check") or {}), "measured": val,
-                     "measurement_ref": m.get("ref"), "verdict": verdict, "why": why})
+                     "measurement_ref": m.get("ref"), "verdict": verdict, "why": why,
+                     **({"set_at": t["set_at"]} if "set_at" in t else {})})
         if verdict != "PASS":
             bad.append(f"{t.get('id')}: {verdict} ({why})")
     covered = sorted({r["characteristic"] for r in rows if r["characteristic"]})

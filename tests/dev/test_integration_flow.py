@@ -632,7 +632,9 @@ def to_planning(p, admit=True):
     to_design(p)
     p.tick()
     design = p.task_of("DESIGN")
-    assert design.state == "LEASED" and thaw(design.data["requirement_refs"]) == [{"id": rid, "version": 1}]
+    refs = thaw(design.data["requirement_refs"])                                # the design task takes every APPROVED one
+    assert design.state == "LEASED" and {"id": rid, "version": 1} in refs and sorted(r["id"] for r in refs) == sorted(
+        r.entity_id for r in p.listing("requirement") if r.state == "APPROVED")
     with pytest.raises(PreconditionFailed, match="P07"):                       # C: no reviewed manual design yet
         fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07-early")
     accepted_design(p)
@@ -641,7 +643,7 @@ def to_planning(p, admit=True):
     planner = p.task_of("PLANNING")
     assert planner.state == "LEASED"
     p.cp.capabilities.define(p.prj, [{"id": "CAP-1", "name": "approve expense",
-                                      "requirement_refs": [{"id": rid, "version": 1}]}], actor=SVC, idempotency_key="caps-0")
+                                      "requirement_refs": refs}], actor=SVC, idempotency_key="caps-0")
     sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
            "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
     assert p.cp.capabilities.plan_cycle(p.prj, [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1",

@@ -57,11 +57,12 @@ __all__ += ["DISK_EXPECTATION_FIELD", "DISK_OBSERVATION_FIELD", "disk_coverage_p
             "obligation_disk_problem", "side_effect_obligation"]
 
 # Phase 2 (S2.5.1, S2.5.2, S2.7.5, S2.7.7): automatic trace links, the independent validator, the product package
-from asmh.thread import product_package, trace_builder  # noqa: F401,E402
+from asmh.thread import product_package, trace_behaviour, trace_builder  # noqa: F401,E402
 from asmh.thread.trace_behaviour import OBLIGATION_FOR  # noqa: F401,E402
+from asmh.thread.trace_signature import canonical_route  # noqa: F401,E402
 from asmh.thread.trace_maintainer import observed_obligations  # noqa: F401,E402
 from asmh.thread.trace_validator import (Baseline as TraceBaseline, TraceValidator,  # noqa: F401,E402
                                          apply as apply_trace_decisions, req2 as trace_req2)
 
 __all__ += ["OBLIGATION_FOR", "TraceBaseline", "TraceValidator", "apply_trace_decisions", "observed_obligations",
-            "product_package", "trace_builder", "trace_req2"]
+            "canonical_route", "product_package", "trace_behaviour", "trace_builder", "trace_req2"]

@@ -47,7 +47,9 @@ class Flow:
     """Request -> constraints -> design -> build task -> verified candidate -> merge -> trace, on one phase 2 plane."""
 
     def __init__(self, producer, verifier, tmp_path, registry, constraints=(), environments=NO_PROD, extra=None,  # noqa: F811
-                 signature=None, tool_calls=(), phase=2):
+                 signature=None, tool_calls=(), phase=2, bb_test=TVI.BB_TEST, contract=None, interface=None,
+                 message=lambda f: "candidate", before_merge=lambda f: None, nfrs=(), late_nfrs=(),
+                 product=None):
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
         store = InMemoryStateStore()
         self.p = p = IF.Platform(store, evidence=self.evidence, policy_engine=IF._policy_engine(registry, store),
@@ -63,10 +65,26 @@ class Flow:
                     self.acks.append(self.propose(elic.entity_id, tok, "constraint.add", body, f"key-con-{i:04d}"))
                 elic = plat.proj("task", elic.entity_id)
             return elic
+        self.nfrs: list[str] = []
+        approve = IF.approved_requirement
+
+        def with_nfrs(plat, elic, criterion=None):                    # targets approved before the design: P07 judges them
+            drafted = [self._target(n, *t) for n, t in enumerate(nfrs)]
+            out = approve(plat, elic, criterion)
+            self.nfrs = self._approve(drafted, reviewed=True)
+            return out
+        item = IF.build_item
+
+        def with_all(rid, budget=IF.BUDGET):                          # CR-0019: the first build carries every criterion
+            i = item(rid, budget)
+            return {**i, "requirement_refs": i["requirement_refs"] + [{"id": r, "version": 1} for r in self.nfrs],
+                    "acceptance_criteria_refs": i["acceptance_criteria_refs"] + [f"{r}.AC1" for r in self.nfrs]}
+        IF.approved_requirement, IF.build_item = with_nfrs, with_all
         IF.to_requirements = with_constraints
         body, ptest = PS.BODY, PS.ptest
-        PS.BODY, PS.ptest = TVI.BB_TEST, lambda *a, **k: ptest(
-            *a, **{"body": TVI.BB_TEST, "mode": "BLACK_BOX", **k})                   # the first design's protected test runs against the product too
+        first = bb_test if product else TVI.BB_TEST
+        PS.BODY, PS.ptest = first, lambda *a, **k: ptest(
+            *a, **{"body": first, "mode": "BLACK_BOX", **k})                   # the first design's protected test runs against the product too
         try:
             if environments is None and phase:          # an owner who did not state the environments yet
                 real = p.cp.phase2.trajectory.register_environments
@@ -75,24 +93,37 @@ class Flow:
             if environments is None and phase:
                 p.cp.phase2.trajectory.register_environments = real
         finally:
-            IF.to_requirements, PS.BODY, PS.ptest = original, body, ptest
+            (IF.to_requirements, IF.approved_requirement, IF.build_item, PS.BODY, PS.ptest) = (
+                original, approve, item, body, ptest)
         self.crit = f"{self.rid}.AC1"
         if environments is not None and phase:
             p.cp.phase2.trajectory.register_environments(p.prj, environments, actor=OWNER)
-        self.wc = self._candidate(tmp_path, extra or {})
+        self.late_nfrs = self._approve([self._target(100 + n, *t) for n, t in enumerate(late_nfrs)])
+        self.message = message(self)
+        # `product`: a repository whose main is ahead of its candidate branch, with the services and command it runs with; the
+        # plane then keeps its own product validation of the merge tree
+        self.wc = product["repo"] if product else self._candidate(tmp_path, extra or {})
+        if product:
+            self.sha = product["candidate"]
+            git(self.wc, "branch", "-f", "cand", self.sha)
         self.host = init_bare(tmp_path / "host.git")
         git(self.wc, "push", "-q", str(tmp_path / "host.git"), "main:main", "cand:cand")
-        comp = compilation(p.prj, self.rid, [("TO-ADD", 2, [self.crit])])
+        covered = [self.crit, *(f"{r}.AC1" for r in self.nfrs)]
+        comp = compilation(p.prj, self.rid, [("TO-ADD", 2, covered)])
+        comp["requirement_versions"] += [{"id": r, "version": 1} for r in self.nfrs + self.late_nfrs]
         comp["interfaces"] = [dict(i, kind="LIBRARY_API", signature=signature or {
-            "symbol": "calc.add", "parameters": {"a": "integer", "b": "integer"}, "returns": "integer"})
+            "symbol": "calc.add", "parameters": {"a": "integer", "b": "integer"}, "returns": "integer"}) | (interface or {})
             for i in comp["interfaces"]]
+        comp["interfaces"] += [{**comp["interfaces"][0], **i} for i in (product or {}).get("interfaces", ())]
+        for o in comp["test_obligations"]:
+            o["contract"].update(contract or {})
         self.comp, self.iface = comp, comp["interfaces"][0]["id"]
         prot = p.protected_store(p.prj)
-        rec = TVS.ptest(self.crit, TVI.BB_TEST, "TO-ADD")
+        rec = TVS.ptest(self.crit, bb_test, "TO-ADD")
         rec.update(project_id=p.prj, requirement={"id": self.rid, "version": 1}, mode="BLACK_BOX")
-        prot.admit({"id": "asmh-verification-controller", "kind": "service"}, rec, TVI.BB_TEST, critical=False,
-                   approved_criteria=[self.crit],
-                   obligation={"id": "TO-ADD", "criteria": [self.crit], "contract": {"polarity": "POSITIVE"}})
+        prot.admit({"id": "asmh-verification-controller", "kind": "service"}, rec, bb_test, critical=False,
+                   approved_criteria=covered,
+                   obligation={"id": "TO-ADD", "criteria": covered, "contract": {"polarity": "POSITIVE"}})
         with p.store.read() as u:
             (old,) = [x for x in u.projections.list("record:design_compilation") if x.data.get("project_id") == p.prj]
         self.design = IF.manual_design(p, comp, rid=old.entity_id, version=old.version, review=False)
@@ -100,19 +131,22 @@ class Flow:
             p.cp, p.prj, executor=DockerExecutor(), workdir=tmp_path / "plane", evidence_producer=producer,
             evidence_store_of=self.evidence.store, evidence_status=evidence_status,
             policy={"version": "1.0.0-phase1.1", "digest": IF.POL}, harness_version="0.1.0",
-            product_of=lambda pid: IF.TRIAL_PRODUCT, repo_of=lambda d: self.wc, run_result_of=self._result,
+            product_of=lambda pid: {**IF.TRIAL_PRODUCT, **(product or {}).get("runs", {})}, repo_of=lambda d: self.wc, run_result_of=self._result,
             system_repo_of=lambda pid: None, host=self.host, repo_name="asmh-product", policy_allows=IF.MergePolicy(),
             human_roles=IF.OPERATOR_DIRECTORY.human_roles, qa_signers=lambda: None,
-            merge_ports={"undeclared_dependencies_of": lambda t, c: []})
+            merge_ports={"undeclared_dependencies_of": lambda t, c: []},
+            **({"services_of": lambda pid: product["services"]} if product else {}))
         # a library-only design: no K04 product validation in this path (as in test_merge_path_integrated)
-        self.plane.worker.product = None
-        self.plane.checks.product_validation = lambda task, tree: (True, "the design declares no product interface", None)
+        if not product:
+            self.plane.worker.product = None
+            self.plane.checks.product_validation = lambda task, tree: (True, "the design declares no product interface", None)
         self.evidence.versions = self.plane.versions
         p.tick()
         self.tok = IF.run_task(p, self.task)
         self.run = p.proj("task", self.task).data["current_run_id"]
         for t in tool_calls:
             self.tool_call(t)
+        before_merge(self)
         self.ack = self.propose(self.task, self.tok, "merge.request",
                                 {"source_branch": "cand", "target_branch": "main", "commit": self.sha}, "key-merge-01")
         assert self.ack["status"] == "ACCEPTED", self.ack
@@ -120,6 +154,29 @@ class Flow:
         p.fire("task", self.task, "T06", IF.RUNTIME, token=self.tok)
         p.clock.advance(days=30)
         p.cp.dispatcher.drain()
+
+    def _target(self, n, characteristic, target):
+        """A drafted NON_FUNCTIONAL requirement."""
+        elic = self.p.tasks("ELICITATION")[0]
+        return self.p.req.draft({**thaw(elic.data), "id": elic.entity_id}, {
+            "title": f"Target {n}", "statement": f"The service meets target {n}.", "kind": "NON_FUNCTIONAL",
+            "priority": "MANDATORY", "quality_characteristic": characteristic, "target": target,
+            "acceptance_criteria": [{"given": f"a running service {n}", "when": f"two numbers are added {n} times",
+                                     "then": f"the answer {n} equals their sum"}],
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []},
+            idempotency_key=f"nfr-{n}")
+
+    def _approve(self, rids, reviewed=False):
+        p = self.p
+        for rid in rids:                          # after the last draft: a coverage report describes every requirement
+            assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None,
+                                     idempotency_key=f"s-{rid}") == "PROPOSED"
+        if rids and not reviewed:
+            IF.quality_review(p)
+        for rid in rids:
+            p.grant(p.proj("requirement", rid).data["pending_spec_approval"], OWNER)
+            p.fire("requirement", rid, "Q02")
+        return rids
 
     def _candidate(self, tmp_path, extra):
         wc = tmp_path / "cand"
@@ -134,12 +191,12 @@ class Flow:
             (wc / k).write_text(v)
         git(wc, "checkout", "-qb", "cand")
         git(wc, "add", "-A")
-        git(wc, "commit", "-qm", "candidate")
+        git(wc, "commit", "-qm", self.message)
         self.sha = git(wc, "rev-parse", "HEAD")
         return wc
 
     def _result(self, view, d, run_id):
-        return {"commit": self.sha, "claims": [f"{self.crit}: a manager can approve"]} \
+        return {"commit": self.sha, "claims": [f"{c}: a manager can approve" for c in (self.crit, *(f"{r}.AC1" for r in self.nfrs))]} \
             if run_id == d.get("current_run_id") else None
 
     def propose(self, task, tok, kind, body, key):

@@ -53,7 +53,7 @@ from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
 from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
                              verify_merge_tree)
-from asmh.verify.api import Reason, j03_undecided, monitor_open
+from asmh.verify.api import Reason, j03_undecided, measured_by, monitor_open
 from asmh.verify.api import design_compilation as _compilation
 
 CHECK_ERROR = "DEPENDENCY_CHECK_ERROR"      # checkpoint 24: the check could not run (a wait), not an undeclared package
@@ -90,7 +90,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  host_of: Callable[[str], Any] | None = None, target_branch: str = "main",
                  dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None,
                  dependency_subject: Mapping | None = None,
-                 platform_trajectory_of: Callable[[str], list] | None = None) -> MergeChecks:
+                 platform_trajectory_of: Callable[[str], list] | None = None,
+                 quality_targets_of: Callable[[str, str], list] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -247,7 +248,18 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         subject = dict(dependency_subject or MERGE_SUBJECT, task_id=task_id)
         return list(check(tree, subject=subject))
 
-    return MergeChecks(task=task, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
+    def quality_targets(task_id: str, tree: str) -> list:
+        pid = (data(task_id) or {}).get("project_id")
+        if quality_targets_of is not None:
+            return list(quality_targets_of(pid, tree))
+        with engine.store.read() as u:
+            v = ReadView(u)
+            return [Reason("QUALITY_NOT_MEASURED", f"QLT-1: requirement {p.entity_id} was routed to the QUALITY gate, which "
+                                                   "this plane does not compose (fail closed)")
+                    for p in v.projections("requirement") if p.data.get("project_id") == pid and p.state == "APPROVED"
+                    and measured_by(v, pid, thaw(p.data))]
+
+    return MergeChecks(task=task, quality_targets=quality_targets, obligations=obligations, evidence=evidence, trajectory_open=trajectory_open,
                        undeclared_dependencies=undeclared, constraint_graph=constraint_graph,
                        product_validation=product_validation, policy_allows=policy_allows, policy_version=policy_version,
                        isolation=isolation,

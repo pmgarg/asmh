@@ -335,6 +335,26 @@ class WaitBounds:
             except Conflict:
                 continue
 
+    def settle(self, project_id: str, key: str) -> None:
+        """What an ask-only wait (``hold=False``) asked for has happened: the wait ends, so nothing asks the owner again; its
+        open ask binds nothing any more. A wait that holds the project, or that the owner decided, is left alone."""
+        rid = wait_record_id(project_id, key)
+        for _ in range(4):
+            with self.engine.store.read() as u:
+                view = ReadView(u)
+                p = view.projection(f"record:{WAIT_RECORD}", rid)
+                if p is None or p.data.get("status") != "ESCALATED" or self._holds(p.data) \
+                        or self._release(view, thaw(p.data), view.projection("project", project_id), rid) in ("RELEASED", "DENIED"):
+                    return
+            data = {**thaw(p.data), "status": "CLEARED", "attempts": 0, "first_seen": None, "cleared_at": _iso(self.clock()),
+                    "escalation": None}
+            try:
+                self.engine.put_record(WAIT_RECORD, rid, data, project_id=project_id, actor=self.actor,
+                                       idempotency_key=f"wait-settle:{p.version + 1}", expected_version=p.version)
+                return
+            except Conflict:
+                continue
+
     def _step(self, project_id: str, key: str, reason: str, details: Mapping[str, Any] | None, force: bool,
               reask_only: bool = False, count: bool = True, hold: bool = True,
               hold_reason: str | None = None) -> dict:
