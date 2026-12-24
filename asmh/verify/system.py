@@ -112,7 +112,7 @@ def committed_system_expected(engine: Any, project_id: str) -> list[str] | None:
 
 
 def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Callable[[str], Mapping | None],
-                protected_store_of: Callable[[str], Any], phase: int = 1) -> Callable[[Mapping], dict | None]:
+                protected_store_of: Callable[[str], Any], phase: int = 1, timing: Any = None) -> Callable[[Mapping], dict | None]:
     """``fn(request) -> SystemVerification.verify kwargs | None`` (None: an input is missing; the request waits)."""
     def job(request: Mapping) -> dict | None:
         pid = request["subject"]["id"]
@@ -133,7 +133,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         from asmh.verify.product_loop import criteria_texts
         with engine.store.read() as u:
             texts = criteria_texts(ReadView(u), pid)
-        unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts, phase=phase)
+        unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts, phase=phase, timing=timing)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",
             criteria=scope["level2"], build_command=tuple(product["build_command"]),
@@ -153,6 +153,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
 
 @dataclass
 class SystemVerification:
+    timing = None                 # decision 9: the routers' `timing` port (set by the verification plane; None: refused)
     engine: Any
     verifier: Any                 # VerifierService (the controller's)
     publisher: Any                # EvidencePublisher of the project
@@ -256,7 +257,7 @@ class SystemVerification:
             # the committed expected set
             from asmh.verify.build_jobs import current_unrouted
             oids = committed if committed is not None else [dict(e).get("id") for e in expected]
-            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id, oids, phase=self.phase)))
+            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id, oids, phase=self.phase, timing=self.timing)))
         if tuple(unrouted):
             # CP22-05: an expected obligation with no route under the current approved criteria is never PASS
             problems = list(problems) + [f"obligations without a verification route (CP22-05): {list(unrouted)}"]

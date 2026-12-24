@@ -176,7 +176,7 @@ def expected_set_problem(given: Any, committed: list[str]) -> str | None:
     return None
 
 
-def current_unrouted(engine: Any, project_id: str, obligation_ids: Any, *, phase: int = 1) -> list[str]:
+def current_unrouted(engine: Any, project_id: str, obligation_ids: Any, *, phase: int = 1, timing: Any = None) -> list[str]:
     """CP22-05: the routing reasons of the listed obligations under the project's CURRENT design compilation and
     APPROVED criteria texts, read from committed state (never from a caller's arguments): what verify_task and
     SystemVerification.verify re-check, so a caller that builds its own job cannot skip the route rule. No current
@@ -191,7 +191,7 @@ def current_unrouted(engine: Any, project_id: str, obligation_ids: Any, *, phase
         texts = criteria_texts(view, project_id)
     if comp is None:
         return [f"{o}: no current design compilation to route against ({why})" for o in ids]
-    return unrouted_obligations(comp, ids, criteria_texts=texts, phase=phase)
+    return unrouted_obligations(comp, ids, criteria_texts=texts, phase=phase, timing=timing)
 
 
 def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:
@@ -212,7 +212,7 @@ def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
                protected_store_of: Callable[[str], Any],
                run_result_of: Callable[[Any, Mapping, str], Mapping | None] = default_run_result,
-               phase: int = 1) -> Callable[[Mapping], dict | None]:
+               phase: int = 1, timing: Any = None) -> Callable[[Mapping], dict | None]:
     def job(request: Mapping) -> dict | None:
         tid = request["subject"]["id"]
         with engine.store.read() as u:
@@ -235,7 +235,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             if comp is not None and expected:
                 from asmh.verify.product_loop import criteria_texts
                 unrouted = unrouted_obligations(comp, [e["id"] for e in expected],
-                                                criteria_texts=criteria_texts(view, d["project_id"]), phase=phase)
+                                                criteria_texts=criteria_texts(view, d["project_id"]), phase=phase, timing=timing)
             else:
                 unrouted = []
         if unrouted:

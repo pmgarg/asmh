@@ -8,10 +8,12 @@ Run it on the machine the verifier runs on, with nothing else running there, on 
   calibrate_performance.py sign --body calibration-body.json --key ~/.ssh/asmh_qa_ed25519 --out calibration.json
 
 ``native.json``: {"build_command": [..], "native": {"artifact": .., "install_script": ..}}, the trusted product configuration.
-``body.json``: the protected test (asmh.verify.testhost_tests) whose check ID has the PERFORMANCE oracle. ``--ratio``: the candidate's
+``body.json``: the protected test (asmh.verify.testhost_tests) whose check ID has the PERFORMANCE oracle. ``--obligation``: {"obligation": .., "criteria_texts": ..}, a design
+obligation with a timing contract this call answers for, as the design is routed with. ``--ratio``: the candidate's
 median must be at most this share of the baseline's; it is an argument, so it is fixed before the first sample. Every run builds and
 installs the baseline anew. The tool refuses a bound that this machine's noise hides. It signs nothing by itself and registers nothing:
-the QA human signs on their own machine (``sign``), the controller registers (PerformanceCalibrations.register)."""
+the QA human signs on their own machine (``sign``); the signed file goes to ``<review directory>/<project>/performance/``, where the control
+plane's ``performance_calibrations`` job checks and registers it once (asmh.sched.performance_calibrations)."""
 from __future__ import annotations
 
 import argparse
@@ -74,7 +76,8 @@ def measure(a) -> dict:
         runs = [measure_run(fc, plan, image_id, library, call, a.samples) for _ in range(a.runs)]
     return PC.calibration_body(machine=machine, image_id=image_id, workload=PC.workload_digest(library, call), baseline_commit=commit,
                                runs=runs, ratio=a.ratio, now=datetime.now(timezone.utc), qa_identity=a.qa_identity, key_id=key_id,
-                               use=a.use)
+                               use=a.use, obligation=None if a.obligation is None else PC.obligation_digest(
+                                   *(json.loads(a.obligation.read_text())[k] for k in ("obligation", "criteria_texts"))))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--runs", type=int, default=5)
     m.add_argument("--samples", type=int, default=30)
     m.add_argument("--use", choices=("QUALIFIED", "DEVELOPMENT"), required=True)
+    m.add_argument("--obligation", type=Path)
     s = sub.add_parser("sign")
     for flag in ("--body", "--key", "--out"):
         s.add_argument(flag, type=Path, required=True)

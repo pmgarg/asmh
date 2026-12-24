@@ -832,3 +832,27 @@ def test_the_task_policy_list_is_the_k5_enum():
     s = json.loads((Path(__file__).resolve().parents[2] / "asmh/schemas/k5/proposals/task-graph-update.schema.json")
                    .read_text())
     assert TASK_POLICIES == tuple(s["properties"]["add_tasks"]["items"]["properties"]["required_policies"]["items"]["enum"])
+
+
+def test_a_run_whose_task_failed_for_good_is_told_to_stop(plat):
+    """K2 T10 (here the platform-denial limit, CR-0033: infra.limit) clears the task's lease and cancels its live run (R09) in one step.
+    The cancel request needs no lease: the runtime is told once and answers (R11 runtime.cancel_ack). Before, the request builder read
+    the cleared lease expiry for every operation, so each delivery raised TypeError and the sandbox lived until the 75 s cancel guard
+    (GitHub run 51609601853). A start or resume without a lease is still refused, by name."""
+    from asmh.core.api import Conflict
+    p = plat
+    impl, run, _ = started(p)
+    t = p.proj("task", impl)
+    p.eng.transition(Command("task", impl, "T10", t.version, {"id": "asmh-control-plane", "kind": "service"}, "t10", p.prj,
+                             guard_inputs={"failure_class": "INFRA_LIMIT"}, payload={"trigger": "infra.limit"}))
+    assert p.state("task", impl) == "FAILED_TERMINAL" and p.proj("task", impl).data["lease_expires"] is None
+    p.cp.dispatcher.drain()
+    with p.store.read() as u:
+        items = [i for i in u.outbox.items() if i.effect == "runtime.cancel" and i.args["entity_id"] == run]
+    assert [(i.state, i.last_error or "") for i in items] == [("DONE", "")]
+    assert p.state("execution_run", run) == "CANCELLED"
+    assert any((e.payload.get("command") or {}).get("payload", {}).get("trigger") == "runtime.cancel_ack"
+               for e in p.store.iter_events() if e.subject_id == run)
+    for op in ("start", "resume"):
+        with pytest.raises(Conflict, match="holds no lease"):
+            p.manager._runs.build_request(run, op, idempotency_key="k")
