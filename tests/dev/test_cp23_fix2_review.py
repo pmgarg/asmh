@@ -391,7 +391,7 @@ def _revising_script():
             return T.TRIAL_SCRIPT["ELICITATION"](p, t)
         titles = {p.proj("requirement", rid).data["title"] for r in reason for rid in r.get("findings") or {}}
         drafts = [dict(d, statement=d["statement"].rstrip(".") + ", observable as stated in its criteria.")
-                  for d in T._trial_drafts(p) if d["title"] in titles]
+                  for kind, _ref, d in T._trial_elicitation(p, t) if kind == "requirement.draft" and d["title"] in titles]
         return [("requirement.draft", "artifact", d) for d in drafts] + [
             ("elicitation_report.submit", "artifact", {"report": T.elicitation_report(p.prj)})]
     return {**T.TRIAL_SCRIPT, "ELICITATION": elicitation}

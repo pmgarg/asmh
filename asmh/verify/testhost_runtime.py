@@ -355,8 +355,10 @@ class TestHostSandbox(CliSandbox):
     def act(self, action: Mapping) -> dict:
         op = action.get("op")
         handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe,
-                   "call": self._call, "cli": self._cli, "restart": lambda a: {"status": "PASS", "stateless": True}, "logs": self._logs,
+                   "call": self._call, "restart": lambda a: {"status": "PASS", "stateless": True}, "logs": self._logs,
                    "sitemap": lambda a: {"api": [], "pages": []}}.get(op)
+        if op == "cli" and (self.manifest.get("interfaces") or {}).get("cli"):       # a command test (owner decision 3)
+            handler = self._cli
         obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r} for a library product"}
         self.log.append({"action": dict(action), "observation": {k: v for k, v in obs.items() if k != "lines"}})
         return obs

@@ -160,6 +160,7 @@ COMPARATORS = {
     "verify.behaviour:judge": "PASS per expectation",
     "verify.testhost_tests:judge": "PASS",
     "verify.native_verify:NativeSession.own_tests": "PASS",
+    "verify.cxx_profile:run_check": "outcome PASS",
     "verify.performance_calibration:PerformanceCalibrations.judge": "PASS",
     "gates.evaluator:evaluate_gate": "PASS",
     "gates.evaluator:guard_facts": "gate_items_pass",

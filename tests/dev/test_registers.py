@@ -810,7 +810,7 @@ def _probe_native_own_tests():
                 def output(self, name):
                     return out
 
-                def run_on_source(self, cmd, timeout):
+                def run_on_source(self, cmd, timeout, data=None):
                     if text is not None:
                         out.write_text(text)
                     return subprocess.CompletedProcess(cmd, code, b"", b"")
@@ -845,7 +845,43 @@ def _probe_performance_calibration():
     return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
 
 
+def _probe_cxx_profile_check():
+    """Owner decision 7: a mandatory C++ check passes only when the build, the own suite and every protected test ran under the check,
+    nothing was reported and every compiled unit and installed file shows it."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace as NS
+    from asmh.verify import cxx_profile as X
+    flag = X.INSTRUMENT[X.ASAN]["flag"]
+
+    def outcome(built=True, own="PASS", protected="PASS", reports=(), units=f"DW_AT_producer : GNU C++ {flag}", bare=b"", code=0,
+                check=X.ASAN):
+        text = f"<1> {units}\n<1> DW_AT_name : /src/a.cpp\n<1> DW_AT_comp_dir : /out\n" if units else ""
+
+        def run(cmd, _mounts, timeout):
+            return NS(returncode=code, stdout=text.encode() if cmd[-1] == X._UNITS else bare)
+        files = [NS(is_file=lambda: True, is_symlink=lambda: False, name=r, read_text=lambda errors=None, r=r: r) for r in reports]
+        ses = NS(build=lambda: (built, "why", None), own_tests=lambda: (own, None, "", {}), protected=lambda _b: (protected, None, ""),
+                 _sb=NS(_run=run, log=[{"observation": {}}], _work=NS(__truediv__=None)))
+        ses._sb._work = type("Work", (), {"__truediv__": lambda _s, _n: NS(iterdir=lambda: _Sorted(files))})()
+
+        @contextmanager
+        def opened(*_a, **_k):
+            yield ses
+        return X.run_check(check, NS(open=opened), NS(files={"a.cpp": b""}), NS(native={}, timeout_s=1), {"t_1": b""})["outcome"]
+
+    class _Sorted(list):
+        def __iter__(self):
+            return iter(self[:])
+    assert outcome() == "PASS"
+    cases = {"not built": {"built": False}, "own suite failed": {"own": "FAIL"}, "own suite without a result": {"own": None},
+             "protected failed": {"protected": "FAIL"}, "protected without a result": {"protected": "UNVERIFIABLE"}, "a report": {"reports": ("r.1",)},
+             "no compiled unit": {"units": ""}, "compiled without the check": {"units": "DW_AT_producer : GNU C++"},
+             "a bare installed file": {"bare": b"/opt/product/lib.so"}, "the reader failed": {"code": 1}}
+    return [n for n, kw in cases.items() if outcome(**kw) == "PASS"]
+
+
 PROBES = {
+    "verify.cxx_profile:run_check": _probe_cxx_profile_check,
     "verify.performance_calibration:PerformanceCalibrations.judge": _probe_performance_calibration,
     "verify.behaviour:judge": _probe_behaviour_judge,
     "verify.testhost_tests:judge": _probe_testhost_judge,
