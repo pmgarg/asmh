@@ -1,0 +1,708 @@
+"""The ``product_explorer`` verification job (S2.8.1; FR-VR-34, FR-VR-35; LLD C13.23 "Exploratory job inputs and oracles", C13.24
+item 3 "Adaptive exploration stays agentic ... findings are hypotheses until an oracle confirms them on recorded observations").
+
+The verification controller creates this job like the semantic judge; it is a VERIFICATION_JOB profile, not a permanent agent.
+
+* **Inputs** (:func:`job_inputs`, :func:`input_problems`): only the declared interaction surfaces (pages, page views, API
+  operations with their kind, entity, required fields and HTTP binding) and an ``act(action) -> observation`` adapter. Journeys,
+  checks, expected values, examples, seeded-defect lists, protected tests, source code and the coding agent's context are refused
+  by name anywhere in the input, so they can never reach a policy or a model prompt.
+* **Recording** (:class:`Recorder`): only the controller calls the product adapter. Every action and observation is appended to a
+  hash-chained trajectory with the stage that asked for it; the job receives copies, never the adapter.
+* **Exploration** (:class:`ExplorationJob`): stage ``sweep`` is the deterministic systematic exploration of phase 1
+  (:class:`asmh.verify.journeys.Explorer`, every API operation and control with synthetic and invalid input, write, read back,
+  restart, read again). Stage ``adaptive`` asks a policy for the next action from what has been observed so far: the deterministic
+  :class:`FrontierPolicy` (follow-ups to observed writes, boundary inputs on observed controls and operations) or the model-driven
+  :class:`ModelPolicy`. Owner principle 1/5: the deterministic sweep runs first and the model only chooses actions on top of it.
+  A proposed action outside the public operations of the profile's adapters, or naming a surface that was never declared or
+  observed, is refused and counted; it never reaches the product.
+* **Confirmation** (:func:`confirm`): every finding the job reports is a HYPOTHESIS. The controller re-derives it from the recorded
+  trajectory with the generic oracle of its class (crash, server error, control without observable effect, interface mismatch,
+  not persisted, state lost on restart, observation failed, unexpected state, view mismatch). Only a confirmed hypothesis becomes a
+  finding, with the evidence indices and the reproduction steps taken from the recording; the rest are kept as UNCONFIRMED and
+  never become defects.
+* **Completeness**: an exhausted action budget, or a model policy that ran out of its call or cost budget before the frontier was
+  empty, makes the exploration INCOMPLETE, which the session treats as UNVERIFIABLE, never PASS.
+* **Cost** (owner principles 2, 3, 7, 8, 9, 11): the model sees a bounded summary (surfaces, coverage counts, the last few
+  observations), the instructions are a cacheable prefix, calls and cost are capped, every call's token usage is recorded, and two
+  calls in a row without a usable action switch the job to the deterministic policy instead of retrying.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Mapping, Protocol
+
+from asmh.core.api import ValidationError, canonical_json
+from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
+                                  route_defect, synth)
+from asmh.verify.oracles import PUBLIC_OPS
+
+PROFILE = "product_explorer"
+GENESIS = "sha256:" + "0" * 64
+# what a job's input may contain; anything else (journeys, checks, expected values, examples, test or defect material, source,
+# agent context) is refused by name at any depth
+INPUT_KEYS = frozenset({"pages", "page_views", "api", "channels"})
+FORBIDDEN_KEYS = frozenset({"journeys", "journey", "checks", "check", "expected", "expect", "oracle", "oracles", "examples",
+                            "example", "seeded", "seeded_defects", "defects", "defect", "faults", "fault", "protected",
+                            "protected_tests", "tests", "test", "source", "sources", "code", "context", "agent_context",
+                            "trajectory", "transcript", "criteria", "state", "store"})
+API_KEYS = frozenset({"name", "kind", "entity", "required", "http"})
+HTTP_KEYS = frozenset({"method", "path", "list_field", "id_field", "record_field"})
+CONFIRMABLE = ("CRASH", "SERVER_ERROR", "CONTROL_NO_EFFECT", "INTERFACE_MISMATCH", "NOT_PERSISTED", "STATE_LOST_ON_RESTART",
+               "OBSERVATION_FAILED", "UNEXPECTED_STATE", "VIEW_MISMATCH")
+ADAPTIVE_ACTIONS_PER_SURFACE = 6       # threshold site: adaptive allowance per observed control or write operation
+ADAPTIVE_MAX_ACTIONS = 400             # hard cap of the adaptive stage
+LIST_KINDS = ("list", "search")
+
+
+def _digest(obj) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json(obj)).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------------------------- inputs
+def input_problems(surfaces: Any) -> list[str]:
+    """Why ``surfaces`` is not an admissible job input (empty list: admissible)."""
+    out: list[str] = []
+    if not isinstance(surfaces, Mapping):
+        return ["surfaces must be a mapping"]
+    for k in surfaces:
+        if k not in INPUT_KEYS:
+            out.append(f"input key {k!r} is not a declared interaction surface")
+
+    def walk(v, path):
+        if isinstance(v, Mapping):
+            for k, x in v.items():
+                if str(k).lower() in FORBIDDEN_KEYS:
+                    out.append(f"{path}.{k}: forbidden input for the exploratory job")
+                walk(x, f"{path}.{k}")
+        elif isinstance(v, (list, tuple)):
+            for i, x in enumerate(v):
+                walk(x, f"{path}[{i}]")
+    walk(surfaces, "surfaces")
+    for i, o in enumerate(surfaces.get("api") or []):
+        if not isinstance(o, Mapping) or not isinstance(o.get("name"), str):
+            out.append(f"surfaces.api[{i}]: operation without a name")
+            continue
+        extra = set(o) - API_KEYS
+        if extra:
+            out.append(f"surfaces.api[{i}]: undeclared keys {sorted(extra)}")
+        if isinstance(o.get("http"), Mapping) and set(o["http"]) - HTTP_KEYS:
+            out.append(f"surfaces.api[{i}].http: undeclared keys {sorted(set(o['http']) - HTTP_KEYS)}")
+    pages = surfaces.get("pages") or {}
+    if not isinstance(pages, Mapping):
+        out.append("surfaces.pages must map a page to its control ids")
+    return out
+
+
+def job_inputs(manifest: Mapping) -> dict:
+    """The declared interaction surfaces of an (untrusted) runtime manifest, and nothing else: page names with their control ids,
+    page views, API operations (name, kind, entity, required fields, HTTP binding) and the profile's adapter channels."""
+    itf = manifest.get("interfaces") if isinstance(manifest.get("interfaces"), Mapping) else {}
+    pages = {}
+    for p, ctl in (itf.get("pages") or {}).items():
+        pages[str(p)] = sorted(str(c["id"]) for c in ctl or [] if isinstance(c, Mapping) and c.get("id"))
+    api = []
+    for o in itf.get("api") or []:
+        if not isinstance(o, Mapping) or not isinstance(o.get("name"), str):
+            continue
+        x = {k: copy.deepcopy(o[k]) for k in ("name", "kind", "entity") if o.get(k) is not None}
+        x["required"] = [str(f) for f in o.get("required") or []]
+        if isinstance(o.get("http"), Mapping):
+            x["http"] = {k: o["http"][k] for k in HTTP_KEYS if k in o["http"]}
+        api.append(x)
+    prof = manifest.get("profile") if isinstance(manifest.get("profile"), Mapping) else {}
+    return {"pages": pages, "page_views": {str(k): str(v) for k, v in (itf.get("page_views") or {}).items()},
+            "api": api, "channels": sorted(str(c) for c in prof.get("adapters") or [])}
+
+
+def allowed_ops(channels: Iterable[str]) -> frozenset:
+    """Public operations a policy may propose: the profile's adapter channels (P01 App. A.2) plus discovery (sitemap)."""
+    ops = {"sitemap"}
+    for c in channels:
+        ops |= set(PUBLIC_OPS.get(c, ()))
+    return frozenset(ops)
+
+
+# ---------------------------------------------------------------------------------------------------------------- recording
+class Recorder:
+    """The controller's hash-chained record of every action and observation of one exploration."""
+
+    def __init__(self, act: Callable[[dict], dict]):
+        self._act = act
+        self.entries: list[dict] = []
+        self.head = GENESIS
+
+    def act(self, action: Mapping, stage: str) -> dict:
+        obs = self._act(dict(action))
+        e = {"i": len(self.entries), "stage": stage, "action": copy.deepcopy(dict(action)),
+             "observation": {k: copy.deepcopy(v) for k, v in (obs or {}).items() if k != "lines"}, "prev": self.head}
+        e["digest"] = _digest({k: v for k, v in e.items() if k != "digest"})
+        self.head = e["digest"]
+        self.entries.append(e)
+        return copy.deepcopy(e["observation"])
+
+    def chain_problems(self) -> list[str]:
+        prev, out = GENESIS, []
+        for i, e in enumerate(self.entries):
+            if e.get("i") != i or e.get("prev") != prev or e.get("digest") != _digest({k: v for k, v in e.items() if k != "digest"}):
+                out.append(f"trajectory entry {i} broken")
+            prev = e.get("digest")
+        return out
+
+
+# ---------------------------------------------------------------------------------------------------------------- confirmation
+def _down(o: Mapping) -> bool:
+    return o.get("status") == "DOWN" or bool(o.get("crash"))
+
+
+def _code(o: Mapping) -> int:
+    c = o.get("code")
+    if c is None and isinstance(o.get("response"), Mapping):
+        c = o["response"].get("code")
+    return int(c) if isinstance(c, int) else 0
+
+
+def _ack_id(o: Mapping) -> str | None:
+    if _code(o) and _code(o) < 300:
+        i = o.get("id") if o.get("id") is not None else (o.get("response") or {}).get("id")
+        return None if i is None else str(i)
+    return None
+
+
+class _Index:
+    """Entity facts of the surfaces, used to read the recorded trajectory."""
+
+    def __init__(self, surfaces: Mapping, log: list[dict]):
+        self.api = {o["name"]: o for o in surfaces.get("api") or [] if isinstance(o, Mapping) and o.get("name")}
+        for e in log:                                         # served operations are a floor, not a limit
+            if e["action"].get("op") == "sitemap":
+                for o in e["observation"].get("api") or []:
+                    if isinstance(o, Mapping) and o.get("name"):
+                        self.api.setdefault(o["name"], o)
+        self.control_op: dict[str, str] = {}
+        for e in log:
+            if e["action"].get("op") == "page":
+                for c in e["observation"].get("controls") or []:
+                    if isinstance(c, Mapping) and c.get("id") and c.get("op"):
+                        self.control_op.setdefault(str(c["id"]), str(c["op"]))
+        self.page_views = dict(surfaces.get("page_views") or {})
+
+    def write_entity(self, e: Mapping) -> tuple[str | None, str | None]:
+        """(entity, effect) of a write action, or (None, None)."""
+        a = e["action"]
+        name = a.get("name") if a.get("op") == "api" else self.control_op.get(str(a.get("control"))) if a.get("op") == "click" else None
+        o = self.api.get(name) if name else None
+        eff = effect_of(o) if o else None
+        return ((o or {}).get("entity"), eff) if eff not in (None, "read") else (None, None)
+
+    def read_view(self, e: Mapping) -> tuple[str | None, str | None, set | None]:
+        """(entity, view, ids) of a successful read observation, or (None, None, None)."""
+        a, o = e["action"], e["observation"]
+        if a.get("op") == "api" and a.get("name") in self.api and self.api[a["name"]].get("kind") in LIST_KINDS \
+                and isinstance(o.get("items"), list) and not a.get("body"):
+            return self.api[a["name"]].get("entity"), a["name"], {str(x) for x in o["items"]}
+        if a.get("op") == "db" and o.get("status") == "PASS" and isinstance(o.get("rows"), list):
+            return a.get("entity"), "db", {str(x) for x in o["rows"]}
+        if a.get("op") == "page" and o.get("status") == "PASS" and a.get("page") in self.page_views:
+            return self.page_views[a["page"]], f"page:{a['page']}", {str(x) for x in o.get("rows") or []}
+        return None, None, None
+
+
+def _target(a: Mapping) -> str | None:
+    return {"api": a.get("name"), "click": a.get("control"), "page": a.get("page")}.get(a.get("op"))
+
+
+def _base(where: str) -> str:
+    return re.sub(r" \(invalid input\)$", "", str(where))
+
+
+def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | None:
+    """Indices of recorded entries on which the generic oracle of ``cls`` confirms a defect at ``where``; None if it does not."""
+    w = _base(where)
+    acts = [e for e in log if _target(e["action"]) == w]
+    nxt = {e["i"]: log[e["i"] + 1] if e["i"] + 1 < len(log) else None for e in log}
+    if cls == "SERVER_ERROR":
+        for e in acts:
+            if _down(e["observation"]) or _code(e["observation"]) >= 500 or \
+                    any((n.get("code") or 0) >= 500 for n in e["observation"].get("network") or [] if isinstance(n, Mapping)):
+                return [e["i"]]
+    if cls == "CRASH":
+        for e in acts:
+            n = nxt[e["i"]]
+            if _down(e["observation"]):
+                return [e["i"]]
+            if n and n["action"].get("op") == "probe" and n["action"].get("what") == "health" and n["observation"].get("status") != "PASS":
+                return [e["i"], n["i"]]
+    if cls == "INTERFACE_MISMATCH":
+        for e in acts:
+            o, b = e["observation"], e["action"].get("body")
+            if e["action"].get("op") == "click" and isinstance(b, Mapping) and b and all(v not in ("", None) for v in b.values()) \
+                    and 400 <= _code(o) < 500 and o.get("network"):
+                return [e["i"]]
+    if cls == "OBSERVATION_FAILED":
+        for e in acts:
+            if (e["action"].get("op") == "api" and 400 <= _code(e["observation"]) and not e["action"].get("body")) or \
+                    (e["action"].get("op") == "page" and e["observation"].get("status") == "FAIL"):
+                return [e["i"]]
+    if cls == "CONTROL_NO_EFFECT":
+        for e in acts:
+            o = e["observation"]
+            if e["action"].get("op") != "click" or _down(o):
+                continue
+            if not o.get("network") and not o.get("ui") and "no such control" not in str(o.get("error") or ""):
+                return [e["i"]]
+            ent, _ = ix.write_entity(e)
+            if ent and _code(o) and _code(o) < 300:
+                before = after = None
+                for p in reversed(log[:e["i"]]):
+                    pe, pv, ids = ix.read_view(p)
+                    if pe == ent and pv != "db":
+                        before = (p["i"], pv, ids)
+                        break
+                if before:
+                    for q in log[e["i"] + 1:]:
+                        if ix.write_entity(q)[0] == ent or q["action"].get("op") == "restart":
+                            break
+                        qe, qv, ids = ix.read_view(q)
+                        if qe == ent and qv == before[1]:
+                            after = (q["i"], ids)
+                            break
+                if before and after and before[2] == after[1]:
+                    return [before[0], e["i"], after[0]]
+    if cls in ("NOT_PERSISTED", "STATE_LOST_ON_RESTART"):
+        writes = [e for e in log if ix.write_entity(e)[1] in ("create", "upsert") and _ack_id(e["observation"])
+                  and (w in ("restart", _target(e["action"])) or ix.write_entity(e)[0] == w)]
+        for e in writes:
+            ent, rid = ix.write_entity(e)[0], _ack_id(e["observation"])
+            restarted = None
+            for q in log[e["i"] + 1:]:
+                if q["action"].get("op") == "restart" and not _down(q["observation"]):
+                    restarted = q["i"]
+                    continue
+                if ix.write_entity(q)[1] == "delete" or (ix.write_entity(q)[0] == ent and q["action"].get("op") == "click"
+                                                         and (q["action"].get("body") or {}).get("id") == rid):
+                    break
+                qe, qv, ids = ix.read_view(q)
+                if qe != ent or ids is None or rid in ids:
+                    continue
+                if cls == "NOT_PERSISTED" and restarted is None:
+                    return [e["i"], q["i"]]
+                if cls == "STATE_LOST_ON_RESTART" and restarted is not None:
+                    return [e["i"], restarted, q["i"]]
+    if cls == "NOT_PERSISTED":
+        for e in acts:
+            ent, eff = ix.write_entity(e)
+            o = e["observation"]
+            if eff == "create" and _code(o) and _code(o) < 300 and _ack_id(o) is None and e["action"].get("body"):
+                return [e["i"]]
+    if cls in ("UNEXPECTED_STATE", "VIEW_MISMATCH"):
+        acked: dict[str, set] = {}
+        seen_first: dict[tuple, set] = {}
+        last: dict[str, tuple] = {}
+        for e in log:
+            ent, eff = ix.write_entity(e)
+            if ent and _ack_id(e["observation"]):
+                acked.setdefault(ent, set()).add(_ack_id(e["observation"]))
+            if ent or e["action"].get("op") in ("restart", "start"):
+                last.clear()
+                continue
+            qe, qv, ids = ix.read_view(e)
+            if qe is None:
+                continue
+            first = seen_first.setdefault((qe, qv), set(ids))
+            if cls == "UNEXPECTED_STATE" and ids - first - acked.get(qe, set()):
+                return [e["i"]]
+            if cls == "VIEW_MISMATCH" and qe in last and last[qe][1] != qv and last[qe][2] != ids:
+                return [last[qe][0], e["i"]]
+            last[qe] = (e["i"], qv, ids)
+    return None
+
+
+def confirm(hypotheses: Iterable[Mapping], recorder: Recorder, surfaces: Mapping) -> tuple[list[dict], list[dict]]:
+    """Controller-side confirmation of the job's hypotheses on the RECORDED trajectory. Returns (findings, unconfirmed)."""
+    if recorder.chain_problems():
+        return [], [dict(h, reason="trajectory chain broken") for h in hypotheses]
+    log = recorder.entries
+    ix = _Index(surfaces, log)
+    found, unconfirmed, seen = [], [], set()
+    for h in hypotheses:
+        cls, where = h.get("class"), str(h.get("where") or "")
+        if (cls, where) in seen:
+            continue
+        seen.add((cls, where))
+        ev = _evidence(cls, where, log, ix) if cls in CONFIRMABLE else None
+        if ev is None:
+            unconfirmed.append({"class": cls, "where": where, "source": h.get("source"),
+                                "reason": "no oracle confirms it on the recorded observations"})
+            continue
+        lo = min(ev)
+        start = max((e["i"] for e in log[:lo + 1] if e["action"].get("op") in ("start", "restart")), default=0)
+        steps = [e for e in log[start:max(ev) + 1] if e["action"].get("op") not in ("probe", "logs", "sitemap")]
+        found.append({"class": cls, "where": where, "mandatory": True, "route": route_defect(cls), "source": h.get("source"),
+                      "evidence": [{"i": i, "digest": log[i]["digest"]} for i in sorted(set(ev))],
+                      "reproduction": [{"i": e["i"], "action": copy.deepcopy(e["action"]),
+                                        "observation": copy.deepcopy(e["observation"])} for e in steps][-12:],
+                      "detail": str(h.get("detail") or "")[:300]})
+    return found, unconfirmed
+
+
+# ---------------------------------------------------------------------------------------------------------------- policies
+@dataclass
+class JobView:
+    """What a policy sees: the surfaces, coverage so far and the recent observations (copies)."""
+    surfaces: Mapping
+    allowed: frozenset
+    controls: dict                       # control id -> {"page", "fields", "op"} as observed on rendered pages
+    ops: dict                            # operation name -> declared or served description
+    coverage: dict                       # target -> number of actions so far
+    recent: list                         # last few {"action", "observation"} (truncated)
+    acked: dict                          # entity -> ids the product acknowledged
+    remaining: int
+
+
+class Policy(Protocol):
+    def next_action(self, view: JobView) -> dict | None: ...
+    def hypotheses(self) -> list[dict]: ...
+
+
+BOUNDARY = {
+    "number": [0, -1, 1e12, "12.5abc"],
+    "text": ["", " ", "x" * 2048, "名前-é-‮", "<b>&'\"", "null"],
+}
+
+
+def _is_number_field(f: str) -> bool:
+    return synth(f) == 12.5
+
+
+def boundary_bodies(fields: list[str]) -> list[dict]:
+    """One body per boundary value of each field, the other fields valid (deterministic order)."""
+    out = []
+    for f in fields:
+        for v in BOUNDARY["number" if _is_number_field(f) else "text"]:
+            out.append({g: (v if g == f else synth(g)) for g in fields})
+    return out
+
+
+class FrontierPolicy:
+    """Deterministic observation-driven policy: follow up each acknowledged write (read every view of its entity, restart, read
+    again), then try boundary inputs on every observed control and write operation, most recently discovered first."""
+
+    def __init__(self):
+        self._queue: list[dict] = []
+        self._done: set = set()
+        self._hyp: list[dict] = []
+        self._seen_controls: set = set()
+        self._seen_ops: set = set()
+
+    def hypotheses(self) -> list[dict]:
+        return list(self._hyp)
+
+    def _push(self, a: dict, front=False) -> None:
+        k = json.dumps(a, sort_keys=True, default=str)
+        if k in self._done:
+            return
+        self._done.add(k)
+        (self._queue.insert(0, a) if front else self._queue.append(a))
+
+    def _expand(self, view: JobView) -> None:
+        for cid in sorted(set(view.controls) - self._seen_controls):
+            self._seen_controls.add(cid)
+            c = view.controls[cid]
+            if "click" in view.allowed:
+                for b in boundary_bodies(list(c.get("fields") or [])):
+                    self._push({"op": "click", "control": cid, "body": b})
+        for name in sorted(set(view.ops) - self._seen_ops):
+            self._seen_ops.add(name)
+            o = view.ops[name]
+            if "api" in view.allowed and effect_of(o) in ("create", "upsert"):
+                for b in boundary_bodies(list(o.get("required") or [])):
+                    self._push({"op": "api", "name": name, "body": b})
+
+    def observe(self, view: JobView, action: Mapping, obs: Mapping) -> None:
+        tgt = _target(action) or action.get("op")
+        if _down(obs) or _code(obs) >= 500:
+            self._hyp.append({"class": "CRASH" if _down(obs) else "SERVER_ERROR", "where": tgt, "source": "adaptive"})
+        rid = _ack_id(obs)
+        if rid is not None and action.get("op") in ("api", "click"):
+            reads = [{"op": "api", "name": n} for n, o in sorted(view.ops.items()) if o.get("kind") in LIST_KINDS]
+            reads += [{"op": "page", "page": p} for p in sorted(view.surfaces.get("page_views") or {})]
+            follow = reads + ([{"op": "restart"}] if "restart" in view.allowed else []) + reads
+            for a in reversed(follow):
+                self._queue.insert(0, a)                       # follow-ups repeat on purpose: views are re-read after the restart
+            self._hyp.append({"class": "NOT_PERSISTED", "where": tgt, "source": "adaptive"})
+            self._hyp.append({"class": "STATE_LOST_ON_RESTART", "where": tgt, "source": "adaptive"})
+
+    def next_action(self, view: JobView) -> dict | None:
+        self._expand(view)
+        while self._queue:
+            a = self._queue.pop(0)
+            if a.get("op") in view.allowed:
+                return a
+        return None
+
+
+@dataclass
+class ModelUsage:
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    invalid_outputs: int = 0
+    refused_actions: int = 0
+    fell_back: bool = False
+    exhausted: bool = False
+
+    def as_record(self) -> dict:
+        return dict(self.__dict__)
+
+
+SYSTEM_PROMPT = (
+    "You are the exploratory validation job of a verification controller. You test a RUNNING product only through its public "
+    "interface. You do not know the expected behaviour, the tests, the source or any list of defects. Propose the next actions "
+    "that are most likely to reveal a crash, a server error (5xx), a control with no observable effect, an interface mismatch "
+    "(the page's own form rejected with 4xx), data not persisted, state lost on restart, or invalid input not rejected cleanly. "
+    "Prefer surfaces with little coverage and sequences the observations suggest (write, read back, restart, read again). "
+    "Answer with ONE JSON object and nothing else: {\"actions\": [ACTION, ...], \"hypotheses\": [{\"class\": CLASS, \"where\": "
+    "TARGET, \"why\": TEXT}], \"stop\": BOOLEAN}. ACTION is one of {\"op\": \"page\", \"page\": NAME}, {\"op\": \"click\", "
+    "\"control\": ID, \"body\": {FIELD: VALUE}}, {\"op\": \"api\", \"name\": OPERATION, \"body\": {FIELD: VALUE}}, "
+    "{\"op\": \"restart\"}, {\"op\": \"sitemap\"}. Use only ops listed as allowed and only names listed in the surfaces. "
+    "At most 8 actions per answer. Set stop to true when nothing useful is left to try.")
+MODEL_MAX_ACTIONS_PER_CALL = 8
+MODEL_RECENT = 6
+MODEL_OBS_CHARS = 240
+
+
+def _short(v, n=MODEL_OBS_CHARS) -> str:
+    s = json.dumps(v, sort_keys=True, default=str)
+    return s if len(s) <= n else s[:n] + "..."
+
+
+def model_prompt(view: JobView) -> str:
+    """The bounded user message for one model call (no source, tests, expectations or defect lists exist in a JobView)."""
+    surf = {"allowed_ops": sorted(view.allowed),
+            "pages": sorted(set(view.surfaces.get("pages") or {}) | {c["page"] for c in view.controls.values() if c.get("page")}),
+            "controls": {k: {"page": v.get("page"), "fields": v.get("fields")} for k, v in sorted(view.controls.items())},
+            "operations": {k: {"kind": v.get("kind"), "required": v.get("required") or []} for k, v in sorted(view.ops.items())}}
+    recent = [{"action": r["action"], "observation": _short(r["observation"])} for r in view.recent[-MODEL_RECENT:]]
+    return json.dumps({"surfaces": surf, "coverage": dict(sorted(view.coverage.items())), "acknowledged_ids":
+                       {k: sorted(v)[-5:] for k, v in view.acked.items()}, "recent": recent,
+                       "remaining_actions": view.remaining}, sort_keys=True)
+
+
+def _scalar_body(b) -> bool:
+    return isinstance(b, Mapping) and len(b) <= 20 and all(isinstance(k, str) and (v is None or isinstance(v, (str, int, float, bool)))
+                                                         and len(str(v)) <= 4096 for k, v in b.items())
+
+
+def action_problems(a: Any, view: JobView) -> list[str]:
+    """Why a proposed action may not reach the product (empty: it may)."""
+    if not isinstance(a, Mapping):
+        return ["action is not an object"]
+    op = a.get("op")
+    if op not in view.allowed:
+        return [f"op {op!r} is not a public operation of this profile"]
+    if set(a) - {"op", "page", "control", "name", "body"}:
+        return [f"unknown action keys {sorted(set(a) - {'op', 'page', 'control', 'name', 'body'})}"]
+    if op == "page" and a.get("page") not in set(view.surfaces.get("pages") or {}) | {c.get("page") for c in view.controls.values()}:
+        return [f"page {a.get('page')!r} was neither declared nor observed"]
+    if op == "click" and a.get("control") not in view.controls:
+        return [f"control {a.get('control')!r} was not observed on a rendered page"]
+    if op == "api" and a.get("name") not in view.ops:
+        return [f"operation {a.get('name')!r} was neither declared nor served"]
+    if "body" in a and not _scalar_body(a["body"]):
+        return ["body must be a small object of scalar values"]
+    return []
+
+
+class ModelPolicy:
+    """Model-driven policy over a Messages-API gateway: ``gateway(path, headers, body_bytes) -> (status, content_type, bytes)``,
+    the contract of :class:`asmh.security.api.ModelGateway.handle`, which enforces the egress pin and the spend reservation.
+    The policy caps its own calls, refuses invalid proposals, records token usage, and after two calls in a row without a usable
+    action falls back to the deterministic policy (no unlimited retries)."""
+
+    def __init__(self, gateway: Callable[[str, Mapping[str, str], bytes], tuple[int, str, bytes]], *, model: str,
+                 max_calls: int = 12, max_tokens: int = 700, fallback: FrontierPolicy | None = None):
+        self.gateway, self.model, self.max_calls, self.max_tokens = gateway, model, max_calls, max_tokens
+        self.usage = ModelUsage()
+        self.fallback = fallback or FrontierPolicy()
+        self._queue: list[dict] = []
+        self._hyp: list[dict] = []
+        self._empty_in_row = 0
+        self._stopped = False
+
+    def hypotheses(self) -> list[dict]:
+        return self._hyp + self.fallback.hypotheses()
+
+    def observe(self, view: JobView, action: Mapping, obs: Mapping) -> None:
+        self.fallback.observe(view, action, obs)               # deterministic hypotheses from observations are kept either way
+
+    def _call(self, view: JobView) -> dict | None:
+        body = {"model": self.model, "max_tokens": self.max_tokens,
+                "system": [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
+                "messages": [{"role": "user", "content": model_prompt(view)}]}
+        self.usage.calls += 1
+        status, _ctype, raw = self.gateway("/v1/messages", {"content-type": "application/json"}, json.dumps(body).encode())
+        try:
+            resp = json.loads(raw.decode() if isinstance(raw, (bytes, bytearray)) else raw)
+        except (ValueError, UnicodeDecodeError):
+            resp = {}
+        u = resp.get("usage") if isinstance(resp, dict) else None
+        if isinstance(u, dict):
+            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+                if isinstance(u.get(k), int):
+                    setattr(self.usage, k, getattr(self.usage, k) + u[k])
+        if status == 429 or (isinstance(resp, dict) and (resp.get("error") or {}).get("type") == "budget_exhausted"):
+            self.usage.exhausted = True
+            return None
+        if status != 200:
+            return None
+        text = "".join(b.get("text", "") for b in resp.get("content") or [] if isinstance(b, dict) and b.get("type") == "text")
+        m = re.search(r"\{.*\}", text, re.S)
+        try:
+            out = json.loads(m.group(0)) if m else None
+        except ValueError:
+            out = None
+        return out if isinstance(out, dict) else None
+
+    def next_action(self, view: JobView) -> dict | None:
+        while not self._queue and not self._stopped and not self.usage.fell_back:
+            if self.usage.calls >= self.max_calls:
+                self.usage.exhausted = True
+                self._stopped = True
+                break
+            out = self._call(view)
+            if self.usage.exhausted:
+                self._stopped = True
+                break
+            acts = []
+            if out is None:
+                self.usage.invalid_outputs += 1
+            else:
+                for a in (out.get("actions") or [])[:MODEL_MAX_ACTIONS_PER_CALL]:
+                    if action_problems(a, view):
+                        self.usage.refused_actions += 1
+                    else:
+                        acts.append({k: copy.deepcopy(a[k]) for k in ("op", "page", "control", "name", "body") if k in a})
+                for h in out.get("hypotheses") or []:
+                    if isinstance(h, Mapping) and h.get("class") in CONFIRMABLE and isinstance(h.get("where"), str):
+                        self._hyp.append({"class": h["class"], "where": h["where"], "source": "model",
+                                          "detail": str(h.get("why") or "")[:300]})
+                if out.get("stop") is True and not acts:
+                    self._stopped = True
+                    break
+            if acts:
+                self._empty_in_row = 0
+                self._queue.extend(acts)
+            else:
+                self._empty_in_row += 1
+                if self._empty_in_row >= 2:
+                    self.usage.fell_back = True
+        if self._queue:
+            return self._queue.pop(0)
+        if self.usage.fell_back:
+            return self.fallback.next_action(view)
+        return None
+
+
+# ---------------------------------------------------------------------------------------------------------------- the job
+@dataclass
+class ExplorationJob:
+    """One ``product_explorer`` job over a controller recorder. ``run()`` returns the exploration record."""
+    act: Callable[[dict], dict]
+    surfaces: Mapping
+    budget: int | None = None
+    policy: Any = None
+    state_model: bool = True
+    recorder: Recorder = field(init=False)
+
+    def __post_init__(self):
+        probs = input_problems(self.surfaces)
+        if probs:
+            raise ValidationError(f"{PROFILE} job input refused: {probs[:5]}")
+        self.surfaces = copy.deepcopy(dict(self.surfaces))
+        self.recorder = Recorder(self.act)
+        self.policy = self.policy if self.policy is not None else FrontierPolicy()
+
+    def _view(self, controls, ops, coverage, acked, remaining) -> JobView:
+        recent = [{"action": e["action"], "observation": e["observation"]} for e in self.recorder.entries[-MODEL_RECENT:]]
+        return JobView(copy.deepcopy(self.surfaces), allowed_ops(self.surfaces.get("channels") or ()), copy.deepcopy(controls),
+                       copy.deepcopy(ops), dict(coverage), copy.deepcopy(recent), copy.deepcopy(acked), remaining)
+
+    def _observed(self):
+        controls, ops = {}, {o["name"]: o for o in self.surfaces.get("api") or []}
+        for e in self.recorder.entries:
+            a, o = e["action"], e["observation"]
+            if a.get("op") == "page":
+                for c in o.get("controls") or []:
+                    if isinstance(c, Mapping) and c.get("id"):
+                        controls.setdefault(str(c["id"]), {"page": a.get("page"), "fields": list(c.get("fields") or []),
+                                                           "op": c.get("op")})
+            if a.get("op") == "sitemap":
+                for x in o.get("api") or []:
+                    if isinstance(x, Mapping) and x.get("name"):
+                        ops.setdefault(x["name"], {k: x[k] for k in API_KEYS if k in x})
+        return controls, ops
+
+    def run(self) -> dict:
+        rec = self.recorder
+        api = list(self.surfaces.get("api") or [])
+        state = ShadowModel(api, pages=set(self.surfaces.get("pages") or {}), page_views=self.surfaces.get("page_views")) \
+            if self.state_model else None
+        sweep = Explorer(lambda a: rec.act(a, "sweep"),
+                         {"pages": sorted(self.surfaces.get("pages") or {}), "api": api, **({"state": state} if state else {})},
+                         None).run()
+        hyps = [dict(f, source="sweep") for f in sweep.findings]
+        controls, ops = self._observed()
+        allowance = ADAPTIVE_ACTIONS_PER_SURFACE * (len(controls) + len(ops) + 1) * 4
+        cap = min(allowance, ADAPTIVE_MAX_ACTIONS, max(EXPLORE_MAX_ACTIONS - sweep.used, 0))
+        if self.budget is not None:
+            cap = min(cap, max(self.budget - sweep.used, 0))
+        coverage: dict[str, int] = {}
+        acked: dict[str, set] = {}
+        ix_ops = {o["name"]: o for o in api}
+        used, exhausted, refused = 0, False, 0
+        while True:
+            controls, ops = self._observed()
+            ix_ops.update(ops)
+            view = self._view(controls, ops, coverage, {k: sorted(v) for k, v in acked.items()}, cap - used)
+            a = self.policy.next_action(view)
+            if a is None:
+                break
+            if used >= cap:
+                exhausted = True
+                break
+            if action_problems(a, view):
+                refused += 1
+                continue
+            obs = rec.act(a, "adaptive")
+            used += 1
+            tgt = _target(a) or a.get("op")
+            coverage[tgt] = coverage.get(tgt, 0) + 1
+            if a.get("op") in ("click", "api"):
+                hp = rec.act({"op": "probe", "what": "health"}, "adaptive")
+                if hp.get("status") != "PASS" or _down(obs):
+                    self.policy.observe(view, a, dict(obs, status="DOWN"))
+                    rec.act({"op": "start"}, "adaptive")
+                    continue
+            rid = _ack_id(obs)
+            if rid is not None:
+                name = a.get("name") if a.get("op") == "api" else (controls.get(a.get("control")) or {}).get("op")
+                ent = (ix_ops.get(name) or {}).get("entity")
+                if ent:
+                    acked.setdefault(ent, set()).add(rid)
+            self.policy.observe(view, a, obs)
+        hyps += self.policy.hypotheses()
+        findings, unconfirmed = confirm(hyps, rec, self.surfaces)
+        usage = self.policy.usage.as_record() if isinstance(getattr(self.policy, "usage", None), ModelUsage) else None
+        model_incomplete = bool(usage and usage["exhausted"] and not usage["fell_back"])
+        complete = sweep.complete and not exhausted and not model_incomplete
+        return {"profile": PROFILE, "inputs_digest": _digest(self.surfaces), "complete": complete or bool(findings),
+                "incomplete": not complete, "actions": len(rec.entries), "sweep_actions": sweep.used, "adaptive_actions": used,
+                "adaptive_budget": cap, "refused_actions": refused, "trajectory_digest": rec.head, "findings": findings,
+                "unconfirmed": unconfirmed, "model_usage": usage}

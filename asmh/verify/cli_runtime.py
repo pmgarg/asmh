@@ -1,0 +1,332 @@
+"""Product runtime for command-line and native products (S2.7.4 groundwork; FR-VR-32, FR-VR-36, FR-VR-39; LLD C13.24 item 2
+"Runtime adapters (... CLI ...) launch and drive the product and record trusted observations"; vertical slice 2, profile CLI_TOOL).
+
+:class:`CliSandbox` is the CLI adapter behind the same ``act(action) -> observation`` contract as the web product sandbox, so the
+lifecycle (:func:`asmh.verify.product_runtime.run_lifecycle`), the obligation checks (:func:`asmh.verify.oracles.run_checks`,
+channel CLI) and the session logic run unchanged:
+
+* BUILD runs the manifest's build command on a COPY of the frozen snapshot in a toolchain container with no network, no
+  capabilities, an unprivileged user and resource limits; the packaged build's artifact is the manifest's ``build.artifact`` file
+  (digest recorded); the development build keeps the build tree instead;
+* INSTALL runs the install script COMMITTED in the frozen revision in a FRESH container (P09 §2.1) into an empty prefix: with
+  ``ARTIFACT`` (the package) for the packaged build, ``DEV_TREE`` (the build tree) for the development build;
+* START, READY and HEALTH run the manifest's startup / readiness / health commands; a CLI product has no network dependency, so a
+  declared dependency is UNKNOWN (the session is UNVERIFIABLE, never PASS);
+* ``cli`` runs one command of the installed product (``interfaces.cli[].name`` -> ``path`` under the prefix) in a fresh container
+  with stdin, through a measuring runner compiled by the controller: wall time (``latency_ms``, ``cost_ms``), peak memory
+  (``mem_mb``), exit code, signal and timeout are measured INSIDE the container, so container start-up never counts as product
+  time; stdout is returned whole up to ``MAX_OUTPUT`` (larger output is marked truncated and has no ``stdout``, so an oracle on it
+  is UNVERIFIABLE) and parsed as JSON when it is JSON;
+* a crash (signal) or a timeout is ``status: DOWN`` with ``crash`` / ``timed_out`` (RUNTIME_ERROR and TIME_LIMIT failure classes);
+* ``restart`` is a no-op PASS (every command already runs in a fresh process and container) and ``sitemap`` reports no web surface.
+
+Only the controller calls ``act``; every action and observation is appended to ``log``. :func:`cli_runner` adapts the sandbox to
+``ProductValidationService(runner=...)`` so a CLI product gets the same sessions, tickets and gate items as a web product.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+from asmh.verify import journeys as J
+from asmh.verify.service import ExecutorUnavailable, FrozenCandidate
+
+# gcc 14.4 (Debian bookworm based), pinned by digest; override only with another digest-pinned image
+CXX_IMAGE = os.environ.get("ASMH_CXX_IMAGE",
+                           "gcc@sha256:ae5dd864170e7b0829922d8f25a9bf69443d304ef2b86aef6f86b858a4899779")
+PRODUCT_USER = "10001:10001"
+LIMITS = ("--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "256")
+HARDENING = ("--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "none",
+             "--user", PRODUCT_USER)
+MAX_OUTPUT = 1024 * 1024
+EXCERPT = 4000
+DEFAULT_TIMEOUT_MS = 10_000
+BUILD_TIMEOUT_S = 900
+_ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
+
+# Measuring runner: fork/exec the product command with stdin/stdout/stderr files, kill it at the deadline, report wall time,
+# peak RSS of the child, exit status, signal and timeout as one JSON line. Compiled by the controller, never by the product.
+RUNNER_C = r"""
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+static double ms(struct timespec a, struct timespec b) { return (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; }
+int main(int argc, char **argv) {
+  if (argc < 6) return 120;
+  long limit = atol(argv[1]); struct timespec a, b; int st = 0, timed = 0;
+  clock_gettime(CLOCK_MONOTONIC, &a);
+  pid_t p = fork();
+  if (p == 0) {
+    int i = open(argv[2], O_RDONLY), o = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600), e = open(argv[4], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (i < 0 || o < 0 || e < 0) _exit(126);
+    dup2(i, 0); dup2(o, 1); dup2(e, 2); execv(argv[5], argv + 5); _exit(127);
+  }
+  for (;;) {
+    pid_t r = waitpid(p, &st, WNOHANG);
+    if (r == p) break;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    if (ms(a, b) > limit) { kill(p, SIGKILL); waitpid(p, &st, 0); timed = 1; break; }
+    usleep(500);
+  }
+  clock_gettime(CLOCK_MONOTONIC, &b);
+  struct rusage ru; getrusage(RUSAGE_CHILDREN, &ru);
+  printf("{\"wall_ms\": %.3f, \"maxrss_kb\": %ld, \"exited\": %d, \"exit_code\": %d, \"signal\": %d, \"timed_out\": %d}\n",
+         ms(a, b), ru.ru_maxrss, WIFEXITED(st), WIFEXITED(st) ? WEXITSTATUS(st) : -1, WIFSIGNALED(st) ? WTERMSIG(st) : 0, timed);
+  return 0;
+}
+"""
+
+
+def _docker(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], capture_output=True, timeout=timeout, env=_ENV)
+
+
+def _digest_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return "sha256:" + h.hexdigest()
+
+
+def _rel(p) -> bool:
+    return isinstance(p, str) and bool(p) and not p.startswith("/") and ".." not in p.split("/")
+
+
+@dataclass
+class CliSandbox:
+    """One product session of a command-line product (see the module docstring)."""
+    snapshot: FrozenCandidate
+    manifest: Mapping
+    packaged: bool = True
+    image: str = CXX_IMAGE
+    session: str = field(default_factory=lambda: "cli-" + uuid.uuid4().hex[:12])
+    log: list = field(default_factory=list)
+    artifact: str | None = None
+    _work: Path | None = None
+    _installed: bool = False
+    _stderr_tail: list = field(default_factory=list)
+
+    # ------------------------------------------------------------------ setup
+    def __enter__(self) -> "CliSandbox":
+        if _docker("image", "inspect", self.image, timeout=60).returncode != 0:
+            raise ExecutorUnavailable(f"CLI product image {self.image} unavailable")
+        self._work = Path(tempfile.mkdtemp(prefix="asmh-cli-"))
+        for d in ("tool", "src", "prefix", "io"):
+            (self._work / d).mkdir()
+        os.chmod(self._work, 0o755)
+        os.chmod(self._work / "tool", 0o777)
+        (self._work / "tool" / "runner.c").write_text(RUNNER_C)
+        r = self._run(["gcc", "-O2", "-o", "/tool/runner", "/tool/runner.c"], [("tool", "/tool", False)], timeout=120)
+        if r.returncode != 0 or not (self._work / "tool" / "runner").exists():
+            raise ExecutorUnavailable(f"measuring runner did not compile: {r.stderr.decode(errors='replace')[-300:]}")
+        shutil.copytree(self.snapshot.root, self._work / "src", dirs_exist_ok=True)
+        for d in ("src", "prefix", "io"):
+            for root, dirs, files in os.walk(self._work / d):
+                for x in dirs + files:
+                    os.chmod(os.path.join(root, x), 0o777 if x in dirs else 0o666 | (os.stat(os.path.join(root, x)).st_mode & 0o111))
+            os.chmod(self._work / d, 0o777)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._work is not None:
+            shutil.rmtree(self._work, ignore_errors=True)
+
+    def _run(self, cmd: list[str], mounts: list[tuple[str, str, bool]], timeout: int = 120, env: Mapping | None = None,
+             workdir: str | None = None) -> subprocess.CompletedProcess:
+        args = ["run", "--rm", "--name", f"asmh-{self.session}-{uuid.uuid4().hex[:6]}", *HARDENING, *LIMITS, "--tmpfs", "/tmp"]
+        for sub, dest, ro in mounts:
+            args += ["-v", f"{self._work / sub}:{dest}{':ro' if ro else ''}"]
+        for k, v in (env or {}).items():
+            args += ["-e", f"{k}={v}"]
+        if workdir:
+            args += ["-w", workdir]
+        try:
+            return _docker(*args, self.image, *cmd, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(cmd, 124, b"", b"timed out")
+
+    # ------------------------------------------------------------------ act
+    def act(self, action: Mapping) -> dict:
+        op = action.get("op")
+        handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe,
+                   "cli": self._cli, "restart": lambda a: {"status": "PASS", "stateless": True}, "logs": self._logs,
+                   "sitemap": lambda a: {"api": [], "pages": []}}.get(op)
+        obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r} for a CLI product"}
+        self.log.append({"action": dict(action), "observation": {k: v for k, v in obs.items() if k != "lines"}})
+        return obs
+
+    def _build(self, _a) -> dict:
+        b = self.manifest.get("build") if isinstance(self.manifest.get("build"), Mapping) else {}
+        cmd = b.get("command")
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
+            return {"status": "FAIL", "error": "build.command must be an argument list"}
+        r = self._run(list(cmd), [("src", "/src", False)], timeout=BUILD_TIMEOUT_S, workdir="/src")
+        out = {"status": "PASS" if r.returncode == 0 else "FAIL", "exit_code": r.returncode,
+               "tail": (r.stdout + r.stderr).decode(errors="replace")[-EXCERPT:]}
+        if r.returncode != 0:
+            return out
+        if self.packaged:
+            art = b.get("artifact")
+            p = self._work / "src" / art if _rel(art) else None
+            if p is None or not p.is_file():
+                return dict(out, status="FAIL", error=f"build produced no artifact {art!r}")
+            shutil.copyfile(p, self._work / "io" / "artifact")
+            self.artifact = _digest_file(p)
+        else:
+            self.artifact = "dev:" + self.snapshot.commit
+        out["artifact"] = self.artifact
+        return out
+
+    def _install(self, _a) -> dict:
+        scr = (self.manifest.get("install") or {}).get("script") if isinstance(self.manifest.get("install"), Mapping) else None
+        if not _rel(scr) or not (Path(self.snapshot.root) / scr).is_file():
+            return {"status": "FAIL", "error": "install script is not committed in the frozen revision"}
+        env = {"PREFIX": "/opt/product"}
+        mounts = [("prefix", "/opt/product", False)]
+        if self.packaged:
+            env["ARTIFACT"] = "/artifact/artifact"
+            mounts += [("io", "/artifact", True)]
+        else:
+            env["DEV_TREE"] = "/dev-tree"
+            mounts += [("src", "/dev-tree", True)]
+        # the script comes from the FROZEN snapshot, never from the build tree the build may have changed
+        shutil.copyfile(Path(self.snapshot.root) / scr, self._work / "tool" / "install.sh")
+        r = self._run(["sh", "/tool/install.sh"], mounts + [("tool", "/tool", True)], timeout=300, env=env)
+        self._installed = r.returncode == 0
+        return {"status": "PASS" if self._installed else "FAIL", "exit_code": r.returncode,
+                "tail": (r.stdout + r.stderr).decode(errors="replace")[-EXCERPT:]}
+
+    def _command(self, name: str) -> str | None:
+        for c in (self.manifest.get("interfaces") or {}).get("cli") or []:
+            if isinstance(c, Mapping) and c.get("name") == name and _rel(c.get("path")):
+                return "/opt/product/" + c["path"]
+        return None
+
+    def _exec(self, name: str, args, stdin: str = "", timeout_ms: int | None = None) -> dict:
+        if not self._installed:
+            return {"status": "DOWN", "error": "product not installed"}
+        path = self._command(name)
+        if path is None:
+            return {"status": "FAIL", "error": f"no CLI command {name!r} declared"}
+        if not isinstance(args, list) or not all(isinstance(x, str) for x in args):
+            return {"status": "FAIL", "error": "args must be a list of strings"}
+        return self._measure(path, args, stdin if isinstance(stdin, str) else "",
+                             timeout_ms or (self.manifest.get("resource_budgets") or {}).get("cli_timeout_ms"))
+
+    def _measure(self, path: str, args: list[str], stdin: str, timeout_ms=None) -> dict:
+        """Run ``path args`` once in a fresh container through the measuring runner (product prefix and /tool read-only)."""
+        tmo = int(timeout_ms or DEFAULT_TIMEOUT_MS)
+        io = self._work / "io"
+        tag = uuid.uuid4().hex[:8]
+        (io / f"in-{tag}").write_text(stdin)
+        os.chmod(io / f"in-{tag}", 0o644)
+        r = self._run(["/tool/runner", str(tmo), f"/io/in-{tag}", f"/io/out-{tag}", f"/io/err-{tag}", path, *args],
+                      [("prefix", "/opt/product", True), ("tool", "/tool", True), ("io", "/io", False)],
+                      timeout=tmo // 1000 + 60)
+        try:
+            meta = json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"status": "UNKNOWN", "error": "measuring runner produced no observation",
+                    "tail": r.stderr.decode(errors="replace")[-500:]}
+        raw_out = (io / f"out-{tag}").read_bytes() if (io / f"out-{tag}").exists() else b""
+        raw_err = (io / f"err-{tag}").read_bytes() if (io / f"err-{tag}").exists() else b""
+        for f in ("in", "out", "err"):
+            (io / f"{f}-{tag}").unlink(missing_ok=True)
+        crash = bool(meta["signal"]) and not meta["timed_out"]
+        o = {"exit_code": meta["exit_code"], "signal": meta["signal"], "timed_out": bool(meta["timed_out"]), "crash": crash,
+             "latency_ms": meta["wall_ms"], "cost_ms": meta["wall_ms"], "mem_mb": round(meta["maxrss_kb"] / 1024, 3),
+             "stdout_digest": "sha256:" + hashlib.sha256(raw_out).hexdigest(), "stderr": raw_err.decode(errors="replace")[-EXCERPT:]}
+        o["status"] = "DOWN" if crash or o["timed_out"] else ("PASS" if meta["exit_code"] == 0 else "FAIL")
+        if len(raw_out) > MAX_OUTPUT:
+            o["truncated"] = True
+        else:
+            o["stdout"] = raw_out.decode(errors="replace")
+            try:
+                o["json"] = json.loads(o["stdout"])
+            except ValueError:
+                pass
+        if raw_err:
+            self._stderr_tail = (self._stderr_tail + o["stderr"].splitlines())[-200:]
+        return o
+
+    def _named(self, key: str) -> Mapping:
+        return self.manifest.get(key) if isinstance(self.manifest.get(key), Mapping) else {}
+
+    def _start(self, _a) -> dict:
+        s = self._named("startup")
+        o = self._exec(str(s.get("command_name") or "main"), list(s.get("args") or []), str(s.get("stdin") or ""))
+        return dict(o, status="PASS" if o.get("status") == "PASS" else ("FAIL" if o.get("status") != "UNKNOWN" else "UNKNOWN"))
+
+    def _probe(self, a) -> dict:
+        what = a.get("what")
+        if what == "dependencies":
+            return {"status": "PASS", "dependencies": []}
+        if what == "dependency":
+            return {"status": "UNKNOWN", "error": "a CLI product sandbox has no dependency services (UNVERIFIABLE, never PASS)"}
+        spec = self._named("readiness") if what == "ready" else (self.manifest.get("monitoring") or {}).get("health") \
+            if isinstance(self.manifest.get("monitoring"), Mapping) else None
+        spec = spec if isinstance(spec, Mapping) and spec.get("command_name") else self._named("startup")
+        o = self._exec(str(spec.get("command_name") or "main"), list(spec.get("args") or []), str(spec.get("stdin") or ""))
+        return {"status": "PASS" if o.get("status") == "PASS" else "FAIL", "exit_code": o.get("exit_code")}
+
+    def _cli(self, a) -> dict:
+        return self._exec(str(a.get("command") or "main"), a.get("args") or [], a.get("stdin") or "", a.get("timeout_ms"))
+
+    def _logs(self, _a) -> dict:
+        return {"status": "PASS", "lines": list(self._stderr_tail)}
+
+    def export_prefix(self, dest: Path) -> Path:
+        """Copy the installed prefix out of the session (for controller tools such as the ABI analyzer); symlinks are kept."""
+        shutil.copytree(self._work / "prefix", dest, symlinks=True)
+        return dest
+
+    def separation(self) -> dict:
+        return {"runtime": "CLI_PRODUCT_SANDBOX", "network": "none", "cap_drop": ["ALL"], "user": PRODUCT_USER,
+                "no_new_privileges": True, "docker_socket": False, "image": self.image,
+                "mounts_read_only": ["/opt/product", "/tool"], "agent_workspace_mounted": False}
+
+
+def cli_isolated(sep: Mapping) -> list[str]:
+    """Problems with a CLI sandbox's recorded separation (empty: isolated as FR-VR-39 requires)."""
+    p = []
+    if sep.get("network") != "none":
+        p.append("CLI product has network access")
+    if sep.get("cap_drop") != ["ALL"] or sep.get("user") != PRODUCT_USER or not sep.get("no_new_privileges"):
+        p.append("CLI product keeps privileges")
+    if sep.get("docker_socket") or sep.get("agent_workspace_mounted"):
+        p.append("CLI product can reach the Docker socket or an agent workspace")
+    if "@sha256:" not in str(sep.get("image")):
+        p.append("CLI product image is not pinned by digest")
+    return p
+
+
+def cli_runner(image: str | None = None, judge=None):
+    """``ProductValidationService(runner=cli_runner())``: one session of a CLI product -> (obs, verdict, separation, artifact, log)."""
+    def run(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
+        kw = {"image": image} if image else {}
+        with CliSandbox(snapshot, manifest, packaged=packaged, **kw) as sb:
+            t0 = time.monotonic()
+            obs = J.validate(manifest, sb.act, judge)
+            v = J.derive_product_verdict(obs, manifest)
+            sep = dict(sb.separation(), session_s=round(time.monotonic() - t0, 3))
+            problems = cli_isolated(sep)
+            if problems:
+                v = {"verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"],
+                     "reasons": v["reasons"] + [f"CLI sandbox separation NOT_RUN: {x}" for x in problems]}
+            return obs, v, sep, sb.artifact, list(sb.log)
+    return run

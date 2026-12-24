@@ -1,0 +1,223 @@
+"""Exploration of command-line and library products (S2.8.1 for non-web profiles; FR-VR-34, FR-VR-35; LLD C13.23 generic
+exploration oracles, C13.24 item 3; vertical slice 2 is a C++ library with a CLI).
+
+The web ``product_explorer`` job (:mod:`asmh.verify.explorer_job`) needs pages and API operations; a CLI_TOOL or LIBRARY product
+has neither. :class:`NativeExploration` explores the DECLARED native surfaces through the same controller :class:`Recorder` and the
+same rules: inputs are the declared surfaces only (CLI command names, library functions with their parameter types); journeys,
+checks, expected values and test or defect material are refused by name (:func:`native_input_problems`).
+
+* Inputs are generated deterministically (owner principle 1: deterministic code before a model): for a CLI command, unusual
+  arguments (none, help, version, unknown flag, empty, very long) with empty stdin, and unusual stdin (empty, blank, zero, huge
+  and tiny numbers, NaN and infinities, a 400-digit number, text, control bytes, full-width digits, 100 000 numbers, many blank
+  lines) with no arguments; for a library function, boundary values of each parameter type (:data:`BOUNDARY`) one parameter at
+  a time with the others at a nominal value. Every action runs twice.
+* Generic oracles (no expected values): CRASH (the process died on a signal), HANG (the time limit killed it), EXITED (a library
+  call ended its host process without a result) and NONDETERMINISTIC (the same action twice gave different output, exit code,
+  result or exception). An exception thrown by a library, or a non-zero exit code of a CLI, is NOT a finding: rejecting a
+  boundary input is the expected way to handle it; whether it is the RIGHT rejection is for QA-attested checks.
+* Recording: the trajectory stores non-finite floats and integers beyond 2**53 - 1 as tagged values (:func:`encode`), so every entry has a digest; the
+  adapter still receives the real values.
+* Confirmation: each hypothesis is re-derived on the recorded, hash-chained trajectory; a finding names its evidence entries and
+  the reproduction action. An exhausted action budget makes the exploration INCOMPLETE (UNVERIFIABLE, never PASS).
+"""
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+from typing import Callable, Mapping
+
+from asmh.core.api import ValidationError
+from asmh.verify.explorer_job import FORBIDDEN_KEYS, Recorder, _digest
+from asmh.verify.journeys import route_defect
+
+PROFILE = "product_explorer_native"
+NATIVE_KEYS = frozenset({"cli", "library", "channels"})
+CLASSES = ("CRASH", "HANG", "EXITED", "NONDETERMINISTIC")
+DEFAULT_BUDGET = 600
+REPEATS = 2
+JCS_INT = 2 ** 53 - 1
+
+CLI_ARGS = ([], ["--help"], ["--version"], ["--no-such-option"], [""], ["-"], ["x" * 4096])
+CLI_STDIN = ("", " \n\t\n", "0", "-0", "1e308 1e308", "5e-324", "nan", "inf -inf", "1" * 400, "abc", "1\x00 2\x01",
+             "１２３", " ".join(["7"] * 100_000), "\n" * 1000)
+NOMINAL = {"double": 1.0, "int64": 1, "bool": False, "string": "a", "vector<double>": [1.0, 2.0], "vector<int64>": [1, 2],
+           "vector<string>": ["a"]}
+BOUNDARY = {
+    "double": [0.0, -0.0, 1e308, -1e308, 5e-324, float("nan"), float("inf"), float("-inf")],
+    "int64": [0, -1, 2 ** 63 - 1, -(2 ** 63)],
+    "bool": [True, False],
+    "string": ["", " ", "x" * 65536, "ü€\U0001F600", "a\x00b"],
+    "vector<double>": [[], [0.0], [float("nan")], [float("inf"), float("-inf")], [1e308, 1e308], [float(i % 97) for i in range(10000)]],
+    "vector<int64>": [[], [0], [2 ** 63 - 1, 1], [-(2 ** 63)]],
+    "vector<string>": [[], [""], ["x" * 4096]],
+}
+
+
+def encode(v):
+    """JCS cannot represent NaN, infinities or integers beyond 2**53 - 1; the trajectory records them as
+    ``{"$float": "nan" | "inf" | "-inf"}`` and ``{"$int": "<decimal>"}``."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return {"$float": "nan" if math.isnan(v) else ("inf" if v > 0 else "-inf")}
+    if isinstance(v, int) and not isinstance(v, bool) and abs(v) > JCS_INT:
+        return {"$int": str(v)}
+    if isinstance(v, Mapping):
+        return {k: encode(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [encode(x) for x in v]
+    return v
+
+
+def decode(v):
+    if isinstance(v, Mapping):
+        if set(v) == {"$float"} and v["$float"] in ("nan", "inf", "-inf"):
+            return float(v["$float"])
+        if set(v) == {"$int"} and isinstance(v["$int"], str) and v["$int"].lstrip("-").isdigit():
+            return int(v["$int"])
+        return {k: decode(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [decode(x) for x in v]
+    return v
+
+
+def native_inputs(manifest: Mapping) -> dict:
+    """The job input: declared CLI command names and library functions (name, parameter types) only."""
+    itf = manifest.get("interfaces") if isinstance(manifest.get("interfaces"), Mapping) else {}
+    cli = [{"name": c["name"]} for c in itf.get("cli") or [] if isinstance(c, Mapping) and isinstance(c.get("name"), str)]
+    lib = itf.get("library") if isinstance(itf.get("library"), Mapping) else {}
+    fns = [{"name": f["name"], "params": list(f.get("params") or [])} for f in lib.get("functions") or []
+           if isinstance(f, Mapping) and isinstance(f.get("name"), str)]
+    chans = [c for c in ((manifest.get("profile") or {}).get("adapters") or []) if c in ("CLI", "TEST_HOST")]
+    return {"cli": cli, "library": fns, "channels": chans}
+
+
+def native_input_problems(inputs) -> list[str]:
+    if not isinstance(inputs, Mapping):
+        return ["job input must be an object"]
+    out = [f"input key {k!r} is not a declared native surface" for k in inputs if k not in NATIVE_KEYS]
+
+    def walk(v, path):
+        if isinstance(v, Mapping):
+            for k, x in v.items():
+                if str(k).lower() in FORBIDDEN_KEYS:
+                    out.append(f"{path}.{k}: {k!r} may not reach an exploration job")
+                walk(x, f"{path}.{k}")
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                walk(x, f"{path}[{i}]")
+    walk(inputs, "input")
+    for f in inputs.get("library") or []:
+        if not isinstance(f, Mapping) or any(t not in BOUNDARY for t in f.get("params") or []):
+            out.append(f"library function {f!r}: parameter types must come from {sorted(BOUNDARY)}")
+    return out
+
+
+def generate(inputs: Mapping) -> list[dict]:
+    """The deterministic action list (see the module docstring)."""
+    acts: list[dict] = []
+    if "CLI" in (inputs.get("channels") or []):
+        for c in inputs.get("cli") or []:
+            acts += [{"op": "cli", "command": c["name"], "args": list(a), "stdin": ""} for a in CLI_ARGS]
+            acts += [{"op": "cli", "command": c["name"], "args": [], "stdin": s} for s in CLI_STDIN]
+    if "TEST_HOST" in (inputs.get("channels") or []):
+        for f in inputs.get("library") or []:
+            ps = list(f.get("params") or [])
+            if not ps:
+                acts.append({"op": "call", "fn": f["name"], "args": []})
+            for k, t in enumerate(ps):
+                for v in BOUNDARY[t]:
+                    args = [copy.deepcopy(NOMINAL[p]) for p in ps]
+                    args[k] = copy.deepcopy(v)
+                    acts.append({"op": "call", "fn": f["name"], "args": args})
+    return acts
+
+
+def _signature(o: Mapping):
+    """What must be identical when the same action is repeated (timings and memory excluded)."""
+    if "outcome" in o:                                                   # library call
+        return (o.get("outcome"), _digest(o.get("result")) if o.get("outcome") == "RETURNED" else None, o.get("exception"),
+                o.get("what"))
+    return (o.get("exit_code"), o.get("signal"), o.get("stdout_digest"), o.get("timed_out"))
+
+
+def _class_of(o: Mapping) -> str | None:
+    if o.get("timed_out") or o.get("outcome") == "TIMEOUT":
+        return "HANG"
+    if o.get("crash") or o.get("outcome") == "CRASH":
+        return "CRASH"
+    if o.get("outcome") == "EXITED":
+        return "EXITED"
+    return None
+
+
+def _where(a: Mapping) -> str:
+    return f"{a.get('op')}:{a.get('command') or a.get('fn')}"
+
+
+def confirm_native(hypotheses, recorder: Recorder) -> tuple[list[dict], list[dict]]:
+    """Re-derive each hypothesis {class, at: [entry indices]} on the recorded trajectory."""
+    if recorder.chain_problems():
+        return [], [dict(h, reason="trajectory chain broken") for h in hypotheses]
+    log = recorder.entries
+    found, unconfirmed, seen = [], [], set()
+    for h in hypotheses:
+        idx = [i for i in h.get("at") or [] if isinstance(i, int) and 0 <= i < len(log)]
+        cls = h.get("class")
+        ok = False
+        if idx and cls in ("CRASH", "HANG", "EXITED"):
+            ok = all(_class_of(log[i]["observation"]) == cls for i in idx)
+        elif len(idx) >= 2 and cls == "NONDETERMINISTIC":
+            same_action = all(log[i]["action"] == log[idx[0]]["action"] for i in idx)
+            ok = same_action and len({repr(_signature(log[i]["observation"])) for i in idx}) > 1
+        if not ok:
+            unconfirmed.append({"class": cls, "at": idx, "reason": "no oracle confirms it on the recorded observations"})
+            continue
+        a = log[idx[0]]["action"]
+        key = (cls, _digest(a))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append({"class": cls, "where": _where(a), "mandatory": True, "route": route_defect(cls), "source": "native",
+                      "evidence": [{"i": i, "digest": log[i]["digest"]} for i in idx],
+                      "reproduction": [{"i": idx[0], "action": copy.deepcopy(a),
+                                        "observation": copy.deepcopy(log[idx[0]]["observation"])}]})
+    return found, unconfirmed
+
+
+@dataclass
+class NativeExploration:
+    """One exploration of a CLI or library product over a controller recorder; ``run()`` returns the exploration record."""
+    act: Callable[[dict], dict]
+    inputs: Mapping
+    budget: int = DEFAULT_BUDGET
+    recorder: Recorder = field(init=False)
+
+    def __post_init__(self):
+        probs = native_input_problems(self.inputs)
+        if probs:
+            raise ValidationError(f"{PROFILE} job input refused: {probs[:5]}")
+        self.inputs = copy.deepcopy(dict(self.inputs))
+        self.recorder = Recorder(lambda a: encode(self.act(decode(a))))
+
+    def run(self) -> dict:
+        rec, hyps, used, exhausted = self.recorder, [], 0, False
+        actions = generate(self.inputs)
+        for a in actions:
+            if used + REPEATS > self.budget:
+                exhausted = True
+                break
+            at = []
+            for _ in range(REPEATS):
+                rec.act(encode(a), "native")
+                at.append(len(rec.entries) - 1)
+                used += 1
+            obs = [rec.entries[i]["observation"] for i in at]
+            classes = {_class_of(o) for o in obs} - {None}
+            for c in classes:
+                hyps.append({"class": c, "at": [i for i in at if _class_of(rec.entries[i]["observation"]) == c]})
+            if not classes and len({repr(_signature(o)) for o in obs}) > 1:
+                hyps.append({"class": "NONDETERMINISTIC", "at": at})
+        findings, unconfirmed = confirm_native(hyps, rec)
+        return {"profile": PROFILE, "inputs_digest": _digest(self.inputs), "complete": not exhausted or bool(findings),
+                "incomplete": exhausted, "actions": len(rec.entries), "planned_actions": len(actions) * REPEATS,
+                "budget": self.budget, "trajectory_digest": rec.head, "findings": findings, "unconfirmed": unconfirmed}
