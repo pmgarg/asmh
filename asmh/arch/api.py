@@ -19,11 +19,14 @@ from asmh.arch.architecture import (ARCH_DIMENSIONS, HeldArtifacts, compare_arch
                                     freeze_basis, spike_meets, still_current)
 from asmh.arch.compat import compare as schema_compare  # noqa: F401
 from asmh.arch.compiler import (CompileResult, CycleError, ProposedSynthesizer, SpecSynthesizer,  # noqa: F401
+                                extraction_question,
                                 Synthesizer, compile_design, criterion_realisers, elicitation_questions, order_problems,
                                 order_respected, planning_tasks, requirement_graph, spec_catalogue)
 from asmh.arch.coverage import (check_submitted_report, cli_only_criteria, coverage_report,  # noqa: F401
                                 derive_coverage, satisfaction)
-from asmh.arch.pdf_text import pdf_text  # noqa: F401
+from asmh.arch.pdf_text import Reading, read_pdf
+from asmh.arch.source_text import (OPAQUE, SPECS, TABLES, TEXTS, is_pdf, proto_text, read_rows, read_source,
+                                   spec_doubts, suffix, visible_markup)
 from asmh.arch.profiles import PROFILES, Profile, check_profile_record, profile  # noqa: F401
 from asmh.arch.semantic import (analyzer_required, compat_analysis, compat_evidence, contract_digest,  # noqa: F401
                                 tool_covers, derive_flow_compat, derive_implementation_state,  # noqa: F401
@@ -38,7 +41,9 @@ __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "Cap
            "CompileResult", "CycleError", "ProposedSynthesizer", "SpecSynthesizer", "Synthesizer", "compile_design",
            "criterion_realisers", "elicitation_questions", "order_problems", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue",
            "check_submitted_report", "cli_only_criteria", "coverage_report", "derive_coverage", "satisfaction",
-           "PROFILES", "Profile", "check_profile_record", "profile",
+           "PROFILES", "Profile", "check_profile_record", "profile", "extraction_question",
+           "Reading", "OPAQUE", "SPECS", "TABLES", "TEXTS", "is_pdf", "proto_text", "read_pdf", "read_rows", "read_source", "spec_doubts",
+           "suffix", "visible_markup",
            "analyzer_required", "compat_analysis", "compat_evidence", "contract_digest", "tool_covers", "derive_flow_compat", "derive_implementation_state", "derive_interface_reuse",
            "interface_change", "normalise_signature", "schema_compat", "sr08_interface"]
 

@@ -109,12 +109,17 @@ def low_confidence(graph: RequirementGraph, threshold: float = LOW_CONFIDENCE) -
             # `confirmed_by`: the id of the owner's confirmation record, set by the design controller only (a source
             # an agent submits is rebuilt from its K5 fields, asmh.sched.phase2_design.resolve_sources)
             if float(s.get("confidence", 0)) < threshold and not s.get("confirmed_by"):
-                what = s.get("extraction") or "(nothing could be extracted)"
-                out.append({"source_id": s["source_id"],
-                            "question": f"Confirm the {s.get('modality', 'TEXT').lower()} extraction of {s['source_id']} "
-                                        f"for requirement {n.requirement['id']} v{n.requirement['version']}: "
-                                        f"{what[:300]}"})
+                out.append({"source_id": s["source_id"], "question": extraction_question(s, n.requirement)})
     return out
+
+
+def extraction_question(source: Mapping[str, Any], requirement: Mapping[str, Any]) -> str:
+    """The owner's question about one extraction, with every reason why the controller does not take it as certain."""
+    what = source.get("extraction") or "(nothing could be extracted)"
+    more = f" [{len(what) - 300} more characters, in full in the extraction record]" if len(what) > 300 else ""
+    why = "; ".join(source.get("doubts") or ())
+    return (f"Confirm the {source.get('modality', 'TEXT').lower()} extraction of {source['source_id']} for requirement "
+            f"{requirement['id']} v{requirement['version']}: {what[:300]}{more}" + (f" (asked because: {why})" if why else ""))
 
 
 def elicitation_questions(compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
