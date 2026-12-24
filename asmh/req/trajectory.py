@@ -289,5 +289,5 @@ def task_trajectory_reasons(view: Any, task_id: str, *, production_hosts: Iterab
                       if a.state == "GRANTED" and a.data.get("kind") == "REVIEW" and a.data.get("project_id") == pid
                       and (a.data.get("subject") or {}).get("id") == task_id
                       for d in (a.data.get("binds") or {}).get("artifact_digests") or ()})
-    return trajectory_gate(view.events_since(0, project_id=pid), production_hosts, registered, run_ids=runs,
+    return trajectory_gate(view.project_event_envelopes(0, project_id=pid), production_hosts, registered, run_ids=runs,
                            granted_reviews=granted)

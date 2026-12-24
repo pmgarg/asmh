@@ -3,7 +3,7 @@ acceptance; every ControlPlane default keeps phase 1 behaviour).
 
 * S2.7.2 (SR-26, LLD C06.6): with `production_hosts_of` composed, T12 (mandatory_obligations_pass) refuses a task
   whose run made an admitted tool call to a production host, read from the controller's own event log through the
-  read-only `ReadView.events_since`; the merge path reads the same facts (`merge_checks(platform_trajectory_of=
+  read-only `ReadView.project_event_envelopes`; the merge path reads the same facts (`merge_checks(platform_trajectory_of=
   plane.trajectory_of)`); a GRANTED REVIEW bound to the result digest clears it; without the port nothing changes.
 * S2.2.4 (FR-AC-04): with `design_first=True`, planner admission check 10 refuses an IMPLEMENTATION task that targets
   an interface the current design compilation does not define, and admits the task the compilation covers.
@@ -123,7 +123,7 @@ def test_a_granted_review_bound_to_the_result_digest_clears_it_and_events_are_re
     _tool_call(p, run, f"https://{PROD}/dump")
     with s.read() as u:
         view = ReadView(u)
-        evs = view.events_since(0, project_id=prj)
+        evs = view.project_event_envelopes(0, project_id=prj)
         with pytest.raises(TypeError):
             evs[-1]["payload"] = {}                                            # frozen: a guard cannot rewrite it
         (why,) = task_trajectory_reasons(view, tsk, production_hosts=[PROD])

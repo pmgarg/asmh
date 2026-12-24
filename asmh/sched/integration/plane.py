@@ -211,6 +211,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
                                 policy_version=lambda: (bundle_of() or {}).get("version"), protected_store_of=store_of,
                                 host_of=lambda _pid: host, product_validation_of=pv.merge_check,
+                                platform_trajectory_of=cp.trajectory_of,        # S2.7.2 (SR-26): T12's facts
                                 # run 39 (CR-0017): prohibitions are decided by the human judged source review
                                 **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))
     ctl = cp.integration_controller(host, plane.checks, project_id=project_id)

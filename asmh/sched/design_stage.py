@@ -408,8 +408,11 @@ class DesignStagePredicates:
 
     def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  protected_readiness: Callable[[str, list[str]], Mapping[str, bool] | None] | None = None,
-                 phase: int = RUNTIME_PHASE):
+                 phase: int = RUNTIME_PHASE,
+                 automated_research: Callable[[GuardContext], tuple[bool, str]] | None = None):
         self.clock, self.protected_readiness, self.phase = clock, protected_readiness, phase
+        # C09 pipeline (asmh.research.api.research_resolved): composed from phase 2 on; absent = fail closed
+        self.automated_research = automated_research
 
     def predicates(self) -> dict[str, Callable[[GuardContext], Any]]:
         return {"research_resolved": self.research_resolved, "adrs_accepted": self.adrs_accepted,
@@ -426,7 +429,9 @@ class DesignStagePredicates:
         if not plans:
             return False, "no research plan"
         if _available("research_level2", self.phase):
-            return False, "the C09 research pipeline is not composed (fail closed)"
+            if self.automated_research is None:
+                return False, "the C09 research pipeline is not composed (fail closed)"
+            return self.automated_research(ctx)
         now = self.clock()
         for p in plans:
             if granted_on(ctx.view, pid, "REVIEW", p.entity_id, content_digest(p.data), now) is None:

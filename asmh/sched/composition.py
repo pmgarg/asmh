@@ -67,6 +67,7 @@ from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_
 from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding
 from asmh.req.api import recovery_consultation
+from asmh.research.api import proposal_committers as research_committers, research_resolved
 
 RECOVERY_ASK_EXPIRY_S = 7 * 86400     # owner decision 7: the owner's ASK of a recovery consultation (as an ESCALATION)
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
@@ -76,7 +77,7 @@ from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
-                                    approved_criterion_texts, artifact_binds, compilation_of, derive_coverage)
+                                    approved_criterion_texts, artifact_binds, compilation_of, derive_coverage, granted_on)
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
@@ -818,6 +819,11 @@ class ControlPlane:
     trajectory_constraints_of: Callable[[str], Any] | None = None
     # S2.2.4 (FR-AC-04): planner admission check 10, design first for IMPLEMENTATION tasks
     design_first: bool = False
+    # Phase 2 (C09): the research controller (asmh.research.api.ResearchController) and the run's sandbox profile
+    # (run -> profile id, from the plan the run was launched with). None = research committers and the automated P05
+    # route are not composed (phase 1 behaviour: expert-review route, fail closed above it).
+    research_factory: Callable[[Any], Any] | None = None           # engine -> ResearchController(engine, ...)
+    research_run_profile: Callable[[Any], str | None] | None = None
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -911,7 +917,9 @@ class ControlPlane:
                                          system_failure=system_failure).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("A", DesignStagePredicates(clock=self.clock.dt,
-                                             protected_readiness=self._protected_readiness).predicates()),
+                                             protected_readiness=self._protected_readiness,
+                                             automated_research=(self._research_resolved
+                                                                 if self.research_factory is not None else None)).predicates()),
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", trace_guards(self._trace_versions)),
@@ -3587,7 +3595,9 @@ class ControlPlane:
                                                      runtime_for_of=lambda: self.runtime_for,
                                                      call_reservation_of=lambda: self.call_reservation_for,
                                                      design_first=self._design_first if self.design_first else None)),
-                            ("A", design_committers(self.engine, self.clock.dt)),
+                            ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None)),
+                            *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
+                              if self.research is not None else ()),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed
                             # DependencyController (admission, never installation); none composed: fail closed
@@ -3743,6 +3753,28 @@ class ControlPlane:
         D's capability routing (cold review N2-13)."""
         with self.store.read() as u:
             return approved_criterion_texts(ReadView(u), project_id)
+    @property
+    def research(self) -> Any:
+        """The C09 research controller over this plane's engine (None when no research_factory is composed)."""
+        if self.research_factory is None:
+            return None
+        if getattr(self, "_research", None) is None:
+            self._research = self.research_factory(self.engine)
+        return self._research
+
+    def _research_resolved(self, ctx: Any):
+        return research_resolved(self.research, self._research_approvals)(ctx)
+
+    def _research_approvals(self, view: ReadView) -> Any:
+        """C09 approval port over a guard's view: a GRANTED, unexpired approval of one of `kinds` whose binds hold
+        `digest` (design_stage.granted_on, B's binds form)."""
+        clock = self.clock.dt
+
+        class _On:
+            def granted(_self, project_id, kinds, subject_id, digest):
+                now = clock()
+                return next((a for k in kinds if (a := granted_on(view, project_id, k, subject_id, digest, now))), None)
+        return _On()
 
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""

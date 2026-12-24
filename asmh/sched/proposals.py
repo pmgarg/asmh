@@ -269,7 +269,7 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
     return {"task_graph.update": task_graph_update}
 
 
-def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, Committer]:
+def design_committers(engine: Any, clock: Callable[[], datetime], *, research_composed: bool = False) -> dict[str, Committer]:
     """DESIGN and RESEARCH artifacts of A's design stage (S1.16.1): every record is stored with the proposing run as
     its author and decides nothing by itself. A research plan resolves only with a GRANTED REVIEW bound to its
     digest, an ADR is accepted only by accept_adr (SR-04), and a design record makes the design compiler capability
@@ -356,8 +356,11 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
                                 expected_version=cur.version if cur is not None else 0)
         return _committed("record:design_compilation", rec)
 
-    return {"research_plan.update": research_plan, "interface_contract.update": interface_contract,
-            "adr.draft": adr_draft, "design_compilation.submit": design_compilation}
+    out = {"research_plan.update": research_plan, "interface_contract.update": interface_contract,
+           "adr.draft": adr_draft, "design_compilation.submit": design_compilation}
+    if research_composed:            # C09's controller commits research_plan.update with SR-09 (asmh.research.api)
+        del out["research_plan.update"]
+    return out
 
 
 def _stable_id(prefix: str, *parts: str) -> str:
