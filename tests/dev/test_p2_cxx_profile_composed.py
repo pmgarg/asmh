@@ -63,8 +63,9 @@ def test_a_memory_error_only_the_sanitizer_sees_is_refused(store, evidence, base
 def test_a_cpp_product_without_the_profile_in_force_is_refused_with_the_reason(  # noqa: F811
         store, evidence, base_registry, tmp_path, monkeypatch, library, profiles, present, why):
     monkeypatch.setattr(IF, "TRIAL_PROFILES", profiles)
-    if not present:
-        monkeypatch.setattr(gates, "builtin_bundle_path", lambda n: tmp_path / "none" / n)
+    if not present:                                            # the product's own lookup, asked for a bundle nobody shipped
+        lookup = gates.builtin_bundle_path
+        monkeypatch.setattr(gates, "builtin_bundle_path", lambda n: lookup(f"{n}-absent"))
     _p, rec, recs = _trial(store, evidence, base_registry, tmp_path, FILES, 26)
     assert rec.outcome != "DONE" and all(r["outcome"] == "UNVERIFIABLE" for r in recs)
     assert why in recs[0]["test_plan"]["problem"] and any(why in x for x in recs[0]["problems"]), recs[0]["problems"]

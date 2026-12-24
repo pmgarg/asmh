@@ -279,6 +279,9 @@ __all__ += ["ABI_CLASS", "ABI_TOOL", "AbiAnalyzer", "analyze_library_change", "r
 from asmh.verify.capabilities import PROTOCOL_TEST, TEST_HOST_CHECK, judged_apart, native_library, protocol_obligation  # noqa: E402
 from asmh.verify.http_timing import FORMAT as HTTP_TIMING_FORMAT, HttpTimingCalibrations, executor_digest  # noqa: E402
 from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnvironment  # noqa: E402
+from asmh.verify.discovery_toolchains import discovery_toolchains  # noqa: E402
+
+__all__ += ["discovery_toolchains"]
 from asmh.verify.obligations import is_tested_command  # noqa: E402
 from asmh.verify.performance_calibration import PerformanceCalibrations  # noqa: E402  (owner decision 9, CR-0022)
 from asmh.verify.testhost_tests import (CLI_EXAMPLE as TESTHOST_CLI_EXAMPLE, EXAMPLE as TESTHOST_EXAMPLE,  # noqa: E402

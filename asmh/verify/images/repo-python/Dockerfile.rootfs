@@ -6,6 +6,6 @@ FROM gcc@sha256:ae5dd864170e7b0829922d8f25a9bf69443d304ef2b86aef6f86b858a4899779
 FROM ${BASE}
 COPY --from=tools /usr/bin/make /usr/local/bin/make
 COPY requirements.txt /tmp/requirements.txt
-COPY wheels/ /tmp/wheels/
-RUN /opt/venv/bin/pip install --no-cache-dir --no-index --find-links /tmp/wheels --require-hashes -r /tmp/requirements.txt \
-    && rm -rf /tmp/requirements.txt /tmp/wheels
+COPY wheels/ /opt/asmh-wheels/
+RUN /opt/venv/bin/pip install --no-cache-dir --no-index --find-links /opt/asmh-wheels --require-hashes -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt && printf '[global]\nno-index = true\nfind-links = /opt/asmh-wheels\n' > /etc/pip.conf

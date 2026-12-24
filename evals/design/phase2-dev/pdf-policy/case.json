@@ -60,11 +60,6 @@
   }
  ],
  "reference": {
-  "domain": [
-   "BACKEND_SERVICE",
-   "WEB_SAAS",
-   "GENERIC"
-  ],
   "interfaces": {
    "approvers": {
     "kind": [
@@ -75,7 +70,41 @@
     ],
     "signature": {
      "operation": "^GET /approvers"
-    }
+    },
+    "accepts": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       600,
+       "600"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": "(?i)approver|count|number|required|needed",
+      "whole": true,
+      "holds": [
+       2,
+       "2 approvers"
+      ],
+      "refuses": [
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)\\btwo\\b|\\b2\\b|second|limit|above|exceed|how many|number",
+     "(?i)depart"
+    ]
    },
    "steps": {
     "kind": [
@@ -86,9 +115,44 @@
     ],
     "signature": {
      "operation": "^GET /steps"
-    }
+    },
+    "answers": [
+     {
+      "name": "(?i)step|name|title|label|action",
+      "whole": true,
+      "list": true,
+      "holds": [
+       "submit"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)order|sequence|submit"
+    ]
    }
   },
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "\\b2 approvers\\b",
+    "different departments"
+   ],
+   "R2.AC1": [
+    "\\b200\\b",
+    "submit, check, pay"
+   ]
+  },
+  "domain": [
+   "BACKEND_SERVICE",
+   "WEB_SAAS",
+   "GENERIC"
+  ],
   "sources": [
    {
     "source_id": "docs/policy.pdf",

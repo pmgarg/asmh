@@ -63,7 +63,7 @@ def world(tmp_path, producer, verifier):  # noqa: F811
 
     def plane(executor, n="a", **kw):
         return verification_plane(p.cp, p.prj, **_ports(p, ev, tmp_path / n, executor=executor, merges=False, host=None,
-                                                        system_repo_of=lambda pid: repo, **kw))
+                                                        repository_toolchains={"python": executor}, system_repo_of=lambda pid: repo, **kw))
     for n in ("a", "b"):
         (tmp_path / n).mkdir()
     yield p, repo, c1, plane

@@ -1,17 +1,17 @@
 {
  "id": "phase2-design-dev",
- "version": 1,
+ "version": 2,
  "purpose": "DEVELOPMENT",
  "note": "Development cases, written by the implementation. They are no acceptance or held-out set: whoever tunes a design prompt may read them.",
  "cases": {
-  "ambiguous-retention": "sha256:9ebfd17ba82e29a8a10d2316bfad0986e4432ec9d7f6aa5faaf4f100f3e76432",
-  "api-spec-orders": "sha256:02fe34cb4fbea26144ed726add2f769a15ee4ccbd04688753006cf2346ab7d2c",
-  "conflicting-limits": "sha256:fe2de4e3ac14ec7b86b53de052c3175cfb3ef628140771c86a91a2309017bb6e",
-  "derived-export": "sha256:72bb956cc0eeb42198405d064bd86508b41f5ffbf6945db44721d60624e65806",
-  "numeric-median": "sha256:8e74400e9d54bb8168bb4f240838c7031a5e494ed147be0549491ce5f966d511",
-  "pdf-policy": "sha256:bb15aebd430668e752151bb00639e99e259ef0e292beec55493575ba8fe69e71",
-  "telecom-attach": "sha256:b080d276963ed495d3bb65d90f7bce6f1f3e277d2a9d065cfe5ccc278aa63cfe",
-  "web-expenses": "sha256:64c0f13d624d57fde092c18f0bbd6eba0f6368e7aa253e8eccec693e6d53d895",
-  "web-form": "sha256:d56200fbffd9321a9108921c9c773dd1d3c5b177305b6da2233db1293bd9871b"
+  "ambiguous-retention": "sha256:3caa63cc6981c6dfdfb4bdbdb26af384bfdf774aa435f7094162b54ea911cbf1",
+  "api-spec-orders": "sha256:f189648fd69cc7e9a8d6c970938a12a115ee845b7cb1454fd2b8def60f8a9e8e",
+  "conflicting-limits": "sha256:f3169aeccd0f156ae0ef6b6f7afe654e79ed5984ac05e7044f2ed26e6bffe5fd",
+  "derived-export": "sha256:4192571f5982e2fdd3d1c5080ae4488687a1698d71d91e36b82aacf1b755a7eb",
+  "numeric-median": "sha256:afb30278fcfc65903e161639f1e8c2655a69b4f04511c160f6efd014db6f6f8d",
+  "pdf-policy": "sha256:af0de63accc553041bb9ac947e2586809e2e23649ed69c5108fc33c3cb936e79",
+  "telecom-attach": "sha256:93eb58143a5c21a37d05bd3a89a97800058e7915cc084abe594c4124f3d32b9c",
+  "web-expenses": "sha256:1617f26e74c89447c363765f6250adb1fa87fabdc2a849365248aa959de489ad",
+  "web-form": "sha256:a24249ae89513a94b4eaac8586c76d230abc03353256ed0cea782652b3242697"
  }
 }

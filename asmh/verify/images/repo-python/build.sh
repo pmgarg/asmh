@@ -7,12 +7,17 @@ bash "$here/../cxx/pull.sh"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir "$work/wheels"
 if python3 -m pip --version > /dev/null 2>&1; then
-  python3 -m pip download --quiet --only-binary=:all: --platform manylinux_2_28_x86_64 --platform any \
-    --python-version 3.12 --implementation cp --require-hashes -r "$here/requirements.txt" -d "$work/wheels"
+  for r in requirements.txt requirements-backends.txt; do
+    python3 -m pip download --quiet --only-binary=:all: --platform manylinux_2_28_x86_64 --platform any \
+      --python-version 3.12 --implementation cp --require-hashes -r "$here/$r" -d "$work/wheels"
+  done
 else   # hosts without pip: the same hash-pinned download from the pinned base image
   docker run --rm -v "$here:/ctx:ro" -v "$work/wheels:/wheels" -e HOST_UID="$(id -u)" "$base" sh -euc '
-    pip download --quiet --only-binary=:all: --require-hashes -r /ctx/requirements.txt -d /wheels
+    for r in requirements.txt requirements-backends.txt; do
+      pip download --quiet --only-binary=:all: --require-hashes -r "/ctx/$r" -d /wheels
+    done
     chown -R "$HOST_UID" /wheels'
 fi
 cp "$here/Dockerfile" "$here/requirements.txt" "$work/"
-docker build --network none -q -t "${1:-asmh-repo-python:dev}" "$work"
+recipe=$(cat "$here/Dockerfile" "$here"/requirements*.txt | sha256sum | cut -d' ' -f1)
+docker build --network none -q --label "asmh.recipe=$recipe" -t "${1:-asmh-repo-python:dev}" "$work"

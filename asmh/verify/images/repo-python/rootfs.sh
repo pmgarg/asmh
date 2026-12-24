@@ -12,7 +12,9 @@ bash "$here/../cxx/pull.sh"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir "$work/wheels"
 docker run --rm -v "$here:/ctx:ro" -v "$work/wheels:/wheels" -e HOST_UID="$(id -u)" "$base" sh -euc '
-  pip download --quiet --only-binary=:all: --require-hashes -r /ctx/requirements.txt -d /wheels
+  for r in requirements.txt requirements-backends.txt; do
+    pip download --quiet --only-binary=:all: --require-hashes -r "/ctx/$r" -d /wheels
+  done
   chown -R "$HOST_UID" /wheels'
 cp "$here/Dockerfile.rootfs" "$here/requirements.txt" "$work/"
 docker build --network none -q --build-arg "BASE=$from" -f "$work/Dockerfile.rootfs" -t asmh-repo-rootfs:dev "$work" > "$out/repo-image-id.txt"

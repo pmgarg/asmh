@@ -116,9 +116,20 @@ def _getresponse(self, *a, **k):
                     row['body'] = _json.loads(data)
                 except ValueError:
                     pass
-        else:
-            row['ms'] = round((_time.monotonic() - m[2]) * 1000, 3)
+        else:                                        # its time ends with its body: at the last byte the test takes, or when it closes
+            r._asmh = (row, m[2])
+            if r.isclosed():
+                _whole(r)
     return r
+def _whole(r):
+    got = r.__dict__.pop('_asmh', None)
+    if got:
+        got[0]['ms'] = round((_time.monotonic() - got[1]) * 1000, 3)
+_cc = _hc.HTTPResponse._close_conn
+def _close_conn(self):
+    _cc(self)
+    _whole(self)
+_hc.HTTPResponse._close_conn = _close_conn
 _over = []
 # the product's own TCP protocol: what was written to and read from the candidate's port, in order, per connection
 import socket as _so, weakref as _wr

@@ -50,9 +50,6 @@
   }
  ],
  "reference": {
-  "domain": [
-   "WEB_SAAS"
-  ],
   "interfaces": {
    "submit": {
     "kind": [
@@ -62,8 +59,41 @@
      "R2.AC1"
     ],
     "signature": {
-     "operation": "^POST /expenses"
-    }
+     "operation": "^POST /expenses$"
+    },
+    "accepts": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ],
+      "whole": true
+     }
+    ],
+    "says": [
+     "(?i)\\b201\\b|creat|stor|persist|sav|record|new|kept|keep"
+    ]
    },
    "record": {
     "kind": [
@@ -74,7 +104,37 @@
     ],
     "signature": {
      "entity": "(?i)expense"
-    }
+    },
+    "holds": [
+     {
+      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     },
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)stor|persist|sav|kept|keep|read|same|amount|\\b80\\b"
+    ]
    },
    "form": {
     "kind": [
@@ -82,9 +142,68 @@
     ],
     "criteria": [
      "R3.AC1"
+    ],
+    "says": [
+     "(?i)\\bid\\b|identif|number"
     ]
    }
   },
+  "flows": [
+   {
+    "between": [
+     "submit",
+     "record"
+    ],
+    "fields": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ]
+   },
+   {
+    "between": [
+     "form",
+     "submit"
+    ],
+    "fields": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ]
+   }
+  ],
+  "assertions": {
+   "R2.AC1": [
+    "\\b201\\b",
+    "\\bid\\b"
+   ],
+   "R3.AC1": [
+    "\\bid\\b"
+   ]
+  },
+  "domain": [
+   "WEB_SAAS"
+  ],
   "order": [
    [
     "record",

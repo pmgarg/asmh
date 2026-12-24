@@ -21,16 +21,15 @@ S2.7.8, S2.7.9; FR-AC-05..FR-AC-14; review findings R8, R10). No agent and no se
 
 Extraction (R8). `resolve_sources` gives a source confidence 1.0 only when the controller itself finds it: the exact
 text in the accepted request or a tracked file (TEXT, CODE), the exact rows of a tracked CSV/TSV file (TABLE), a tracked
-OpenAPI or Protocol Buffers file it can parse (API_SPEC), the exact text of a tracked PDF file's pages (PDF, read by
-asmh.arch.pdf_text; `source_texts` gives the planner that text). What an IMAGE or DIAGRAM shows, and a scanned or otherwise
-unreadable PDF, is described by the planner's model alone: always low confidence, whatever confidence it claims, and a
-question the owner answers (record:source_extraction, a REVIEW with required role owner; C10.2). Trust: a tracked file is what
+OpenAPI or Protocol Buffers file it can parse, and in it the words the planner states about it (API_SPEC), the exact text of a
+tracked PDF file's pages (PDF); AND when the reader has no doubt about the file (asmh.arch.source_text, asmh.arch.pdf_text: a page
+with a picture, hidden or covered text, bytes that are no text, rows that do not fit their header). `source_texts` gives the
+planner the text and the doubts. What an IMAGE or DIAGRAM shows, a scanned or otherwise unreadable PDF, and any reading with a
+doubt stays low confidence, whatever confidence the planner claims, and is a question that names the doubt, which the owner answers (record:source_extraction, a REVIEW with required role owner; C10.2). Trust: a tracked file is what
 the project's baseline commit holds; the planner writes only the claim that is looked for in it."""
 from __future__ import annotations
 
 import copy
-import csv
-import io
 import json
 import re
 import unicodedata
@@ -42,7 +41,9 @@ import yaml
 from asmh.arch.api import (PROFILES, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
                            check_submitted_report, compare_architectures, comparison_problems, compile_design,
                            coverage_report, current_design_record, derive_coverage, derive_implementation_state,
-                           design_record_digest, feasibility_check, freeze_basis, pdf_text, requirement_graph, spec_catalogue)
+                           design_record_digest, extraction_question, feasibility_check, freeze_basis, is_pdf, proto_text, read_rows,
+                           read_source, requirement_graph, spec_catalogue, spec_doubts, suffix, visible_markup, Reading,
+                           OPAQUE, SPECS, TABLES, TEXTS)
 from asmh.core.api import (IDEMPOTENCY_SCOPE, AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest,
                            thaw)
 from asmh.req.api import accepted_request_text
@@ -64,6 +65,9 @@ BASIS = "architecture_basis"
 FEASIBILITY = "feasibility_check"
 LOW = 0.5                         # the ceiling of an extraction the controller could not reproduce (C10.2 asks below 0.7)
 VISUAL = ("PAGE", "REGION", "FIGURE", "TABLE", "CELL")            # K5 sourceLocator kinds that are not plain text
+ATTACHMENTS = (".pdf", *TABLES, *OPAQUE)   # a file of these kinds is asked about when no node names it, whatever part of it is cited
+NOT_HELD = "the project's indexed baseline does not hold the file, or it is larger than 4 MB"
+NOT_FOUND = "the controller does not find these words in what it can read of the file"
 MAX_EXTRACTION_ASKS = 3           # TBC (owner-tunable): asks of one extraction question before the reviewer route decides
 STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "VERIFIED", "INTEGRATED")
 
@@ -95,6 +99,7 @@ def parse_spec(path: str, body: bytes) -> Any:
     try:
         text = body.decode("utf-8")
         if path.lower().endswith(".proto"):
+            text = proto_text(text)
             return text if spec_catalogue(text) else None
         doc = json.loads(text) if path.lower().endswith(".json") else yaml.safe_load(text)
         return doc if isinstance(doc, Mapping) and "openapi" in doc and isinstance(doc.get("paths"), Mapping) else None
@@ -102,44 +107,58 @@ def parse_spec(path: str, body: bytes) -> Any:
         return None
 
 
-def _rows(text: str, delimiter: str) -> list[list[str]]:
-    return [[_norm(c) for c in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter) if row]
-
-
 def extract(source: Mapping[str, Any], request_text: str | None,
             tracked: Callable[[str], bytes | None]) -> dict[str, Any]:
     """The source as the controller could reproduce it: K5 fields only (anything else a caller adds, a `confirmed_by`
-    for example, is dropped), confidence 1.0 when it found the extraction itself, else at most LOW."""
+    for example, is dropped), confidence 1.0 when it found the extraction itself in a reading without a doubt, else at most LOW with
+    `doubts`, the reasons the owner is told."""
     out = {"source_id": str(source.get("source_id")), "modality": source.get("modality") or "TEXT",
            **({"extraction": str(source["extraction"])} if source.get("extraction") else {})}
     sid, said = out["source_id"], _norm(out.get("extraction"))
     body = None if sid == "request" else tracked(sid)
-    # a PDF named as TEXT is read as a PDF: its raw bytes hold strings no page shows
-    pdf = out["modality"] == "PDF" or out["modality"] in ("TEXT", "CODE") and (body or b"")[:1024].lstrip().startswith(b"%PDF-")
-    text = request_text if sid == "request" else None if body is None else pdf_text(body) if pdf \
-        else body.decode("utf-8", "replace")
-    found = False
-    if out["modality"] in ("TEXT", "CODE", "PDF") and (not pdf or body is not None) and text and said:
-        found = _states(text, said)
-    elif out["modality"] == "TABLE" and body is not None and said and sid.lower().endswith((".csv", ".tsv")):
-        d = "\t" if sid.lower().endswith(".tsv") else ","
-        want = _rows(out["extraction"], d)
-        found = bool(want) and all(r in _rows(text, d) for r in want)
-    elif out["modality"] == "API_SPEC" and body is not None and (doc := parse_spec(sid, body)) is not None:
-        found, out["document"] = True, doc
+    modality, doubts, found = out["modality"], [], False
+    if sid == "request":
+        got = Reading(request_text)
+    elif body is None:
+        got = Reading(None, (NOT_HELD,))
+    else:
+        got = read_source(sid, body, code=modality == "CODE")
+    # a PDF named as TEXT is read as a PDF: its raw bytes hold strings no page shows; a table or a document of another program, by
+    # whatever name, is not read at all
+    if modality in ("TEXT", "CODE", "PDF") and (modality != "PDF" or body is not None and (is_pdf(body) or suffix(sid) == ".pdf")):
+        doubts += got.doubts
+        found = bool(got.text and said) and _states(got.text, said)
+        if found and modality == "CODE" and suffix(sid) in TEXTS and not _states(visible_markup(got.text), said):
+            doubts.append("the words are only in a comment of the file")
+    elif modality == "TABLE" and suffix(sid) in TABLES and body is not None:
+        doubts += got.doubts
+        rows, odd = read_rows(got.text or "", TABLES[suffix(sid)])
+        want, bad = read_rows(out.get("extraction") or "", TABLES[suffix(sid)])
+        doubts += odd
+        found = bool(want) and not bad and all(r in rows for r in want)
+    elif modality == "API_SPEC" and body is not None and (doc := parse_spec(sid, body)) is not None:
+        doubts += spec_doubts(sid, body, doc)
+        found = not said or _states(got.text or "", said)
+        if found and not doubts:
+            out["document"] = doc
+    else:
+        doubts += got.doubts or (f"only the planner's model describes it: the controller does not read this file as {modality}",)
+    if not found and got.text is not None and not doubts:
+        doubts.append(NOT_FOUND if said else "nothing is stated about what it says")
     try:
         claimed = float(source.get("confidence", 0))
     except (TypeError, ValueError):
         claimed = 0.0
-    return {**out, "confidence": 1.0 if found else round(max(0.0, min(claimed, LOW)), 3)}
+    return {**out, "confidence": 1.0} if found and not doubts else \
+        {**out, "confidence": round(max(0.0, min(claimed, LOW)), 3), "doubts": list(doubts)}
 
 
 def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracked: Callable[[str], bytes | None]
                     ) -> dict[str, list[dict[str, Any]]]:
-    """{requirement id: extracted sources}: what the planner's nodes name, plus every visual or tabular source an
-    APPROVED requirement cites that no node names (an unread attachment is a question, never silently absent)."""
+    """{requirement id: extracted sources}: what the planner's nodes name, plus every visual or tabular source and
+    attachment an APPROVED requirement cites that no node names (an unread attachment is a question, never silently absent)."""
     text = accepted_request_text(view, project_id)
-    out: dict[str, dict[str, dict]] = {}
+    out: dict[str, dict[tuple, dict]] = {}                  # two statements about one file are two extractions
     approved = {r.entity_id: thaw(r.data) for r in view.projections("requirement")
                 if r.data.get("project_id") == project_id and r.state == "APPROVED" and not r.data.get("stale")}
     for n in nodes:
@@ -147,15 +166,15 @@ def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracke
         if rid in approved:
             for s in n.get("sources") or ():
                 e = extract(s, text, tracked)
-                out.setdefault(rid, {})[e["source_id"]] = e
+                out.setdefault(rid, {})[(e["source_id"], e["modality"], e.get("extraction") or "")] = e
     for rid, d in approved.items():
         for ref in d.get("source_refs") or ():
-            if ref.get("kind") in VISUAL:
-                sid = str(ref.get("source_id"))
-                out.setdefault(rid, {}).setdefault(sid, {
-                    "source_id": sid, "modality": "PDF" if sid.lower().endswith(".pdf") else
-                    "TABLE" if ref["kind"] in ("TABLE", "CELL") else "IMAGE",
-                    "confidence": 0.0})
+            sid = str(ref.get("source_id"))
+            if (ref.get("kind") in VISUAL or suffix(sid) in ATTACHMENTS) and not any(k[0] == sid for k in out.get(rid, ())):
+                out.setdefault(rid, {})[(sid, "", "")] = {
+                    "source_id": sid, "modality": "PDF" if suffix(sid) == ".pdf" else
+                    "TABLE" if ref["kind"] in ("TABLE", "CELL") or suffix(sid) in TABLES else "IMAGE",
+                    "confidence": 0.0, "doubts": ["the design does not say what it took from it"]}
     return {rid: [s for _, s in sorted(v.items())] for rid, v in sorted(out.items())}
 
 
@@ -447,16 +466,25 @@ class DesignCompiler:
         return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
                            idempotency_key=idempotency_key, submission=True)
 
-    def source_texts(self, project_id: str) -> list[tuple[str, str | None]]:
-        """(file, its text or None when it cannot be read) of every PDF and table (CSV, TSV) an APPROVED requirement cites: what a
-        DESIGN task is shown, and the text its extraction is looked for in. A file the repository baseline does not track is not read."""
+    def source_texts(self, project_id: str) -> list[tuple[str, str, Reading]]:
+        """(file, modality, reading) of every document, table, specification and text file an APPROVED requirement cites: what a DESIGN
+        task is shown, and the text its extraction is looked for in. The reading says what was left out and why it is not certain; a file
+        the repository baseline does not hold, or of a kind nothing here reads, has no text and the reason."""
         repo = self.repository_of(project_id)
         with self.engine.store.read() as u:
-            cited = cited_files(ReadView(u), project_id, (".pdf", ".csv", ".tsv"))
+            cited = cited_files(ReadView(u), project_id, (*ATTACHMENTS, *SPECS, *TEXTS))
         out = []
         for f in cited:
-            body = repo.baseline_file(f) if repo is not None else None
-            out.append((f, None if body is None else pdf_text(body) if f.lower().endswith(".pdf") else body.decode("utf-8", "replace")))
+            body, kind = repo.baseline_file(f) if repo is not None else None, suffix(f)
+            got = Reading(None, (NOT_HELD,)) if body is None else read_source(f, body)
+            modality = "PDF" if kind == ".pdf" else "TABLE" if kind in TABLES else "TEXT" if kind in TEXTS else "IMAGE"
+            if kind in TABLES and got.text is not None:
+                got = Reading(got.text, got.doubts + read_rows(got.text, TABLES[kind])[1])
+            elif kind in SPECS:
+                doc = parse_spec(f, body) if body is not None else None
+                modality = "TEXT" if doc is None else "API_SPEC"
+                got = got if doc is None else Reading(got.text, got.doubts + spec_doubts(f, body, doc))
+            out.append((f, modality, got))
         return out
 
     @staticmethod
@@ -597,20 +625,19 @@ class DesignCompiler:
         return done + self._implementation(project_id)
 
     def _open_sources(self, pid: str, rec: Any) -> list[tuple[str, dict, dict]]:
-        """(extraction id, requirement ref, source) of every source of the record below the confidence threshold."""
+        """(extraction id, requirement ref, source) of every source of the record that is still a question of it."""
         d = thaw(rec.data)
         req = {n["requirement"]["id"]: n["requirement"] for n in d["content"]["nodes"]}
-        asked = {x["source_id"] for x in d["content"]["low_confidence_extractions"]}
+        asked = {x["question"] for x in d["content"]["low_confidence_extractions"]}
         return [(extraction_id(pid, req[rid], s), req[rid], s) for rid, v in d["compiled"]["proposal"]["sources"].items()
-                if rid in req for s in v if s["source_id"] in asked]
+                if rid in req for s in v if extraction_question(s, req[rid]) in asked]
 
     def _extractions(self, pid: str, rec: Any) -> list[str]:
         done = []
-        questions = {x["source_id"]: x["question"] for x in thaw(rec.data)["content"]["low_confidence_extractions"]}
         for xid, req, s in self._open_sources(pid, rec):
             self._put(DS.SOURCE_EXTRACTION, xid, {"source_id": s["source_id"], "modality": s["modality"],
                                         "extraction": s.get("extraction", ""), "confidence": s["confidence"],
-                                        "requirement": dict(req), "question": questions[s["source_id"]]}, pid, CONTROLLER)
+                                        "requirement": dict(req), "question": extraction_question(s, req)}, pid, CONTROLLER)
             with self.engine.store.read() as u:
                 view, now = ReadView(u), self.clock()
                 dig = DS.content_digest(view.projection(f"record:{EXTRACTION}", xid).data)

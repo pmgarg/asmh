@@ -97,6 +97,18 @@ def debugfs_cat(image: Path, path: str) -> str | None:
     return _debugfs(image, f"cat {path}").stdout
 
 
+def collect_build(job: Path, out: Path, scratch: Path) -> None:
+    """The CONTENTS of the build's output folder on the ended VM's job drive, moved into ``out`` as the container executor writes them.
+    debugfs `rdump` makes the named folder itself inside its target, so it goes to ``scratch`` first."""
+    out.mkdir(parents=True, exist_ok=True)
+    scratch.mkdir()
+    _debugfs(job, f"rdump /.asmh/out/io/build {scratch}")
+    made = scratch / "build"
+    if made.is_dir() and not made.is_symlink():
+        for p in made.iterdir():
+            shutil.move(str(p), out / p.name)
+
+
 def debugfs_stat(image: Path, path: str) -> dict | None:
     """uid, gid, mode and type of ``path`` in an ext4 image, read by the host (never trusted from the guest)."""
     out = _debugfs(image, f"stat {path}").stdout
@@ -507,8 +519,7 @@ class FirecrackerExecutor:
             if executed is not None:     # S2.5.1: what the own tests executed (untrusted: candidate code wrote it)
                 res = replace(res, executed=debugfs_cat(vm.job, executed))
             if collect is not None:      # decision 8: the build's output folder, read from the job drive (VM ended)
-                Path(collect).mkdir(parents=True, exist_ok=True)
-                _debugfs(vm.job, f"rdump /.asmh/out/io/build {collect}")
+                collect_build(vm.job, Path(collect), vm.dir / "collected")
             with self._lock:
                 self._check_booted()
             return res

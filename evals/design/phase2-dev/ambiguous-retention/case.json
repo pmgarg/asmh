@@ -69,8 +69,27 @@
      "R1.AC1"
     ],
     "signature": {
-     "operation": "^GET /retention"
-    }
+     "operation": "^GET /retention/\\S+"
+    },
+    "answers": [
+     {
+      "name": "(?i)year|retention|duration|period|value|time",
+      "whole": true,
+      "holds": [
+       10,
+       "10 years",
+       "P10Y"
+      ],
+      "refuses": [
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)\\b10\\b|year|class|table"
+    ]
    },
    "end": {
     "kind": [
@@ -80,9 +99,37 @@
      "R2.AC1"
     ],
     "signature": {
-     "operation": "^GET /documents"
-    }
+     "operation": "^GET /documents/\\S+/end$"
+    },
+    "answers": [
+     {
+      "name": "(?i)date|end|until|expir|delet|retention",
+      "whole": true,
+      "holds": [
+       "2030-06-01"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)start|issue|paid|payment|confirm|\\bdate\\b"
+    ]
    }
+  },
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "\\b10 years\\b"
+   ],
+   "R2.AC1": [
+    "\\b200\\b",
+    "end date"
+   ]
   },
   "sources": [
    {
