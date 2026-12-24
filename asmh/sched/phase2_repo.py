@@ -17,7 +17,10 @@
   An APPROXIMATE report has scope EXPANDED or FULL_SUITE (K5), so it can only widen what level 1 runs.
 
 What stays full whatever this reports: the merge-tree verification and every release-scope run take no impact report.
-There is no per-test coverage producer yet, so the result of a source change is APPROXIMATE (MISSING_COVERAGE)."""
+* the coverage map (C08.2) is what each of the project's own tests executed in the full-suite run of the baseline's own merge
+  tree (``executed_of``: the verification controller's attempt on exactly that tree). No such run (baseline 0), a test it did
+  not see, a file no test executed: MISSING_COVERAGE, and the scope stays EXPANDED. The candidate's process reports it, so a
+  false map can only narrow which own tests its successor's level 1 runs before the merge tree runs them all."""
 from __future__ import annotations
 
 import gzip
@@ -31,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
-from asmh.repo.api import (CommandRunner, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
+from asmh.repo.api import (CommandRunner, CoverageMap, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
                            discover, validate)
 from asmh.schemas.registry import k5
 from asmh.sched.integration.controller import latest_verified_baseline
@@ -121,10 +124,14 @@ class ExecutorCommandRunner:
 class RepositoryUnderstanding:
     def __init__(self, engine: Any, project_id: str, *, repo_of: Callable[[str], Any], workdir: Path,
                  clock: Callable[[], str], runner: CommandRunner | None = None, command_timeout_s: int = 1800,
-                 safety_critical_of: Callable[[str], Any] | None = None):
+                 safety_critical_of: Callable[[str], Any] | None = None,
+                 executed_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None):
+        """``executed_of(baseline)`` -> {attempt, coverage {own test: definitions executed}} of the verified run of exactly
+        the baseline's tree (asmh.sched.phase2_trace.TraceControl.run_of); None or an empty coverage: no map."""
         self.engine, self.project_id, self.repo_of = engine, project_id, repo_of
         self.workdir, self.clock, self.runner = Path(workdir), clock, runner
         self.command_timeout_s = command_timeout_s
+        self.executed_of = executed_of
         self.safety_critical_of = safety_critical_of or self._critical
         self._loaded: tuple[str, RepoIndex] | None = None
 
@@ -274,13 +281,25 @@ class RepositoryUnderstanding:
                            capture_output=True)
         return r.stdout if r.returncode == 0 and len(r.stdout) <= limit else None
 
+    def coverage(self, ix: RepoIndex) -> tuple[CoverageMap | None, str | None]:
+        """(the coverage map of the indexed baseline, the attempt it is from); (None, None) when nothing ran on its tree."""
+        base = latest_verified_baseline(self.engine, self.project_id)
+        if self.executed_of is None or base is None or base["commit"] != ix.commit:
+            return None, None
+        run = self.executed_of(base)
+        cov = CoverageMap.from_executed(run.get("coverage"), ix)
+        return cov, (run.get("attempt") if cov is not None else None)
+
     # ------------------------------------------------------------------------------------------------ impact
     def impact_of(self, task_id: str, candidate: str, repo: Any) -> tuple[dict | None, dict[str, str], str | None]:
         """(K5 report, {test file: component}, None) of ``candidate``, or (None, {}, why refused)."""
         ix, meta, why = self.current()
         report: dict[str, Any] | None = None
         comps: dict[str, str] = {}
-        rid = _stable(IMPACT_RECORD, self.project_id, task_id, candidate, (meta or {}).get("index_digest") or str(why))
+        cov, attempt = self.coverage(ix) if ix is not None else (None, None)
+        seen = cov.digest() if cov is not None else None
+        rid = _stable(IMPACT_RECORD, self.project_id, task_id, candidate, (meta or {}).get("index_digest") or str(why),
+                      *([seen] if seen else []))
         with self.engine.store.read() as u:
             prior = u.projections.get(f"record:{IMPACT_RECORD}", rid)
         if ix is not None:
@@ -292,7 +311,7 @@ class RepositoryUnderstanding:
                 if change.head_commit != candidate:
                     raise ValidationError("the candidate is not a full commit id")
                 report = analyse(ix, change, project_id=self.project_id, produced_by={"principal": dict(INDEXER)},
-                                 root=root, now=datetime.fromisoformat(self.clock().replace("Z", "+00:00")),
+                                 root=root, coverage=cov, now=datetime.fromisoformat(self.clock().replace("Z", "+00:00")),
                                  safety_critical=tuple(self.safety_critical_of(self.project_id) or ()))
                 k5().validate(IMPACT_SCHEMA, report)
                 comps = {f: component_of(f, ix) for f in _git(Path(repo), "-c", "core.quotePath=false", "ls-tree", "-r",
@@ -302,6 +321,7 @@ class RepositoryUnderstanding:
         if prior is None:
             self._put(IMPACT_RECORD, rid, {"task": task_id, "candidate": candidate, "index": (meta or {}).get("id"),
                                            "index_digest": (meta or {}).get("index_digest"),
+                                           "coverage": {"digest": seen, "attempt": attempt} if seen else None,
                                            "status": "ANALYSED" if report is not None else "REFUSED",
                                            **({"report": report} if report is not None else {"reason": why})}, 0)
         return report, comps, why

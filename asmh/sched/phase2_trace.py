@@ -37,13 +37,14 @@ from functools import partial
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, record_digest, thaw
 from asmh.repo.api import language_symbols
-from asmh.sched.design_stage import compilation_of
+from asmh.sched.design_stage import MAX_REWORK, compilation_of
 from asmh.sched.phase2_constraints import VERIFIER, derived
 from asmh.sched.phase2_gates import TRACE_SUITE
 from asmh.sched.phase2_reviews import review, standing
 from asmh.sched.project import open_planning_task
+from asmh.sched.trace_nodes import interface_version
 from asmh.thread.api import (OBLIGATION_FOR, TraceBaseline, TraceMaintainer, TraceValidator, apply_trace_decisions,
                              observed_obligations, run_principal, trace_builder, trace_req2)
 from asmh.verify.api import attempts_of, evidence_tests, expectation_digest, expectations
@@ -58,6 +59,7 @@ MAX_COVERAGE_LINKS = 2000          # one tree's `tests` links to symbols; what i
 GAP, GAP_REASON = "trace_gap", "TRACE_GAP"
 # the task kind that gives a gap to its owning role: a design gap is designed, any other is planned as work of its role
 GAP_TASKS = {"DESIGN": "DESIGN", "IMPLEMENTATION": "PLANNING", "VERIFICATION_JOB": "PLANNING"}
+ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
 PRIORITY = ("STATE_MACHINE", "TIMING", "INTERACTION")
 DERIVER = trace_builder.DERIVER
 
@@ -94,7 +96,7 @@ class TraceControl:
         self.cp = cp
         self.hosts: dict[str, Any] = {}
         self._rows: tuple[str, list[dict]] | None = None         # the symbols of the tree last read (immutable by its id)
-        self._runs: dict[str, dict] = {}                         # tree -> the merge-tree attempt that verified it
+        self._runs: dict[tuple, dict] = {}                       # (project, tree) -> the merge-tree attempt that verified it
 
     def maintainer(self, design_of: Any) -> Phase2TraceMaintainer:
         m = Phase2TraceMaintainer(self.cp.engine, current_of=self.cp._trace_versions,
@@ -140,7 +142,7 @@ class TraceControl:
         """The merge-tree verification of the integrated tree: {attempt, coverage, tests} from the attempt the verification
         controller recorded for this merge request on exactly this tree; empty when there is none (nothing is inferred)."""
         tree = base["tree"]
-        if tree not in self._runs:
+        if (pid, tree) not in self._runs:
             want = {"kind": "merge_request", "id": str(base.get("merge_request"))}
             hit = [a for a in attempts_of(self.cp.engine, pid) if a["status"] == "EXECUTED" and not a["problems"]
                    and a["data"].get("subject") == want and a["data"].get("outcome") in ("PASS", "UNVERIFIABLE")
@@ -148,8 +150,8 @@ class TraceControl:
             if not hit:
                 return {"attempt": None, "coverage": {}, "tests": {}}
             d = hit[-1]["data"]
-            self._runs = {tree: {"attempt": hit[-1]["id"], "coverage": d.get("coverage") or {}, "tests": d.get("tests") or {}}}
-        return self._runs[tree]
+            self._runs = {(pid, tree): {"attempt": hit[-1]["id"], "coverage": d.get("coverage") or {}, "tests": d.get("tests") or {}}}
+        return self._runs[(pid, tree)]
 
     def _symbols(self, pid: str, base: Mapping[str, Any], files: Mapping[str, str], run: Mapping[str, Any]) -> list[dict]:
         if self._rows is None or self._rows[0] != base["tree"]:
@@ -385,7 +387,7 @@ class TraceControl:
         b = TraceBaseline(
             project_id=pid, source_commit=commit, requirement_set_digest=record_digest(reqs), compilation=ref,
             requirements=reqs, symbols={s["id"]: s for s in symbols}, changed_regions=regions,
-            interfaces={i["id"]: {"version": cur_v(i), "kind": i.get("kind"), "name": i.get("name"),
+            interfaces={i["id"]: {"version": interface_version(i), "kind": i.get("kind"), "name": i.get("name"),
                                   "signature": i.get("signature") or {}, "in_scope": bool(i.get("realises"))}
                         for i in comp.get("interfaces") or []},
             protected_paths=self.cp.phase2.protected_paths, behaviour_kinds=kinds, obligations=obls,
@@ -404,7 +406,7 @@ class TraceControl:
                             "status": out["validation"]["status"]})
         if base is None or self.hosts.get(pid) is None:
             return actions                                    # no integrated tree read: there is no report to make
-        actions += self._gaps(pid, rec, live, res["decisions"], kinds)
+        actions += self._gaps(pid, base, rec, live, res["decisions"], kinds)
         body = {k: v for k, v in res["report"].items() if k not in ("version", "created_at")}
         if prior is None or prior.data.get("body_digest") != record_digest(body) or prior.data.get("facts") != facts:
             data = {"project_id": pid, "commit": base["commit"], "tree": base["tree"], "facts": facts,
@@ -438,29 +440,73 @@ class TraceControl:
             verdicts.append("FAIL" if "FAIL" in vs else "PASS" if vs == {"PASS"} else "UNKNOWN")
         return "FAIL" if "FAIL" in verdicts else "PASS" if "PASS" in verdicts else "UNKNOWN"
 
-    def _gaps(self, pid: str, rec: Any, live: list, decisions: list, kinds: Mapping[str, str]) -> list[dict]:
-        """AT-FR-DT-07: a behavioural gap of the integrated tree becomes a control-plane task for the owning role, once
-        per criterion, role and design (record:trace_gap, the task in the record's own transaction)."""
-        by_id, out, design = {x["link_id"]: x for x in live}, [], design_record_digest(rec.data)
+    def _gaps(self, pid: str, base: Mapping[str, Any], rec: Any, live: list, decisions: list, kinds: Mapping[str, str]
+              ) -> list[dict]:
+        """AT-FR-DT-07: the behavioural gaps of the integrated tree become ONE control-plane task per owning role
+        (record:trace_gap, the task in the record's own transaction, one reason per criterion).
+
+        Bounded as every stage's rework (CR-0016; LLD C18.4 "bounded by the task retry budget"): a criterion's next task
+        opens only when no work opened since its last one is open any more AND the design or the tree changed since its last one, at
+        most MAX_REWORK times per owner decision. A gap whose task changed nothing, or that survived them all, is the
+        owner's: an ESCALATION that holds the project (GRANT and release: another bounded round; DENY: it stays held)."""
+        by_id, open_ = {x["link_id"]: x for x in live}, {}
         passed = {by_id[d["link_id"]]["to"]["id"] for d in decisions if by_id[d["link_id"]]["edge"] == "verifies"
                   and d["assurance"]["behavioural"] == "PASS"}
         for d in decisions:
             gap, crit = d.get("gap"), by_id[d["link_id"]]["to"]["id"]
-            if not gap or crit not in kinds or crit in passed:
-                continue                                  # not a stated behaviour, or another evidence record shows it
-            rid = derived("art", GAP, pid, crit, gap["role"], design)
+            if gap and crit in kinds and crit not in passed:     # a stated behaviour no other evidence record shows
+                open_.setdefault(gap["role"], {}).setdefault(crit, gap["reason"])
+        about, out = {"design": design_record_digest(rec.data), "tree": base["tree"]}, []
+        for role, gaps in sorted(open_.items()):
+            key = f"trace-gap:{role}"
+            gen, held = self._generation(pid, key)
+            if held:
+                continue
             with self.cp.store.read() as u:
-                if u.projections.get(f"record:{GAP}", rid) is not None:
-                    continue
-            reason = [{"type": GAP_REASON, "id": rid, "criterion": crit, "role": gap["role"], "behaviour": kinds[crit],
-                       "gap": gap["reason"]}]
-            self.cp.engine.put_record(GAP, rid, {
-                "project_id": pid, "criterion": crit, "role": gap["role"], "behaviour": kinds[crit],
-                "reason": gap["reason"], "design": design}, project_id=pid, actor=VERIFIER,
-                idempotency_key=f"trace-gap:{rid}", expected_version=0,
-                then=partial(_open_gap, pid, GAP_TASKS[gap["role"]], reason))
-            out.append({"action": "TRACE_GAP", "edge": gap["role"], "criterion": crit})
+                view = ReadView(u)
+                rows = sorted((thaw(p.data) for p in view.projections(f"record:{GAP}") if p.data.get("project_id") == pid
+                               and p.data.get("role") == role), key=lambda d: d["attempt"])
+                running = {t.entity_id for t in view.projections("task") if t.data.get("project_id") == pid and t.state not in ENDED}
+            mine = {c: [r for r in rows if r["generation"] == gen and c in r["criteria"]] for c in gaps}
+            if any(mine.values()) and running - set(rows[-1]["running"]):
+                continue                                            # its task, or what was planned since, is not over
+            why = {c: "it is unchanged after its task ended" if all(r[-1][k] == v for k, v in about.items())
+                   else f"it is still open after {len(r)} tasks" for c, r in mine.items()
+                   if r and (len(r) >= MAX_REWORK or all(r[-1][k] == v for k, v in about.items()))}
+            if why:
+                named = "; ".join(f"{c} ({kinds[c]}): {gaps[c]}, {w}" for c, w in sorted(why.items()))
+                b = self.cp.waits.escalate(
+                    pid, key, f"behavioural trace gap of role {role} on the integrated tree {base['tree'][:12]}: the owner "
+                    f"decides (GRANT + release: another bounded round; DENY: it stays held): {named}",
+                    details={"role": role, "criteria": sorted(why), **about})
+                if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
+                    out.append({"action": "TRACE_GAP_ESCALATED", "edge": role, "criteria": sorted(why)})
+                continue
+            n = len(rows) + 1
+            rid = derived("art", GAP, pid, role, str(n))
+            reason = [{"type": GAP_REASON, "id": rid, "criterion": c, "role": role, "behaviour": kinds[c], "gap": g}
+                      for c, g in sorted(gaps.items())]
+            try:
+                self.cp.engine.put_record(GAP, rid, {
+                    "project_id": pid, "criteria": sorted(gaps), "role": role, "attempt": n, "generation": gen,
+                    "gaps": {c: {"behaviour": kinds[c], "reason": g} for c, g in sorted(gaps.items())},
+                    "running": sorted(running), **about},
+                    project_id=pid, actor=VERIFIER, idempotency_key=f"trace-gap:{rid}", expected_version=0,
+                    then=partial(_open_gap, pid, GAP_TASKS[role], reason))
+            except Conflict:
+                continue                                            # another step took this attempt first
+            out.append({"action": "TRACE_GAP", "edge": role, "criteria": sorted(gaps)})
         return out
+
+    def _generation(self, pid: str, key: str) -> tuple[int, bool]:
+        """(the owner's releases of this gap's escalation, whether it is held): as DesignStageController._generation."""
+        w = self.cp.waits.record(pid, key) or {}
+        gen = int(w.get("generation", 0))
+        if w.get("status") != "ESCALATED":
+            return gen, False
+        if self.cp.waits.owner_granted(pid, key):
+            return gen + 1, False
+        return gen, self.cp.waits.held(pid, key)
 
     def _publish(self, pid: str, base: Mapping[str, Any], comp: Mapping[str, Any], res: Mapping[str, Any], rid: str,
                  data: Mapping[str, Any]) -> list[dict]:
@@ -509,10 +555,6 @@ class TraceControl:
 
 def _open_gap(pid: str, kind: str, reason: list[dict], ctx: Any) -> None:
     open_planning_task(ctx, pid, kind, reason=reason)
-
-
-def cur_v(interface: Mapping[str, Any]) -> str:
-    return record_digest(dict(interface))
 
 
 __all__ = ["REPORT", "SYMBOLS", "TraceControl", "behaviour_kinds"]

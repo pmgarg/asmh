@@ -11,12 +11,15 @@ What a design states, and where (test obligation contract of the design compilat
 * ``expected.state_changes`` ["DRAFT -> SUBMITTED -> APPROVED"]: a TRANSITION_SEQUENCE. States are read from the ``state``
   or ``status`` (or ``*_state`` / ``*_status``) fields of successful JSON answers, per entity (its ``id``, else the known
   id its path names);
-* ``sequence`` of two or more steps that all read "VERB /path" (with "-> 201" for the answer's status): a
-  MESSAGE_SEQUENCE. A sequence in prose is not executable and is no expectation;
+* ``sequence`` of two or more steps that all read "VERB /path" (with "-> 201" for the answer's status), or that all read
+  "SEND <message>" (with "-> <answer>": the product's own TCP protocol, S2.4.4): a MESSAGE_SEQUENCE. A sequence in prose
+  is not executable and is no expectation;
+* both a state path and one "SEND <message> -> <answer>" per transition of it: the transitions of a machine that is driven
+  over the wire. The wire shows no state: a transition is seen when its message was answered as the design says;
 * ``timing.max_ms``: a TIMING_BOUND over the exchanges of the sequence's last step (all exchanges when none is stated).
 
 :func:`judge` gives PASS, FAIL or UNKNOWN for each. UNKNOWN is never evidence of behaviour: no recording (an executor
-without an observer, a driver that was killed, a test that does not talk HTTP), a state or a message that was never seen,
+without an observer, a driver that was killed, a test that talks neither HTTP nor text lines on the candidate's port), a state or a message that was never seen,
 an ambiguous answer. A FAIL (a state seen before the one it must follow, a message answered otherwise, a slow answer)
 turns the obligation's PASS into a FAIL.
 
@@ -39,9 +42,12 @@ MAX_EXCHANGES = 2000
 MAX_BODY = 65536
 MAX_LATENCIES = 500
 MAX_RECORD = 8 * 1024 * 1024
+MAX_FRAMES = 4000                       # reads and writes on the candidate's port that are not HTTP
+MAX_WIRE = 512 * 1024
 RECORD_FILE = "observed.json"
 KINDS = ("TRANSITION_SEQUENCE", "MESSAGE_SEQUENCE", "TIMING_BOUND")
 _STEP = re.compile(r"^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/\S*)(?:\s*->\s*(\d{3}))?\s*$")
+_SEND = re.compile(r"^\s*SEND\s+(\S+(?: \S+)*?)(?:\s*->\s*(\S+(?: \S+)*))?\s*$")
 _STATE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 # The recorder: patches http.client in the driver (urllib.request and every stdlib client use it), only for the
@@ -84,14 +90,64 @@ def _getresponse(self, *a, **k):
             row['ms'] = round((_time.monotonic() - m[2]) * 1000, 3)
     return r
 _over = []
+# the product's own TCP protocol: what was written to and read from the candidate's port, in order, per connection
+import socket as _so, weakref as _wr
+_wire, _conns, _lost, _size = [], _wr.WeakKeyDictionary(), [], [0]
+def _frame(sock, way, data):
+    data = bytes(data)
+    if not data or _lost:
+        return
+    c = _conns.get(sock)
+    if c is None:
+        try:
+            peer = sock.getpeername()
+            on = sock.family in (_so.AF_INET, _so.AF_INET6) and str(peer[1]) == _os.environ.get('ASMH_TARGET_PORT')
+        except OSError:
+            on = False
+        _size.append(0)                              # one entry per connection: an id that is never used twice
+        c = _conns[sock] = {'id': len(_size) - 2, 'on': on, 'sent': False}
+    if way == 'S' and not c['sent']:
+        c['sent'] = True
+        if b' HTTP/1.' in data.split(b'\r\n', 1)[0]:
+            c['on'] = False                          # recorded above, as an exchange
+    if not c['on']:
+        return
+    _size[0] += len(data)
+    if len(_wire) >= %(frames)d or _size[0] > %(wire)d:
+        _lost.append(1)
+        return
+    _wire.append({'n': len(_wire), 'test': _os.environ.get('PYTEST_CURRENT_TEST', '').split(' ')[0][-200:], 'conn': c['id'],
+                  'way': way, 'text': data.decode('utf-8', 'replace')})
+_K = _so.socket
+_send, _sendall, _recv, _recv_into = _K.send, _K.sendall, _K.recv, _K.recv_into
+def _p_send(self, data, *a):
+    n = _send(self, data, *a)
+    _frame(self, 'S', memoryview(data).cast('B')[:n])
+    return n
+def _p_sendall(self, data, *a):
+    r = _sendall(self, data, *a)
+    _frame(self, 'S', memoryview(data).cast('B'))
+    return r
+def _p_recv(self, size, flags=0):
+    d = _recv(self, size, flags)
+    if not flags & _so.MSG_PEEK:
+        _frame(self, 'R', d)
+    return d
+def _p_recv_into(self, buffer, nbytes=0, flags=0):
+    n = _recv_into(self, buffer, nbytes, flags)
+    if not flags & _so.MSG_PEEK:
+        _frame(self, 'R', memoryview(buffer).cast('B')[:n])
+    return n
+_K.send, _K.sendall, _K.recv, _K.recv_into = _p_send, _p_sendall, _p_recv, _p_recv_into
 _hc.HTTPConnection.putrequest, _hc.HTTPConnection.getresponse = _putrequest, _getresponse
 def _asmh_write():
     p = '/out/observed.json'
     if _os.path.lexists(p):
         _os.unlink(p)
     with open(p, 'x') as f:
-        _json.dump({'format': 'asmh-exchanges/1', 'complete': not _over, 'exchanges': _ex}, f)
-''' % {"max": MAX_EXCHANGES, "body": MAX_BODY}
+        _json.dump({'format': 'asmh-exchanges/1', 'complete': not _over, 'exchanges': _ex,
+                    'wire': None if _lost else _wire}, f)
+''' % {"max": MAX_EXCHANGES, "body": MAX_BODY, "frames": MAX_FRAMES, "wire": MAX_WIRE}
 
 
 def observing_boot(boot: str) -> str:
@@ -122,6 +178,18 @@ def read_record(text: str | None) -> list[dict] | None:
     return d["exchanges"]
 
 
+def read_wire(text: str | None) -> list[dict] | None:
+    """The same record's frames on the candidate's port that are not HTTP; None when there is no whole, well-formed list."""
+    if read_record(text) is None:
+        return None
+    rows = json.loads(text).get("wire")
+    if not isinstance(rows, list) or not all(
+            isinstance(x, dict) and x.get("n") == n and isinstance(x.get("conn"), int) and x.get("way") in ("S", "R")
+            and isinstance(x.get("test"), str) and isinstance(x.get("text"), str) for n, x in enumerate(rows)):
+        return None
+    return rows
+
+
 # ------------------------------------------------------------------------------------------------ what a design states
 def state_path(text: Any) -> list[str] | None:
     """"A -> B -> C" as states; None for anything else."""
@@ -140,6 +208,12 @@ def message_steps(sequence: Any) -> list[dict] | None:
     return steps if len(steps) >= 2 else None
 
 
+def wire_steps(sequence: Any) -> list[dict] | None:
+    """One or more "SEND <message> -> <answer>" steps (the answer may be left out); None when any step reads otherwise."""
+    ms = [_SEND.match(str(s)) for s in sequence] if isinstance(sequence, (list, tuple)) else []
+    return [{"send": m[1]} | ({"answer": m[2]} if m[2] else {}) for m in ms] if ms and all(ms) else None
+
+
 def expectations(contract: Mapping[str, Any] | None) -> dict[str, dict]:
     """{obligation kind: what must be seen} as the contract states it in executable form."""
     c = contract or {}
@@ -148,7 +222,10 @@ def expectations(contract: Mapping[str, Any] | None) -> dict[str, dict]:
     paths = [state_path(x) for x in changes]
     if paths and all(paths):
         out["TRANSITION_SEQUENCE"] = {"paths": paths}
-    steps = message_steps(c.get("sequence"))
+    wire = wire_steps(c.get("sequence"))
+    if wire and "TRANSITION_SEQUENCE" in out and all("answer" in s for s in wire) and [len(p) for p in paths] == [len(wire) + 1]:
+        out["TRANSITION_SEQUENCE"]["taken_on"] = wire
+    steps = wire if wire and len(wire) >= 2 else message_steps(c.get("sequence"))
     if steps:
         out["MESSAGE_SEQUENCE"] = {"steps": steps}
     limit = (c.get("timing") or {}).get("max_ms")
@@ -258,6 +335,73 @@ def _messages(steps: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[st
     return "UNKNOWN", "no test sent the expected messages in this order"
 
 
+def _named(name: str, line: str) -> bool:
+    """Whether a line of the wire is the message ``name``: its first word(s), or a value of a JSON object line."""
+    if line == name or line.startswith(name + " "):
+        return True
+    if not line.startswith("{"):
+        return False
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(d, dict) and name in [v for v in d.values() if isinstance(v, str)]
+
+
+def conversations(wire: Sequence[Mapping[str, Any]]) -> list[list[tuple[str, list[str] | None]]]:
+    """Per test and connection, the lines the test sent in order, each with the lines the candidate answered before the
+    next one (None: several lines were sent at once and the answers cannot be told apart)."""
+    runs: dict[tuple[str, int], list[tuple[str, str]]] = {}
+    for x in wire:
+        rows = runs.setdefault((x["test"], x["conn"]), [])
+        if rows and rows[-1][0] == x["way"]:
+            rows[-1] = (x["way"], rows[-1][1] + x["text"])
+        else:
+            rows.append((x["way"], x["text"]))
+    out = []
+    for rows in runs.values():
+        said: list[tuple[str, list[str] | None]] = []
+        batch = 0
+        for way, text in rows:
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if way == "S":
+                batch = len(lines)
+                said += [(ln, []) for ln in lines]
+            elif batch == 1:
+                said[-1] = (said[-1][0], lines)
+            elif batch:
+                said[-batch:] = [(m, [lines[k]] if len(lines) == batch else None) for k, (m, _) in enumerate(said[-batch:])]
+        out.append(said)
+    return out
+
+
+def _wire(steps: Sequence[Mapping[str, Any]], wire: Sequence[Mapping[str, Any]] | None, *, consecutive: bool) -> tuple[str, str]:
+    """The steps in order in one conversation: each message sent, and answered first with the answer the design states.
+    For a machine they must follow each other directly (among the messages about the same subject, i.e. the same first
+    argument). A conversation of exactly these messages with another answer to one: FAIL. Anything else: UNKNOWN, as
+    the test, not the candidate, decides what is sent."""
+    seen, wrong = [], []
+    for talk in conversations(wire or ()):
+        subjects = dict.fromkeys(" ".join(m.split()[1:2]) for m, _ in talk)
+        runs = [talk] + [[x for x in talk if " ".join(x[0].split()[1:2]) == s] for s in subjects if len(subjects) > 1]
+        for n, run in enumerate(runs):
+            sent = lambda s, x: _named(s["send"], x[0])                                               # noqa: E731
+            good = lambda s, x: sent(s, x) and ("answer" not in s or bool(x[1]) and _named(s["answer"], x[1][0]))   # noqa: E731
+            starts = range(len(run) - len(steps) + 1)
+            if any(all(good(s, run[i + k]) for k, s in enumerate(steps)) for i in starts):
+                return "PASS", "the stated messages were answered as stated, in order"
+            it = iter(run)
+            if not consecutive and all(any(good(s, x) for x in it) for s in steps):
+                return "PASS", "the stated messages were answered as stated, in order"
+            if n == 0 and len(run) == len(steps) and all(sent(s, x) for s, x in zip(steps, run)) and any(
+                    "answer" in s and x[1] and not any(_named(s["answer"], a) for a in x[1]) for s, x in zip(steps, run)):
+                wrong.append(run)
+        seen.append(talk)
+    if wrong:
+        return "FAIL", f"observed {wrong[0]}, the design states {[tuple(s.values()) for s in steps]}"
+    return "UNKNOWN", f"no conversation shows {[tuple(s.values()) for s in steps]}; observed {seen[:3] or 'none'}"
+
+
 def latencies(exchanges: Sequence[Mapping[str, Any]]) -> list[float] | None:
     """The measured time of every exchange, sorted; None when one has no measured end or there are more than an attempt
     records (then nothing is measured, rather than a part)."""
@@ -278,7 +422,8 @@ def _timing(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> 
     return r["verdict"], r["why"]
 
 
-def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, Any]] | None) -> dict[str, Any] | None:
+def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, Any]] | None,
+          wire: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any] | None:
     """{expectation: digest, observed: digest or None, checks: {kind: {verdict, why}}}; None when the contract states no
     executable behaviour."""
     want = expectations(contract)
@@ -286,8 +431,11 @@ def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, A
         return None
     checks = {}
     for kind, spec in want.items():
-        if not exchanges:
+        steps = spec.get("taken_on") or [s for s in spec.get("steps") or () if "send" in s]
+        if not (wire if steps else exchanges):
             v = ("UNKNOWN", "the controller observed no exchange with the candidate")
+        elif steps:
+            v = _wire(steps, wire, consecutive=kind == "TRANSITION_SEQUENCE")
         elif kind == "TRANSITION_SEQUENCE":
             v = _transitions(spec["paths"], exchanges)
         elif kind == "MESSAGE_SEQUENCE":
@@ -296,7 +444,8 @@ def judge(contract: Mapping[str, Any] | None, exchanges: Sequence[Mapping[str, A
             v = _timing(spec, exchanges)
         checks[kind] = {"verdict": v[0], "why": v[1][:500]}
     return {"expectation": record_digest(want), "checks": checks,
-            "observed": record_digest(list(exchanges)) if exchanges else None}
+            "observed": record_digest(list(exchanges or ()) + ([{"wire": list(wire)}] if wire else [])) if exchanges or wire
+            else None}
 
 
 def stated(criterion: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -321,6 +470,118 @@ def stated(criterion: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]]
         if n >= 1 and n == int(n):                   # K5 states whole milliseconds
             out["max_ms"] = int(n)
     return out
+
+
+_ANSWERS = re.compile(r"\b(?:answers?|repl(?:y|ies)|responds?|returns?)\s+(?:back\s+)?(?:with\s+)?([A-Z][A-Z0-9_]+)\b")
+# words that make the order or the number of the messages a text names uncertain
+_UNSURE = re.compile(r"\b(?:not?|never|without|before|after|until|unless|once|twice|again|times|instead|either|or|if|yet)\b", re.I)
+
+
+def wire_messages(interfaces: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """{id, name or message: the word a line of it starts with} of the design's text messages over TCP."""
+    out: dict[str, str] = {}
+    for i in interfaces:
+        sig = i.get("signature") or {}
+        if i.get("kind") == "PROTOCOL_MESSAGE" and sig.get("transport") == "TCP" and sig.get("message"):
+            out.update({str(n): str(sig["message"]) for n in (i.get("id"), i.get("name"), sig["message"]) if n})
+    return out
+
+
+def _sent(criterion: Mapping[str, Any], words: Iterable[str]) -> list[str] | None:
+    """The messages the given and then the when name, in order; None when the text leaves their order or number open."""
+    alt = "|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True))
+    out: list[str] = []
+    for k in ("given", "when"):
+        text = str(criterion.get(k) or "")
+        got = re.findall(rf"(?<![\w-])(?:{alt})(?![\w-])", text) if alt else []
+        if got and _UNSURE.search(text):
+            return None
+        out += got
+    return out
+
+
+def _answered(criterion: Mapping[str, Any]) -> str | None:
+    got = set(_ANSWERS.findall(str(criterion.get("then") or "")))
+    return got.pop() if len(got) == 1 else None
+
+
+def _walk(machine: Mapping[str, Any], messages: Mapping[str, str], sent: Sequence[str]) -> list[tuple[int, str]] | None:
+    """The run of the machine that takes ``sent`` from its initial state (``signature.initial``, else the first of its
+    states): [(transition index, state after it)]; None when some message has no, or more than one, transition there."""
+    sig = machine.get("signature") or {}
+    ts, at = list(sig.get("transitions") or ()), _start(machine)
+    out = []
+    for m in sent:
+        hit = [(n, str(t["to"])) for n, t in enumerate(ts) if isinstance(t, Mapping) and str(t.get("from")) == at
+               and messages.get(str(t.get("on"))) == m and _STATE_NAME.match(str(t.get("to")))]
+        if len(hit) != 1:
+            return None
+        out.append(hit[0])
+        at = hit[0][1]
+    return out
+
+
+def _start(machine: Mapping[str, Any]) -> str:
+    sig = machine.get("signature") or {}
+    return str(sig.get("initial") or next(iter(sig.get("states") or ()), ""))
+
+
+def stated_on_wire(criterion: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]], design: Sequence[Mapping[str, Any]],
+                   criteria: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """What a criterion of a product with its own TCP protocol states in executable form (no model):
+    {"sequence": ["SEND ATTACH -> ACCEPT", ...], "state_changes": ["DETACHED -> ATTACHED -> ..."]}, each only when certain.
+
+    The messages are those the given and the when name; the last one's answer is the one word in capitals the then says
+    the product answers. ``interfaces``: the obligation's own. With a state machine among them the messages must be ONE
+    run of it from its initial state, and every transition's answer must be known: from the transition (``answer``), or
+    from the approved criterion (of ``criteria``) whose own run ends with it. Two different answers for one transition,
+    or a then that names another than the transition states: nothing is stated."""
+    messages = wire_messages(design)
+    sent = _sent(criterion, messages.values())
+    if not sent:
+        return {}
+    machines = [i for i in interfaces if i.get("kind") == "STATE_MACHINE"]
+    if not machines:
+        last = _answered(criterion)
+        if len(sent) < 2 or last is None:
+            return {}
+        return {"sequence": [f"SEND {m}" for m in sent[:-1]] + [f"SEND {sent[-1]} -> {last}"]}
+    if len(machines) > 1 or not (run := _walk(machines[0], messages, sent)):
+        return {}
+    answers: dict[int, set[str]] = {n: {str(t["answer"])} for n, t in enumerate(machines[0]["signature"]["transitions"])
+                                    if isinstance(t, Mapping) and t.get("answer")}
+    for c in [criterion, *criteria]:
+        other = _sent(c, messages.values())
+        a = _answered(c)
+        if a and other and (r := _walk(machines[0], messages, other)):
+            answers.setdefault(r[-1][0], set()).add(a)
+    if any(len(answers.get(n, ())) != 1 for n, _ in run):
+        return {}
+    return {"sequence": [f"SEND {m} -> {next(iter(answers[n]))}" for m, (n, _) in zip(sent, run)],
+            "state_changes": [" -> ".join([_start(machines[0]), *(s for _, s in run)])]}
+
+
+def submitted_behaviour(say: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]],
+                        design: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """What the design's author states where :func:`stated` or :func:`stated_on_wire` finds nothing certain: {} unless it is
+    a run of the one state machine among ``interfaces``. On the wire (``design`` holds its messages): one "SEND <message>
+    -> <answer>" per transition, from the initial state, with the machine's own answer where it states one."""
+    machines = [i for i in interfaces if i.get("kind") == "STATE_MACHINE"]
+    paths = [state_path(x) for x in say.get("state_changes") or ()]
+    if len(machines) != 1 or not paths or not all(paths):
+        return {}
+    if not design:
+        edges = set(machine_transitions(machines[0].get("signature") or {}))
+        return {"state_changes": [" -> ".join(p) for p in paths]} if all(set(zip(p, p[1:])) <= edges for p in paths) else {}
+    steps = wire_steps(say.get("sequence"))
+    if len(paths) != 1 or not steps or not all("answer" in x for x in steps):
+        return {}
+    run = _walk(machines[0], wire_messages(design), [x["send"] for x in steps])
+    ts = (machines[0].get("signature") or {}).get("transitions") or ()
+    if not run or paths[0] != [_start(machines[0]), *(s for _, s in run)] or any(
+            str(ts[n].get("answer") or x["answer"]) != x["answer"] for (n, _), x in zip(run, steps)):
+        return {}
+    return {"sequence": [f"SEND {x['send']} -> {x['answer']}" for x in steps], "state_changes": [" -> ".join(paths[0])]}
 
 
 def machine_transitions(signature: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -349,4 +610,6 @@ def _only_path(edges: Sequence[tuple[str, str]], src: str, dst: str) -> list[str
 
 
 __all__ = ["KINDS", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge", "latencies",
-           "machine_transitions", "message_steps", "observed_paths", "observing_boot", "read_record", "state_path", "stated"]
+           "machine_transitions", "message_steps", "observed_paths", "observing_boot", "read_record", "read_wire", "state_path",
+           "stated", "stated_on_wire", "submitted_behaviour",
+           "wire_steps"]

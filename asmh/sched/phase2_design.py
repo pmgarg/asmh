@@ -50,7 +50,7 @@ from asmh.sched import design_stage as DS
 from asmh.sched.phase2_repo import _stable, provenance_problem
 from asmh.schemas.registry import k5
 from asmh.verify.api import open_route
-from asmh.verify.api import behaviour_stated
+from asmh.verify.api import behaviour_stated, protocol_obligation, stated_on_wire, submitted_behaviour
 
 CONTROLLER = DS.DESIGN_CONTROLLER
 VERIFICATION_CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -320,7 +320,7 @@ def compile_proposal(view: Any, project_id: str, proposal: Mapping[str, Any], ca
             o["launch_settings"] = names
         if o["tier"] == 2 and (se := sorted({x for c in o["criteria"] for x in effects.get(c, ())})):
             o["contract"]["expected"]["side_effects"] = se
-    state_behaviour(graph, comp)
+    state_behaviour(graph, comp, proposal.get("behaviour") or {})
     if proposal.get("configuration"):
         comp["configuration"] = copy.deepcopy(list(proposal["configuration"]))
     return res, errs
@@ -332,9 +332,12 @@ def declares_alternative(comp: Mapping[str, Any] | None) -> bool:
     return any(m.get("mode") == "ALTERNATIVE" for m in (comp or {}).get("realisation_modes") or ())
 
 
-def state_behaviour(graph: Any, comp: dict) -> None:
+def state_behaviour(graph: Any, comp: dict, submitted: Mapping[str, Mapping[str, Any]]) -> None:
     """S2.7.5 (LLD C18.6: "gets a test obligation of that kind from C10"): each tier 2 obligation states, in the form the
-    verifier can check, the state path and the time limit its criterion's text and its state machine interfaces fix."""
+    verifier can check, the state path and the time limit its criterion's text and its state machine interfaces fix; an
+    obligation on the product's own TCP protocol also the messages and answers (C10.6: "protocol message sequences").
+    Where the text leaves the path of a machine open, the planner's own statement of it (``submitted``, by criterion)
+    counts when it is a run of that machine; the design's reviewer reads it in the compiled obligation."""
     texts = {c["id"]: c for n in graph.nodes.values() for c in n.criteria}
     ifaces = {i["id"]: i for i in comp.get("interfaces") or ()}
     for o in comp["test_obligations"]:
@@ -342,10 +345,38 @@ def state_behaviour(graph: Any, comp: dict) -> None:
             continue
         got = [behaviour_stated(texts[c], [ifaces[i] for i in o.get("interfaces") or () if i in ifaces])
                for c in o["criteria"] if c in texts]
-        if changes := list(dict.fromkeys(x for g in got for x in g.get("state_changes") or ())):
+        changes = list(dict.fromkeys(x for g in got for x in g.get("state_changes") or ()))
+        if protocol_obligation(o, comp):
+            changes, seq = [], None
+            if len(o["criteria"]) == 1 and o["criteria"][0] in texts:
+                c = o["criteria"][0]
+                own = [ifaces[i] for i in o["interfaces"] if i in ifaces]
+                say = stated_on_wire(texts[c], own, comp["interfaces"], texts.values()) or submitted_behaviour(
+                    submitted.get(c) or {}, own, comp["interfaces"])
+                changes, seq = say.get("state_changes") or [], say.get("sequence")
+            if seq:
+                o["contract"]["sequence"] = seq
+        elif not changes:
+            changes = list(dict.fromkeys(x for c in o["criteria"] for x in submitted_behaviour(
+                submitted.get(c) or {}, [ifaces[i] for i in o["interfaces"] if i in ifaces], ()).get("state_changes") or ()))
+        if changes:
             o["contract"]["expected"]["state_changes"] = changes
         if limits := [g["max_ms"] for g in got if "max_ms" in g]:
             o["contract"]["timing"] = {"max_ms": min(limits)}
+
+
+def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
+    """Every criterion a STATE_MACHINE interface realises for which no obligation states a path the verifier can check: its
+    trace link could never be VALIDATED (FR-DT-07), so its author is told before anything is built on it."""
+    from asmh.sched.phase2_trace import behaviour_kinds
+    kinds, obls = behaviour_kinds(comp)
+    return [f"criterion {c} is realised by a STATE_MACHINE interface, but the states it goes through are not certain: let "
+            "each transition be {from, on, to} (on the product's own TCP protocol with `answer`, the word its answer line "
+            "starts with), and state the path in this criterion's tier 2 obligation as contract.expected.state_changes "
+            "[\"A -> B\"] (on TCP with contract.sequence [\"SEND <message> -> <answer>\"], one step per transition, from the "
+            "machine's `initial` state); a criterion that takes no transition is not realised by the machine"
+            for c, k in sorted(kinds.items()) if k == "STATE_MACHINE"
+            and not any(o["kind"] == "TRANSITION_SEQUENCE" for o in obls.get(c, ()))]
 
 
 class DesignCompiler:
@@ -396,7 +427,7 @@ class DesignCompiler:
         if errs:
             raise ValidationError("; ".join(errs))
         return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
-                           idempotency_key=idempotency_key)
+                           idempotency_key=idempotency_key, submission=True)
 
     def source_texts(self, project_id: str) -> list[tuple[str, str | None]]:
         """(file, its text or None when it cannot be read) of every PDF an APPROVED requirement cites: what a DESIGN task is shown, and
@@ -417,6 +448,12 @@ class DesignCompiler:
             for x in ((o.get("contract") or {}).get("expected") or {}).get("side_effects") or ():
                 for c in o.get("criteria") or ():
                     effects.setdefault(c, set()).add(str(x))
+        behaviour = {}
+        for o in submitted.get("test_obligations") or ():
+            k = o.get("contract") or {}
+            say = {"state_changes": list((k.get("expected") or {}).get("state_changes") or ()), "sequence": list(k.get("sequence") or ())}
+            for c in o.get("criteria") or () if o.get("tier") == 2 and say["state_changes"] else ():
+                behaviour.setdefault(c, say)
         interfaces = [copy.deepcopy(dict(i)) for i in submitted["interfaces"]]
         for i in interfaces:
             i.pop("verification", None)
@@ -458,13 +495,14 @@ class DesignCompiler:
                 "configuration": copy.deepcopy(list(submitted.get("configuration") or ())),
                 **({"realisation_modes": modes} if modes else {}),
                 "side_effects": {c: sorted(v) for c, v in sorted(effects.items())},
+                **({"behaviour": {c: behaviour[c] for c in sorted(behaviour)}} if behaviour else {}),
                 "sources": {rid: [{k: v for k, v in s.items() if k != "document"} for s in srcs]
                             for rid, srcs in sources.items()},
                 "produced_by": {"principal": dict(CONTROLLER), **({"run_id": run_id} if run_id else {}),
                                 **({"task_id": task_id} if task_id else {})}}
 
     def _store(self, pid: str, proposal: Mapping[str, Any], cur: Any, *, submitted_by: Mapping[str, Any],
-               submission_digest: str, idempotency_key: str) -> Any:
+               submission_digest: str, idempotency_key: str, submission: bool = False) -> Any:
         from asmh.verify.api import validate_design_compilation
         repo, at = self.repository_of(pid), self.clock()
         at = at.replace(microsecond=at.microsecond // 1000 * 1000)
@@ -478,6 +516,10 @@ class DesignCompiler:
                 # an undecided ALTERNATIVE is no error of the author: P07 keeps it closed until its review (C10.19)
                 cov = derive_coverage(res.compilation, DS.approved_criteria(view, pid), alternatives_approved=True)
                 errs += [f"{k}: {v}" for k, v in cov.items() if v and k not in ("verdict", "unresolved_low_confidence")]
+                # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
+                if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
+                                                         phase=2):
+                    errs += unstated_behaviour(res.compilation)
             risk = self._risk(view, pid)
         if errs:
             raise ValidationError("; ".join(errs))

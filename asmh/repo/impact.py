@@ -338,6 +338,7 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
         moved = changed_since(rootp, coverage.commit, change.base_commit) if rootp is not None else None
         if not coverage.complete_run:
             uncertain("MISSING_COVERAGE", f"coverage map {coverage.commit[:12]}", "map is from a partial run")
+        tests |= coverage.opaque
         if not coverage.covered_files() & set(index.files):
             moved = None                # the map names no file of this repository: it is not evidence about it
         for f in sorted(affected_files):
@@ -358,6 +359,12 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
                 whole = whole or cl is None
                 lines.update(cl or ())
             tests |= coverage.tests_covering(f, None if whole else lines)
+            blind = [index.symbols[s] for s in seeds if s in index.symbols and index.symbols[s].file == f
+                     and index.symbols[s].kind in ("FUNCTION", "METHOD")]
+            if f not in coverage.covered_files():
+                uncertain("MISSING_COVERAGE", f, "no test of the coverage map executes this file: tests of its component")
+            elif blind := sorted(s.qualname for s in blind if not coverage.tests_covering(f, range(s.start, s.end + 1))):
+                uncertain("MISSING_COVERAGE", f, f"no test executes the changed {blind[:5]}: tests of its component")
     else:
         for f in sorted(affected_files):
             if index.files.get(f, {}).get("role") == "source" and not index.files[f].get("test"):

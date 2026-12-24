@@ -209,7 +209,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
         plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
                                                    workdir=work / "repository", clock=cp.clock.iso,
-                                                   runner=ExecutorCommandRunner(executor))
+                                                   runner=ExecutorCommandRunner(executor),
+                                                   executed_of=lambda base: {} if host is None or cp.phase2 is None else
+                                                   cp.phase2.trace.run_of(project_id, base, host))      # C08.2
         plane.build_job = plane.repository.build_job(build_job)
         register = getattr(cp, "register_repository", None)
         if callable(register):

@@ -1341,7 +1341,7 @@ class VerifierService:
         # S2.7.5: a behaviour the controller saw going wrong is a FAIL whatever the test asserted; one it did not see
         # leaves the outcome alone and is never behavioural evidence (the trace validator reads ``seen``)
         exchanges = BEHAVIOUR.read_record(res.exchanges)
-        seen = BEHAVIOUR.judge(contract, exchanges) if contract is not None else None
+        seen = BEHAVIOUR.judge(contract, exchanges, BEHAVIOUR.read_wire(res.exchanges)) if contract is not None else None
         wrong = [f"{k}: {c['why']}" for k, c in (seen or {}).get("checks", {}).items() if c["verdict"] == "FAIL"]
         if wrong and o in ("PASS", "UNVERIFIABLE"):
             o, fcls, d = "FAIL", "TEST_FAILED", ("the observed behaviour is not the design's: " + "; ".join(wrong))[:500]

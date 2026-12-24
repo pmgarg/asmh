@@ -18,7 +18,7 @@ from asmh.verify import behaviour as B
 from asmh.verify.service import DRIVER_BOOT
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
-from tests.dev.test_p2_lane_b_composed import flow, p10  # noqa: F401
+from tests.dev.test_p2_lane_b_composed import OWNER, flow, p10  # noqa: F401
 from tests.dev.test_verify_service import needs_grader
 
 SERVER = '''
@@ -190,3 +190,65 @@ def test_the_design_compiler_states_only_what_is_certain():
     two = {"kind": "STATE_MACHINE", "signature": {"transitions": ["DRAFT -> A", "DRAFT -> B", "A -> APPROVED", "B -> APPROVED"]}}
     assert "state_changes" not in B.stated(crit, [two])                                             # two shortest paths
     assert B.stated({**crit, "then": "it is APPROVED"}, []) == {}
+
+
+# ------------------------------------------------------------------------------------------------ bounded gap work
+def _end_all(f):
+    """The open gap tasks end without a change of the product (the stage tasks the flow drove stay open: not theirs)."""
+    for t in f.p.listing("task"):
+        if t.state == "PENDING":
+            f.p.fire("task", t.entity_id, "T18", IF.SVC)
+
+
+def _resubmit(f, note):
+    """The design again, with the same gap and another digest."""
+    with f.p.store.read() as u:
+        cur = u.projections.get("record:design_compilation", f.design)
+    comp = {**f.comp, "test_obligations": [dict(o, scenario_step=note) for o in f.comp["test_obligations"]]}
+    IF.manual_design(f.p, comp, rid=f.design, version=cur.version, review=False)
+
+
+def _escalations(f):
+    return [a for a in f.p.listing("approval") if a.data["kind"] == "ESCALATION" and a.state == "REQUESTED"]
+
+
+@needs_grader
+def test_gap_rework_is_bounded_and_ends_as_the_owners_question(flow):  # noqa: F811
+    """TRUST: the controller's own record:trace_gap (project, role, criteria, design and tree at the time) and the plane's
+    WaitBounds; an agent writes neither. Probed: an open task, a design submitted again with another digest and the same
+    gap, an owner's grant before and after the release of the hold, a gap whose task changed nothing, a denial."""
+    f = flow(extra={"server.py": SERVER % {"order": RIGHT}}, interface=MACHINE, bb_test=DRIVES,
+             contract={"expected": {}, "sequence": ["submit it", "approve it"]})
+    assert f.verify()[0]["action"] == "T12"
+    f.merge()
+    confirm(f)
+    hold = lambda: bool(f.p.proj("project", f.p.prj).data.get("on_hold"))                                # noqa: E731
+    assert len(gap_tasks(f)) == 1 and not _escalations(f)
+    _resubmit(f, "first")                                                        # its task is open: nothing more
+    f.worker("phase2")
+    assert len(gap_tasks(f)) == 1
+    _end_all(f)
+    f.worker("phase2")
+    assert len(gap_tasks(f)) == 2 and not _escalations(f)                        # the design changed: the second round
+    _end_all(f)
+    for n in range(4):                                                           # it is spent, however often it is submitted
+        _resubmit(f, f"again {n}")
+        f.worker("phase2")
+    assert len(gap_tasks(f)) == 2 and hold()
+    (ask,) = _escalations(f)
+    assert "TRANSITION_SEQUENCE" in next(w["escalation"]["reason"] for w in f.rows("persistent_wait") if w["key"] == "trace-gap:DESIGN")
+    f.p.grant(ask.entity_id, OWNER)
+    f.worker("phase2")
+    assert len(gap_tasks(f)) == 2                                                # granted, not released
+    f.p.cp.lifecycle.release_hold(f.p.prj, actor=IF.SVC, expected_version=f.p.proj("project", f.p.prj).version)
+    f.worker("phase2")
+    assert len(gap_tasks(f)) == 3                                                # one more bounded round
+    _end_all(f)                                                                  # and this one changes nothing at all
+    f.worker("phase2")
+    (ask,) = _escalations(f)
+    assert len(gap_tasks(f)) == 3 and hold()
+    f.p.approvals.deny(ask.entity_id, OWNER)
+    f.p.cp.lifecycle.release_hold(f.p.prj, actor=IF.SVC, expected_version=f.p.proj("project", f.p.prj).version)
+    f.worker("phase2")
+    assert len(gap_tasks(f)) == 3 and not _escalations(f)                        # denied: it stays held
+    assert sorted(g["attempt"] for g in f.rows("trace_gap")) == [1, 2, 3]
