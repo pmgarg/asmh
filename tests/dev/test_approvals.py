@@ -746,3 +746,6 @@ def test_separation_of_duties_refuses_a_record_without_requester_or_authors(stor
     assert w.g.separation_of_duties(ctx) == (False, SOD_UNKNOWN)
     ok = {**data, "created_by": {"id": "pat", "kind": "human"}, "authors": []}
     assert w.g.separation_of_duties(NS(**{**vars(ctx), "entity": NS(data=ok, entity_id="apr_x")}))[0] is True
+    for own in ({"authors": ["olivia"]}, {"authors": ["human:olivia"]}, {"created_by": {"id": "human:olivia", "kind": "human"}}):
+        entity = NS(data={**ok, **own}, entity_id="apr_x")                 # R4B-1: whichever way the requester writes the person
+        assert w.g.separation_of_duties(NS(**{**vars(ctx), "entity": entity}))[0] is False

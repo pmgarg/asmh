@@ -19,7 +19,7 @@ import pytest
 
 from asmh.api.cli import COMMANDS, main as cli
 from asmh.api.http import serve_in_thread
-from asmh.core.api import InMemoryStateStore, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, InMemoryStateStore, ValidationError, new_id, thaw
 from asmh.policy import authz as A
 from asmh.policy.api import Directory, HumanToken, RunToken
 from asmh.sched.phase2_product import ProductDefects
@@ -204,6 +204,44 @@ def test_the_depth_is_raised_at_once_and_lowered_only_after_the_review(plane, te
     assert t("olivia", "research", "depth", res, body={"level": 1}) == {"status": "APPLIED", "level": 1}
     assert f.depth(res)["override"]["by"] == {"id": "olivia", "kind": "human"}
     assert t("olivia", "research", "depth", res, body={"level": 3}) == {"status": "APPLIED", "level": 3}
+
+
+def test_who_asked_for_a_lower_depth_never_grants_its_review(plane, terminal):  # noqa: F811
+    """Review 4, R4B-1: a person who is owner and reviewer asks and then grants their own REVIEW through the plane."""
+    f = plane()
+    res = f.new_product()
+    f.step()
+    t = terminal(f.cp, f.prj)
+    f.cp.directory.principals["olivia"] = {"kind": "human", "roles": ["owner", "reviewer"]}
+    try:
+        assert t("olivia", "research", "depth", res, body={"level": 1})["status"] == "REVIEW_REQUESTED"
+        (apr,) = [a for a in f.p.listing("approval") if a.data.get("kind") == "REVIEW" and a.state == "REQUESTED"]
+        assert len(f.p.listing("record:research_depth_request")) == 1 and tuple(apr.data["authors"]) == ("olivia",)
+        with pytest.raises(AsmhError) as e:
+            f.p.grant(apr.entity_id, IF.OWNER)
+        assert "requester or an author" in f"{e.value} {getattr(e.value, 'extensions', '')}"
+        assert t("olivia", "research", "depth", res, body={"level": 1}) == {"status": "REVIEW_REQUESTED", "level": 2}
+        f.p.grant(apr.entity_id, IF.REVIEWER)                                                        # another person may
+        assert t("olivia", "research", "depth", res, body={"level": 1}) == {"status": "APPLIED", "level": 1}
+    finally:
+        f.cp.directory.principals["olivia"] = {"kind": "human", "roles": ["owner"]}
+
+
+def test_the_depth_needs_the_owners_role_in_the_planes_directory(plane, terminal):  # noqa: F811
+    """Review 4, R4B-2: the token says owner, the directory says architect or expert (C09.1 lets both raise a depth, CR-0054
+    gives this operation to the owner)."""
+    f = plane()
+    res = f.new_product()
+    f.step()
+    t = terminal(f.cp, f.prj)
+    try:
+        for role in ("architect", "expert", "reviewer"):
+            f.cp.directory.principals["mallory"] = {"kind": "human", "roles": [role]}
+            for level in (1, 3):
+                assert t("mallory", "research", "depth", res, body={"level": level}) == 403
+    finally:
+        del f.cp.directory.principals["mallory"]
+    assert f.depth(res)["level"] == 2 and f.p.listing("record:research_depth_request") == []
 
 
 # ---------------------------------------------------------------------------------------------------- 13: environments, scenarios

@@ -73,7 +73,9 @@ class OwnerOperations:
 
     # ------------------------------------------------------------------ research depth (C09.1)
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, str]) -> dict[str, Any]:
-        """APPLIED, or REVIEW_REQUESTED: the same call after the REVIEW is granted applies the lower depth."""
+        """APPLIED, or REVIEW_REQUESTED: the same call after the REVIEW is granted applies the lower depth. Here only an owner decides
+        (CR-0054 item 1); C09.1 lets an architect or an expert raise the depth, but not through this operation."""
+        self._role(actor, frozenset({"owner"}), "research depth")
         with self.cp.mutations:
             return thaw(self._research.set_depth(task_id, level, dict(actor)))
 
