@@ -272,12 +272,20 @@ def test_fetch_ends_with_the_lease(plane):
 
 
 # --------------------------------------------------------------------------------------------- S2.6.2 level 2, G03 experiments
-def level2(f, **kw):
+def spike_plan(f):
+    """The standard plan with a SPIKE that waits for nothing (one that waits needs its dependency's evidence checked first)."""
+    p = f.bodies().std_plan()
+    p["subtasks"][1].update(depth=0, depends_on=[])
+    p["subtasks"][2]["depends_on"] = ["ST-1", "ST-2"]
+    return p
+
+
+def level2(f, plan=None):
     """A new product's research run commits a plan with a SPIKE node and ends. Returns (task, plan)."""
     res = f.new_product()
     f.step()
     run, tok = f.start(res)
-    plan = f.by_run(run, f.bodies().std_plan())
+    plan = f.by_run(run, {**(plan or spike_plan(f)), "project_id": f.prj})
     ack = f.propose(res, run, tok, "research_plan.update", {"plan": plan})
     assert ack["status"] == "ACCEPTED", ack
     assert f.finish(res, run, tok) == "SUCCEEDED", f.result

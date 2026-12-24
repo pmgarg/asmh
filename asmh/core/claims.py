@@ -350,7 +350,7 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/phase2_design.py::_waiting": (
         "NON_AUTHORITY", "C10.2: whether the owner already has the extraction question; the extraction is confirmed by "
         "the design stage's own binding check"),
-    "asmh/sched/phase2_research.py::_approval": (
+    "asmh/sched/phase2_research.py::_asked": (
         "NON_AUTHORITY", "C09.4: asks once per content digest for the decision an unresolved research outcome needs; P05's "
         "research_resolved guard decides"),
     "asmh/verify/regression_scenarios.py::bind_review": (

@@ -36,6 +36,14 @@ def engine_version() -> str:
     return r.stdout.strip()
 
 
+def image_id(image: str) -> str:
+    """The content id of the image a tag names now (a tag can move)."""
+    r = _run(["image", "inspect", "-f", "{{.Id}}", image], timeout=20)
+    if r.returncode != 0:
+        raise RuntimeError(f"no container image {image}: {r.stderr.strip()[:200]}")
+    return r.stdout.strip()
+
+
 def version_supported(version: str) -> bool:
     m = re.match(r"^(\d+)\.", version)
     return bool(m) and int(m.group(1)) in SUPPORTED_DOCKER_MAJOR

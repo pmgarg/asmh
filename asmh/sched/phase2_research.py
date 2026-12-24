@@ -10,10 +10,11 @@ plane has none of this and behaves as before. The plane composes:
   and is idempotent, so a crash between two of them is repaired by the next step:
   1. the C09.1 depth selector: one `record:research_depth` per RESEARCH task, from controller-derived signals only;
      level and rule are written to the task (LLD C09.1) and the project's `research_depth`, the highest level;
-  2. a plan with SPIKE or REPRODUCTION nodes gets, when its run ended, ONE experiment task that runs under the
-     `research_experiment` profile with its own experiment budget; a spike report it submits is replayed;
-  3. the independent claim check: a CLAIM_CHECK job ordered by the verification controller for each ledger and report
+  2. the independent claim check: a CLAIM_CHECK job ordered by the verification controller for each ledger and report
      version that needs one;
+  3. when the run has ended and no claim check is open, the SPIKE and REPRODUCTION subtasks whose dependencies have accepted
+     evidence get ONE experiment task, which runs under the `research_experiment` profile with its own experiment budget; a
+     spike report it submits is replayed;
   4. the approval an unresolved outcome needs (level 1: RISK_ACCEPTANCE or REVIEW; plans get their REVIEW from the
      design-stage controller);
   5. the experiment budgets of ended runs are booked;
@@ -27,19 +28,22 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
+from asmh.adapters.api import run_result_of
 from asmh.arch.api import CapabilityRegister
 from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
-                           ValidationError, new_id, record_digest, reserve_separate, settle_separate, thaw)
+                           Unavailable, ValidationError, new_id, record_digest, reserve_separate, settle_separate, thaw)
 from asmh.research import api as R
 from asmh.sched.design_stage import content_digest, granted_on
 from asmh.sched.leases import lease_of
+from asmh.sched.research_decisions import ResearchDecisions, owner_catalog
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
 from asmh.sched.scheduler import SchedulerGuards
-from asmh.security.api import ResearchEgress, experiment_plan_check, run_profile_of
+from asmh.security.api import ResearchEgress, experiment_dependency_committers, experiment_plan_check, run_profile_of
 from asmh.verify.api import CLAIM_CHECK_ORDER, ClaimCheckJobService
 
 DEPTH = "research_depth"
 EXPERIMENT_BUDGET = "experiment_budget"
+SPIKE_REPLAY = "spike_replay"
 CONTROL_PLANE = dict(CONTROL_PLANE_PRINCIPAL)
 TERMINAL_TASK = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 TERMINAL_RUN = frozenset({"COMPLETED", "FAILED", "EXPIRED", "CANCELLED", "SUPERSEDED", "REJECTED"})
@@ -57,7 +61,9 @@ class ResearchSettings:
     claim_check_budget: K5 budget of one claim-check job (default: the project's planning budget or budget).
     experiment_budget: K5 grant of one experiment task; without it no experiment is leased (G03).
     transport: the fetch transport (default B's ResearchEgress over the allow-list).
-    replayer(project_id, spike report) -> {"rel_tol", "metrics"}: re-runs a spike; without it a spike stays CLAIMED."""
+    replayer(project_id, spike report) -> {"rel_tol", "metrics"}: re-runs a spike instead of the default, which runs the
+    reported commands again in a clean sandbox of the runtime (`ResearchPlane.experiments`). Neither: a spike stays CLAIMED.
+    datasets(project_id) -> {sha256 digest: host file}: the approved datasets an experiment may read."""
     catalog: R.SourceCatalog = field(default_factory=R.SourceCatalog)
     extra_allow: tuple[str, ...] = ()
     approved_stack: Callable[[str], Iterable[str]] = lambda _pid: ()
@@ -66,6 +72,7 @@ class ResearchSettings:
     experiment_budget: Mapping[str, Any] | None = None
     transport: Callable[[str], tuple[int, str, bytes]] | None = None
     replayer: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None
+    datasets: Callable[[str], Mapping[str, Any]] = lambda _pid: {}
 
 
 def compose_research(cp: Any) -> "ResearchPlane | None":
@@ -111,16 +118,20 @@ class ResearchPlane:
     def __init__(self, cp: Any, settings: ResearchSettings):
         self.cp, self.s = cp, settings
         self._level2 = CapabilityRegister(deployed_phase=cp.deployed_phase, research_depth=lambda view, pid: 2)
-        self._broker: R.ResearchBroker | None = None
+        self._brokers: dict[str, tuple[Any, R.ResearchBroker]] = {}
+        # the runtime's experiment stores and replay (asmh.adapters.experiments), set when a runtime is bound to the plane
+        self.experiments: Any = None
+        # (run id, digest) -> the bytes a run uploaded under that digest (the runtime's output store)
+        self.output_of: Callable[[str, str], bytes | None] = lambda _run_id, _digest: None
 
     # ================================================================== parts of the composition
     def controller(self, engine: Any) -> R.ResearchController:
         """ControlPlane.research_factory in phase 2."""
         return R.ResearchController(
-            engine, catalog=self.s.catalog, approvals=_StoreApprovals(self.cp),
+            engine, catalog=lambda pid: self.sources(pid)[0], approvals=_StoreApprovals(self.cp),
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
-            selected_level=selected_level)
+            selected_level=selected_level, report_body=lambda run_id, digest: self.output_of(run_id, digest))
 
     @property
     def ctl(self) -> R.ResearchController:
@@ -131,14 +142,32 @@ class ResearchPlane:
         """capability-availability.yaml calibrated_judge (phase 4): before it every claim check is a human decision."""
         return "HUMAN_REVIEW"
 
-    @property
-    def broker(self) -> R.ResearchBroker:
-        if self._broker is None:
-            allow = self.s.catalog.domains() | set(self.s.extra_allow)
-            transport = self.s.transport or (ResearchEgress(sorted(allow)) if allow else _no_transport)
-            self._broker = R.ResearchBroker(self.cp.engine, transport, self.s.catalog, clock=self.cp.clock.dt,
-                                            extra_allow=self.s.extra_allow)
-        return self._broker
+    def sources(self, project_id: str) -> tuple[R.SourceCatalog, tuple[str, ...]]:
+        """(curated catalog, further UNVERIFIED hosts) of a project, read at every use: the owner's signed decision when
+        there is one (asmh.sched.research_decisions; one that does not verify allows nothing), else the deployment
+        policy of `ResearchSettings`."""
+        decided, c = owner_catalog(self.cp, project_id)
+        if not decided:
+            return self.s.catalog, tuple(self.s.extra_allow)
+        return (R.SourceCatalog(), ()) if c is None else (R.SourceCatalog.from_mapping(c["catalog"]), tuple(c["extra_allow"]))
+
+    def catalog_view(self, project_id: str) -> dict[str, Any]:
+        """The sources in force, in the form an owner's decision has."""
+        cat, extra = self.sources(project_id)
+        return {"catalog": {e.org: {"quality": e.quality, "domains": list(e.domains), "version_pattern": e.version_pattern,
+                                    **({"current_version": e.current_version} if e.current_version is not None else {})}
+                            for e in cat.entries}, "extra_allow": sorted(extra)}
+
+    def broker(self, project_id: str) -> R.ResearchBroker:
+        srcs = self.sources(project_id)
+        held = self._brokers.get(project_id)
+        if held is None or held[0] != srcs:
+            catalog, extra = srcs
+            allow = catalog.domains() | set(extra)
+            transport = (self.s.transport or ResearchEgress(sorted(allow))) if allow else _no_transport
+            held = self._brokers[project_id] = (srcs, R.ResearchBroker(self.cp.engine, transport, catalog,
+                                                                      clock=self.cp.clock.dt, extra_allow=extra))
+        return held[1]
 
     def run_profile(self) -> Callable[[Any], str | None]:
         """The profile a run was really launched with (B's sandbox record), read at use."""
@@ -209,7 +238,7 @@ class ResearchPlane:
         for t in self._research_tasks(project_id):
             if t.data.get(R.RESEARCH_OF):
                 continue
-            for part in (self._depth, self._experiment, self._claim_check, self._approval):
+            for part in (self._depth, self._claim_check, self._experiment, self._approval):
                 with self.cp.store.read() as u:
                     cur = u.projections.get("task", t.entity_id)
                 done += part(project_id, cur)
@@ -292,6 +321,12 @@ class ResearchPlane:
                                        note="C09.1: highest selected research depth")
         return done
 
+    def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
+        """The owner's signed research decisions (catalogue, depth), where the plane has a decision directory."""
+        if self.cp.requirement_review_dir is not None:
+            dec = ResearchDecisions(self.cp, self.cp.requirement_review_dir)
+            jobs.register("research_decisions", every, lambda: dec.step(project_id))
+
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, Any]) -> dict[str, Any]:
         """C09.1 override by an authenticated human. Raising applies at once. Lowering below the rule result needs a
         GRANTED REVIEW bound to the current depth record: the first call requests it and changes nothing."""
@@ -313,7 +348,11 @@ class ResearchPlane:
                                    review_granted_for=d["signals_digest"] if ok else None)
         except PolicyDenied:
             if type(level) is int and level < derived.level and set(roles) & {"owner", "architect", "expert"} and not ok:
-                self._request(pid, "REVIEW", rid, content_digest(p.data), [f"human:{actor['id']}"])
+                asked = self._asked("REVIEW", rid, content_digest(p.data))
+                if asked == "DENIED":
+                    raise PolicyDenied(f"the REVIEW of lowering the research depth of {task_id} was denied (C09.1)")
+                if asked != "REQUESTED":                 # none, or a grant that has expired: ask (again), once
+                    self._request(pid, "REVIEW", rid, content_digest(p.data), [f"human:{actor['id']}"])
                 return {"status": "REVIEW_REQUESTED", "level": p.data["level"]}
             raise
         self._put(DEPTH, rid, {**{k: v for k, v in thaw(p.data).items() if k != "project_id"}, "level": new.level,
@@ -324,14 +363,14 @@ class ResearchPlane:
 
     # ------------------------------------------------------------------ 2. experiments (G03, SR-16)
     def _experiment(self, project_id: str, task: Any) -> list[str]:
-        """One live experiment task per research task: when the task's own run ended (its plan is committed) and the plan
-        still has a SPIKE or REPRODUCTION node that is not finished. A failed experiment task is not repeated."""
-        plan = self.ctl.plan(task.entity_id)
-        if task.state != "SUCCEEDED" or plan is None or not R.needs_experiment_profile(plan) \
-                or not any(s.get("type") in ("SPIKE", "REPRODUCTION") and s.get("status") in ("PENDING", "RUNNING")
-                           for s in plan["subtasks"]):
+        """One live experiment task per research task: for the experiments that may run now (`ready_experiments`), each given
+        to one task only. A failed experiment is not repeated."""
+        exps = [t for t in self._research_tasks(project_id) if t.data.get(R.RESEARCH_OF) == task.entity_id]
+        if task.state != "SUCCEEDED" or any(t.state not in TERMINAL_TASK for t in exps):
             return []
-        if any(t.data.get(R.RESEARCH_OF) == task.entity_id for t in self._research_tasks(project_id)):
+        given = {i for t in exps for i in t.data.get("experiment_subtasks") or ()}
+        ready = [i for i in self.ctl.ready_experiments(project_id, task.entity_id) if i not in given]
+        if not ready:
             return []
         tid, d = new_id("tsk"), thaw(task.data)
         keep = ("kind", "role", "risk_class", "authorization_basis", "requirement_refs", "acceptance_criteria_refs",
@@ -339,28 +378,72 @@ class ResearchPlane:
                 "route")
         data = {**{k: d[k] for k in keep if d.get(k) is not None}, "created_by": dict(CONTROL_PLANE), "depends_on": [],
                 "attempt": 0, "created_at": self.cp.clock.iso(), R.RESEARCH_OF: task.entity_id,
-                "objective": f"Run the SPIKE experiments of the committed research plan of: {d.get('objective')}",
+                "experiment_subtasks": ready,
+                "objective": f"Run the experiments {', '.join(ready)} of the committed research plan of: {d.get('objective')}",
                 "completion_check": "a spike_report.submit or research_plan.update of this run is accepted"}
         if self.s.experiment_budget is not None:
             data["experiment_budget"] = dict(self.s.experiment_budget)
         self.cp.engine.create("task", tid, project_id=project_id, actor=CONTROL_PLANE,
-                              idempotency_key=f"experiment:{task.entity_id}", data=data)
+                              idempotency_key=f"experiment:{task.entity_id}:{len(exps)}", data=data)
         return [f"experiment task {tid} for {task.entity_id}"]
 
     def _replays(self, project_id: str) -> list[str]:
-        if self.s.replayer is None:
-            return []
-        done = []
+        """SR-16: every CLAIMED spike is replayed once by the controller; then the experiment's stores are destroyed."""
+        done, waiting = [], set()
         with self.cp.store.read() as u:
             rows = [p for p in u.projections.list(f"record:{R.SPIKE}")
                     if p.data.get("project_id") == project_id and p.data.get("status") == "CLAIMED"]
         for p in rows:
-            got = thaw(self.s.replayer(project_id, thaw(p.data["report"])))
+            try:
+                got = thaw(self.s.replayer(project_id, thaw(p.data["report"]))) if self.s.replayer is not None \
+                    else self._replay(project_id, p)
+            except Unavailable as e:                      # the sandbox did not start: nothing is known about the spike
+                done.append(f"spike {p.entity_id} not replayed yet: {e}")
+                got = None
+            if got is None:
+                waiting.add(p.data["task_id"])
+                continue
             st = self.ctl.replay_spike(project_id=project_id, spike_id=p.entity_id, idempotency_key=f"replay:{p.entity_id}",
                                        replay={"by": dict(R.CONTROLLER), **{k: got[k] for k in ("rel_tol", "metrics")
                                                                            if k in got}})
             done.append(f"spike {p.entity_id} {st}")
+        if self.experiments is not None:
+            for t in self._research_tasks(project_id):
+                if t.data.get(R.RESEARCH_OF) and t.state in TERMINAL_TASK and t.data[R.RESEARCH_OF] not in waiting \
+                        and self._sandbox_gone(t.data.get("current_run_id")) and self.experiments.destroy(t.entity_id):
+                    done.append(f"experiment stores of {t.entity_id} destroyed")
         return done
+
+    def _sandbox_gone(self, run_id: Any) -> bool:
+        with self.cp.store.read() as u:
+            p = u.projections.get("record:sandbox", str(run_id))
+        return p is None or p.data.get("status") == "DESTROYED"
+
+    def _replay(self, project_id: str, spike: Any) -> dict[str, Any] | None:
+        """The default replayer: the reported commands on the committed tree of the experiment run, in a sandbox of the
+        runtime. None: no runtime is bound, or the experiment has not ended. What was run and why it failed is kept in
+        `record:spike_replay`; a replay without metrics is a failed replay (never a pass)."""
+        run_id = str(((spike.data["report"].get("produced_by") or {}).get("principal") or {}).get("id")).partition(":")[2]
+        with self.cp.store.read() as u:                  # the committer accepts a report only from the run it names
+            r = u.projections.get("execution_run", run_id)
+            exp = u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
+        if self.experiments is None or exp is None or exp.state not in TERMINAL_TASK:
+            return None
+        with self.cp.store.read() as u:
+            res = run_result_of(ReadView(u), dict(thaw(exp.data), id=exp.entity_id), run_id)
+        got = self.experiments.replay(exp.entity_id, (res or {}).get("commit"), thaw(spike.data["report"]))
+        self._put(SPIKE_REPLAY, spike.entity_id, {"spike_id": spike.entity_id, "task_id": exp.entity_id, "run_id": run_id,
+                                                  **got}, project_id, self._record(SPIKE_REPLAY, spike.entity_id))
+        return {"rel_tol": self.ctl.spike_rel_tol_max, "metrics": got["metrics"]}
+
+    def _record(self, rt: str, rid: str) -> Any:
+        with self.cp.store.read() as u:
+            return u.projections.get(f"record:{rt}", rid)
+
+    def _add_scratch_dependency(self, run: Any, admission_id: str, entry: Mapping[str, Any], install: Callable) -> None:
+        if self.experiments is None:
+            raise PolicyDenied("no runtime with experiment workspaces is composed: experiment dependencies fail closed")
+        self.experiments.add_dependency(run.task_id, admission_id, entry, install)
 
     def _book_experiments(self, project_id: str) -> list[str]:
         done = []
@@ -442,10 +525,15 @@ class ResearchPlane:
                  "relevance": "per claim and question it names: ANSWERS or DOES_NOT_ANSWER, with unknown_ids it resolves"}
         if rep:
             howto["report_digest"] = rep["report_version_digest"]
-            howto["report_statements"] = "every statement of the report, with material, verdict, matched_claim and kind"
+            howto["report_statements"] = ("every statement of the report's body (the context item claim-check-report) and its "
+                                          "recommendation word for word, with material, verdict, matched_claim, kind, and "
+                                          "labelled for a hypothesis or uncertainty the report itself marks as such")
         body = {"how_to_deliver": howto, "questions": b["subtasks"], "claims": claims,
                 **({"report": rep["report"]} if rep else {})}
-        return [("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]
+        text = (rep or {}).get("body")
+        extra = [("claim-check-report", R.as_model_input(R.FetchedSource(
+            rep["report"]["body_digest"], "", "", rep["report"]["body_digest"], "", "text/plain", text)))] if text else []
+        return [*extra, ("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]
 
     def committers(self) -> dict[str, Callable]:
         def claim_verdict(ctx: Any) -> dict[str, Any]:
@@ -459,7 +547,9 @@ class ResearchPlane:
             with self.cp.store.read() as u:
                 p = u.projections.get(f"record:{R.CLAIM_CHECK}", cid)
             return {"entity": f"record:{R.CLAIM_CHECK}", "id": cid, "version": int(p.version)}
-        return {"claim_verdict.submit": claim_verdict}
+        return {"claim_verdict.submit": claim_verdict,
+                **experiment_dependency_committers(self.cp._dependencies.get, profile_of=self.run_profile(),
+                                                   place=self._add_scratch_dependency)}
 
     def decide(self, job: Any, verdict: str, rationale: str, actor: Mapping[str, Any]) -> dict[str, Any]:
         """The QA decision on a CLAIM_CHECK job's result (K4 verification-jobs/{id}:human-decision): PASS applies the
@@ -492,15 +582,20 @@ class ResearchPlane:
                 or task.state not in TERMINAL_TASK:
             return []
         dg = content_digest(rec.data)
-        with self.cp.store.read() as u:
-            asked = any(a.data.get("kind") == kind and (a.data.get("subject") or {}).get("id") == rec.entity_id
-                        and dg in ((a.data.get("binds") or {}).get("artifact_digests") or ())
-                        and a.state in ("REQUESTED", "GRANTED", "DENIED") for a in u.projections.list("approval"))
-        if asked:
+        if self._asked(kind, rec.entity_id, dg) is not None:
             return []
         self._request(project_id, kind, rec.entity_id, dg,
                       sorted(f"research:{r}" for r in self.ctl.control(project_id, task.entity_id)["run_ids"]))
         return [f"{kind} requested {rec.entity_id} ({out})"]
+
+    def _asked(self, kind: str, subject: str, digest: str) -> str | None:
+        """The state of the last REQUESTED, GRANTED or DENIED approval of `kind` for exactly this content, or None."""
+        with self.cp.store.read() as u:
+            found = [a for a in u.projections.list("approval") if a.data.get("kind") == kind
+                     and (a.data.get("subject") or {}).get("id") == subject
+                     and digest in ((a.data.get("binds") or {}).get("artifact_digests") or ())
+                     and a.state in ("REQUESTED", "GRANTED", "DENIED")]
+        return max(found, key=lambda a: a.last_seq).state if found else None
 
     def _request(self, project_id: str, kind: str, subject: str, digest: str, authors: Iterable[str]) -> None:
         self.cp.approvals.request(project_id=project_id, kind=kind, scope={"action": f"approve.{kind}",
@@ -511,10 +606,23 @@ class ResearchPlane:
                                   idempotency_key=f"research:{kind}:{subject}:{digest}:{self.cp.clock.iso()}")
 
     # ================================================================== the broker (FR-RS-04)
-    def fetch(self, run_id: str, fencing_token: int, url: str) -> str:
+    def source_hosts(self, run_id: str) -> dict[str, str]:
+        """{host: publisher as the catalogue names it ("" for a host without an entry)} that a run may ask `fetch_source` for; none (the runtime does not offer the tool) for every run but a
+        RESEARCH run of the `research` profile. Only what is shown: `fetch` decides again at every call."""
+        with self.cp.store.read() as u:
+            r = u.projections.get("execution_run", run_id)
+            t = u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
+        if t is None or t.data.get("kind") != "RESEARCH" or t.data.get("role") != "research" or t.data.get(R.RESEARCH_OF):
+            return {}
+        catalog, extra = self.sources(t.data["project_id"])
+        return {**{h: "" for h in extra}, **{d: e.org for e in catalog.entries for d in e.domains}}
+
+    def fetch(self, run_id: str, fencing_token: int, url: str, first: int = 0) -> str:
         """One fetch for a live RESEARCH run, answered as untrusted data. Trusted: the committed run, task and lease (the
-        caller has authenticated the run's token). Refused: an unknown or ended run, a run of another task kind, an older
-        fencing token, an expired lease, a run the admission barrier stopped, a host off the allow-list."""
+        caller has authenticated the run's token). Refused: an unknown or ended run, a run of another task kind, an
+        experiment run (it executes downloaded code; its profile has no broker route, trust-zones.yaml), an older fencing
+        token, an expired lease, a run the admission barrier stopped, a host off the allow-list. `first` > 0: a later
+        window of a page this run has already fetched, from the stored snapshot."""
         with self.cp.store.read() as u:
             r = u.projections.get("execution_run", run_id)
             t = u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
@@ -522,13 +630,16 @@ class ResearchPlane:
             raise PolicyDenied("research fetch: not the live run of a task")
         if t.data.get("kind") != "RESEARCH" or t.data.get("role") != "research":
             raise PolicyDenied("research fetch: only the research role reaches the research broker (FR-RS-04)")
+        if t.data.get(R.RESEARCH_OF) or r.data.get("profile") == R.EXPERIMENT_PROFILE:
+            raise PolicyDenied("research fetch: an experiment run has no route to the research broker (C09.14 G03)")
         if type(fencing_token) is not int or fencing_token != t.data.get("lease_token") \
                 or not lease_of(t.data).live(self.cp.clock.ts()):
             raise PolicyDenied("research fetch: the run's lease has ended (FR-CP-15)")
         if self.cp.run_admission is not None:
             self.cp.run_admission.admit(run_id, "research fetch")
-        src = self.broker.fetch(project_id=t.data["project_id"], task_id=self.ctl.root(t.entity_id), run_id=run_id, url=url)
-        return src.as_model_input()
+        who = {"project_id": t.data["project_id"], "task_id": self.ctl.root(t.entity_id), "run_id": run_id, "url": url}
+        broker = self.broker(t.data["project_id"])
+        return ((broker.fetched(**who) if first else None) or broker.fetch(**who)).as_model_input(first=first)
 
     def _put(self, rt: str, rid: str, body: Mapping[str, Any], project_id: str, prior: Any) -> Any:
         v = 0 if prior is None else prior.version

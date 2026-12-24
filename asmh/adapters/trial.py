@@ -46,6 +46,7 @@ from asmh.adapters.container.stores import PRIMARY_STORE, expected_workspace
 from asmh.adapters.runflow import (chain_started, record_context_strategy, record_model_provenance, record_run_context,
                                    routing_gate, run_checkpointer)
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
+from asmh.adapters.experiments import PROFILE as EXPERIMENT_PROFILE, ExperimentWorkspaces, store_paths
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
@@ -165,6 +166,7 @@ class PiTrial:
         self._increment_ports: dict[str, Any] = {}       # project id -> IncrementWorkspaces
         self._opened: set[str] = set()                   # increment work trees made writable for the run's user
         self.cp: Any = None
+        self.experiments: ExperimentWorkspaces | None = None
         self.adapter = PiAdapter(workspace_root=self.root, model_profiles=list(model_profiles),
                                  bundle_resolver=self.bundles.resolve, endpoints=None, token_for=self._token,
                                  manifest_resolver=self._manifest_of, model_gateway_for=self._gateway,
@@ -307,6 +309,7 @@ class PiTrial:
                                          reports=routing["reports"], verify_report=routing["verify_report"])
         self.routed = model if routing is not None else None
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
+        self.adapter.task_of = lambda run_id: self._task_of_run(run_id)[0]
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
         self.adapter.on_model_provenance = lambda rid, prov: record_model_provenance(cp.engine, rid, prov)
         # S1.8.2: the context strategy each run was started with, recorded before it starts
@@ -343,6 +346,12 @@ class PiTrial:
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
                                    telemetry=self.telemetry, pipeline=pipeline, loop_monitor=self.loop_monitor)
         self.adapter.endpoints = self.b2
+        research = getattr(cp, "phase2_research", None)       # S2.3.1 (FR-RS-04): research runs fetch through the broker
+        if research is not None:
+            self.adapter.source_fetch, self.adapter.source_hosts = research.fetch, research.source_hosts
+            research.output_of = self.output_of                                  # S2.7.3: the report body the audit reads
+            self.experiments = research.experiments = ExperimentWorkspaces(     # S2.6.1: the experiment's stores and replay
+                cp.engine, self.adapter, root=self.root, repo_of=repo_of, datasets_of=research.s.datasets)
         # only kinds the bound pipeline commits are offered (run, prompt and context); no pipeline commits nothing
         committers = getattr(pipeline, "committers", None)
         composed = frozenset(committers or ()) if pipeline is not None else frozenset()
@@ -358,7 +367,7 @@ class PiTrial:
         # project workspace. A plane whose cp.sandboxes predates those ports gets them set on the manager B built.
         # Checkpoint 29: the task checkouts under <root>/inc are candidate roots too.
         wanted = {"workspace_of": self.workspace_of,
-                  "candidate_roots": (str(self.root / "projects"), str(self.root / "inc"))}
+                  "candidate_roots": (str(self.root / "projects"), str(self.root / "inc"), str(self.root / "scratch"))}
         params = inspect.signature(cp.sandboxes).parameters
         extra = {k: v for k, v in wanted.items() if k in params}
         backend = self.sandbox_backend(self.adapter, workspace_ref_of=self._ref_of_run)
@@ -533,6 +542,11 @@ class PiTrial:
             from asmh.core.interfaces import PolicyDenied
             raise PolicyDenied(f"task {task.get('id')}: no execution profile with a working directory (fail closed)")
         if "ref" in want:                                  # CR-0014: the profile's own input store
+            if self.profile_of_task(task, run) == EXPERIMENT_PROFILE:        # S2.6.1: and the experiment's other stores
+                if self.experiments is None:
+                    raise PolicyDenied(f"task {task.get('id')}: no research plane is composed for an experiment run")
+                with self._checkout_lock:
+                    self.experiments.prepare(task)
             return want
         mode = want["mode"]
         pid = task["project_id"]
@@ -641,6 +655,12 @@ class PiTrial:
         """Host path of a run's work tree (the adapter mounts <root>/<ref>), or None when the run has none to
         checkpoint: a store-profile run (CR-0014: its working directory is a read-only input store, not a Git tree)
         or a ref that is not a Git work tree under this trial's root."""
+        tid, task = self._task_of_run(run_id)
+        with self.cp.store.read() as u:
+            run = dict(u.projections.get("execution_run", run_id).data)
+        if self.profile_of_task(task, run) == EXPERIMENT_PROFILE:
+            path = store_paths(self.root.resolve(), tid)["scratch_workspace"]
+            return path if (path / ".git").exists() else None
         ws = self.workspace_of(run_id)
         ref = ws.get("ref") or ""
         if ref in set(PRIMARY_STORE.values()):

@@ -185,8 +185,10 @@ def default_target(kind: str) -> dict[str, Any]:
 
 # Proposal fields that carry a file the run hands back (run 11): the run writes the file with write_file at
 # outputs/<name> and puts the placeholder {{output:<name>}} in the field; the runtime uploads the file and puts its
-# content digest there. Equivalent search: protected_test.submit is the only kind whose committer reads run outputs.
-OUTPUT_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {"protected_test.submit": (("test", "body", "content_digest"),)}
+# content digest there. Equivalent search: protected_test.submit and research_report.submit (phase 2, S2.7.3) are
+# the kinds whose committers read run outputs.
+OUTPUT_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {"protected_test.submit": (("test", "body", "content_digest"),),
+                                                         "research_report.submit": (("report", "body_digest"),)}
 
 
 def output_howto(kind: str) -> str | None:

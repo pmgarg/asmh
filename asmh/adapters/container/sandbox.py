@@ -6,7 +6,8 @@ builds the VM plan (`plan_vm`: exactly the profile's stores and modes, no state 
 records `record:sandbox` per run. This module is the backend for the container runtimes (ContainerAdapter, PiAdapter):
 
 * `host_paths(run_id, profile)`: exactly the profile's stores, as the adapter will mount them: `workspace` -> the
-  task's worktree under the adapter's workspace root, `context_bundle` -> the run's bundle file. A profile naming any
+  task's worktree under the adapter's workspace root, `context_bundle` -> the run's bundle file; a research
+  experiment's scratch workspace, product snapshot and datasets (`experiment_paths`). A profile naming any
   other store is refused (the container adapter cannot mount it, fail closed);
 * `create(run_id, plan)`: checks that the adapter can enforce the plan (container network `none` enforces every
   network class: no interface at all, the run reaches the control plane and the model only through its two Unix
@@ -47,6 +48,9 @@ class ContainerSandboxBackend:
         if row is None:
             raise PolicyDenied(f"unknown execution profile {profile!r}")
         stores = sorted(s for s, mode in row["stores"].items() if mode != "none")
+        if "scratch_workspace" in stores and hasattr(self.adapter, "experiment_paths"):
+            return {**self.adapter.experiment_paths(run_id=run_id),
+                    "context_bundle": str(self.adapter.store_dir("context_bundle", run_id))}
         other = sorted(set(stores) - set(MOUNTABLE))
         if other:
             raise PolicyDenied(f"profile {profile}: the container adapter cannot mount {other} (fail closed)")

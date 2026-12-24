@@ -155,9 +155,13 @@ def world(role=RESEARCH_EXPERIMENT_PROFILE):
     return eng, rid, tid
 
 
+def OWN_STORE(run_id):            # the K1 workspace of a profile without a workspace mount (CR-0014 item 2)
+    return {"ref": "context_bundle", "mode": "ro"}
+
+
 def manager(eng, be, budgets):
     check = experiment_plan_check(check_experiment_plan, ExperimentPlan, budgets.get)
-    return SandboxManager(eng, be, profile_checks={RESEARCH_EXPERIMENT_PROFILE: check})
+    return SandboxManager(eng, be, workspace_of=OWN_STORE, profile_checks={RESEARCH_EXPERIMENT_PROFILE: check})
 
 
 def test_research_experiment_is_never_launched_without_its_plan_check():
@@ -165,7 +169,7 @@ def test_research_experiment_is_never_launched_without_its_plan_check():
     eng, rid, _ = world()
     be = Backend()
     with pytest.raises(PolicyDenied, match="needs its plan check"):
-        SandboxManager(eng, be).create(rid)
+        SandboxManager(eng, be, workspace_of=OWN_STORE).create(rid)
     assert be.created == [] and run_profile_of(eng)(rid) is None
 
 

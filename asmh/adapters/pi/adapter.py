@@ -12,7 +12,9 @@ A ContainerAdapter whose container runs Pi under the in-sandbox shim (asmh/adapt
   before it is forwarded, refused with 429 and the task suspended when the budget is exhausted, and settled from the
   reported usage (asmh/adapters/pi/model_channel.py). There is no other model path;
 * the run token for B2 is written to a per-run config file readable only through the run directory mount;
-* Pi gets only the five harness tools; the middleware manifest named in the start request must pass SR-22 or the
+* a research run may also ask for web sources (`fetch_source`): the request goes over control.sock to the control
+  plane's research broker (`source_fetch`, set by the composition), which alone decides and fetches (FR-RS-04);
+* Pi gets only the five harness tools (and that one); the middleware manifest named in the start request must pass SR-22 or the
   start is refused (MIDDLEWARE_MANIFEST_REJECTED).
 """
 from __future__ import annotations
@@ -28,6 +30,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 from asmh.adapters import middleware
 from asmh.adapters.container import compat
 from asmh.adapters.container.adapter import ContainerAdapter
+from asmh.adapters.experiments import PROFILE as EXPERIMENT_PROFILE, WORKDIR
 from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, store_of
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.model_channel import serve_model_channel
@@ -35,8 +38,9 @@ from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, serve_json
 from asmh.adapters.sdk import LaunchRefused
 from asmh.adapters.tools import TOOLS, admit_tools
 from asmh.context.api import select_strategy
+from asmh.adapters.source_tool import FETCH_SOURCE
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
-from asmh.core.interfaces import PolicyDenied, bytes_digest, record_digest
+from asmh.core.interfaces import PolicyDenied, Unavailable, ValidationError, bytes_digest, record_digest
 
 IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"
@@ -44,7 +48,7 @@ SRC = Path(__file__).resolve().parents[2]                     # the asmh package
 CODE_FILES = ("adapters/pi/runtime.py", "adapters/pi/channel.py", "adapters/pi/asmh_extension.ts",
               "adapters/pi/adapter.py", "adapters/tools.py", "adapters/shim.py", "adapters/sdk.py",
               "adapters/middleware.py", "adapters/contracts/middleware-baseline.yaml", "context/loop.py",
-              "context/bundle.py", "adapters/container/stores.py")
+              "context/bundle.py", "adapters/container/stores.py", "adapters/source_tool.py")
 HOOKS = [{"hook": h, "native_event": n, "mode": "BLOCKING", "may_mutate": m} for h, n, m in (
     ("before_context_build", "control_plane.bundle", True), ("before_model_call", "gateway.request", False),
     ("after_model_response", "gateway.response", False), ("before_tool_call", "shim.tool", True),
@@ -167,6 +171,10 @@ class PiAdapter(ContainerAdapter):
         # S1.5.5 (NFR-SE-04): the registry the offered tools are admitted against at every launch; None = B's
         # packaged registry (asmh.security.api.ToolRegistry.packaged()), read when the first run launches
         self.tool_registry = tool_registry
+        # S2.3.1 (FR-RS-04): (run id, fencing token, url, first) -> the broker's envelope, and {host:
+        # publisher} a run may ask for (none: it is not offered the tool). Unset (phase 1): no run has it, the channel answers nothing.
+        self.source_fetch: Callable[[str, Any, str, int], str] | None = None
+        self.source_hosts: Callable[[str], Mapping[str, str]] = lambda run_id: {}
         self.tool_admissions: dict[str, dict[str, str]] = {}
         self._runs: dict[str, dict[str, Any]] = {}
         self._runs_lock = threading.Lock()
@@ -210,6 +218,8 @@ class PiAdapter(ContainerAdapter):
         key = headers.get(KEY_HEADER) or headers.get(KEY_HEADER.lower())
         if parts[3] == "outputs":
             return self._output(parts[2], token, body)
+        if parts[3] == "sources":
+            return self._source(parts[2], token, body)
         r = self.endpoints.handle(parts[3], parts[2], token=token, idempotency_key=key, body=body)
         return r.status, r.body
 
@@ -275,6 +285,7 @@ class PiAdapter(ContainerAdapter):
             raise
         model_sock = "/asmh/sock/model.sock"
         lim = request["limits"]
+        hosts = dict(self.source_hosts(rid)) if self.source_fetch is not None else {}
         composed = self.composed_kinds() if self.composed_kinds is not None else None
         props = proposal_config(request["role"], request["task_kind"], composed)   # A-PRN-1, composed kinds only
         cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": view.project_id,
@@ -282,7 +293,8 @@ class PiAdapter(ContainerAdapter):
                "token": self.token_for(rid), "model_id": self.model_id_of(request["model"]),
                "prompt": (default_prompt(request, bundle, kinds=props["proposal_kinds"]) if self.prompt_of is default_prompt
                           else self.prompt_of(request, bundle)),
-               "tools": [t for t in TOOLS if t in request["tool_allowlist"]] + (list(PROPOSAL_TOOLS) if props["proposal_kinds"] else []),
+               "tools": [t for t in TOOLS if t in request["tool_allowlist"]] + (list(PROPOSAL_TOOLS) if props["proposal_kinds"] else [])
+               + ([FETCH_SOURCE] if hosts else []), "source_hosts": hosts,
                **props, "workspace_mode": request["workspace"].get("mode", "rw"),
                "workspace": workdir_of(request),
                "outputs": store_of(str(request["workspace"]["ref"])) is not None,     # CR-0014 run outputs
@@ -291,6 +303,8 @@ class PiAdapter(ContainerAdapter):
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
                "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes)}
+        if self.profile(request) == EXPERIMENT_PROFILE:        # S2.6.1: works and commits in its scratch workspace
+            cfg.update(workspace=WORKDIR, workspace_mode="rw", outputs=True)
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
@@ -372,6 +386,29 @@ class PiAdapter(ContainerAdapter):
         d.mkdir(parents=True, exist_ok=True)
         (d / digest.split(":", 1)[1]).write_bytes(data)
         return 200, {"digest": digest, "bytes": len(data)}
+
+    # ------------------------------------------------------------------------------------------- web sources (FR-RS-04)
+    def _source(self, run_id: str, token: str | None, body: Any) -> tuple[int, Any]:
+        """One `fetch_source` call: the run's token must authenticate THIS run and the run must be live on this adapter;
+        then the control plane's research broker decides (role, lease, fencing token, allow-list). The answer is its
+        untrusted-data envelope, or why there is none."""
+        if self.source_fetch is None:
+            return 404, {"title": "no research broker is composed on this plane"}
+        if self.endpoints is None or token is None or self.endpoints.authenticate(token) != run_id:
+            return 401, {"title": "run token does not authenticate this run"}
+        with self._runs_lock:
+            live = run_id in self._runs
+        if not live or not isinstance(body, Mapping) or not isinstance(body.get("url"), str) \
+                or type(body.get("first", 0)) is not int:
+            return 400, {"title": "a source request is {url, first}"}
+        try:
+            return 200, {"text": self.source_fetch(run_id, body.get("fencing_token"), body["url"], body.get("first", 0))}
+        except PolicyDenied as e:
+            return 403, {"title": str(e)[:500]}
+        except ValidationError as e:
+            return 400, {"title": str(e)[:500]}
+        except Unavailable as e:
+            return 503, {"title": str(e)[:500]}
 
     def output_of(self, run_id: str, digest: str) -> bytes | None:
         """The bytes a run uploaded under `digest` (re-checked), or None."""

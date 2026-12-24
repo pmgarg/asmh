@@ -946,6 +946,9 @@ class MicrovmSandboxBackend:
         if row is None:
             raise PolicyDenied(f"unknown execution profile {profile!r}")
         stores = sorted(st for st, mode in row["stores"].items() if mode != "none")
+        if "scratch_workspace" in stores and hasattr(self.adapter, "experiment_paths"):
+            return {**self.adapter.experiment_paths(run_id=run_id),
+                    "context_bundle": str(self.adapter.store_dir("context_bundle", run_id))}
         other = sorted(set(stores) - set(self.MOUNTABLE))
         if other:
             raise PolicyDenied(f"profile {profile}: the microVM adapter cannot mount {other} (fail closed)")

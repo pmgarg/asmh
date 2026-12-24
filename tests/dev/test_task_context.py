@@ -1204,7 +1204,7 @@ def test_every_kind_a_phase_2_stage_row_names_has_a_committer_on_the_phase_2_pla
     from tests.dev.test_integration_flow import Platform, ProposalDecider
     from asmh.core.api import InMemoryStateStore
     composed = Platform(InMemoryStateStore(), deployed_phase=2).cp.proposal_pipeline(decide=ProposalDecider()).committers
-    assert set(PHASE2_DELIVERABLES) == {"RESEARCH/LEVEL1", "RESEARCH/EXPERIMENT", "VERIFICATION_JOB/CLAIM_CHECK"}
+    assert set(PHASE2_DELIVERABLES) == {"RESEARCH/LEVEL1", "RESEARCH/LEVEL2", "RESEARCH/EXPERIMENT", "VERIFICATION_JOB/CLAIM_CHECK"}
     for key, text in PHASE2_DELIVERABLES.items():
         named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & CONTRACT_KINDS
         assert named and named <= set(composed), (key, sorted(named - set(composed)))

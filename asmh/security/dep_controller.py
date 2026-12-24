@@ -255,6 +255,23 @@ class DependencyController:
             self._check_closure(_norm(root), {f.name: f for f in fetched})
         return resolved, fetched
 
+    def lock_of(self, root: str, versions: Mapping[str, str]) -> list[str]:
+        """The names among `versions` (name -> exact version) that `root` needs, itself included, by the wheels' own
+        Requires-Dist. What `versions` does not have is left out: `request` then refuses the closure and names it."""
+        out, todo = [], [_norm(root)]
+        while todo:
+            n = todo.pop()
+            if n in out:
+                continue
+            out.append(n)
+            f = self.registry.fetch(n, str(versions[n]), self.wheelhouse, self.env,
+                                    pinned_publisher=self.org.trusted_publishers.get(n))
+            for text in f.requires if f is not None else ():
+                dep, _spec, marker = parse_requirement(text)
+                if dep in versions and (marker is None or eval_marker(marker, {**self.env, "extra": ""})):
+                    todo.append(dep)
+        return sorted(out)
+
     def _check_closure(self, root: str, by_name: Mapping[str, FetchedArtifact]) -> None:
         reached, todo = set(), [(root, ())]
         while todo:
