@@ -54,7 +54,7 @@ def normalise_ws(s: str) -> str:
 
 def quote_in_snapshot(text: str, quote: str, locator: Mapping | None) -> bool:
     needle = normalise_ws(quote or "")
-    if not needle or not text:                      # an empty or blank quote quotes nothing
+    if not needle or not text or "\ufffd" in needle:  # an empty or blank quote quotes nothing; U+FFFD stands for bytes nobody read
         return False
     hay = text
     if locator and locator.get("kind") == "LINE_RANGE":
