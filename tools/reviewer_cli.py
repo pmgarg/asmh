@@ -74,6 +74,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         OWNER_APPROVER only (S2.3.1, LLD C09.1): the research depth of one task. A level below the rule result is
         applied only after a reviewer has granted the REVIEW the plane then asks for
 
+  reviewer_cli.py claim-check --packet PACKET.json --job JOB_ID --verdict PASS|FAIL --rationale TEXT --out d.json --credential-file PATH
+        OWNER_APPROVER only (SR-12): the person's decision on a claim check, over the claims, quotes and verdicts shown
   reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
         [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT]
         Checkpoint 23 fix wave Fruntime-01 (C06.7, FR-RQ-13): the person's REQUIREMENT_REVIEW of a project's submitted
@@ -526,12 +528,19 @@ def stakeholder_map(cred, packet: dict, *, confirm) -> dict:
 
 def research_decision(cred, packet: dict, *, decision: str, content: dict, confirm) -> dict:
     """The owner's signed research decision (asmh.sched.research_decisions), bound to the state the packet shows."""
-    from asmh.sched.research_decisions import CATALOG, FORMAT, catalog_content, decision_body
+    from asmh.sched.research_decisions import CATALOG, CLAIM_CHECK, FORMAT, catalog_content, decision_body
     if packet.get("format") != "asmh-research-packet/1":
         raise ValidationError("--packet: not a research packet")
     if decision == CATALOG:
         content, replaces = catalog_content(content), packet["catalog"]["replaces"]
         shown = json.dumps(content, indent=1, sort_keys=True)
+    elif decision == CLAIM_CHECK:
+        rows = [d for d in packet["claim_checks"] if d["job_id"] == content["job_id"]]
+        if len(rows) != 1:
+            raise ValidationError(f"the packet shows no claim check of job {content['job_id']!r} that waits for a person")
+        replaces, content = rows[0]["replaces"], {**content, "check_id": rows[0]["check_id"]}
+        shown = (json.dumps({k: v for k, v in rows[0].items() if k != "replaces"}, indent=1, sort_keys=True)
+                 + f"\nyour decision: {content['verdict']} ({content['rationale']})")
     else:
         rows = [d for d in packet["depths"] if d["task_id"] == content["task_id"]]
         if len(rows) != 1:
@@ -775,7 +784,11 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     q = sub.add_parser("research-depth")
     q.add_argument("--task", required=True)
     q.add_argument("--level", required=True, type=int)
-    for x in (p, q):
+    r = sub.add_parser("claim-check")
+    r.add_argument("--job", required=True)
+    r.add_argument("--verdict", required=True, choices=("PASS", "FAIL"))
+    r.add_argument("--rationale", required=True)
+    for x in (p, q, r):
         x.add_argument("--credential-file")
         x.add_argument("--packet", required=True)
         x.add_argument("--out", required=True)
@@ -892,7 +905,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)
             _publish_new(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
-        elif args.cmd in ("requirement-review", "stakeholder-map", "research-catalog", "research-depth"):
+        elif args.cmd in ("requirement-review", "stakeholder-map", "research-catalog", "research-depth", "claim-check"):
             cred = load_credential(_cred_path(args))
             packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
             if args.cmd == "requirement-review":
@@ -903,6 +916,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                 import yaml
                 signed = research_decision(cred, packet, decision="CATALOG", confirm=confirm,
                                            content=yaml.safe_load(Path(args.catalog).read_text(encoding="utf-8")))
+            elif args.cmd == "claim-check":
+                signed = research_decision(cred, packet, decision="CLAIM_CHECK", confirm=confirm,
+                                           content={"job_id": args.job, "verdict": args.verdict, "rationale": args.rationale})
             else:
                 signed = research_decision(cred, packet, decision="DEPTH", confirm=confirm,
                                            content={"task_id": args.task, "level": args.level})

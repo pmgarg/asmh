@@ -230,6 +230,38 @@ def test_a_denied_review_refuses_the_lower_depth(plane, tmp_path):  # noqa: F811
         assert ReadView(u).projection(f"record:{DEPTH_RECORD}", depth_id(res)).version == 1
 
 
+def test_the_owner_decides_a_claim_check_with_a_signed_file(plane, tmp_path):  # noqa: F811
+    """Trusted: the register and the directory; the file and the packet are not. Refused: an altered verdict, a decision on an
+    older state of the check, another job. A FAIL applies no verdict; a PASS applies those the controller re-checked."""
+    root = tmp_path / "decisions"
+    root.mkdir()
+    f = plane(requirement_review_dir=root)
+    res, _ = f.brownfield()
+    f.step()
+    f.research_run(res)
+    f.step()
+    d = Desk(f, root)
+    d.job()
+    assert json.loads((d.dir / "packet.json").read_text())["claim_checks"] == []
+    job, _ = f.check_run(res, decision=None)
+    d.job()
+    (row,) = json.loads((d.dir / "packet.json").read_text())["claim_checks"]
+    assert row["job_id"] == job and row["claims"][0]["passages"][0]["quote"] and row["verdicts"][0]["entailment"] == "SUPPORTS"
+    fail = d.sign("claim-check", "--job", job, "--verdict", "FAIL", "--rationale", "not read")
+    ok = d.sign("claim-check", "--job", job, "--verdict", "PASS", "--rationale", "read against the source")
+    forged = json.loads(json.dumps(fail))
+    forged["body"]["content"]["verdict"] = "PASS"
+    old = json.loads(json.dumps(ok))
+    old["body"]["replaces"]["version"] = 7
+    assert "refused" in d.place(forged)[0] and "refused" in d.place(old)[0]
+    status = lambda: records(f, "claim_ledger")[0].data["ledger"]["claims"][0]["status"]  # noqa: E731
+    assert status() == "PROPOSED"
+    assert "applied decision.json" in d.place(ok) and status() == "SUPPORTED"
+    (chk,) = records(f, "claim_check")
+    assert chk.data["decided_by"] == {"id": "olivia", "kind": "human"} and chk.data["rationale"] == "read against the source"
+    assert "refused" in d.place(fail)[0] and "refused" in d.place(ok)[0] and status() == "SUPPORTED"
+
+
 # --------------------------------------------------------------------------------------------- the tool in a real container
 LONG = "PostgreSQL 16 manual.\n" + "x" * 25_000 + "\nTHE END OF THE PAGE"
 

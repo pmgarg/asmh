@@ -1,12 +1,14 @@
 """The person's channel for the research settings of a project (S2.3.1; FR-RS-01, FR-RS-04; LLD C09.1 override, C09.15
-curated catalogue): which web sources research may use, and the depth of one research task.
+curated catalogue): which web sources research may use, the depth of one research task, and the QA decision on a claim check.
 
-The frozen K4 API has no operation for either (CR draft: k4-research-operations). Until it has, the owner decides with a
-signed file in the plane's decision directory (`ControlPlane.requirement_review_dir`), as for the requirement review:
+The frozen K4 API has no operation for the first two (CR draft: k4-research-operations). Until it has, the owner decides with a
+signed file in the plane's decision directory (`ControlPlane.requirement_review_dir`), as for the requirement review. The third
+has one (verification-jobs/{id}:human-decision); the file serves a plane that runs without its API, as a trial runner does:
 
 * the `research_decisions` maintenance job writes `<dir>/<project>/research/packet.json`: the catalogue in force and the
-  selected depth of each open research task, each with the version and digest a decision about it must name;
-* the owner signs with `tools/reviewer_cli.py research-catalog` or `research-depth` (OWNER_APPROVER key) and places the
+  selected depth of each open research task, and each claim check that waits for a person with its claims, quotes and
+  verdicts; each with the version and digest a decision about it must name;
+* the owner signs with `tools/reviewer_cli.py research-catalog`, `research-depth` or `claim-check` (OWNER_APPROVER key) and places the
   file beside the packet; the job checks and applies it once, or moves it aside with the reason.
 
 What is trusted: the reviewer register composed into the plane (`ControlPlane.reviewer_trust`: ACTIVE key, role, signature
@@ -27,7 +29,7 @@ from asmh.core.api import AsmhError, NotFound, PolicyDenied, ValidationError, re
 from asmh.research import api as R
 from asmh.security.api import canonical_host, is_metadata_host
 
-CATALOG, DEPTH = "CATALOG", "DEPTH"
+CATALOG, DEPTH, CLAIM_CHECK = "CATALOG", "DEPTH", "CLAIM_CHECK"
 CATALOG_RECORD = "research_catalog"
 FORMAT = "asmh-research-decision/1"
 OWNER_APPROVER = "OWNER_APPROVER"
@@ -90,7 +92,7 @@ def verify_decision(signed: Any, trust: Any, human_roles: Callable[[str], Any], 
         raise PolicyDenied(f"research decision: {who!r} is not an owner of the trusted directory (C09.1, C09.15)")
     if body["project_id"] != project_id:
         raise PolicyDenied("research decision: it was signed for another project")
-    if body["decision"] not in (CATALOG, DEPTH) or not isinstance(body["replaces"], Mapping) \
+    if body["decision"] not in (CATALOG, DEPTH, CLAIM_CHECK) or not isinstance(body["replaces"], Mapping) \
             or not isinstance(body["content"], Mapping):
         raise ValidationError("research decision: unknown decision or missing content")
     return body
@@ -134,12 +136,28 @@ class ResearchDecisions:
             depths = sorted((p for p in u.projections.list(f"record:{DEPTH_RECORD}")
                              if p.data.get("project_id") == project_id), key=lambda p: p.entity_id)
             tasks = {p.entity_id: u.projections.get("task", str(p.data.get("task_id"))) for p in depths}
+            checks = [(p, u.projections.get("record:claim_ledger", str(p.data.get("ledger_id"))))
+                      for p in u.projections.list(f"record:{R.CLAIM_CHECK}")
+                      if p.data.get("project_id") == project_id and p.data.get("status") == "AWAITING_HUMAN"]
         return {"format": "asmh-research-packet/1", "project_id": project_id,
                 "catalog": {"replaces": state_of(cat), "in_force": self.cp.phase2_research.catalog_view(project_id)},
                 "depths": [{"task_id": p.data["task_id"], "objective": tasks[p.entity_id].data.get("objective"),
                             "level": p.data["level"], "rule": p.data["rule"], "replaces": state_of(p)}
                            for p in depths if tasks[p.entity_id] is not None and tasks[p.entity_id].state in
-                           ("PENDING", "BLOCKED", "READY")]}
+                           ("PENDING", "BLOCKED", "READY")],
+                "claim_checks": [self._check_row(p, led) for p, led in sorted(checks, key=lambda x: x[0].entity_id)]}
+
+    @staticmethod
+    def _check_row(p: Any, led: Any) -> dict[str, Any]:
+        """What the person judges: each claim, its quoted passages with their source, and the independent checker's verdicts."""
+        d, ledger = thaw(p.data), thaw(led.data["ledger"]) if led is not None else {}
+        urls = {s["source_id"]: (s.get("identity") or {}).get("url") for s in ledger.get("sources") or ()}
+        return {"check_id": p.entity_id, "job_id": (d.get("checker") or {}).get("job_id"), "replaces": state_of(p),
+                "claims": [{"id": c["id"], "statement": c.get("statement"), "passages": [
+                    {"side": side, "url": urls.get(x.get("source_id")), "quote": x.get("quote")}
+                    for side in ("SUPPORTING", "CONTRADICTING") for x in c.get(side.lower()) or ()]}
+                    for c in ledger.get("claims") or ()],
+                "verdicts": d.get("verdicts"), "relevance": d.get("relevance"), "report_statements": d.get("report_statements")}
 
     # ------------------------------------------------------------------ applying one signed decision
     def apply(self, project_id: str, signed: Any) -> str:
@@ -156,6 +174,8 @@ class ResearchDecisions:
                                       idempotency_key=f"research-catalog:{record_digest(thaw(dict(signed)))}",
                                       expected_version=v)
             return "APPLIED"
+        if body["decision"] == CLAIM_CHECK:
+            return self._claim_check(project_id, body)
         from asmh.sched.phase2_research import DEPTH as DEPTH_RECORD, depth_id
         task_id, level = body["content"].get("task_id"), body["content"].get("level")
         if set(body["content"]) != {"task_id", "level"} or not isinstance(task_id, str) or type(level) is not int:
@@ -166,6 +186,20 @@ class ResearchDecisions:
             raise NotFound(f"no selected research depth for task {task_id} in this project")
         self._current(p, body)
         return self.cp.phase2_research.set_depth(task_id, level, {"id": body["decided_by"], "kind": "human"})["status"]
+
+    def _claim_check(self, project_id: str, body: Mapping[str, Any]) -> str:
+        """The same decision as the API's human-decision operation: the controller re-checks the verdicts it applies."""
+        c = body["content"]
+        if set(c) != {"check_id", "job_id", "verdict", "rationale"} or c["verdict"] not in ("PASS", "FAIL") \
+                or not all(isinstance(c[k], str) and c[k].strip() for k in ("check_id", "job_id", "rationale")):
+            raise ValidationError("a claim check decision is {check_id, job_id, verdict PASS or FAIL, rationale}")
+        with self.cp.store.read() as u:
+            p = u.projections.get(f"record:{R.CLAIM_CHECK}", c["check_id"])
+        if p is None or p.data.get("project_id") != project_id or (p.data.get("checker") or {}).get("job_id") != c["job_id"]:
+            raise NotFound(f"no claim check {c['check_id']} of job {c['job_id']} in this project")
+        self._current(p, body)
+        self.cp.verification_decision(c["job_id"], c["verdict"], c["rationale"], {"id": body["decided_by"], "kind": "human"})
+        return "APPLIED"
 
     @staticmethod
     def _current(p: Any, body: Mapping[str, Any]) -> None:
@@ -206,5 +240,5 @@ class ResearchDecisions:
         return out
 
 
-__all__ = ["CATALOG", "CATALOG_RECORD", "DEPTH", "FORMAT", "ResearchDecisions", "catalog_content", "catalog_id",
+__all__ = ["CATALOG", "CATALOG_RECORD", "CLAIM_CHECK", "DEPTH", "FORMAT", "ResearchDecisions", "catalog_content", "catalog_id",
            "decision_body", "owner_catalog", "verify_decision"]
