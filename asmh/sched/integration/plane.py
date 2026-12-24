@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import ValidationError
+from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
@@ -191,7 +192,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                            workdir=work / "product", qa_signers=qa_signers,
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
                            publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
-                           dependencies=dependencies)                    # B section 9: PV installs admitted deps too
+                           dependencies=dependencies,                    # B section 9: PV installs admitted deps too
+                           phase2=phase2_product.compose(cp))            # S2.8.x (None before phase 2)
+    phase2_compat.attach(cp, pv, host)                                   # S2.7.4: K06 library compatibility (phase 2)
     system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
     plane.product = pv
     # the product-validation suite is in force only in its own environment (B's suite_environments): P12 and the merge

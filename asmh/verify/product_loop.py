@@ -124,6 +124,7 @@ class ProductValidation:
                  publisher: Any = None, dependencies: Callable | None = None,
                  image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
                  phase2: Any = None):
+        self.compat = None               # phase 2 library compatibility of a merge tree (asmh.sched.phase2_compat.attach)
         self.phase2 = phase2             # asmh.verify.phase2_product.Phase2Product when the deployed phase is >= 2
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
         # checkpoint 23 full review Fverify-04: image tag -> content id (default: `docker image inspect {{.Id}}`), read
@@ -249,7 +250,10 @@ class ProductValidation:
                 env = self.environment(project_id)
             except Unavailable as e:                   # Fverify-04: an unknown environment authorises nothing (WAIT)
                 return False, Reason("PV_ENVIRONMENT_UNAVAILABLE", f"K04: {e}"), None
-            return self.service(project_id).merge_check(req, env)(task_id, tree)
+            ok, reason, ref = self.service(project_id).merge_check(req, env)(task_id, tree)
+            if ok and self.compat is not None:         # S2.7.4 (K06): the ABI and API of a C or C++ library
+                ok, reason = self.compat.merge_check(project_id, tree)
+            return ok, reason, ref if ok else None
         return check
 
     def current_merge_session(self, project_id: str, tree: str) -> Session | None:
@@ -438,6 +442,8 @@ class ProductValidation:
     def awaiting_review(self, project_id: str, session: Session) -> list[str]:
         """Run 39: the human judged-review approvals (source review, CR-0017) that ``session`` ended without and that are
         still REQUESTED: while any is, a non-PASS session waits for the human instead of refusing the merge."""
+        if session.verdict == "PASS" and self.compat is not None:      # K06: UNKNOWN waits for the architect
+            return self.compat.pending(project_id, (session.record.get("binding") or {}).get("artifact"))
         if session.verdict == "PASS" or not session.judged_pending:
             return []
         live = getattr(self.judge, "live_requests", None)
@@ -494,6 +500,12 @@ class ProductValidation:
 
     def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
         """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
+        s = self._merge_session(project_id, host, tree=tree, target_revision=target_revision, candidate=candidate)
+        if s.verdict == "PASS" and self.compat is not None:
+            self.compat.analyse(project_id, tree=tree, target_revision=target_revision, candidate=candidate)
+        return s
+
+    def _merge_session(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
         svc, req, env = self.service(project_id), self.requirements(project_id), self.environment(project_id)
         s = svc.current(tree, "MERGE_CANDIDATE", req, env)
         if s is not None and not svc.judged_review_decided(s):     # run 39: a decided source review is read anew

@@ -247,3 +247,21 @@ from asmh.verify.attempts import attempt_regression, attempt_tests, evidence_tes
 __all__ += ["attempt_regression", "attempt_tests", "evidence_tests", "regression_problems"]
 from asmh.verify.attempts import recover_attempts  # noqa: E402  (CR-0030: the integration worker recovers its attempts)
 __all__ += ["recover_attempts"]
+
+# phase 2 product validation (S2.8.1, S2.8.3, S2.7.4), composed by asmh.sched.phase2_product
+from asmh.verify.phase2_product import PHASE as PHASE2_PRODUCT, Phase2Product, native_adapter  # noqa: E402
+from asmh.verify.product_validation import SESSION_RECORD, TICKET_RECORD  # noqa: E402
+from asmh.verify.regression_scenarios import SCENARIO_RECORD, RegressionSuite, committed_writes, route_work_item  # noqa: E402
+from asmh.verify.service import CONTROLLER as VERIFICATION_CONTROLLER  # noqa: E402
+from asmh.verify.test_jobs import request_test_review  # noqa: E402
+
+__all__ += ["PHASE2_PRODUCT", "Phase2Product", "native_adapter", "SESSION_RECORD", "TICKET_RECORD", "SCENARIO_RECORD",
+            "RegressionSuite", "committed_writes", "route_work_item", "VERIFICATION_CONTROLLER", "request_test_review"]
+
+# phase 2 (S2.7.4, K06): the ABI_API analyzer and its seeded qualification, composed by asmh.sched.phase2_compat
+from asmh.verify.abi_analyzer import (ANALYZER_CLASS as ABI_CLASS, TOOL as ABI_TOOL, AbiAnalyzer,  # noqa: E402,F401
+                                      analyze_library_change)
+from asmh.verify.abi_qualification import (run_qualification as run_abi_qualification,  # noqa: E402,F401
+                                           suite_digest as abi_suite_digest, tool_identity)
+__all__ += ["ABI_CLASS", "ABI_TOOL", "AbiAnalyzer", "analyze_library_change", "run_abi_qualification", "abi_suite_digest",
+            "tool_identity"]

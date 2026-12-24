@@ -1,0 +1,311 @@
+"""S2.8.1 / S2.8.3 on the running control plane (phase 2): exploration job, defect tickets, regression scenarios, routing.
+
+The control plane is the composed one (``Platform``, ``verification_plane``), over a real SQLite store. The full cycle runs once
+with the real product in the Docker product sandbox, and its probes with the reference kernel's simulated product through the
+same ``act()`` contract.
+
+TRUST ANCHORS: tickets, sessions, scenarios and routes count only as the verification controller committed them for this project
+(event log against projection). Probes: ABSENT (no scenario, no store, no job in an injected runner), EMPTY (no tickets: no task),
+OLDER COPY / ALTERED (a projection put back or changed is refused), FOREIGN PROJECT (another project sees and routes nothing),
+an agent as reviewer, a denied TEST_REVIEW, and phase 1 (nothing of this exists)."""
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from asmh.core.api import (AsmhError, Conflict, InMemoryStateStore, PolicyDenied, ReadView, SqliteStateStore, Unavailable,
+                           ValidationError, thaw)
+from asmh.sched.integration.plane import verification_plane
+from asmh.sched.phase2_product import ProductDefects, compose
+from asmh.verify import journeys as J
+from tests.dev import test_integration_flow as IF
+from tests.dev import test_product_validation as TPV
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_verification_plane import _ports
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_at_audit_product as TPA  # noqa: E402
+from test_product_runtime import SERVICES, needs_grader  # noqa: E402
+
+QUINN, RITA = {"kind": "human", "id": "quinn"}, {"kind": "human", "id": "rita"}
+REQV, ENV = TPV.REQV, TPV.ENV
+RC = "RELEASE_CANDIDATE"
+
+
+def sim(faults, run_job=True):
+    """The simulated product as the sandbox stand-in; it runs the phase 2 job like the real sandbox does."""
+    def run(snapshot, m, packaged, extend=None):
+        p = TPV.RPV.SimProduct(TPV.RPV.SAMPLE_PRODUCT, set(faults.get(snapshot.commit, ())), packaged=packaged)
+        obs = J.validate(m, p.act)
+        if extend is not None and run_job:
+            extend(obs, p.act, m)
+        return obs, J.derive_product_verdict(obs, m), TPV.SEP, f"art:{snapshot.commit}", []
+    return run
+
+
+def world(store, phase=2):
+    p = IF.Platform(store, directory=IF.OPERATOR_DIRECTORY, product_phase=phase)
+    IF.to_implementation(p)
+    return p
+
+
+def service(p, faults, pid=None, manifest=TPV.SIM_MANIFEST, register=True, **kw):
+    from asmh.verify.product_loop import ProductValidation
+    pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda _: {}, human_roles=p.cp.directory.human_roles,
+                           runner=sim(faults, **kw), phase2=compose(p.cp))
+    s = pv.service(pid or p.prj)
+    if register:
+        s.registry.attest_obligations(manifest["journeys"] + manifest["checks"], QUINN)
+        s.registry.register(manifest, REQV, produced_by=TPV.AGENT)
+    return s
+
+
+def defect_tasks(p, pid=None):
+    with p.store.read() as u:
+        return [t for t in ReadView(u).projections("task") if t.data.get("project_id") == (pid or p.prj)
+                and any(r.get("type") == "DEFECT_TICKET" for r in t.data.get("reason") or () if hasattr(r, "get"))]
+
+
+def binding(p):
+    """An approved criterion of the project and an obligation of its current design that covers it."""
+    c = p.criteria()[0]
+    comp = thaw(p.cp._compilation(p.prj))
+    return {"criterion": c, "obligation_id": next(o["id"] for o in comp["test_obligations"] if c in o["criteria"])}
+
+
+def grant(p, sid, approval=None):
+    e = ProductDefects(p.cp, p.prj).phase2.suite(p.prj).entries[sid]
+    p.grant(approval or e.approval, RITA)
+    return e
+
+
+def cycle(p, s, bad, good, stage):
+    """session FAIL -> tickets -> task -> review -> grant -> ADMITTED -> PASS session of a later build -> closed routes."""
+    first = s.validate(bad, stage, REQV, environment=ENV)
+    assert first.verdict == "FAIL", first.record["reasons"]
+    d = ProductDefects(p.cp, p.prj)
+    found = d.tickets()
+    assert set(found) == set(first.record["defect_tickets"]) and found
+    suite = d.phase2.suite(p.prj)
+    assert set(suite.entries) == {t["record"]["regression_test"] for t in found.values()}     # each defect has its scenario
+    assert {e.status for e in suite.entries.values()} == {"PROPOSED"}
+    d.step()
+    tasks = defect_tasks(p)
+    assert tasks and sorted(r["id"] for t in tasks for r in t.data["reason"]) == sorted(found)    # each ticket routed once
+    n = len(tasks)
+    d.step()
+    assert len(defect_tasks(p)) == n and {r["status"] for r in d.routes().values()} == {"ROUTED"}
+    store = p.protected_store(p.prj)
+    before = len(store.inventory({"kind": "service", "id": "asmh-verification-controller"}, purpose="t"))
+    sid = next(i for i, e in sorted(suite.entries.items()) if e.scenario.get("form", "REPLAY") == "REPLAY")
+    with pytest.raises(PolicyDenied):
+        d.review(sid, {"kind": "agent_role", "id": "builder-1"}, decision="ACCEPT", reason="looks right", **binding(p))
+    with pytest.raises(ValidationError):
+        d.review(sid, RITA, decision="ACCEPT", reason="ok", **{**binding(p), "criterion": "req_other.AC1"})
+    assert len(store.inventory({"kind": "service", "id": "asmh-verification-controller"}, purpose="t")) == before
+    d.review(sid, RITA, decision="ACCEPT", reason="a real defect of this criterion", **binding(p))
+    d.step()
+    e = d.phase2.suite(p.prj).entries[sid]
+    assert e.status == "SUBMITTED" and not store.usable_for_pass(e.handle)                 # it decides nothing before the grant
+    d.step()
+    assert d.phase2.suite(p.prj).entries[sid].status == "SUBMITTED"
+    grant(p, sid)
+    d.step()
+    assert d.phase2.suite(p.prj).entries[sid].status == "ADMITTED" and store.usable_for_pass(e.handle)
+    assert {r["status"] for r in d.routes().values()} == {"ROUTED"}                        # admission closes nothing
+    later = s.validate(good, stage, REQV, environment=ENV)
+    assert later.verdict == "PASS", later.record["reasons"]
+    assert set(later.record["regressions"].values()) == {"NOT_RECURRED"}
+    d.step()
+    routes = d.routes()
+    assert {r["status"] for r in routes.values()} == {"CLOSED"}
+    assert {r["closed_by"]["session"] for r in routes.values()} == {later.id}
+    return d, sid, first, later
+
+
+@pytest.fixture
+def sq(tmp_path):
+    s = SqliteStateStore(tmp_path / "p.db")
+    yield s
+    s.close()
+
+
+def test_a_defect_goes_from_session_to_a_closed_route_through_review_and_a_later_pass_session(sq):
+    p = world(sq)
+    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"], "v3": ["DEAD_CONTROL:add-expense"]})
+    _d, sid, _f, _l = cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    n = len(defect_tasks(p))
+    # a restarted control plane reads the same suite, tickets and routes, and opens nothing again
+    p2 = IF.Platform(sq, clock=p.clock, directory=IF.OPERATOR_DIRECTORY, product_phase=2)
+    p2.prj = p.prj
+    d = ProductDefects(p2.cp, p.prj)
+    assert d.phase2.suite(p.prj).entries[sid].status == "ADMITTED"
+    d.step()
+    assert len(defect_tasks(p)) == n and {r["status"] for r in d.routes().values()} == {"CLOSED"}
+    # the defect comes back on a third build: the session FAILS and the route reopens with a new task
+    again = s.validate(TPV.Snap("v3"), "INCREMENT", REQV, environment=ENV)
+    assert again.verdict == "FAIL" and again.record["regressions"][sid] == "RECURRED"
+    d.step()
+    assert "REOPENED" in {r["status"] for r in d.routes().values()} and len(defect_tasks(p)) > n
+
+
+def test_the_maintenance_round_runs_the_defect_work_and_the_task_is_scheduled(sq):
+    p = world(sq)
+    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})
+    s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    jobs = p.cp.maintenance(p.prj)
+    assert "product_defects" in jobs.jobs
+    jobs.run_due()
+    (t,) = [x for x in defect_tasks(p) if x.data["kind"] == "PLANNING"]
+    p.tick()
+    assert p.state("task", t.entity_id) == "LEASED"                                        # the scheduler admits and leases it
+    # the planner of that task, and only of it, reads the defects it is asked to repair
+    from asmh.context.task_context import TaskContext
+    text = _items(TaskContext, p, t)
+    assert "product-defects" in text and "DEAD" not in text["product-defects"]
+    other = next(x for x in p.tasks("PLANNING") if x.entity_id != t.entity_id)
+    assert "product-defects" not in _items(TaskContext, p, other)
+
+
+def _items(cls, p, task):
+    src = cls.__new__(cls)
+    src.max_chars = 100_000
+    with p.store.read() as u:
+        return {i.ref: i.text
+                for i in src._product_defects(u, p.prj, {}, thaw(task.data))}
+
+
+def test_phase_1_has_no_job_no_scenario_and_no_route(sq):
+    p = world(sq, phase=1)
+    assert compose(p.cp) is None and "product_defects" not in p.cp.maintenance(p.prj).jobs
+    with pytest.raises(Unavailable):
+        ProductDefects(p.cp, p.prj)
+    r = service(p, {"v1": ["DEAD_CONTROL:add-expense"]}).validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV).record
+    assert r["verdict"] == "FAIL" and "job" not in (r.get("exploration") or {})
+    with p.store.read() as u:
+        assert not list(ReadView(u).projections("record:regression_scenario"))
+    assert defect_tasks(p) == []
+
+
+def test_a_session_whose_runner_did_not_run_the_job_is_unverifiable(sq):
+    p = world(sq)
+    r = service(p, {}, run_job=False).validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    assert r.verdict == "UNVERIFIABLE" and any("exploratory validation job: NOT_RUN" in x for x in r.record["reasons"])
+
+
+def test_a_pass_on_the_defective_build_or_at_another_stage_closes_nothing(sq):
+    p = world(sq)
+    faults = {"v1": ["DEAD_CONTROL:add-expense"]}
+    s = service(p, faults)
+    s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    d = ProductDefects(p.cp, p.prj)
+    d.step()
+    faults.clear()                                            # the same build suddenly passes: not a later candidate
+    assert s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV).verdict == "PASS"
+    d.step()
+    assert {r["status"] for r in d.routes().values()} == {"ROUTED"}
+    s.validate(TPV.Snap("v2"), RC, REQV, environment=ENV)     # another stage's session
+    d.step()
+    assert {r["status"] for r in d.routes().values()} == {"ROUTED"}
+
+
+def test_a_denied_review_rejects_the_scenario_and_a_spec_gap_goes_to_clarification(sq):
+    p = world(sq)
+    s = service(p, {"v1": ["DEAD_CONTROL:add-expense", "BROKEN_OP:list_expenses"]})
+    s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    d = ProductDefects(p.cp, p.prj)
+    d.step()
+    a, b = sorted(i for i, e in d.phase2.suite(p.prj).entries.items() if e.scenario.get("form", "REPLAY") == "REPLAY")[:2]
+    d.review(a, RITA, decision="ACCEPT", reason="r", **binding(p))
+    d.step()
+    e = d.phase2.suite(p.prj).entries[a]
+    p.approvals.deny(e.approval, RITA)
+    d.step()
+    assert d.phase2.suite(p.prj).entries[a].status == "REJECTED"
+    assert not p.protected_store(p.prj).usable_for_pass(e.handle)
+    d.review(b, RITA, decision="SPEC_GAP", reason="the requirement does not say this")
+    d.step()
+    tid = next(t for t, x in d.tickets().items() if x["record"]["regression_test"] == b)
+    assert d.routes()[tid]["route"] == "REQUIREMENT_CLARIFICATION"
+    assert "ELICITATION" in {t.data["kind"] for t in defect_tasks(p)}
+
+
+@pytest.mark.parametrize("record", ["regression_scenario", "defect_ticket", "defect_route"])
+def test_altered_older_and_foreign_records_are_refused(sq, tmp_path, record):
+    p = world(sq)
+    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"], "v3": ["DEAD_CONTROL:add-expense"]})
+    cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    assert ProductDefects(p.cp, "prj_01J0000000000000000000000Z").tickets() == {}             # another project: nothing
+    import json
+    db = sqlite3.connect(tmp_path / "p.db")
+    row = _row(db, f"record:{record}")
+    table, idc, col, rid, raw = row
+    for change in (raw.replace("v1", "vX"), None):
+        if change is None:                                                                    # the older copy, put back
+            old = json.loads(raw)
+            old["version"] = 1
+            if record == "regression_scenario":
+                old["status"], old["handle"], old["approval"], old["review"] = "PROPOSED", None, None, None
+            else:
+                old["status"] = {"defect_ticket": "CLOSED", "defect_route": "ROUTED"}[record]
+            change = json.dumps(old)
+        if change == raw:
+            continue
+        db.execute(f"UPDATE {table} SET {col}=? WHERE {idc}=?", (change, rid))
+        db.commit()
+        with pytest.raises((Conflict, AsmhError)):
+            ProductDefects(p.cp, p.prj).step()
+        db.execute(f"UPDATE {table} SET {col}=? WHERE {idc}=?", (raw, rid))
+        db.commit()
+    ProductDefects(p.cp, p.prj).step()
+    db.close()
+
+
+def _row(db, etype):
+    for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        cols = [c[1] for c in db.execute(f"PRAGMA table_info({table})")]
+        if {"entity_type", "entity_id"} <= set(cols) and "proj" in table:
+            col = next(c for c in cols if c in ("data", "data_json", "body", "json"))
+            rid, raw = db.execute(f"SELECT entity_id, {col} FROM {table} WHERE entity_type=? ORDER BY entity_id", (etype,)).fetchone()
+            return table, "entity_id", col, rid, raw
+    raise AssertionError("no projection table")
+
+
+@needs_grader
+def test_the_real_product_on_the_composed_plane(tmp_path, producer, verifier):  # noqa: F811
+    """The composed verification plane, Docker product sandbox and browser adapter: the exploratory job runs in every session, a
+    seeded dead control becomes a defect with reproduction steps, and its admitted scenario is replayed on the fixed build."""
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    store = SqliteStateStore(tmp_path / "plane.db")
+    try:
+        p = IF.Platform(store, evidence=ev, directory=IF.OPERATOR_DIRECTORY, product_phase=2)
+        IF.to_implementation(p)
+        plane = verification_plane(p.cp, p.prj, **_ports(p, ev, tmp_path, services_of=lambda pid: SERVICES))
+        s = plane.product.service(p.prj)
+        assert s.phase2 is not None and plane.product.environment(p.prj)["phase2"]["exploration"]
+        m = TPA.at_manifest()
+        s.registry.attest_obligations(m["journeys"] + m["checks"], QUINN)
+        s.registry.register(m, REQV, produced_by=TPV.AGENT)
+        for n in ("bad", "good"):
+            (tmp_path / n).mkdir()
+        _d, sid, first, later = cycle(p, s, TPA.snapshot(tmp_path / "bad", "dead_control"), TPA.snapshot(tmp_path / "good"), RC)
+        for sess in (first, later):
+            b = s.store.get({"kind": "service", "id": "asmh-verification-controller"}, "evidence", sess.record["evidence_digest"],
+                            purpose="gate")
+            assert b["exploration"]["job"]["actions"] > 0 and b["exploration"]["job"]["model_usage"] in (None, 0, {}, [])
+        assert b["replays"][sid]["outcome"] == "NOT_RECURRED" and b["replays"][sid]["admitted"]
+        steps = {t.record["class"]: t.record["reproduction"] for t in s.tickets.values()}
+        assert steps["CONTROL_NO_EFFECT"]
+    finally:
+        store.close()
+        ev.close()
+
+
+def test_the_store_in_memory_and_an_unknown_ticket_change_nothing():
+    p = world(InMemoryStateStore())
+    d = ProductDefects(p.cp, p.prj)
+    assert d.step() == [] and d.tickets() == {} and defect_tasks(p) == []                  # empty: no task is invented

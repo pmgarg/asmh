@@ -362,10 +362,11 @@ DELIVERABLES: dict[str, str] = {
 # Which prior artifacts each task kind consumes.
 CONSUMES: dict[str, tuple[str, ...]] = {
     "DISCOVERY": ("project",),
-    "ELICITATION": ("discovery", "requirements_all"),
-    "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
-    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters", "integration_refusals"),
-    "RESEARCH": ("discovery", "requirements", "research_plan"),
+    "ELICITATION": ("discovery", "requirements_all", "product_defects"),
+    "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design", "product_defects"),
+    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters", "integration_refusals",
+                 "product_defects"),
+    "RESEARCH": ("discovery", "requirements", "research_plan", "product_defects"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
     "VERIFICATION_JOB": ("assurance_inputs",),
@@ -1383,6 +1384,21 @@ class TaskContext:
                 "and requirement references):\n" + json.dumps(rows, indent=1, ensure_ascii=False))
         return [CandidateItem("DEFECT_REPORT", "integration-refusals", _cap(text, self.max_chars), "SPEC",
                               pinned=True)]
+
+    def _product_defects(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """S2.8.3 (phase 2): the product defects this control-plane task was opened for (its reason names their tickets), as the
+        verification controller recorded them for agents in ``record:defect_route`` (class, criteria, public steps; a protected
+        journey or check is named by its criteria only). A task without such a reason gets nothing."""
+        ids = {str(r.get("id")) for r in task.get("reason") or () if isinstance(r, Mapping) and r.get("type") == "DEFECT_TICKET"}
+        rows = [{"ticket": d.get("ticket"), "class": d.get("class"), "route": d.get("route"), "next_step": d.get("step"),
+                 **thaw(d.get("report") or {})}
+                for d in (p.data for p in sorted(u.projections.list("record:defect_route"), key=lambda x: x.entity_id))
+                if d.get("project_id") == pid and str(d.get("ticket")) in ids]
+        if not rows:
+            return []
+        text = ("Product defects found on the running product that this task answers. Each stays open until a later product "
+                "validation of another build passes without it:\n" + json.dumps(rows, indent=1, ensure_ascii=False))
+        return [CandidateItem("DEFECT_REPORT", "product-defects", _cap(text, self.max_chars), "SPEC", pinned=True)]
 
     def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
         """The capability register (SR-24): capabilities and this cycle's selected objectives."""

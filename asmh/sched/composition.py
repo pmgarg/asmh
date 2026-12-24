@@ -79,6 +79,7 @@ from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
                                     approved_criterion_texts, artifact_binds, compilation_of, derive_coverage, granted_on)
 from asmh.arch.api import current_design_record
+from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
@@ -824,6 +825,8 @@ class ControlPlane:
     # route are not composed (phase 1 behaviour: expert-review route, fail closed above it).
     research_factory: Callable[[Any], Any] | None = None           # engine -> ResearchController(engine, ...)
     research_run_profile: Callable[[Any], str | None] | None = None
+    # Phase 2 (S2.8.x, asmh.sched.phase2_product): the phase product validation runs in; None = the deployed RUNTIME_PHASE
+    product_phase: int | None = None
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -866,6 +869,7 @@ class ControlPlane:
                               # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
                               QUALITY_SUBJECT: requirement_review_binds,
                               WAIT_SUBJECT: wait_binds,     # A: escalated persistent wait (checkpoint 23 B7)
+                              **phase2_compat.subject_binds(self),      # S2.7.4: K06 architect review (from phase 2)
                               # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
                               # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
                               **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
@@ -3544,6 +3548,7 @@ class ControlPlane:
         # held again) even when no controller looks at its subject any more
         jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
+        phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
         return jobs
 
     def external_operations(self, adapters: Mapping[str, Any]) -> Reconciler:
