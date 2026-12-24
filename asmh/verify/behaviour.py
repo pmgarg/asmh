@@ -16,8 +16,10 @@ What a design states, and where (test obligation contract of the design compilat
 * ``sequence`` of two or more steps that all read "VERB /path" (with "-> 201" for the answer's status), or that all read
   "SEND <message>" (with "-> <answer>": the product's own TCP protocol, S2.4.4): a MESSAGE_SEQUENCE. A sequence in prose
   is not executable and is no expectation. All steps are about one thing: a ``{name}`` of the paths is one value, what a create
-  answers is the thing below it (:func:`_bound`), and messages name the same first argument (:func:`_subject`). A protocol whose
-  messages name different things by design states the argument itself ("SEND HELLO v1 -> OK"), or stays unproven;
+  answers is the thing below it, and an id a request names in its query or body is one value too (:func:`_bound`); messages agree in
+  every argument two of them both have (:func:`_same`). Where a protocol's messages have different arguments by design, the steps name
+  them ("SEND ATTACH {ue} -> CHALLENGE", "SEND AUTH {res} -> OK"): the same name is one value. The compiler writes these names itself
+  when the messages' fields differ (:func:`with_arguments`); a fixed argument stands as it is ("SEND HELLO v1 -> OK");
 * both a state path and one "SEND <message> -> <answer>" per transition of it: the transitions of a machine that is driven
   over the wire. The wire shows no state: a transition is seen when its message was answered as the design says;
 * ``sequence`` steps "FLOW POST /orders#amount -> GET /ledger#amount": a DATA_FLOW_ASSERTION. What the first operation was
@@ -47,7 +49,7 @@ import json
 import math
 import re
 from typing import Any, Iterable, Mapping, Sequence
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote, urlencode
 
 from asmh.core.api import record_digest
 from asmh.thread.api import trace_behaviour as TB
@@ -360,18 +362,36 @@ _ENVELOPE = frozenset({"content", "data", "entry", "item", "payload", "record", 
 _VOLATILE = re.compile(r"(?i).*(?:_at|At|_on|time|timestamp)|(?:last_?)?(?:updated|modified|changed).*|version|revision|etag|message|detail")
 
 
-def _own_state(o: Mapping[str, Any]) -> tuple[str, str] | None:
-    """(field, state) of an object with exactly one state field; of two, which one is meant is not known."""
-    found = [(str(k).lower(), v) for k, v in o.items() if isinstance(v, str) and _STATE_FIELD.fullmatch(str(k))]
-    return found[0] if len(found) == 1 else None
+# a number a thing may be known by when it has no id
+_NUMBERS = ("number", "no", "ref", "reference", "slug")
+_WHICHEVER = re.compile(r"(?i)(?:the_?)?(?:latest|last|newest|oldest|first|next|previous|random|any)")          # /orders/latest: another one each time
+# query parameters that choose how much or in what form is shown, never which things
+_SHOWING = re.compile(r"(?i)page.*|per_?page|limit|offset|size|count|sort.*|order_?by|cursor|fields|include|expand|embed|format|lang|locale|.*(?:state|status)")
 
 
-def _things(method: str, path: str, status: int, body: Any, known: Iterable[tuple[str, ...]]
+def _own_states(o: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(field, state) of every state field of an object; each field is a history of its own."""
+    return [(str(k).lower(), v) for k, v in o.items() if isinstance(v, str) and _STATE_FIELD.fullmatch(str(k))]
+
+
+def _query(path: str) -> list[tuple[str, str]]:
+    """The parameters of a request that say which things it is about."""
+    return sorted((k, v) for k, v in parse_qsl(path.partition("?")[2], keep_blank_values=True) if not _SHOWING.fullmatch(k))
+
+
+def _norm(name: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def _things(method: str, path: str, status: int, body: Any, known: Iterable[tuple[str, ...]], sure: Iterable[tuple[str, ...]] = ()
             ) -> Iterable[tuple[tuple[str, ...], str, str, dict[str, Any] | None]]:
     """(address, state field, state, None or the other scalars) of every object of a JSON answer that carries one state field and
     whose place is known. An address is the collections and ids that lead to the thing (("order", "1"), ("order", "5", "line", "1")),
     so order 1, invoice 1 and line 1 of order 5 are three things. The scalars come with an object that names no id: it is the thing the
-    path names, unless they show that another one was read (:func:`observed_paths`)."""
+    path names, unless they show that another one was read (:func:`observed_paths`). An id read below a query (/lines?order=5) may be a
+    number within what the query chose: the query is part of the address, unless the id is one of ``sure``, the addresses that a path
+    or a create of the same test named."""
+    chosen = _query(path) if method == "GET" else []
     segments = [p for p in path.split("?")[0].split("/") if p]
     ids = {a[-1] for a in known}
     where = tuple(s if s in ids else _noun(s) for s in segments)
@@ -389,6 +409,9 @@ def _things(method: str, path: str, status: int, body: Any, known: Iterable[tupl
                 n = max(k for k, s in enumerate(segments) if s == i)
                 if n and about(segments[n + 1:]):
                     return (*where[:n - 1], _noun(segments[n - 1]), i), True
+            own = {"id", "uuid", at[-1] + "id" if at else "id"}
+            if chosen and (*at, i) not in sure and not any(_norm(k) in own and v == i for k, v in chosen):
+                return (*at, "?" + urlencode(chosen), i), True
             return (*at, i), True
         if not top or any(re.search(r"(?:^|_)(?:uu)?id$|I[dD]$", str(k)) for k in o):
             return None, False
@@ -406,14 +429,15 @@ def _things(method: str, path: str, status: int, body: Any, known: Iterable[tupl
             return
         if not isinstance(v, dict):
             return
-        own, (mine, named) = _own_state(v), place(v, at, top)
+        own, (mine, named) = _own_states(v), place(v, at, top)
         if not named and not single:                 # one of several that nobody can name
             mine = None
-        if own and mine:
-            yield mine, own[0], own[1], None if named else {
-                str(k): x for k, x in v.items() if isinstance(x, (str, int, float, bool)) and str(k).lower() != own[0]
+        for field, state in own if mine else ():
+            yield mine, field, state, None if named else {
+                str(k): x for k, x in v.items() if isinstance(x, (str, int, float, bool)) and not _STATE_FIELD.fullmatch(str(k))
                 and not _VOLATILE.fullmatch(str(k))}
-        wraps = top and not named and own is None    # {"data": {..}}, {"orders": [..]}: an envelope, not a thing
+        # {"data": {..}}, {"orders": [..]}, {"status": "success", "data": {..}}: an envelope, not a thing
+        wraps = top and not named and (not own or any(isinstance(x, (dict, list)) and _noun(str(k)) in _ENVELOPE for k, x in v.items()))
         for k, x in v.items():
             if not isinstance(x, (dict, list)):
                 continue
@@ -429,23 +453,34 @@ def observed_paths(exchanges: Sequence[Mapping[str, Any]], states: Iterable[str]
     """Per test, thing and state field, the states its successful answers showed, in order, without repetitions. A thing is known by the
     collections and ids that lead to it (:func:`_things`), never by a bare id. An answer counts for it only when it shows it in exactly one
     state; a thing that was deleted ends, and the next one with its address is another. An object without an id is the thing its path
-    names only as long as nothing in its answers says that it is another one."""
+    names by an id of its own (/orders/7), or keeps one number; any other one (/orders/latest) only as long as nothing in its answers
+    says that it is another one."""
     names = {s.upper(): s for s in states}
     runs: dict[tuple, list[str]] = {}
     known: dict[str, set[tuple[str, ...]]] = {}
     ended: dict[tuple, int] = {}                             # (test, address) -> how many things of this address were deleted
     traits: dict[tuple, dict[str, Any]] = {}
     mixed: set[tuple] = set()
+    sure = _sure(exchanges)
     for x in exchanges:
         if not isinstance(x.get("status"), int) or not 200 <= x["status"] < 300:
             continue
         test, there = x["test"], known.setdefault(x["test"], set())
         shown: dict[tuple, set[str]] = {}
-        for at, field, state, scalars in list(_things(x["method"], x["path"], x["status"], x.get("body"), there)):
+        segments = [p for p in x["path"].split("?")[0].split("/") if p]
+        created = set() if x["method"] != "POST" or x["status"] != 201 else {(*map(_noun, segments), i) for i in _made(
+            x.get("body"), _noun(segments[-1]).lower())} if segments else set()
+        for at in created & {k[1] for k in runs if k[0] == test}:        # made once more: the store was reset, or it is another one
+            ended[(test, at)] = ended.get((test, at), 0) + 1
+        for at, field, state, scalars in list(_things(x["method"], x["path"], x["status"], x.get("body"), there, sure.get(test, ()))):
             key = (test, at, ended.get((test, at), 0))
             if scalars is not None:
-                before = traits.setdefault(key, {})
-                if any(k in before and before[k] != v for k, v in scalars.items()):
+                again, before = key in traits, traits.setdefault(key, {})
+                numbers = {n for k in _NUMBERS for n in (k, *(_norm(a) + k for a in at))}
+                both = {k: before[k] == v for k, v in scalars.items() if k in before}
+                same = [ok for k, ok in both.items() if _norm(k) in numbers]
+                by_path = len(at) > 1 and re.search(r"\d", at[-1]) is not None
+                if again and (not all(same) or not (same or by_path or _WHICHEVER.fullmatch(at[-1]) is None and all(both.values()))):
                     mixed.add(key)
                 before.update(scalars)
             else:
@@ -455,12 +490,29 @@ def observed_paths(exchanges: Sequence[Mapping[str, Any]], states: Iterable[str]
             run = runs.setdefault(key, [])
             if len(seen) == 1 and run[-1:] != list(seen):
                 run.append(next(iter(seen)))
-        if x["method"] == "DELETE":
-            segments = [p for p in x["path"].split("?")[0].split("/") if p]
+        if x["method"] == "POST" and segments and re.fullmatch(r"(?i)delete|remove|destroy|purge", segments[-1]):
+            segments = segments[:-1]
+        elif x["method"] != "DELETE":
+            segments = []
+        if segments:
             for at in {k[1] for k in runs if k[0] == test}:
                 if len(at) >= len(segments) > 1 and all(a in (s, _noun(s)) for a, s in zip(at, segments)):    # and what is below it
                     ended[(test, at)] = ended.get((test, at), 0) + 1
     return [p for k, p in runs.items() if k[:3] not in mixed and any(s in names.values() for s in p)]
+
+
+def _sure(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, set[tuple[str, ...]]]:
+    """Per test, the addresses that a path without a query, or the answer to a create, named."""
+    out: dict[str, set[tuple[str, ...]]] = {}
+    for x in exchanges:
+        if not isinstance(x.get("status"), int) or not 200 <= x["status"] < 300:
+            continue
+        seg = [p for p in x["path"].split("?")[0].split("/") if p]
+        there = out.setdefault(x["test"], set())
+        there.update((*map(_noun, seg[:n - 1]), seg[n - 1]) for n in range(2, len(seg) + 1))
+        if x["method"] == "POST" and seg:
+            there.update((*map(_noun, seg), i) for i in _made(x.get("body"), _noun(seg[-1]).lower()))
+    return out
 
 
 def _subsequence(a: Sequence[str], b: Sequence[str]) -> bool:
@@ -503,22 +555,85 @@ def _segments(path: str) -> list[str]:
     return [unquote(p) for p in path.split("?")[0].strip("/").split("/")]
 
 
+_ID_NAME = re.compile(r"(?i)(.+?)_?(?:uuid|guid|id|number|no|ref|reference)")
+# who does something, not what it is done to: two steps on one thing may name two of them
+_ACTORS = frozenset({"user", "actor", "author", "approver", "reviewer", "requester", "submitter", "owner", "member", "employee", "operator", "agent",
+                     "sender", "caller", "client", "session", "tenant", "device", "request", "correlation", "trace", "idempotency", "message"})
+_ANY_NAME = frozenset({"id", "uuid", "guid", "key", "name", "number", "no", "code", "ref", "slug", "n", "i"})
+
+
+def _fields(x: Mapping[str, Any]) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+    """({thing: ids} the request's query and body name, {field: values} of its other fields, {thing: ids} the answer names)."""
+    ids: dict[str, set[str]] = {}
+    other: dict[str, set[str]] = {}
+    answered: dict[str, set[str]] = {}
+    plain = lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool) and v != ""               # noqa: E731
+
+    def read(o: Any, into: dict[str, set[str]], rest: dict[str, set[str]] | None) -> None:
+        for k, v in o.items() if isinstance(o, dict) else ():
+            m = _ID_NAME.fullmatch(str(k))
+            if isinstance(v, dict) and plain(v.get("id")):
+                k, v, m = f"{k}_id", v["id"], _ID_NAME.fullmatch(f"{k}_id")
+            if not plain(v) or _COUNTER.fullmatch(str(k)):
+                continue
+            if m and _norm(m[1]) and _singular(m[1]) not in _ACTORS:
+                into.setdefault(_singular(m[1]), set()).add(str(v))
+            elif rest is not None:
+                rest.setdefault(_norm(k), set()).add(str(v))
+    read(x.get("sent"), ids, other)
+    for k, v in _query(x["path"]):
+        read({k: v}, ids, other)
+    read(x.get("body"), answered, None)
+    return tuple({k: frozenset(v) for k, v in d.items()} for d in (ids, other, answered))      # type: ignore[return-value]
+
+
 def _bound(step: Mapping[str, Any], x: Mapping[str, Any], subject: Mapping[Any, frozenset[str]], rows: Sequence[Mapping[str, Any]]
            ) -> dict[Any, frozenset[str]] | None:
-    """``subject`` with what this exchange adds: every ``{name}`` of the design's paths, and every place under the same
-    collection, stands for one value over all steps, and what a create answers is the value of the steps below it. None when the
-    exchange is about something else."""
+    """``subject`` with what this exchange adds. One value over all steps have: a ``{name}`` of the design's paths (``{id}`` and other
+    names that say nothing are the id of their own collection), every place under the same collection, what a create answers for the
+    steps below it, and the id of a thing (``order_id``, ``?order=1``, ``{"order": {"id": 1}}``) wherever a request names it. When no id
+    links two requests, but they share other fields, at least one of these must agree. None when the exchange is about something else."""
     out = dict(subject)
     template, path = _segments(step["path"]), _segments(x["path"])
     param = lambda a: a[:1] in ("{", ":", "<") and len(a) > 1                                               # noqa: E731
-    below = lambda n: tuple("{}" if param(a) else a for a in template[:n])                                 # noqa: E731
+    below = lambda n: ("at", *("{}" if param(a) else a for a in template[:n]))                              # noqa: E731
+    linked = [False]
+
+    def differs(key: Any, values: frozenset[str]) -> bool:
+        if not values or key not in subject:
+            return False
+        linked[0] = linked[0] or bool(values & subject[key])
+        return not values & subject[key]
+
+    nouns: dict[str, set[str]] = {}
     for n, (a, b) in enumerate(zip(template, path)):
-        if param(a):
-            for key in (below(n), a.strip("{}:<>").lower()):
-                if key in out and b not in out[key]:
-                    return None
-                out[key] = frozenset({b})
-    if x["method"] == "POST" and isinstance(x.get("status"), int) and 200 <= x["status"] < 300 and not param(template[-1]):
+        if not param(a):
+            continue
+        name, noun = _norm(a), _singular(template[n - 1]) if n and not param(template[n - 1]) else ""
+        for key in (below(n), *([("name", name)] if name not in _ANY_NAME else [])):
+            if differs(key, frozenset({b})) or key in out and b not in out[key]:
+                return None
+            out[key] = frozenset({b})
+        if noun:
+            nouns.setdefault(noun, set()).add(b)
+        if (m := _ID_NAME.fullmatch(a.strip("{}:<>"))) and _singular(m[1]) != noun:
+            nouns.setdefault(_singular(m[1]), set()).add(b)
+    ids, other, answered = _fields(x)
+    creates = x["method"] == "POST" and isinstance(x.get("status"), int) and 200 <= x["status"] < 300 and not param(template[-1])
+    own = _singular(template[-1]) if creates else ""
+    ids, answered = ({k: v for k, v in d.items() if k != own} for d in (ids, answered))      # what the new thing is made from
+    things = {k: frozenset(v) for k, v in nouns.items() if len(v) == 1}
+    for mine, against in ((ids, ("asked", "thing", "answered")), (things, ("asked", "answered")), (answered, ("asked", "thing"))):
+        for k, v in mine.items():
+            if any([differs((a, k), v) for a in against]):
+                return None
+    apart = [k for k, v in other.items() if differs(("field", k), v)]
+    if apart and not linked[0]:
+        return None
+    for a, d in (("asked", ids), ("thing", things), ("answered", answered), ("field", other)):
+        for k, v in d.items():
+            out[(a, k)] = v
+    if creates:
         made = _made(x.get("body"), _noun(path[-1]).lower())
         if not made and sum(r["method"] == "POST" and _segments(r["path"]) == path for r in rows) == 1:
             # it answers no name: with one create in the test, what is first addressed after it (and nothing addressed before)
@@ -529,6 +644,8 @@ def _bound(step: Mapping[str, Any], x: Mapping[str, Any], subject: Mapping[Any, 
             made = made if len(made) == 1 else set()
         known = out.get(below(len(template)))
         out[below(len(template))] = frozenset(made) if known is None else known & made
+        if made:
+            out[("thing", own)] = frozenset(made)
     return out
 
 
@@ -563,20 +680,52 @@ def _messages(steps: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[st
     if sent:
         return "FAIL", "the messages were sent in order and answered otherwise than the design states"
     return "UNKNOWN", ("no test sent the expected messages in this order about the same thing (the same {name} in the design's paths "
-                       "stands for one value)")
+                       "stands for one value, and requests that name an id, in the path, query or body, must name the same one)")
+
+
+_SLOT = re.compile(r"\{([A-Za-z_][\w.-]*)\}")
+
+
+def _word(name: str) -> str:
+    """The message of a step without its named arguments: "AUTH {res}" is AUTH."""
+    return " ".join(t for t in name.split() if not _SLOT.fullmatch(t))
+
+
+def _json_object(line: str) -> dict | None:
+    try:
+        d = json.loads(line) if line.startswith("{") else None
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
 
 
 def _named(name: str, line: str) -> bool:
     """Whether a line of the wire is the message ``name``: its first word(s), or a value of a JSON object line."""
-    if line == name or line.startswith(name + " "):
+    word = _word(name)
+    if line == word or line.startswith(word + " "):
         return True
-    if not line.startswith("{"):
-        return False
-    try:
-        d = json.loads(line)
-    except ValueError:
-        return False
-    return isinstance(d, dict) and name in [v for v in d.values() if isinstance(v, str)]
+    return word in [v for v in (_json_object(line) or {}).values() if isinstance(v, str)]
+
+
+def _arguments(name: str, line: str) -> dict[str, str] | None:
+    """{argument: value} that a line gives the ``{argument}`` s of a step; None when the line is not that message or lacks one."""
+    if not _named(name, line):
+        return None
+    slots = _SLOT.findall(name)
+    if (d := _json_object(line)) is not None:
+        flat = {_norm(k): v for k, v in _flat(d).items()}
+        got = [flat.get(_norm(a)) for a in slots]
+    else:
+        said, want = line.split(), name.split()
+        got = [said[n] if n < len(said) else None for n, t in enumerate(want) if _SLOT.fullmatch(t)]
+    if any(v is None for v in got):
+        return None
+    out: dict[str, str] = {}
+    for a, v in zip(slots, got):
+        text = v if isinstance(v, str) else json.dumps(v, sort_keys=True)
+        if out.setdefault(_norm(a), text) != text:
+            return None
+    return out
 
 
 def conversations(wire: Sequence[Mapping[str, Any]]) -> list[list[tuple[str, list[str] | None]]]:
@@ -611,42 +760,88 @@ _COUNTER = re.compile(r"seq(?:uence)?|nonce|txn|transaction|request_?id|re?qid|m
 _NAMING = re.compile(r"(?i).*(?:id|uuid|key|name|number|user|session|ref)")
 
 
-def _subject(line: str, names: Iterable[str]) -> str:
-    """What a message is about: the first argument of a text line, the naming fields of a JSON line (every other field when it
-    has none). "" when it names nothing, or when the design's own step states the argument."""
-    names = [n for n in names if _named(n, line)]
-    if not line.startswith("{"):
-        name = max(names, key=len, default="")
-        return "" if " " in name else " ".join(line.split()[1:2])
-    try:
-        d = json.loads(line)
-    except ValueError:
-        return line
-    if not isinstance(d, dict):
-        return line
+def _flat(d: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields of a message and of the objects directly in it, without its type, counters and times."""
     flat = {(k, k2): v2 for k, v in d.items() for k2, v2 in (v.items() if isinstance(v, dict) else [("", v)])}
     if "jsonrpc" in d:
         flat.pop(("id", ""), None)
-    flat = {(k2 or k): v for (k, k2), v in flat.items() if (k2 or k).lower() not in _TYPE_KEYS and not _COUNTER.fullmatch(k2 or k)
-            and not _VOLATILE.fullmatch(k2 or k) and v not in names}
-    said = {k: v for k, v in flat.items() if _NAMING.fullmatch(k)} or flat
-    return json.dumps(said, sort_keys=True) if said else ""
+    return {(k2 or k): v for (k, k2), v in flat.items() if (k2 or k).lower() not in _TYPE_KEYS and not _COUNTER.fullmatch(k2 or k)
+            and not _VOLATILE.fullmatch(k2 or k)}
+
+
+def _subject(line: str, names: Iterable[str]) -> tuple[str, ...] | dict[str, Any] | None:
+    """What a message is about: the arguments of a text line, the fields of a JSON line. None when it names nothing, or when the
+    design's own step states the argument."""
+    names = [n for n in names if _named(n, line)]
+    if (d := _json_object(line)) is not None:
+        return {k: v for k, v in _flat(d).items() if v not in names} or None
+    return None if " " in max(names, key=len, default="") else tuple(line.split()[1:]) or None
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Whether two messages are about one thing: text lines agree in every argument both have; JSON lines agree in every naming
+    field both have, or, sharing none of these, in every other field both have. They share at least one."""
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return all(x == y for x, y in zip(a, b))
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    both = [k for k in a if k in b]
+    both = [k for k in both if _NAMING.fullmatch(k)] or both
+    return bool(both) and all(a[k] == b[k] for k in both)
+
+
+def _by_argument(steps: Sequence[Mapping[str, Any]], talk: Sequence[tuple[str, list[str] | None]], *, consecutive: bool) -> str:
+    """PASS, FAIL or UNKNOWN of one conversation for steps that name their arguments: the same ``{name}`` is one value, another
+    name may be another. For a machine, no other message with these values, and none the design's steps do not know, comes between."""
+    answered = lambda s, x: "answer" not in s or bool(x[1]) and _named(s["answer"], x[1][0])                 # noqa: E731
+    agree = lambda a, b: all(a.get(k, v) == v for k, v in b.items())                                          # noqa: E731
+    states: list[tuple[int, dict[str, str]]] = [(0, {})]
+    for x in talk:
+        then = []
+        for n, values in states:
+            got = _arguments(steps[n]["send"], x[0])
+            if got is not None and agree(values, got) and answered(steps[n], x):
+                if n + 1 == len(steps):
+                    return "PASS"
+                then.append((n + 1, {**values, **got}))
+            others = [a for s in steps if (a := _arguments(s["send"], x[0])) is not None]
+            if n == 0 or not consecutive or others and not any(agree(values, a) for a in others):
+                then.append((n, values))
+        states = [s for k, s in enumerate(then) if s not in then[:k]][:MAX_EXCHANGES]
+    values: dict[str, str] = {}
+    if len(talk) != len(steps):
+        return "UNKNOWN"
+    for s, x in zip(steps, talk):
+        got = _arguments(s["send"], x[0])
+        if got is None or not agree(values, got):
+            return "UNKNOWN"
+        values.update(got)
+    return "FAIL" if any("answer" in s and x[1] and not any(_named(s["answer"], a) for a in x[1]) for s, x in zip(steps, talk)) else "UNKNOWN"
 
 
 def _wire(steps: Sequence[Mapping[str, Any]], wire: Sequence[Mapping[str, Any]] | None, *, consecutive: bool) -> tuple[str, str]:
-    """The steps in order in one conversation and about one subject (:func:`_subject`): each message sent, and answered first
-    with the answer the design states. For a machine they must follow each other directly among the messages about the same
-    subject. A conversation of exactly these messages with another answer to one: FAIL. Anything else: UNKNOWN, as
-    the test, not the candidate, decides what is sent."""
+    """The steps in order in one conversation and about one subject (:func:`_same`, or the arguments the steps name,
+    :func:`_by_argument`): each message sent, and answered first with the answer the design states. For a machine they must follow
+    each other directly among the messages about the same subject. A conversation of exactly these messages with another answer to
+    one: FAIL. Anything else: UNKNOWN, as the test, not the candidate, decides what is sent."""
     seen, wrong = [], []
     names = [s["send"] for s in steps]
+    explicit = any(_SLOT.search(n) for n in names)
     for talk in conversations(wire or ()):
+        seen.append(talk)
+        if explicit:
+            got = _by_argument(steps, talk, consecutive=consecutive)
+            if got == "PASS":
+                return "PASS", "the stated messages were answered as stated, in order"
+            wrong += [talk] if got == "FAIL" else []
+            continue
         about = [_subject(m, names) for m, _ in talk]
-        subjects = [s for s in dict.fromkeys(about) if s]
+        subjects = [s for n, s in enumerate(about) if s is not None and s not in about[:n]]
+        one = all(_same(a, b) for a in subjects for b in subjects)
         # with and without the messages that name no subject; everything only when there is one subject
-        runs = [talk] if len(subjects) < 2 else []
+        runs = [talk] if one else []
         for s in subjects:
-            runs += [[x for x, a in zip(talk, about) if a in keep] for keep in ((s, ""), (s,))]
+            runs += [[x for x, a in zip(talk, about) if a is None and free or a is not None and _same(s, a)] for free in (True, False)]
         for n, run in enumerate(runs):
             sent = lambda s, x: _named(s["send"], x[0])                                               # noqa: E731
             good = lambda s, x: sent(s, x) and ("answer" not in s or bool(x[1]) and _named(s["answer"], x[1][0]))   # noqa: E731
@@ -656,13 +851,13 @@ def _wire(steps: Sequence[Mapping[str, Any]], wire: Sequence[Mapping[str, Any]] 
             it = iter(run)
             if not consecutive and all(any(good(s, x) for x in it) for s in steps):
                 return "PASS", "the stated messages were answered as stated, in order"
-            if len(subjects) < 2 and n == 0 and len(run) == len(steps) and all(sent(s, x) for s, x in zip(steps, run)) and any(
+            if one and n == 0 and len(run) == len(steps) and all(sent(s, x) for s, x in zip(steps, run)) and any(
                     "answer" in s and x[1] and not any(_named(s["answer"], a) for a in x[1]) for s, x in zip(steps, run)):
                 wrong.append(run)
-        seen.append(talk)
     if wrong:
         return "FAIL", f"observed {wrong[0]}, the design states {[tuple(s.values()) for s in steps]}"
-    return "UNKNOWN", (f"no conversation shows {[tuple(s.values()) for s in steps]} about one subject (the first argument); "
+    return "UNKNOWN", (f"no conversation shows {[tuple(s.values()) for s in steps]} about one subject (every argument two messages both "
+                       "have; where they differ by design, its steps name them: SEND AUTH {res} -> OK); "
                        f"observed {seen[:3] or 'none'}")
 
 
@@ -730,7 +925,8 @@ def _values(body: Any, name: str, depth: int = 0) -> set[str]:
 def _flows(flows: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
     """Each flow within one test: a value the second operation did not show in a reading before the first one, and shows after it.
     Anything else is UNKNOWN: the test, not the candidate, decides what is read. The reading before is an answer of the
-    second operation without the value, or a 404 at the very path that shows it later."""
+    second operation without the value, or a 404, at the very path (and query) that shows it later; a thing that the first operation
+    made has no reading of its own before, there a reading of another one counts."""
     label = lambda s: f"{s['method']} {s['path']}#{s['field']}"                                       # noqa: E731
     missing = []
     for f in flows:
@@ -743,7 +939,7 @@ def _flows(flows: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[str, 
         shown = False
         for rows in tests.values():
             ok = lambda x: 200 <= x["status"] < 300                                                  # noqa: E731
-            reads = [(n, _segments(x["path"]), _values(x.get("body"), f["to"]["field"]) if ok(x) else None)
+            reads = [(n, (_segments(x["path"]), _query(x["path"])), _values(x.get("body"), f["to"]["field"]) if ok(x) else None)
                      for n, x in enumerate(rows) if _matches(f["to"], x) and (ok(x) or x["status"] == 404)]
             for n, x in enumerate(rows):
                 if not _matches(f["from"], x) or not ok(x):
@@ -751,8 +947,10 @@ def _flows(flows: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[str, 
                 before = [r for r in reads if r[0] < n]
                 put = _values(x.get("sent"), f["from"]["field"]) or _values(x.get("body"), f["from"]["field"])
                 put -= set().union(*(got or () for _, _, got in before))
+                made = _made(x.get("body"), _noun(_segments(x["path"])[-1]).lower()) if x["method"] == "POST" else set()
                 for m, at, got in reads:
-                    if m > n and any(b is not None or path == at for _, path, b in before):
+                    new = bool(made & set(at[0]))
+                    if m > n and any(path == at or new and b is not None for _, path, b in before):
                         ops = [op("PRODUCE", "producer", d) for d in sorted(put)] + [op("CONSUME", "consumer", d) for d in sorted(got or ())]
                         shown = shown or TB.check_data_flow(want, ops)["verdict"] == "PASS"
         if not shown:
@@ -868,6 +1066,31 @@ def wire_messages(interfaces: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     return out
 
 
+def message_fields(design: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """{message: the names of its fields, in order} of the design's messages over TCP that state them."""
+    out: dict[str, list[str]] = {}
+    for i in design:
+        sig = i.get("signature") or {}
+        if i.get("kind") != "PROTOCOL_MESSAGE" or sig.get("transport") != "TCP" or not sig.get("message"):
+            continue
+        fields = sig.get("fields")
+        names = [str(f.get("name") or "") if isinstance(f, Mapping) else str(f) for f in fields] if isinstance(fields, (list, tuple)) else \
+            [str(k) for k in fields] if isinstance(fields, Mapping) else [""]
+        names = [n for n in names if n.lower() not in _TYPE_KEYS]
+        if all(_SLOT.fullmatch("{" + n + "}") for n in names):
+            out[str(sig["message"])] = names
+    return out
+
+
+def with_arguments(sent: Sequence[str], design: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The messages as a step sends them. Where the design's messages do not all have the same fields, each one names its own ("AUTH
+    {res}"), so that the verifier knows which arguments are one value; otherwise they stand as they are."""
+    fields = message_fields(design)
+    if any(m not in fields for m in sent) or len({tuple(fields[m]) for m in sent}) < 2:
+        return list(sent)
+    return [" ".join([m, *("{" + f + "}" for f in fields[m])]) for m in sent]
+
+
 def _sent(criterion: Mapping[str, Any], words: Iterable[str]) -> list[str] | None:
     """The messages the given and then the when name, in order; None when the text leaves their order or number open."""
     alt = "|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True))
@@ -926,7 +1149,8 @@ def stated_on_wire(criterion: Mapping[str, Any], interfaces: Sequence[Mapping[st
         last = _answered(criterion)
         if len(sent) < 2 or last is None:
             return {}
-        return {"sequence": [f"SEND {m}" for m in sent[:-1]] + [f"SEND {sent[-1]} -> {last}"]}
+        said = with_arguments(sent, design)
+        return {"sequence": [f"SEND {m}" for m in said[:-1]] + [f"SEND {said[-1]} -> {last}"]}
     if len(machines) > 1 or not (run := _walk(machines[0], messages, sent)):
         return {}
     answers: dict[int, set[str]] = {n: {str(t["answer"])} for n, t in enumerate(machines[0]["signature"]["transitions"])
@@ -938,7 +1162,7 @@ def stated_on_wire(criterion: Mapping[str, Any], interfaces: Sequence[Mapping[st
             answers.setdefault(r[-1][0], set()).add(a)
     if any(len(answers.get(n, ())) != 1 for n, _ in run):
         return {}
-    return {"sequence": [f"SEND {m} -> {next(iter(answers[n]))}" for m, (n, _) in zip(sent, run)],
+    return {"sequence": [f"SEND {m} -> {next(iter(answers[n]))}" for m, (n, _) in zip(with_arguments(sent, design), run)],
             "state_changes": [" -> ".join([_start(machines[0]), *(s for _, s in run)])]}
 
 
@@ -957,12 +1181,14 @@ def submitted_behaviour(say: Mapping[str, Any], interfaces: Sequence[Mapping[str
     steps = wire_steps(say.get("sequence"))
     if len(paths) != 1 or not steps or not all("answer" in x for x in steps):
         return {}
-    run = _walk(machines[0], wire_messages(design), [x["send"] for x in steps])
+    run = _walk(machines[0], wire_messages(design), [_word(x["send"]) for x in steps])
     ts = (machines[0].get("signature") or {}).get("transitions") or ()
     if not run or paths[0] != [_start(machines[0]), *(s for _, s in run)] or any(
             str(ts[n].get("answer") or x["answer"]) != x["answer"] for (n, _), x in zip(run, steps)):
         return {}
-    return {"sequence": [f"SEND {x['send']} -> {x['answer']}" for x in steps], "state_changes": [" -> ".join(paths[0])]}
+    said = [x["send"] for x in steps]
+    said = said if any(map(_SLOT.search, said)) else with_arguments(said, design)
+    return {"sequence": [f"SEND {m} -> {x['answer']}" for m, x in zip(said, steps)], "state_changes": [" -> ".join(paths[0])]}
 
 
 def submitted_steps(say: Mapping[str, Any], interfaces: Sequence[Mapping[str, Any]]) -> list[str]:

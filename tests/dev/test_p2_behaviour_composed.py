@@ -505,3 +505,83 @@ _asmh_write()
     got = B.judge({"sequence": ["CONCURRENT 2 POST /seats/{id}/book -> 1x201 1x409", "FLOW POST /seats/{id}/book#who -> GET /seats/{id}/holder#holder"],
                    "expected": {}}, seen)
     assert {k: c["verdict"] for k, c in got["checks"].items()} == {"INTERLEAVING": "PASS", "DATA_FLOW_ASSERTION": "PASS"}, got
+
+
+ONE = {"expected": {"state_changes": ["DRAFT -> SUBMITTED"]}}
+
+
+def _get(n, path, body):
+    return row(n, "GET", path, body)
+
+
+@pytest.mark.parametrize("exchanges,verdict", [
+    # review of the fixes, FV1: what a query chose, whatever is the latest, and a thing that was made again
+    ([_get(0, "/lines?order=5", [{"id": 1, "state": "DRAFT"}]), _get(1, "/lines?order=6", [{"id": 1, "state": "SUBMITTED"}])], "UNKNOWN"),
+    ([_get(0, "/lines?order=5", [{"id": 1, "state": "DRAFT"}]), _get(1, "/lines?order=5&page=1", [{"id": 1, "state": "SUBMITTED"}])], "PASS"),
+    ([_get(0, "/orders/7", {"id": 7, "state": "DRAFT"}), _get(1, "/orders?customer=3", [{"id": 7, "state": "SUBMITTED"}])], "PASS"),
+    ([row(0, "POST", "/orders", {"id": 7}, 201), _get(1, "/orders?customer=3", [{"id": 7, "state": "DRAFT"}]),
+      row(2, "POST", "/orders/7/submit", {"id": 7, "state": "SUBMITTED"})], "PASS"),
+    ([_get(0, "/orders/latest", {"state": "DRAFT"}), _get(1, "/orders/latest", {"state": "SUBMITTED"})], "UNKNOWN"),
+    ([_get(0, "/orders/latest", {"number": 4, "open": True, "state": "DRAFT"}), _get(1, "/orders/latest", {"number": 4, "open": False, "state": "SUBMITTED"})],
+     "PASS"),
+    ([row(0, "POST", "/orders", {"id": 1, "state": "DRAFT"}, 201), row(1, "POST", "/orders/1/delete", None, 204),
+      row(2, "POST", "/orders", {"id": 1, "state": "SUBMITTED"}, 201)], "UNKNOWN"),
+    ([row(0, "POST", "/orders", {"id": 1, "state": "DRAFT"}, 201), row(1, "POST", "/orders", {"id": 1, "state": "SUBMITTED"}, 201)], "UNKNOWN"),
+    # FV4: a second state field, a number with a field that follows the state, a status beside the data
+    ([_get(n, "/orders/7", {"id": 7, "state": s, "payment_status": "UNPAID"}) for n, s in enumerate(THREE[:2])], "PASS"),
+    ([_get(n, "/orders/7", {"number": "7", "state": s, "editable": n == 0}) for n, s in enumerate(THREE[:2])], "PASS"),
+    ([_get(n, "/orders/7", {"status": "success", "data": {"id": 7, "state": s}}) for n, s in enumerate(THREE[:2])], "PASS"),
+])
+def test_what_makes_two_answers_be_about_one_thing(exchanges, verdict):
+    got = B.judge(ONE, exchanges)
+    assert got["checks"]["TRANSITION_SEQUENCE"]["verdict"] == verdict, got
+
+
+def test_two_requests_that_name_different_ids_are_no_order_of_steps():
+    v = lambda seq, *ex: B.judge({"sequence": seq, "expected": {}}, list(ex))["checks"]["MESSAGE_SEQUENCE"]["verdict"]     # noqa: E731
+    post = lambda n, path, sent=None, body=None: row(n, "POST", path, body or {}, 201, sent=sent)                         # noqa: E731
+    pay = ["POST /payments", "POST /shipments"]
+    for a, b, want in (({"order_id": 1}, {"order_id": 2}, "UNKNOWN"), ({"order_id": 1}, {"order_id": 1}, "PASS"), ({"orderId": 1}, {"order": {"id": 2}}, "UNKNOWN"),
+                       ({"order": 1}, {"order": 2}, "UNKNOWN"), ({"amount": 5}, {"address": "x"}, "PASS"),
+                       ({"order_id": 1, "approver_id": 7}, {"order_id": 1, "approver_id": 8}, "PASS"),          # two people, one order
+                       ({"order_id": 1, "user_id": 7}, {"order_id": 2, "user_id": 7}, "UNKNOWN")):
+        assert v(pay, post(0, "/payments", a), post(1, "/shipments", b)) == want, (a, b)
+    assert v(pay, post(0, "/payments?order=1"), post(1, "/shipments?order=2")) == "UNKNOWN"
+    assert v(pay, post(0, "/payments", {"cart": 3}, {"order_id": 1}), post(1, "/shipments", {"order_id": 2})) == "UNKNOWN"
+    assert v(pay, post(0, "/payments", None, {"payment_id": 1, "event_id": 4}), post(1, "/shipments", None, {"event_id": 5})) == "PASS"
+    made = ["POST /orders", "POST /payments"]
+    assert v(made, post(0, "/orders", {}, {"id": 5}), post(1, "/payments", {"order_id": 9})) == "UNKNOWN"
+    assert v(made, post(0, "/orders", {}, {"id": 5}), post(1, "/payments", {"order_id": "5"})) == "PASS"
+    two = ["POST /customers/{id}/activate", "POST /orders/{id}/submit"]                          # {id} of two collections
+    assert v(two, post(0, "/customers/3/activate"), post(1, "/orders/8/submit")) == "PASS"
+    assert v(two, post(0, "/customers/3/activate"), post(1, "/orders/8/submit", {"customer_id": 4})) == "UNKNOWN"
+
+
+def test_a_flow_is_read_before_and_after_at_one_place():
+    c = {"sequence": ["FLOW POST /transfers#amount -> GET /accounts/{id}#balance"], "expected": {}}
+    put = row(1, "POST", "/transfers", {"id": 9}, 201, sent={"amount": 100})
+    v = lambda a, b, c=c, put=put: B.judge(c, [_get(0, a, {"balance": 0}), put, _get(2, b, {"balance": 100})])["checks"]["DATA_FLOW_ASSERTION"]["verdict"]  # noqa: E731
+    assert v("/accounts/1", "/accounts/2") == "UNKNOWN" and v("/accounts/2", "/accounts/2") == "PASS"
+    assert v("/accounts/2?day=1", "/accounts/2") == "UNKNOWN"
+    new = {"sequence": ["FLOW POST /accounts#amount -> GET /accounts/{id}#balance"], "expected": {}}             # it did not exist before
+    assert v("/accounts/1", "/accounts/9", new, row(1, "POST", "/accounts", {"id": 9}, 201, sent={"amount": 100})) == "PASS"
+
+
+def test_messages_with_different_fields_name_them_and_the_same_name_is_one_value():
+    talk = lambda *said: [{"n": n, "test": "t", "conn": 1, "way": "SR"[n % 2], "text": t + "\n"} for n, t in enumerate(said)]     # noqa: E731
+    v = lambda c, *said: set(r["verdict"] for r in B.judge(c, [], talk(*said))["checks"].values())                       # noqa: E731
+    seq = ["SEND ATTACH {ue} -> CHALLENGE", "SEND AUTH {res} -> ACCEPT", "SEND DETACH {ue} -> OK"]
+    c = {"sequence": seq, "expected": {"state_changes": ["OFF -> CHALLENGED -> ON -> OFF"]}}
+    assert v(c, "ATTACH ue1", "CHALLENGE n", "AUTH r", "ACCEPT", "DETACH ue1", "OK") == {"PASS"}
+    assert v(c, "ATTACH ue1", "CHALLENGE n", "AUTH r", "ACCEPT", "DETACH ue2", "OK") == {"UNKNOWN"}
+    assert v(c, "ATTACH ue1", "CHALLENGE n", "AUTH r", "REJECT", "DETACH ue1", "OK") == {"FAIL"}
+    assert v(c, "ATTACH ue1", "CHALLENGE n", "RESET", "OK", "AUTH r", "ACCEPT", "DETACH ue1", "OK") == {"PASS", "UNKNOWN"}    # what RESET did is not known
+    js = lambda t, **k: json.dumps({"type": t, **k})                                                                  # noqa: E731
+    assert v(c, js("ATTACH", ue=1), js("CHALLENGE"), js("AUTH", ue=1, res="x"), js("ACCEPT"), js("DETACH", ue=1), js("OK")) == {"PASS"}
+    plain = {"sequence": ["SEND ATTACH -> CHALLENGE", "SEND AUTH -> ACCEPT"], "expected": {}}
+    assert v(plain, js("ATTACH", ue=1), js("CHALLENGE"), js("AUTH", ue=1, res="x"), js("ACCEPT")) == {"PASS"}
+    assert v(plain, "ATTACH v1 ue1", "CHALLENGE", "AUTH v1 ue2", "ACCEPT") == {"UNKNOWN"}
+    # the compiler writes the names itself when the fields of the messages differ, and leaves them out when they do not
+    msg = lambda m, *f: {"id": m, "kind": "PROTOCOL_MESSAGE", "signature": {"transport": "TCP", "message": m, "fields": [{"name": x} for x in f]}}  # noqa: E731
+    assert B.with_arguments(["ATTACH", "AUTH"], [msg("ATTACH", "ue"), msg("AUTH", "res")]) == ["ATTACH {ue}", "AUTH {res}"]
+    assert B.with_arguments(["ATTACH", "DETACH"], [msg("ATTACH", "ue"), msg("DETACH", "ue")]) == ["ATTACH", "DETACH"]
