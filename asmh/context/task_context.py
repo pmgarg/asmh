@@ -313,6 +313,12 @@ CLI_CRITERION_RULE = (
     "command and checks what it produces. Never declare a criterion the service serves over the network as "
     "CLI_COMMAND; it is refused.")
 
+# CR-0053: product validation judges a printing command by what it prints only when the approved design declares it pure.
+CLI_OUTPUT_RULE = (
+    "\nA CLI_COMMAND that only reads its input and prints or exits states semantics.pure true, state_effects [] and every "
+    "exit status in signature.exit_codes; one that writes, installs or packages anything states its state_effects and is "
+    "verified by the files it leaves, whatever it prints." if RUNTIME_PHASE >= 2 else "")
+
 # Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
 # REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
 INTERFACE_RULE = ("Send each `interface_contract.update` only after your `design_compilation.submit` is ACCEPTED, with "
@@ -390,7 +396,7 @@ DELIVERABLES: dict[str, str] = {
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
-              + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
+              + CLI_CRITERION_RULE + CLI_OUTPUT_RULE + "\n" + INTERFACE_RULE
               + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE + REALISATION_RULE + PROTOCOL_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "

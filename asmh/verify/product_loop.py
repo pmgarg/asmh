@@ -346,7 +346,7 @@ class ProductValidation:
             if rid not in reqs:
                 why.append(f"{crit}: its requirement has no APPROVED version")
                 continue
-            seen = cli_observations(m, crit, checks=self.phase2 is not None)
+            seen = cli_observations(m, crit, checks=self.phase2 is not None, interfaces=comp.get("interfaces"))
             js = [(k, j) for k, xs in zip(("journeys", "checks"), seen) for j in xs]
             if not js:
                 why.append(f"{crit}: no mandatory journey runs a declared CLI command and then checks its file")

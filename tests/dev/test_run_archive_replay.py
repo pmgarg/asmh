@@ -134,7 +134,7 @@ def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, 
     _copy(src, root, "t2")
     r = replay(root)
     assert not r["ok"] and {x["handle"] for x in r["false_refusals"]} >= {h}
-    assert all(x["classification"] == "REGRESSION" and x["refused_by"] == ["operation"] for x in r["false_refusals"])
+    assert all(x["classification"] == "REGRESSION" and x["refused_by"] == ["operation"] for x in r["false_refusals"]), r["false_refusals"]
 
     # 2. the same refusal when an UNSIGNED entry invalidates the evidence or names the test as defective: checkpoint
     #    22 FEVALS-05 (owner 2026-12-18), a plain entry releases nothing (the case still blocks); only an owner-signed

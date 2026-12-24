@@ -87,7 +87,7 @@ def _close(src: bytes, i: int) -> int:
 
 def _views(src: bytes) -> list[bytearray]:
     """One copy per branch number, directives of conditionals blanked, the other branches blanked."""
-    lines, pos = [], 0
+    lines = []
     for m in _TOKEN.finditer(src):
         if (d := _DIRECTIVE.match(m[0])) and m[0].lstrip()[:1] == b"#":
             lines.append((m.start(), m.end(), d[1].decode()))

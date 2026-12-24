@@ -1097,7 +1097,7 @@ class DesignStageController:
     @staticmethod
     def _live_task(view, project_id: str, kind: str) -> bool:
         return any(t.data.get("project_id") == project_id and t.data.get("kind") == kind
-                   and t.state not in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED")
+                   and t.state not in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
                    for t in view.projections("task"))
 
     @staticmethod
@@ -1133,7 +1133,7 @@ class DesignStageController:
                 and t.data.get("kind") == kind
                 and any(isinstance(r, Mapping) and r.get("record") == rid and r.get("digest") == dig
                         for r in (thaw(t.data).get("reason") or ()))]
-        return bool(mine) and all(t.state in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED") for t in mine)
+        return bool(mine) and all(t.state in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL") for t in mine)
 
     @staticmethod
     def _decision_checks(view, approval_id: str) -> dict:

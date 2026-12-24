@@ -155,24 +155,42 @@ def runs_cli_then_file(journey: Mapping, manifest) -> bool:
     return False
 
 
-def judges_cli_output(check: Mapping, manifest) -> bool:
-    """A CLI channel check of a command-line product (category CLI_TOOL) that runs only commands the manifest declares and judges
-    what they print or their exit status by a deterministic oracle: the observable result of a command that writes no file."""
+def judges_cli_output(check: Mapping, manifest, realisers: Iterable[Mapping]) -> bool:
+    """A CLI channel check of a command-line product (category CLI_TOOL) whose deterministic oracle judges what a declared command
+    says. What kind of criterion it is comes from the approved design, never from the manifest: every interface that realises
+    it (``realisers``) is declared PURE there. A command that writes, installs or packages keeps CR-0018's journey, since it
+    could do nothing and still print or exit as expected. An oracle a silent command would satisfy does not count: an empty
+    expected output, a property of one value, or an exit status other than an error code the design declares."""
+    realisers = list(realisers)
+    if not realisers or any(interface_state(i) != "PURE" for i in realisers):
+        return False
     if ((manifest or {}).get("profile") or {}).get("category") != "CLI_TOOL" or check.get("channel") != "CLI":
         return False
     cmds, acts, o = cli_commands(manifest), check.get("actions") or [], check.get("oracle") or {}
-    return bool(acts) and all(isinstance(a, Mapping) and a.get("op") == "cli" and a.get("command") in cmds for a in acts) \
-        and o.get("type") in ("EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL") \
-        and str(o.get("field")).split(".")[0] in ("exit_code", "stdout", "stderr", "json")
+    if not acts or not all(isinstance(a, Mapping) and a.get("op") == "cli" and a.get("command") in cmds for a in acts):
+        return False
+    kind, field = o.get("type"), str(o.get("field")).split(".")[0]
+    if field == "exit_code":
+        declared = {c for i in realisers for c in (i.get("signature") or {}).get("exit_codes") or () if type(c) is int and c != 0}
+        return kind == "EXPECTED_OUTPUT" and type(o.get("expected")) is int and o["expected"] in declared
+    if field not in ("stdout", "stderr", "json"):
+        return False
+    if kind == "EXPECTED_OUTPUT":
+        return o.get("expected") not in (None, "", b"")
+    if kind == "PROPERTY":
+        return o.get("property") in OR.PROPERTIES and len(acts) > 1
+    return kind in ("NUMERICAL", "DIFFERENTIAL")
 
 
-def cli_observations(manifest, criterion: str, *, checks: bool) -> tuple[list[Mapping], list[Mapping]]:
+def cli_observations(manifest, criterion: str, *, checks: bool, interfaces=None) -> tuple[list[Mapping], list[Mapping]]:
     """The mandatory (journeys, checks) that observe a CLI-only criterion. ``checks``: a phase 2 control plane, whose CLI adapter
-    runs the installed command itself (asmh.verify.cli_runtime); phase 1 has journeys only (CR-0018)."""
+    runs the installed command itself (asmh.verify.cli_runtime); phase 1 has journeys only (CR-0018). ``interfaces``: the
+    approved design's, which say whether the criterion is about a command's output (judges_cli_output)."""
     named = lambda k: [x for x in (manifest or {}).get(k) or [] if isinstance(x, Mapping) and x.get("mandatory", True)  # noqa: E731
                        and criterion in (x.get("criteria") or ())]
+    real = [i for i in interfaces or () if isinstance(i, Mapping) and criterion in map(str, i.get("realises") or ())]
     return [j for j in named("journeys") if runs_cli_then_file(j, manifest)], \
-        [c for c in named("checks") if judges_cli_output(c, manifest)] if checks else []
+        [c for c in named("checks") if judges_cli_output(c, manifest, real)] if checks else []
 
 
 def cli_only_errors(manifest, approved_interfaces, attested: Callable[[Mapping], bool],
@@ -196,11 +214,13 @@ def cli_only_errors(manifest, approved_interfaces, attested: Callable[[Mapping],
     if both:
         E.append(f"FR-VR-36 (CR-0018): the approved design declares {both} CLI-only, but the manifest serves them in "
                  "interfaces.api; an interface the running service exposes is verified by a protected test")
-    miss = sorted(c for c in cli_only if not any(attested(x) for xs in cli_observations(manifest, c, checks=cli_checks) for x in xs))
+    miss = sorted(c for c in cli_only if not any(attested(x) for xs in cli_observations(
+        manifest, c, checks=cli_checks, interfaces=approved_interfaces) for x in xs))
     if miss:
         E.append(f"FR-VR-36 (CR-0018): CLI-only criteria {miss} have no mandatory QA-attested journey that runs a declared "
                  "CLI command and then checks the file it writes" +
-                 (", nor a check of a declared command's output (CLI_TOOL)" if cli_checks else ""))
+                 (", nor, for a command the design declares pure, a check of its output or declared error code (CLI_TOOL)"
+                  if cli_checks else ""))
     return E
 
 

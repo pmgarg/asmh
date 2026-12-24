@@ -225,7 +225,8 @@ def test_command_resolution_follows_the_declared_argv_contract():
 
 # ------------------------------------------------------------------ phase 2: a CLI-only criterion judged by the command's own output
 CMD = {"id": "IF-1", "kind": "CLI_COMMAND", "name": "numstat", "signature": {"command": "numstat", "arguments": [], "exit_codes": [0, 2]},
-       "realises": [C1]}
+       "realises": [C1], "semantics": {"pure": True, "state_effects": []}}
+INSTALL = {**CMD, "id": "IF-2", "name": "install.sh", "semantics": {"state_effects": ["install target"]}}
 
 
 @pytest.mark.parametrize("change, ok", [
@@ -237,7 +238,15 @@ CMD = {"id": "IF-1", "kind": "CLI_COMMAND", "name": "numstat", "signature": {"co
     (lambda m, c: c["oracle"].update(field="latency_ms"), False),                           # not what the command says
     (lambda m, c: c["oracle"].update(type="JUDGED"), False),
     (lambda m, c: m["profile"].update(category="SERVICE"), False),                          # a service's install script: CR-0018's journey
-], ids=["ok", "optional", "no-criterion", "no-action", "undeclared", "timing", "judged", "service"])
+    (lambda m, c: c["oracle"].update(expected=0), False),                                   # a command that does nothing exits 0 too
+    (lambda m, c: c["oracle"].update(expected=7), False),                                   # not an error code the design declares
+    (lambda m, c: c["oracle"].update(field="stdout", expected="5\n"), True),
+    (lambda m, c: c["oracle"].update(field="stdout", expected=""), False),
+    (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "stderr"}), False),         # names no property
+    (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "stdout", "property": "equal"}), False),     # of one value
+    (lambda m, c: c.update(oracle={"type": "PROPERTY", "field": "stdout", "property": "equal"}, actions=c["actions"] * 2), True),
+], ids=["ok", "optional", "no-criterion", "no-action", "undeclared", "timing", "judged", "service", "exit-zero", "undeclared-code",
+        "stdout", "empty-stdout", "no-property", "property-of-one", "property-of-two"])
 def test_only_an_attested_check_of_a_declared_commands_output_covers_a_cli_only_criterion(change, ok):
     m = manifest()
     m["checks"] = m["checks"][2:3]                                                          # invalid-input-exit
@@ -245,3 +254,15 @@ def test_only_an_attested_check_of_a_declared_commands_output_covers_a_cli_only_
     errors = lambda **kw: cli_only_errors(m, (CMD,), kw.pop("attested", lambda o: True), **kw)  # noqa: E731
     assert (errors(cli_checks=True) == []) is ok
     assert errors(cli_checks=True, attested=lambda o: False) and errors()                   # unattested; and phase 1 as before
+
+
+@pytest.mark.parametrize("interfaces", [
+    (INSTALL,), (CMD, INSTALL), ({**CMD, "semantics": {}},), ({**CMD, "semantics": {"pure": True}},),
+], ids=["installer", "command-and-installer", "undeclared", "effects-unstated"])
+def test_output_never_covers_a_criterion_the_approved_design_does_not_declare_pure(interfaces):
+    """CR-0018 item 5: a script that writes nothing and exits as expected must fail, so a criterion about files, packaging or
+    installation keeps its journey; which kind it is comes from the approved design, not from the manifest."""
+    m = manifest()
+    m["checks"] = m["checks"][:1] + m["checks"][2:3]
+    assert not cli_only_errors(m, (CMD,), lambda o: True, cli_checks=True)
+    assert cli_only_errors(m, interfaces, lambda o: True, cli_checks=True)
