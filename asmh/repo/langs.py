@@ -107,6 +107,7 @@ class Extract:
     errors: list[int] = field(default_factory=list)                       # lines of syntax errors
     exports: list[str] = field(default_factory=list)                      # explicit export lists (__all__)
     bindings: dict[str, tuple[str, int]] = field(default_factory=dict)    # local name -> (import target, level)
+    outside_macros: set[str] = field(default_factory=set)                 # C, C++: names read as macros the repository does not define
 
 
 def _text(n: ts.Node | None) -> str:
@@ -268,7 +269,7 @@ def extract(lang: str, src: bytes, macros: Mapping[bytes, set[str]] | None = Non
         return _extract_proto(src)
     ex = _extract(lang, src)
     if ex.errors and lang in ("c", "cpp"):
-        texts, aside = cmacros.views(src, macros or {})
+        texts, aside, types, foreign = cmacros.views(src, macros or {})
         seen: list[Extract] = []
         for t in texts:
             seen.append(_extract(lang, t))
@@ -279,9 +280,9 @@ def extract(lang: str, src: bytes, macros: Mapping[bytes, set[str]] | None = Non
                 merged = {repr(v): v for x in seen for v in getattr(x, part)}
                 setattr(ex, part, list(merged.values()))
             ex.bindings = {k: v for x in seen for k, v in x.bindings.items()}
-            ex.uses += [Use(None, name, "REF", line) for name, line in dict.fromkeys(aside)]
+            ex.uses += [Use(None, name, "REF", line) for name, line in dict.fromkeys(aside + types)]
             ex.dynamic += [(None, "MACRO_OR_TEMPLATE", line, f"macro {name}") for name, line in dict.fromkeys(aside)]
-            ex.errors = []
+            ex.errors, ex.outside_macros = [], foreign
     return ex
 
 

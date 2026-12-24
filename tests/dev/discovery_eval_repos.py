@@ -2,13 +2,13 @@
 brownfield projects of evals/corpus are git commits on github.com, fetched into a cache and checked against their pinned tree hash,
 and SLICE-2's simdjson v3.9.4 needs its source and its one offline test dependency.
 
-    ASMH_EVAL_REPO_CACHE=<dir> ASMH_SIMDJSON_GIT=<git dir with the pinned commit> ASMH_SIMDJSON_DATA=<simdjson-data checkout> \\
-        .venv/bin/python -m pytest -q -p no:cacheprovider tests/dev/discovery_eval_repos.py
+    tools/discovery_eval_repos.sh CACHE_DIR -s        # fetches the pinned commits, then runs this file
 
 A repository whose source is not given fails: a run that covers fewer repositories than the acceptance test names must not be green.
 Nobody has admitted simdjson-data (its licence is unknown): this measures discovery only and is no slice evidence."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -18,6 +18,7 @@ import pytest
 
 from asmh.evals.api import load_protocol
 from asmh.evals.corpus import load_corpus
+from asmh.verify.native_verify import NATIVE_IMAGE
 from tests.dev.discovery_world import CORPUS, commit_tree, eval_repository, index_and_run
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 
@@ -61,9 +62,43 @@ def test_simdjsons_discovered_commands_succeed(simdjson, tmp_path, producer, ver
 
 
 def test_every_source_file_of_simdjson_is_parsed(simdjson, tmp_path):
-    """RED at the time of writing: 437 of 449. Two files are no valid C++ on purpose (compile-failure examples and fuzz fragments), the
-    others use compiler vector keywords or template forms the Tree-sitter C++ grammar has no rule for. The index names each."""
+    """RED until the owner decides: 447 of 449. The two left are no valid C++ (the next test proves it with the compiler); the index names
+    each. CR draft simdjson-unparsable-files asks for a named exception; AT-FR-RU-01 says 100 %, so this stays a failure until then."""
     from asmh.repo.api import build_index
     repo = tmp_path / "repo"
     shutil.copytree(simdjson, repo)
-    covered({"coverage": build_index(repo, commit_tree(repo)).coverage()})
+    ix = build_index(repo, commit_tree(repo))
+    print("\n" + "\n".join(f"{p}: {ix.unparsed[p]}" for p in ix.coverage()["unparsed"]))
+    covered({"coverage": ix.coverage()})
+
+
+# the two files: (sha256, Git blob, how the pinned compiler judges it)
+TYPO = "include/simdjson/generic/ondemand/json_path_to_pointer_conversion-inl.h"
+EXAMPLE = "tests/compilation_failure_tests/example_compiletest.cpp"
+NOT_CXX = {TYPO: "3a5154a3fefe2cc5b2660035ad0ef9c74da4deae6272903c55935888b80582b0",
+           EXAMPLE: "7d0d798b465189a36eeceb01ac69b0e06ad2e4ed80a4598d698d9a8f242ce560"}
+
+
+def compiler(repo: Path, script: str) -> tuple[int, str]:
+    r = subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{repo}:/s:ro", "-w", "/s", NATIVE_IMAGE, "sh", "-c", script],
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_the_two_unparsed_files_of_simdjson_are_no_valid_cxx(simdjson):
+    assert {p: hashlib.sha256((simdjson / p).read_bytes()).hexdigest() for p in NOT_CXX} == NOT_CXX
+    # the header alone, the names it uses given: a missing parenthesis in line 16 and one closing brace too many in line 65
+    given = "printf '#include <string>\\n#include <string_view>\\ntemplate <class T> using simdjson_result = T;\\n' > /tmp/given.h && "
+    flags = "-std=c++17 -fsyntax-only -Dsimdjson_inline=inline -DSIMDJSON_CONDITIONAL_INCLUDE -include /tmp/given.h -x c++"
+    code, said = compiler(simdjson, f"{given} g++ {flags} {TYPO}")
+    print("\n" + said)
+    assert code == 1 and "16:82: error: expected" in said and "65:1: error: expected declaration before" in said
+    code, said = compiler(simdjson, f"{given} sed \"16s/'\\[') {{/'[')) {{/; 65d\" {TYPO} > /tmp/h.h && g++ {flags} /tmp/h.h")
+    assert code == 0, said                                    # with those two characters right it is valid: nothing else is wrong
+    includes = subprocess.run(["grep", "-rlE", f"^[[:space:]]*#[[:space:]]*include.*{Path(TYPO).name}", str(simdjson)], capture_output=True, text=True)
+    print("included by", includes.stdout.replace(str(simdjson) + "/", "").split())
+    # the example: valid in the configuration that must compile, refused on purpose in the other
+    assert compiler(simdjson, f"g++ -std=c++17 -fsyntax-only {EXAMPLE}")[0] == 0
+    code, said = compiler(simdjson, f"g++ -std=c++17 -fsyntax-only -DCOMPILATION_TEST_USE_FAILING_CODE=1 {EXAMPLE}")
+    print(said)
+    assert code == 1 and "13:5: error: 'xxx' was not declared" in said

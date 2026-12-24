@@ -405,8 +405,8 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
     ix.library = _is_library(files, read)
     gomod = _go_module(files, read)
     extracts: dict[str, Extract] = {}
-    known = cmacros.macros(read(p) for p in sorted(files) if EXTENSIONS.get(os.path.splitext(p)[1].lower()) in ("c", "cpp")
-                           and (rootp / p).is_file())
+    native = [p for p in sorted(files) if EXTENSIONS.get(os.path.splitext(p)[1].lower()) in ("c", "cpp") and (rootp / p).is_file()]
+    known = cmacros.macros(map(read, native))
     for p in sorted(files):
         role = _role(p)
         lang = EXTENSIONS.get(os.path.splitext(p)[1].lower())
@@ -438,6 +438,12 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
         head = b"\n".join(data.splitlines()[:8]).decode("utf-8", "replace")
         if GENERATED_MARK.search(head) or GENERATED_SUFFIX.search(p):
             ix.files[p]["generated"] = True
+    # `name(..) {` was read as a macro of a header outside the repository: a file where nothing shows that stays unparsed
+    outside = {n for ex in extracts.values() for n in ex.outside_macros}
+    wrong = cmacros.not_outside(outside, {p: read(p) for p in native}, files) if outside else set()
+    for p, ex in extracts.items():
+        if bad := sorted(ex.outside_macros & wrong):
+            ix.unparsed[p] = f"syntax errors: a block follows the call of {', '.join(bad)}, which is no known macro"[:300]
     _symbols(ix, extracts)
     _link(ix, extracts, files, gomod)
     return ix
