@@ -1,0 +1,70 @@
+# CR-0012 (APPROVED 2026-12-13 10:21 UTC, owner conditions C1-C6 10:22 UTC): the frozen decision rule of the
+# evaluation operator. Deterministic code only (asmh/evals/operator.py), no model call. Its digest is part of the
+# vertical-slice protocol (human_steps.operator_rule_digest), so any change here changes the protocol digest and
+# needs the owner's approval of the new digest before any trial (C2). Version 2: amendments 1 and 2 (owner cards
+# 2026-12-13 10:52 and 10:53 UTC): spec submission, request acceptance by the trial runner, TEST_REVIEW.
+# Version 3: amendment 3 (owner cards 2026-12-13 11:56 and 12:00 UTC): the operator registers the runtime manifest a
+# human QA pre-attested for the slice (never attests); exact bidirectional criterion match, else human QA.
+# Version 4: amendment 4 (owner card 2026-12-15 02:20 UTC "Yes, recorded and audited"): a SPEC grant acknowledges
+# exactly the UNVALIDATED assumptions the project's elicitation report recorded (none other), the acknowledgement is in
+# the operator's decision record, and the decision is in the owner audit population like every other.
+# Version 5: CR-0024 (owner card 2026-12-17 02:37 UTC "Label dev runs as weaker" + 8 conditions): a TEST_REVIEW grant
+# also needs the verification controller's deterministic analysis of the exact test body to pass (assertion on observed
+# output, the obligation's operation, every explicit criterion value, a negative case for a refusal/error/limit
+# criterion, the route) and the test not to PASS a null candidate (unless it declares a disk expectation). The
+# operator's review is AUTOMATED_RULE, never a human semantic review: it never satisfies qualification or acceptance.
+# Version 6: checkpoint 19 review CP19-02 (2026-12-17): `vacuity_verified` replaces `not_vacuous_on_null_candidates`.
+# The test's vacuity must be VERIFIED for exactly the reviewed body by the controller's null-candidate runs (D's
+# vacuity_verdict): nothing recorded, a stale or other-body result, UNAVAILABLE and VACUOUS all refuse, and a disk
+# expectation no longer exempts a VACUOUS result. Version 5 let unperformed checks pass; that is withdrawn.
+# Version 7, phase 2 only (owner decision 1 of 2026-12-24): the independent tester also writes the tests of the tier 1
+# obligations of a design the phase 2 compiler wrote; a TEST_REVIEW of such a test is granted under exactly the same
+# checks. Version 6 stays the phase 1 rule. In force only for a protocol the owner approved with THIS file's digest.
+id: ASMH-EVAL-OPERATOR-RULE
+version: 7
+cr: CR-0012
+principal: {id: asmh-eval-operator, kind: service}
+scope: evaluation projects only (project data `evaluation` set by asmh-trial-runner at creation, owner-approved protocol digest carrying this rule's digest)
+decides:
+  - kind: DISCOVERY
+    role: owner
+    grant_when: [discovery_report_k5_valid, discovery_report_has_journeys_and_seeds]
+  - kind: SPEC
+    role: owner
+    grant_when: [requirement_review_all_pass, no_quality_defects, every_criterion_given_when_then,
+                 assumptions_recorded]      # amendment 4: every UNVALIDATED assumption is in the elicitation report
+    acknowledges: recorded_unvalidated_assumptions   # amendment 4: written into the decision record; audited
+  - kind: REVIEW
+    role: reviewer
+    subjects: [research_plan, design_compilation]
+    grant_when: [subject_record_current, research_plan_k5_valid, design_compilation_k5_valid, design_coverage_complete]
+  - kind: TEST_REVIEW
+    role: reviewer
+    subjects: [protected_test]
+    grant_when: [test_admitted, test_binds_exact_body_and_current_requirement, obligation_tier_of_reviewed_current_design,
+                 criterion_within_obligation, authored_without_candidate,
+                 test_analysis_passes, vacuity_verified]       # version 5 CR-0024 C3-C5; version 6 CP19-02
+    obligation_tiers: {compiled_design: [1, 2], other_design: [2]}      # version 7
+    semantic_review: AUTOMATED_RULE      # CR-0024 C1/C2: recorded in the decision; never qualifying
+acts:                      # non-approval human acts (amendment 1)
+  - act: REQUEST_ACCEPT
+    by: asmh-trial-runner
+    when: at project creation, together with the evaluation data; never later, never by another identity
+  - act: SPEC_SUBMIT
+    by: asmh-eval-operator
+    when: [automated_review_attached_to_current_version, requirement_review_all_pass, no_quality_defects,
+           every_criterion_given_when_then, operator_not_author]
+  - act: REGISTER_MANIFEST       # amendment 3; registrar only, the human QA stays the attester (K07)
+    by: asmh-eval-operator
+    when: [trial_names_a_protocol_slice, slice_qa_manifest_bound_in_protocol, preattested_template_available,
+           first_registration_for_this_project, registered_by_d]      # D refuses unless template and obligation digests are the protocol's, the attester
+                                 # is a human with the qa role, coverage is exact both ways (NFC, whitespace collapse,
+                                 # trim; no case folding), requirements current, project = this trial
+    otherwise: leave_for_human_qa   # the human QA's minutes are charged to arm F (protocol human_steps.qa_manifest)
+always: [operator_not_requester_or_author]
+otherwise: leave_open      # any other kind or role: the approval stays REQUESTED and expires (expiry counts as deny)
+deny_when_a_check_fails: true
+audit:
+  sample_fraction: 0.10
+  sample_minimum: 3
+  disagreement: blocks_qualification_of_affected_trials_until_independently_resolved

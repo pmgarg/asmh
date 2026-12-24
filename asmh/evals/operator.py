@@ -47,9 +47,28 @@ PENDING = "PENDING"
 TIER_CHECK = "obligation_tier2_of_reviewed_current_design"
 
 
-def load_rule() -> dict:
-    return yaml.safe_load(resources.files("asmh.evals").joinpath("contracts", "eval-operator-rule.yaml")
-                          .read_text(encoding="utf-8"))
+PHASE2_TIER_CHECK = "obligation_tier_of_reviewed_current_design"
+RULE_FILES = {1: "eval-operator-rule.yaml", 2: "eval-operator-rule-phase2.yaml"}
+
+
+def load_rule(phase: int = 1) -> dict:
+    """The frozen rule of a phase: version 6, or from phase 2 version 7 (owner decision 1 of 2026-12-24)."""
+    return yaml.safe_load(resources.files("asmh.evals").joinpath("contracts", RULE_FILES[phase]).read_text(encoding="utf-8"))
+
+
+def protocol_rule(protocol: Mapping[str, Any]) -> dict:
+    """The shipped rule a protocol carries by digest. Version 7 applies only when the protocol names exactly its digest, and
+    RuleCheck then needs the owner's signed approval of that protocol; any other digest gets version 6, which RuleCheck
+    refuses as stale unless the protocol carries it."""
+    want = (protocol.get("human_steps") or {}).get("operator_rule_digest")
+    phase2 = load_rule(2)
+    return phase2 if want == rule_digest(phase2) else load_rule()
+
+
+def obligation_tiers(rule: Mapping[str, Any], compiled: bool) -> tuple[int, ...]:
+    """The obligation tiers whose tests the rule admits; tier 2 alone unless the rule says otherwise for this design."""
+    entry = next((d for d in rule["decides"] if d["kind"] == "TEST_REVIEW"), {})
+    return tuple((entry.get("obligation_tiers") or {}).get("compiled_design" if compiled else "other_design") or (2,))
 
 
 def rule_digest(rule: Mapping[str, Any] | None = None) -> str:
@@ -70,7 +89,11 @@ class RuleCheck:
     this as their `operator_rule_current` port; the operator checks it again before each decision."""
     protocol: Mapping[str, Any]
     review: ProtocolReview | None
-    rule: Mapping[str, Any] = field(default_factory=load_rule)
+    rule: Mapping[str, Any] | None = None          # None: the shipped rule the protocol names (protocol_rule)
+
+    def __post_init__(self) -> None:
+        if self.rule is None:
+            object.__setattr__(self, "rule", protocol_rule(self.protocol))
 
     @property
     def rule_digest(self) -> str:
@@ -144,6 +167,8 @@ class EvaluationOperator:
         self.rule = rule_check.rule
         self.digest = rule_digest(self.rule)
         self.pairs = allowed_pairs(self.rule)
+        named = next((d["grant_when"] for d in self.rule["decides"] if d["kind"] == "TEST_REVIEW"), ())
+        self.tier_check = PHASE2_TIER_CHECK if PHASE2_TIER_CHECK in named else TIER_CHECK
         self.log: list[OperatorDecision] = []
         self._acted: set[tuple[str, str]] = set()
 
@@ -178,7 +203,7 @@ class EvaluationOperator:
             compiled = kind == "TEST_REVIEW" and _compiled_tier1(ReadView(u), pid, facts)
         failed = {k: v for k, v in checks.items() if v}
         if compiled and set(failed) == {TIER_CHECK}:
-            # the frozen rule grants tier 2 only and nothing is wrong with this test: a person decides it. A DENY here
+            # rule version 6 grants tier 2 only and nothing is wrong with this test: a person decides it. A DENY here
             # orders a paid rework of a good test, again and again, until its bound escalates to the owner
             return self._leave(a, f"{failed[TIER_CHECK]}: the test of a design compiler's tier 1 obligation is a person's")
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
@@ -484,13 +509,16 @@ class EvaluationOperator:
         ob = next((o for o in (comp or {}).get("test_obligations") or () if o.get("id") == facts.get("obligation_id")),
                   None)
         reviewed = manual_design_reviewed(view, pid)
+        rec = current_design_record(view, pid)
+        tiers = obligation_tiers(self.rule, bool(rec is not None and rec.data.get("compiled")))
         return {
             "test_admitted": "" if facts.get("status") in ("PROPOSED", "ACCEPTED") else f"test is {facts.get('status')}",
             "test_binds_exact_body_and_current_requirement": "; ".join(facts.get("binding_problems") or ()),
-            TIER_CHECK: (
+            self.tier_check: (
                 why or "" if comp is None else "the current design record has no GRANTED REVIEW" if not reviewed else
                 f"obligation {facts.get('obligation_id')} is not in the current design record" if ob is None else
-                "" if ob.get("tier") == 2 else f"obligation {ob.get('id')} is tier {ob.get('tier')}, not 2"),
+                "" if ob.get("tier") in tiers else f"obligation {ob.get('id')} is tier {ob.get('tier')}, not "
+                f"{' or '.join(map(str, tiers))}"),
             "criterion_within_obligation": "" if ob is not None and facts.get("criterion") in (ob.get("criteria") or ())
             else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)",
             "authored_without_candidate": "" if facts.get("saw_candidate") is False
