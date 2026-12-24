@@ -364,6 +364,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/phase2_research.py::_asked": (
         "NON_AUTHORITY", "C09.4: asks once per content digest for the decision an unresolved research outcome needs; P05's "
         "research_resolved guard decides"),
+    "asmh/sched/phase2_research.py::depth_review_asked": (
+        "NON_AUTHORITY", "C09.1: whether the owner's signed depth file was used in time (its review was asked for exactly this level and "
+        "depth record), so it does not lapse while it waits; set_depth reads the grant itself (granted_on) before it lowers anything"),
     "asmh/verify/regression_scenarios.py::bind_review": (
         "NON_AUTHORITY", "S2.8.3: hands the scenario's own TEST_REVIEW to ProtectedTestStore.record_review, which re-checks "
         "the approver and the binding itself; without that the scenario stays SUBMITTED"),
