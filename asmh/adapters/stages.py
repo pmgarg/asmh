@@ -331,8 +331,9 @@ def _research_plan(view, task, kind, body) -> list[str]:
 def _design_coverage(view, task, kind, body) -> list[str]:
     """SR-01 coverage (A's derive_coverage, the function P07 and the rework controller use) of the submitted
     compilation against the project's APPROVED criteria. An ALTERNATIVE realisation is counted as approved here (it
-    needs a comparison approval the run cannot give); P07 stays the strict check."""
-    from asmh.sched.api import approved_criteria, derive_coverage
+    needs a comparison approval the run cannot give); P07 stays the strict check. A criterion an ancestor adaptation leaves out is
+    kept by the committer (FR-AC-08), so it is not missing here."""
+    from asmh.sched.api import approved_criteria, derive_coverage, kept_criteria
     comp = thaw(body).get("compilation") if isinstance(body, Mapping) else None
     if not isinstance(comp, Mapping):
         return []
@@ -341,6 +342,8 @@ def _design_coverage(view, task, kind, body) -> list[str]:
         out.append(f"compilation.project_id {comp.get('project_id')!r} is not this project ({task.get('project_id')})")
     crit = approved_criteria(view, str(task.get("project_id")))
     if crit:
+        kept = kept_criteria(view, str(task.get("project_id")), task.get("id"), comp)
+        crit = [c for c in crit if c not in kept]
         try:
             cov = derive_coverage(comp, crit, alternatives_approved=True)
         except (KeyError, TypeError) as e:

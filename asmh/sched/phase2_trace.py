@@ -39,6 +39,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record, design_record_digest
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, record_digest, thaw
 from asmh.repo.api import language_symbols
+from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK, compilation_of
 from asmh.sched.phase2_constraints import VERIFIER, derived
 from asmh.sched.phase2_gates import TRACE_SUITE
@@ -500,13 +501,25 @@ class TraceControl:
                 continue
             n = len(rows) + 1
             rid = derived("art", GAP, pid, role, str(n))
-            reason = [{"type": GAP_REASON, "id": rid, "criterion": c, "role": role, "behaviour": kinds[c], "gap": g}
+            ad = None
+            if role == "DESIGN":                                    # FR-AC-08: the decision to adapt, one step up when it recurred
+                with self.cp.store.read() as u:
+                    view = ReadView(u)
+                    last = {c: next((r for r in reversed(rows) if c in r["criteria"]), None) for c in gaps}
+                    ad = AD.feedback(view, pid, [{"criterion": c, "step": AD.next_step(view, pid, last[c], {"criterion": c})}
+                                                 for c in sorted(gaps)])
+                use, go = AD.root_grant(self.cp, pid, ad, "behavioural trace gaps of " + ", ".join(sorted(gaps)))
+                if not go:
+                    continue
+                ad = {**ad, **({"root_grant": use} if use else {})} if ad is not None else None
+            named = {"adaptation": ad} if ad is not None else {}
+            reason = [{"type": GAP_REASON, "id": rid, "criterion": c, "role": role, "behaviour": kinds[c], "gap": g, **named}
                       for c, g in sorted(gaps.items())]
             try:
                 self.cp.engine.put_record(GAP, rid, {
                     "project_id": pid, "criteria": sorted(gaps), "role": role, "attempt": n, "generation": gen,
                     "gaps": {c: {"behaviour": kinds[c], "reason": g} for c, g in sorted(gaps.items())},
-                    "running": sorted(running), **about},
+                    "running": sorted(running), **about, **named},
                     project_id=pid, actor=VERIFIER, idempotency_key=f"trace-gap:{rid}", expected_version=0,
                     then=partial(_open_gap, pid, GAP_TASKS[role], reason))
             except Conflict:
@@ -657,6 +670,8 @@ class TraceControl:
 
 
 def _open_gap(pid: str, kind: str, reason: list[dict], ctx: Any) -> None:
+    if kind == "DESIGN":
+        return AD.open_design(pid, reason, ctx)
     open_planning_task(ctx, pid, kind, reason=reason)
 
 

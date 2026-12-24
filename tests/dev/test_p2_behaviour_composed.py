@@ -224,6 +224,8 @@ def test_gap_rework_is_bounded_and_ends_as_the_owners_question(flow):  # noqa: F
     confirm(f)
     hold = lambda: bool(f.p.proj("project", f.p.prj).data.get("on_hold"))                                # noqa: E731
     assert len(gap_tasks(f)) == 1 and not _escalations(f)
+    (d,) = thaw(f.rows("trace_gap")[0]["adaptation"])["decisions"]                # FR-AC-08: the decision it asks to adapt
+    assert d["interfaces"] == [i["id"] for i in f.comp["interfaces"]] and not d["root"]
     _resubmit(f, "first")                                                        # its task is open: nothing more
     f.worker("phase2")
     assert len(gap_tasks(f)) == 1

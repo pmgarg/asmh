@@ -93,7 +93,7 @@ _EVIDENCE_AUDIT += ("research_control", "research_proposal", "research_depth", "
 _SPEC += ("design_catalogue", "design_coverage_report", "design_implementation_state", "source_extraction",
           "source_extraction_confirmation", "architecture_basis", "architecture_rule_spec", "feasibility_check",
           "environment_registry", "product_package", "package_change_proposal", "code_symbols", "repository_index",
-          "trace_gap", "implementation_provenance")
+          "trace_gap", "implementation_provenance", "design_in_force")
 _TEST_DATA += ("regression_scenario",)
 _EVIDENCE_AUDIT += ("constraint_evaluation", "constraint_check_request", "impact_analysis", "trace_validation_report",
                     "defect_route", "library_compat", "analyzer_qualification", "quality_evaluation", "quality_route",

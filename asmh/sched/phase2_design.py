@@ -38,7 +38,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
-from asmh.arch.api import (PROFILES, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
+from asmh.arch.api import (PROFILES, adaptation_problems, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
                            check_submitted_report, compare_architectures, comparison_problems, compile_design,
                            coverage_report, current_design_record, derive_coverage, derive_implementation_state,
                            design_record_digest, extraction_question, feasibility_check, freeze_basis, is_pdf, proto_text, read_rows,
@@ -48,6 +48,7 @@ from asmh.core.api import (IDEMPOTENCY_SCOPE, AsmhError, Conflict, ReadView, Val
                            thaw)
 from asmh.req.api import accepted_request_text
 from asmh.sched import design_stage as DS
+from asmh.sched import phase2_adaptation as AD
 from asmh.sched.phase2_repo import _stable, provenance_problem
 from asmh.schemas.registry import k5
 from asmh.verify.api import open_route
@@ -233,7 +234,8 @@ def index_catalogue(index: Any) -> list[dict[str, Any]]:
 
 
 def build_catalogue(view: Any, project_id: str, repository: Any) -> dict[str, Any]:
-    """The interfaces the project already has: those of its own designs that were implemented, the API specifications
+    """The interfaces the project already has: those of its own designs that were implemented, those of the design
+    the implementation works from (C10.5: changing a STABLE contract needs a new version, whether or not it is built yet), the API specifications
     tracked in its baseline (full signatures) and the baseline's indexed interfaces. `status` UNAVAILABLE with the reason
     when the project has a baseline whose index cannot be used now: P07 then waits, reuse is never assumed absent."""
     p = view.projection(f"record:{IMPLEMENTATION}", _stable(IMPLEMENTATION, project_id))
@@ -242,7 +244,11 @@ def build_catalogue(view: Any, project_id: str, repository: Any) -> dict[str, An
         entries.update({k: v for k, v in thaw(p.data)["definitions"].items()})
     base = current_baseline(view, project_id)
     out: dict[str, Any] = {"commit": (base or {}).get("commit"), "index_digest": None, "status": "CURRENT"}
-    if base is not None:
+    try:
+        entries.update({i["id"]: i for i in (AD.in_force(view, project_id) or {"content": {"interfaces": ()}})["content"]["interfaces"]})
+    except ValidationError as e:
+        out.update(status="UNAVAILABLE", reason=str(e))
+    if base is not None and out["status"] == "CURRENT":
         index, meta, why = repository.current() if repository is not None else (None, None, "no repository index job "
                                                                                 "is composed for the project")
         if why or meta["commit"] != base["commit"]:
@@ -456,6 +462,9 @@ class DesignCompiler:
                             + "; ".join(uncovered[:8]))
             errs += DS.setting_reference_problems(view, project_id, submitted)
             proposal = self._proposal(view, project_id, submitted, cur, tracked, by, run_id, task_id)
+            # FR-AC-08: a redesign that feedback asked for changes the decision the feedback names, and no other
+            if (ad := AD.scope(view, project_id, task_id, cur)) is not None:
+                proposal = AD.carry(ad, proposal, submitted, DS.approved_criteria(view, project_id))
             if self.architecture is not None and self.architecture.asked_for(view, project_id, task_id) \
                     and (same := self.architecture.same_as(view, project_id, proposal)):
                 errs.append(f"this task asks for ANOTHER architecture, and this submission has the same interface kinds, "
@@ -464,7 +473,7 @@ class DesignCompiler:
         if errs:
             raise ValidationError("; ".join(errs))
         return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
-                           idempotency_key=idempotency_key, submission=True)
+                           idempotency_key=idempotency_key, submission=True, adaptation=ad)
 
     def source_texts(self, project_id: str) -> list[tuple[str, str, Reading]]:
         """(file, modality, reading) of every document, table, specification and text file an APPROVED requirement cites: what a DESIGN
@@ -556,7 +565,8 @@ class DesignCompiler:
                                 **({"task_id": task_id} if task_id else {})}}
 
     def _store(self, pid: str, proposal: Mapping[str, Any], cur: Any, *, submitted_by: Mapping[str, Any],
-               submission_digest: str, idempotency_key: str, submission: bool = False) -> Any:
+               submission_digest: str, idempotency_key: str, submission: bool = False,
+               adaptation: Mapping[str, Any] | None = None) -> Any:
         from asmh.verify.api import validate_design_compilation
         repo, at = self.repository_of(pid), self.clock()
         at = at.replace(microsecond=at.microsecond // 1000 * 1000)
@@ -574,20 +584,31 @@ class DesignCompiler:
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
                                                          phase=2, timing=self.timing_of(pid)):
                     errs += unstated_behaviour(res.compilation)
-            risk = self._risk(view, pid)
+                if submission and adaptation is not None:
+                    errs += adaptation_problems(adaptation["old"], res.compilation, adaptation["decisions"])
+            risk, project = self._risk(view, pid), view.projection("project", pid)
+            settled = project is not None and project.state in AD.SETTLED
+            if settled:
+                AD.in_force(view, pid)               # an altered record of the design in force: no design may replace it
         if errs:
             raise ValidationError("; ".join(errs))
         cat_ref = self._put_catalogue(pid, cat)
         data = {"project_id": pid, "content": res.compilation, "submitted_by": dict(submitted_by),
                 "compiled": {"proposal": dict(proposal), "submission_digest": submission_digest, "catalogue": cat_ref,
-                             "reuse_decisions": res.reuse_decisions, "pending_reviews": res.pending_reviews}}
+                             "reuse_decisions": res.reuse_decisions, "pending_reviews": res.pending_reviews,
+                             **({"adaptation": AD.stored(adaptation) if submission else dict(adaptation)} if adaptation else {})}}
         if cur is not None and (risk in DS.HIGH_RISK or declares_alternative(thaw(cur.data).get("content"))
                                 or declares_alternative(res.compilation)) and \
                 (thaw(cur.data).get("compiled") or {}).get("submission_digest") not in (None, submission_digest):
             self._retain(pid, cur)               # SR-25: the earlier alternative stays comparable
+        before = thaw(cur.data).get("content") if cur is not None else None
+
+        def then(ctx) -> None:                   # C03.4: what rests on a contract this design replaces goes with it (T20)
+            AD.settle(ctx, pid, ctx.view.projection(f"record:{DESIGN}", ctx.entity_id), before)
         return self.engine.put_record(DESIGN, cur.entity_id if cur is not None else new_id("art"), data, project_id=pid,
                                       actor=CONTROLLER, idempotency_key=idempotency_key,
-                                      expected_version=cur.version if cur is not None else 0)
+                                      expected_version=cur.version if cur is not None else 0,
+                                      **({"then": then} if settled else {}))
 
     def _put_catalogue(self, pid: str, cat: Mapping[str, Any]) -> dict[str, Any]:
         dig = record_digest(dict(cat))
@@ -622,7 +643,40 @@ class DesignCompiler:
             done += self._recompile(project_id, rec)
             done += self.architecture.step(project_id) if self.architecture is not None else []
             done += self._coverage(project_id)
+        elif state is not None and state.state in AD.SETTLED:
+            done += self._settled(project_id, rec)
         return done + self._implementation(project_id)
+
+    def _settled(self, pid: str, rec: Any) -> list[str]:
+        """The design in force of a project that left the design stage before this record existed. Nothing is fanned out: what the
+        earlier implementation worked from is not on record."""
+        try:
+            with self.engine.store.read() as u:
+                if AD.in_force(ReadView(u), pid) is not None:
+                    return []
+        except ValidationError as e:
+            return [f"the design in force is refused: {e}"]
+        self.engine.put_record(AD.IN_FORCE, _stable(AD.IN_FORCE, pid), {"id": rec.entity_id, "version": rec.version, "digest":
+                               design_record_digest(rec.data)}, project_id=pid, actor=CONTROLLER, expected_version=0,
+                               idempotency_key=f"in-force:{rec.entity_id}:{rec.version}")
+        return ["design in force recorded"]
+
+    def left_design(self, ctx: Any) -> None:
+        """P07, in its own transaction (ProjectLifecycle): the design it accepted is the one the implementation works from now."""
+        rec = current_design_record(ctx.view, ctx.entity_id)
+        if rec is not None and "compiled" in rec.data:
+            AD.settle(ctx, ctx.entity_id, rec, None)
+
+    def review_pending(self, view: Any, project_id: str) -> str | None:
+        """Past the design stage (P07 asks this before): the current design adapts interfaces whose compatibility is UNKNOWN or
+        BREAKING, and no GRANTED REVIEW binds exactly this design (SR-27, C10.13 Alg. 2). Nothing is planned on it."""
+        rec, p = current_design_record(view, project_id), view.projection("project", project_id)
+        rows = ((thaw(rec.data).get("compiled") or {}).get("pending_reviews") or ()) if rec is not None else ()
+        if p is None or p.state not in AD.SETTLED or not rows or DS.granted_on(
+                view, project_id, "REVIEW", rec.entity_id, design_record_digest(rec.data), self.clock()) is not None:
+            return None
+        return ("adapted interfaces whose compatibility is not decided wait for a REVIEW of this design (SR-27): "
+                + ", ".join(sorted({f"{r['interface']} adapts {r['adapts']}" for r in rows})))
 
     def _open_sources(self, pid: str, rec: Any) -> list[tuple[str, dict, dict]]:
         """(extraction id, requirement ref, source) of every source of the record that is still a question of it."""
@@ -709,7 +763,7 @@ class DesignCompiler:
             return []
         try:
             new = self._store(pid, d["compiled"]["proposal"], rec, submitted_by=d["submitted_by"],
-                              submission_digest=d["compiled"]["submission_digest"],
+                              submission_digest=d["compiled"]["submission_digest"], adaptation=d["compiled"].get("adaptation"),
                               idempotency_key=f"recompile:{rec.entity_id}:{rec.version}:{dig}")
         except Conflict:
             return []                                            # a newer submission won: the next step reads it

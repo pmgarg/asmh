@@ -1434,6 +1434,14 @@ class TaskContext:
                 "selection and an architect reviews it."), "SPEC", pinned=True)]
         return []
 
+    def _adaptation(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """FR-AC-08: the design decision this task's feedback names, what may follow it and what stays, computed from the committed
+        feedback record (never from the reason's text), as the committer judges the submission."""
+        from asmh.core.api import ReadView
+        from asmh.sched.api import adaptation_shown
+        text = adaptation_shown(ReadView(u), pid, str(task.get("id"))) if task.get("id") else None
+        return [] if text is None else [CandidateItem("OBJECTIVE", f"design-adaptation/{task['id']}", _cap(text, self.max_chars), "SPEC", pinned=True)]
+
     def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016: the denial a rework task answers, verified against committed state (the DENIED approval of the
         stage's kind, of exactly that digest, of a record of this project), with the findings and the ref of the item
@@ -1450,7 +1458,7 @@ class TaskContext:
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
-        out = self._other_architecture(u, pid, task) if kind == "DESIGN" else []
+        out = self._other_architecture(u, pid, task) + self._adaptation(u, pid, task) if kind == "DESIGN" else []
         for r in task.get("reason") or ():
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue

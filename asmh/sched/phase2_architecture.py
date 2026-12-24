@@ -18,7 +18,7 @@ by an ALTERNATIVE (C10.19). While such a project is in DESIGN, every step of the
    alternative task, and the owner can freeze other weights at any time.
 
 Which designs: the current record and the retained earlier ones (controller-written), one per submitting task (its last),
-without a design whose REVIEW was DENIED or that was compiled for other requirement versions. What it trusts: the event log
+without a design whose REVIEW was DENIED, that feedback adapted away since (FR-AC-08) or that was compiled for other requirement versions. What it trusts: the event log
 (who wrote a record), as DesignCompiler does; an assessment another identity wrote is not evidence.
 
 The figures are proxies from the design alone, method ESTIMATED: a person reviews them before P07 (SR-25)."""
@@ -30,6 +30,7 @@ from asmh.arch.api import (ARCH_DIMENSIONS, constraint_digest, current_design_re
                            design_fingerprint, normalise_signature)
 from asmh.core.api import Conflict, ReadView, ValidationError, record_digest, thaw
 from asmh.sched import design_stage as DS
+from asmh.sched.phase2_adaptation import adapted_away, content_key
 from asmh.sched.phase2_repo import _stable, provenance_problem
 
 ASSESSMENT = "architecture_assessment"
@@ -43,11 +44,6 @@ OWN_CONSTRAINTS = (
 # interface kinds that need something of their own running beside a request (a schedule, a bus, a pipeline, a device)
 BACKGROUND = ("JOB", "EVENT_MESSAGE", "DATA_PIPELINE_STAGE", "HARDWARE_INTERFACE")
 INTERNAL = ("DATA_ENTITY", "CONFIG_SCHEMA", "STATE_MACHINE")
-
-
-def content_key(data: Mapping[str, Any]) -> str:
-    """One design whatever record holds it: the record's content without the project address and the retained marker."""
-    return record_digest({k: v for k, v in thaw(data).items() if k not in ("project_id", "superseded")})
 
 
 def shape(interfaces: Iterable[Mapping[str, Any]], modes: Iterable[Mapping[str, Any]] = ()) -> str:
@@ -104,11 +100,14 @@ class ArchitectureStage:
     def designs(self, view: Any, pid: str) -> list[Any]:
         from asmh.sched.phase2_design import CONTROLLER, DESIGN
         denied = {dig for (_rid, dig) in DS.DesignStageController._denied(view, pid)}
+        cur = current_design_record(view, pid)
+        away = adapted_away(view, cur) if cur is not None else set()         # FR-AC-08: feedback changed these on purpose
         last: dict[str, Any] = {}
         for p in DS._records(view, DESIGN, pid):
             d = thaw(p.data)
             if "compiled" not in d or provenance_problem(view, DESIGN, p.entity_id, CONTROLLER, last_only=True) \
-                    or DS.requirement_version_problems(view, pid, d["content"]) or content_key(d) in denied:
+                    or DS.requirement_version_problems(view, pid, d["content"]) or content_key(d) in denied \
+                    or d.get("superseded") and content_key(d) in away:
                 continue
             prop = d["compiled"]["proposal"]
             task = prop["produced_by"].get("task_id") or d["compiled"]["submission_digest"]

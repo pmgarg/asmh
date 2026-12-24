@@ -16,7 +16,11 @@ and ``register_jobs`` adds the ``product_defects`` maintenance job, both only wh
 4. a route CLOSES only on committed evidence: a later PASS session of the ticket's stage, on a build the defect never affected, in
    which its regression check is NOT_RECURRED (the build it was verified fixed in). A passing test suite, a merged task or an
    agent's word closes nothing. A later recurrence REOPENS it with a new task. The ticket of the defective artifact itself stays
-   OPEN (LLD C13.23: the fixed build is another subject); closing that needs :meth:`ProductValidationService.close_ticket`.
+   OPEN (LLD C13.23: the fixed build is another subject); closing that needs :meth:`ProductValidationService.close_ticket`;
+5. an ARCHITECTURE_REDESIGN names the nearest affected decision of the design in force (FR-AC-08, asmh.sched.phase2_adaptation). When
+   that decision was adapted, a later build verified since holds the defect again, and a session on it says so, the route is REOPENED
+   one ancestor up. MAX_REWORK rounds per owner decision, and a redesign task that ended with the decision unchanged, are the
+   owner's: an ESCALATION that holds the project.
 
 Trusted: tickets, sessions, scenarios and routes only as the verification controller committed them for this project
 (``committed_writes``: an altered or older projection, a foreign writer or project is refused, never skipped)."""
@@ -26,7 +30,9 @@ from functools import partial
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import RUNTIME_PHASE, ReadView, Unavailable, ValidationError, new_id, thaw
-from asmh.sched.project import open_planning_task
+from asmh.sched import phase2_adaptation as AD
+from asmh.sched.design_stage import MAX_REWORK
+from asmh.sched.project import is_control_plane_task, open_planning_task
 from asmh.verify.api import (PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
                              Phase2Product, committed_writes, request_test_review, route_work_item)
 
@@ -34,6 +40,8 @@ ROUTE_RECORD = "defect_route"
 TICKET_REASON = "DEFECT_TICKET"
 ROUTE_TASKS = {"IMPLEMENTATION_REPAIR": "PLANNING", "ARCHITECTURE_REDESIGN": "DESIGN", "RESEARCH": "RESEARCH",
                "REQUIREMENT_CLARIFICATION": "ELICITATION", "OBLIGATION_REPAIR": None}
+REDESIGN = "ARCHITECTURE_REDESIGN"
+ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
 JOB, EVERY_S = "product_defects", 30.0
 
 
@@ -182,29 +190,106 @@ class ProductDefects:
                 if have is not None and have["status"] != "CLOSED":
                     out.append(self._put(tid, have, {**_kept(have), "status": "CLOSED", "closed_by": fix}))
                 continue
-            if have is not None and have["status"] != "CLOSED" and have["route"] == w["route"]:
+            again = have is not None and have["status"] != "CLOSED" and have["route"] == w["route"]
+            if again and (w["route"] != REDESIGN or not self._recurred(have, r)):
                 continue
             if have is None and not r.get("mandatory", True):
                 continue
+            ad: dict = {}
+            if w["route"] == REDESIGN:
+                named, wait = self._adaptation(tid, have, r)
+                if named is None:
+                    out += wait
+                    continue
+                ad = {"adaptation": named}
             body = {"ticket": tid, "regression_test": r["regression_test"], "class": r["class"], "route": w["route"],
                     "owner": w["owner"], "step": w["step"], "mandatory": bool(r.get("mandatory", True)), "occurrences": seen,
-                    "status": "ROUTED" if have is None or have["status"] != "CLOSED" else "REOPENED", "closed_by": None,
-                    "report": _report(r)}
+                    "status": "ROUTED" if have is None or have["status"] != "CLOSED" and not again else "REOPENED", "closed_by": None,
+                    "report": _report(r), **ad}
             todo.setdefault(ROUTE_TASKS[w["route"]], []).append((tid, have, body))
         for kind, rows in todo.items():
             fresh = [x for x in rows if not self._cited(x[0], x[2])]
             for n, (tid, have, body) in enumerate(rows):
-                reasons = [{"type": TICKET_REASON, "id": t, "occurrence": b["occurrences"], "route": b["route"]} for t, _h, b in fresh]
+                reasons = [{"type": TICKET_REASON, "id": t, "occurrence": b["occurrences"], "route": b["route"],
+                            **({"adaptation": b["adaptation"]} if "adaptation" in b else {})} for t, _h, b in fresh]
                 # the task commits in the transaction of the round's first route record
                 then = partial(_open, self.pid, kind, reasons) if kind is not None and fresh and n == 0 else None
                 out.append({**self._put(tid, have, body, then=then), "task_kind": kind})
         return out
 
+    # ------------------------------------------------------------------ the decision a redesign adapts (FR-AC-08)
+    def _tasks(self, view: ReadView, have: Mapping) -> list[Any]:
+        """The redesign tasks of the route's round in force."""
+        return [t for t in view.projections("task") if t.data.get("project_id") == self.pid and is_control_plane_task(t.data) and any(
+            isinstance(x, Mapping) and x.get("type") == TICKET_REASON and x.get("id") == have["ticket"] and x.get("route") == have["route"]
+            and x.get("occurrence") == have["occurrences"]
+            and (x.get("adaptation") or {}).get("round") == (have.get("adaptation") or {}).get("round")
+            for x in t.data.get("reason") or ())]
+
+    def _recurred(self, have: Mapping, ticket: Mapping) -> bool:
+        """Whether an open redesign route needs another round: its task is over and changed nothing, or the decision was adapted and a
+        build that SUCCEEDED since holds the defect again (a new artifact, seen in a session committed after that build)."""
+        def due(view: ReadView) -> bool:
+            tasks = self._tasks(view, have)
+            if any(t.state not in ENDED for t in tasks):
+                return False
+            ad = have.get("adaptation")
+            if ad is None or not self._adapted(view, have):
+                return bool(tasks)
+            old, now = ad["design"], AD.current_design_record(view, self.pid)
+            built = [t.last_seq for t in view.projections("task") if t.data.get("project_id") == self.pid and t.state == "SUCCEEDED"
+                     and t.data.get("kind") in AD.BUILDS and t.last_seq > now.last_seq]
+            known = {o.get("subject") for o in ticket["occurrences"][:have["occurrences"]]}
+            seqs = {p.data["record"]["session"]: p.last_seq for p in view.projections(f"record:{SESSION_RECORD}")
+                    if p.data.get("project_id") == self.pid}
+            return bool(built) and old["digest"] != AD.design_record_digest(now.data) and any(
+                o.get("subject") not in known and seqs.get(o.get("session"), 0) > min(built)
+                for o in ticket["occurrences"][have["occurrences"]:])
+        return self._view(due)
+
+    def _adapted(self, view: ReadView, have: Mapping) -> bool:
+        return all(AD.adapted(view, self.pid, have, t) for t in AD.targets_of(have))
+
+    def _adaptation(self, tid: str, have: Mapping | None, ticket: Mapping) -> tuple[dict | None, list[dict]]:
+        """(the decision to adapt with its round, []) or (None, what the owner is asked)."""
+        key = f"defect-route:{tid}"
+        w = self.cp.waits.record(self.pid, key) or {}
+        gen = int(w.get("generation", 0))
+        if w.get("status") == "ESCALATED":
+            if self.cp.waits.owner_granted(self.pid, key):
+                gen += 1
+            elif self.cp.waits.held(self.pid, key):
+                return None, []
+        done = [] if have is None else [d["adaptation"] for d in self._view(
+            lambda v: committed_writes(v, ROUTE_RECORD, have["rid"], self.pid)) if d.get("route") == REDESIGN and d.get("adaptation")]
+        rounds = {a["round"] for a in done if a["generation"] == gen}
+        changed = have is None or not done or self._view(lambda v: self._adapted(v, have))
+        why = "its redesign task ended and the decision it named is unchanged" if rounds and not changed and have["status"] != "CLOSED" \
+            else f"it came back after {len(rounds)} redesigns" if len(rounds) >= MAX_REWORK else None
+        if why is not None:
+            b = self.cp.waits.escalate(self.pid, key, f"product defect {ticket['class']} at {_report(ticket)['where'] or 'a protected check'}: "
+                                       f"{why}. The owner decides (GRANT + release: another bounded round of redesign; DENY: it stays held)",
+                                       details={"ticket": tid, "rounds": len(rounds)})
+            return None, [{"action": "DEFECT_ESCALATED", "ticket": tid, "route": REDESIGN}] \
+                if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED") else []
+
+        def named(view: ReadView) -> dict | None:
+            prior = have if have is not None and have.get("adaptation") else None
+            about = AD.localise(view, self.pid, _report(ticket)) if prior is None else [
+                {k: t[k] for k in ("criterion", "interface") if k in t} for t in AD.targets_of(prior)]
+            return AD.feedback(view, self.pid, [{**t, "step": AD.next_step(view, self.pid, prior, t)} for t in about])
+        ad = self._view(named)
+        if ad is None:                                # no readable design: nothing to name, and the commit decides on what there is
+            ad = {"design": None, "decisions": []}
+        use, go = AD.root_grant(self.cp, self.pid, ad if ad["decisions"] else None, f"product defect {ticket['class']}")
+        return ({**ad, "round": 1 + max((a["round"] for a in done), default=0), "generation": gen, **({"root_grant": use} if use else {})}
+                if go else None), []
+
     def _cited(self, ticket_id: str, body: Mapping) -> bool:
         """A task already opened for this ticket, occurrence and route (a crash after the first record of a round)."""
         return self._view(lambda v: any(
-            isinstance(x, Mapping) and (x.get("type"), x.get("id"), x.get("occurrence"), x.get("route"))
-            == (TICKET_REASON, ticket_id, body["occurrences"], body["route"])
+            isinstance(x, Mapping) and (x.get("type"), x.get("id"), x.get("occurrence"), x.get("route"), (x.get("adaptation") or {}).get("round"))
+            == (TICKET_REASON, ticket_id, body["occurrences"], body["route"], (body.get("adaptation") or {}).get("round"))
             for t in v.projections("task") if t.data.get("project_id") == self.pid for x in t.data.get("reason") or ()))
 
     def _put(self, tid: str, have: Mapping | None, body: Mapping, then=None) -> dict:
@@ -216,6 +301,8 @@ class ProductDefects:
 
 
 def _open(project_id: str, kind: str, reasons: list[dict], ctx: Any) -> None:
+    if kind == "DESIGN":
+        return AD.open_design(project_id, reasons, ctx)
     open_planning_task(ctx, project_id, kind, reason=reasons)
 
 

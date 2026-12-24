@@ -137,8 +137,9 @@ class ResearchDependencyGuards(SchedulerGuards):
     """deps_succeeded (T01, T02, T03): a RESEARCH dependency must also be RESOLVED (FR-RS-11): SUFFICIENT with its audit,
     or the approval its outcome needs, bound to its current content."""
 
-    def __init__(self, resolved: Callable[[Any, str, str], tuple[bool, str]]):
-        super().__init__()
+    def __init__(self, resolved: Callable[[Any, str, str], tuple[bool, str]],
+                 design_waits: Callable[[Any, str], str | None] | None = None):
+        super().__init__(design_waits=design_waits)
         self.resolved = resolved
 
     def deps_succeeded(self, ctx: GuardContext):
@@ -241,10 +242,10 @@ class ResearchPlane:
         """The profile a run was really launched with (B's sandbox record), read at use."""
         return lambda run: run_profile_of(self.cp.engine)(run)
 
-    def dependency_guards(self) -> ResearchDependencyGuards:
+    def dependency_guards(self, design_waits: Callable[[Any, str], str | None] | None = None) -> ResearchDependencyGuards:
         def resolved(view, project_id, task_id):
             return R.research_dependency(self.ctl, self.cp._research_approvals)(view, project_id, task_id)
-        return ResearchDependencyGuards(resolved)
+        return ResearchDependencyGuards(resolved, design_waits)
 
     def capability_guards(self, base: Callable[[GuardContext], tuple[bool, str]]) -> dict[str, Callable]:
         def capability_available(ctx: GuardContext) -> tuple[bool, str]:
