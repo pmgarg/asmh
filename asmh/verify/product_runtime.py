@@ -32,6 +32,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
@@ -86,23 +87,26 @@ print(json.dumps(out))
 # HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
 _HTTP = r"""
 import json, sys, time, urllib.request, urllib.error
-r = json.loads(sys.argv[1]); t0 = time.monotonic()
-data = None if r.get("body") is None else json.dumps(r["body"]).encode()
-req = urllib.request.Request(r["url"], data=data, method=r.get("method", "GET"), headers={"Content-Type": "application/json"})
-out = {}
-try:
-    with urllib.request.urlopen(req, timeout=r.get("timeout", 5)) as resp:
-        out["code"], raw = resp.status, resp.read(r["max"] + 1)
-except urllib.error.HTTPError as e:
-    out["code"], raw = e.code, e.read(r["max"] + 1)
-except Exception as e:
-    out["code"], raw, out["status"] = None, b"", "DOWN"; out["error"] = type(e).__name__
-out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
-if len(raw) > r["max"]: raw, out["truncated"] = raw[:r["max"]], True
-text = raw.decode("utf-8", "replace")
-try: out["body"] = json.loads(text)
-except Exception: out["text"] = text
-print(json.dumps(out))
+def ask(r):
+    t0 = time.monotonic()
+    data = None if r.get("body") is None else json.dumps(r["body"]).encode()
+    req = urllib.request.Request(r["url"], data=data, method=r.get("method", "GET"), headers={"Content-Type": "application/json"})
+    out = {}
+    try:
+        with urllib.request.urlopen(req, timeout=r.get("timeout", 5)) as resp:
+            out["code"], raw = resp.status, resp.read(r["max"] + 1)
+    except urllib.error.HTTPError as e:
+        out["code"], raw = e.code, e.read(r["max"] + 1)
+    except Exception as e:
+        out["code"], raw, out["status"] = None, b"", "DOWN"; out["error"] = type(e).__name__
+    out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
+    if len(raw) > r["max"]: raw, out["truncated"] = raw[:r["max"]], True
+    text = raw.decode("utf-8", "replace")
+    try: out["body"] = json.loads(text)
+    except Exception: out["text"] = text
+    return out
+for line in sys.stdin:
+    print(json.dumps(ask(json.loads(line))), flush=True)
 """
 
 
@@ -141,17 +145,17 @@ class ServiceSpec:
     files: Path | None = None            # read-only directory mounted at /svc
 
 
-# Browser driver run inside the browser adapter container: load one page in headless Chromium, return what the browser saw (the
-# requests it made, console errors, forms and displayed record ids of the live DOM) and a full-page PNG screenshot with its digest.
+# Browser driver run inside the browser adapter container: one headless Chromium for the session, which loads each page it is asked for
+# in a NEW context (no cookie, storage or cache of an earlier page) and returns what the browser saw (the requests it made, console
+# errors, forms and displayed record ids of the live DOM) and a full-page PNG screenshot with its digest. One JSON line in, one out.
 _SHOT = r"""
 import base64, hashlib, json, sys
 from playwright.sync_api import sync_playwright
-r = json.loads(sys.argv[1]); out = {"requests": [], "console_errors": []}
-try:
-    with sync_playwright() as p:
-        b = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-        out["browser"] = "chromium " + b.version
-        pg = b.new_page(viewport={"width": 1280, "height": 800})
+def shoot(b, r):
+    out = {"requests": [], "console_errors": [], "browser": "chromium " + b.version}
+    cx = b.new_context(viewport={"width": 1280, "height": 800})
+    try:
+        pg = cx.new_page()
         pg.on("request", lambda q: out["requests"].append({"method": q.method, "url": q.url}))
         pg.on("console", lambda m: m.type == "error" and out["console_errors"].append(m.text[:300]))
         resp = pg.goto(r["url"], wait_until="load", timeout=int(r.get("timeout_ms", 10000)))
@@ -161,11 +165,60 @@ try:
         out["rows"] = pg.eval_on_selector_all("[data-record-id]", "es => es.map(e => e.getAttribute('data-record-id'))")
         png = pg.screenshot(full_page=True, type="png")
         out["png"] = base64.b64encode(png).decode(); out["digest"] = "sha256:" + hashlib.sha256(png).hexdigest()
-        b.close()
-except Exception as e:
-    out["error"] = type(e).__name__ + ": " + str(e)[:300]
-print(json.dumps(out))
+    except Exception as e:
+        out["error"] = type(e).__name__ + ": " + str(e)[:300]
+    finally:
+        cx.close()
+    return out
+with sync_playwright() as p:
+    b = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+    for line in sys.stdin:
+        print(json.dumps(shoot(b, json.loads(line))), flush=True)
+    b.close()
 """
+
+
+class _GuestProcess:
+    """One controller driver (``_HTTP`` or ``_SHOT``) kept running in its adapter container for the whole session: starting a
+    process per request took most of a session's time. An answer that does not come within ``timeout`` or is not one JSON
+    object ends the process (so a late answer can never be read as the next request's) and is no observation; the next request starts
+    a new one."""
+
+    def __init__(self, container: str, python: str, code: str):
+        self.container, self._cmd, self._p = container, [python, "-I", "-c", code], None
+
+    def ask(self, request: Mapping, timeout: float) -> dict | None:
+        if self._p is None or self._p.poll() is not None:
+            self.close()
+            self._p = subprocess.Popen(["docker", "exec", "-i", self.container, *self._cmd], stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_ENV)
+        p, late = self._p, threading.Event()
+
+        def expire():
+            late.set()
+            p.kill()
+        t = threading.Timer(timeout, expire)
+        t.start()
+        try:
+            p.stdin.write(json.dumps(dict(request)).encode() + b"\n")
+            p.stdin.flush()
+            got = json.loads(p.stdout.readline())
+            if late.is_set() or not isinstance(got, dict):
+                raise ValueError("no answer")
+            return got
+        except (OSError, ValueError):
+            self.close()
+            return None
+        finally:
+            t.cancel()
+
+    def close(self) -> None:
+        p, self._p = self._p, None
+        if p is not None:
+            p.kill()
+            p.wait()
+            p.stdin.close()
+            p.stdout.close()
 
 
 @dataclass
@@ -183,6 +236,8 @@ class ProductSandbox:
     _product: str | None = None
     _adapter: str | None = None
     _browser: str | None = None
+    _driver: _GuestProcess | None = None
+    _caller: _GuestProcess | None = None
     _seen: dict | None = None
     _deps: dict[str, str] = field(default_factory=dict)
     artifact: str | None = None
@@ -214,6 +269,10 @@ class ProductSandbox:
         self.close()
 
     def close(self) -> None:
+        for g in (self._driver, self._caller):
+            if g is not None:
+                g.close()
+        self._driver = self._caller = None
         for c in [self._product, self._adapter, self._browser, *self._deps.values()]:
             if c:
                 _docker("rm", "-f", c, timeout=60)
@@ -256,11 +315,10 @@ class ProductSandbox:
 
     def _shoot(self, route: str) -> dict:
         """Load ``route`` in the browser adapter: screenshot (PNG, base64, sha256 digest), requests, console errors, live DOM."""
-        r = _docker("exec", self._browser, "python3", "-I", "-c", _SHOT, json.dumps({"url": self._url(route), "timeout_ms": 10000}),
-                    timeout=60)
-        try:
-            seen = json.loads(r.stdout.decode().strip().splitlines()[-1])
-        except (ValueError, IndexError):
+        if self._driver is None:
+            self._driver = _GuestProcess(self._browser, "python3", _SHOT)
+        seen = self._driver.ask({"url": self._url(route), "timeout_ms": 10000}, timeout=60)
+        if seen is None:
             return {"route": route, "error": "browser adapter produced no observation"}
         png = seen.get("png")
         if png:
@@ -276,13 +334,10 @@ class ProductSandbox:
         return f"http://product:{int(self._readiness().get('port', 8080))}{path}"
 
     def _http(self, url: str, method: str = "GET", body=None, timeout: float = 5) -> dict:
-        r = _docker("exec", self._adapter, "python", "-I", "-c", _HTTP,
-                    json.dumps({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}),
-                    timeout=int(timeout) + 30)
-        try:
-            return json.loads(r.stdout.decode().strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            return {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
+        if self._caller is None:
+            self._caller = _GuestProcess(self._adapter, "python", _HTTP)
+        got = self._caller.ask({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}, int(timeout) + 30)
+        return got if got is not None else {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
 
     def _build(self, _a) -> dict:
         b = self.manifest.get("build") if isinstance(self.manifest.get("build"), Mapping) else {}

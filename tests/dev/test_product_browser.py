@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -130,3 +131,27 @@ def test_browser_image_is_pinned():
     assert BROWSER_IMAGE == "asmh-browser-adapter:dev"
     text = (Path(__file__).resolve().parents[2] / "asmh/verify/images/browser/Dockerfile").read_text()
     assert "@sha256:" in text and "--require-hashes" in text                 # base pinned by digest, driver wheels hash-checked
+
+
+@needs_grader
+def test_a_late_answer_of_the_session_driver_is_never_read_as_the_next_requests():
+    """The controller's drivers live as long as the session (S2.8.4: one process per page took most of its time). Probes: a LATE
+    answer, a MALFORMED one and a driver that ENDED are no observation, and the next request gets its own answer."""
+    from asmh.verify.product_runtime import RUNNER_IMAGE, _docker, _GuestProcess
+    name = f"asmh-pv-late-{os.getpid()}"
+    code = ("import json, sys, time\n"
+            "for line in sys.stdin:\n"
+            "    r = json.loads(line); time.sleep(r.get('sleep', 0))\n"
+            "    if r.get('end'): sys.exit(0)\n"
+            "    print('no json' if r.get('bad') else json.dumps({'n': r['n']}), flush=True)\n")
+    _docker("run", "-d", "--rm", "--network", "none", "--name", name, RUNNER_IMAGE, "sleep", "60", check=True)
+    g = _GuestProcess(name, "python", code)
+    try:
+        assert g.ask({"n": 1}, 20) == {"n": 1}
+        assert g.ask({"n": 2, "sleep": 3}, 1) is None
+        assert g.ask({"n": 3}, 20) == {"n": 3}
+        assert g.ask({"n": 4, "bad": True}, 20) is None and g.ask({"n": 5}, 20) == {"n": 5}
+        assert g.ask({"n": 6, "end": True}, 20) is None and g.ask({"n": 7}, 20) == {"n": 7}
+    finally:
+        g.close()
+        _docker("rm", "-f", name)
