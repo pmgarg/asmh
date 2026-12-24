@@ -308,10 +308,11 @@ def pi(plane, tmp_path, pi_image, monkeypatch):  # noqa: F811
     model = ScriptedModel(tmp_path / "model" / "model.sock", [])
     made = []
 
-    def make(net, bind=None, plane_kw=None, policy=None, **research):
+    def make(net, bind=None, plane_kw=None, policy=None, trial_kw=None, **research):
         holder = {}
         t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], require_qualification=False,
-                    clock=lambda: holder["f"].p.clock.at if holder else datetime.now(timezone.utc))   # probes are as old
+                    clock=lambda: holder["f"].p.clock.at if holder else datetime.now(timezone.utc),   # probes are as old
+                    **(trial_kw or {}))
         made.append(t)
         f = holder["f"] = plane(policy or settings(transport=net, **research), **t.control_plane_kwargs(), **(plane_kw or {}))
         t.bind(f.cp, model_gateway_for=f.cp.model_gateway_for(

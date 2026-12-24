@@ -119,11 +119,15 @@ def state_of(p: Any) -> dict[str, Any]:
     return {"version": 0, "digest": None} if p is None else {"version": p.version, "digest": record_digest(thaw(p.data))}
 
 
-def owner_catalog(cp: Any, project_id: str) -> tuple[bool, dict[str, Any] | None]:
+def owner_catalog(cp: Any, project_id: str, view: Any = None) -> tuple[bool, dict[str, Any] | None]:
     """(the owner has decided a catalogue, its content). (True, None): a decision is recorded but does not verify now
-    (altered, revoked key, other project): no source is allowed. (False, None): never decided, deployment policy rules."""
-    with cp.store.read() as u:
-        p = u.projections.get(f"record:{CATALOG_RECORD}", catalog_id(project_id))
+    (altered, revoked key, other project): no source is allowed. (False, None): never decided, deployment policy rules.
+    `view`: read inside the caller's transaction."""
+    if view is not None:
+        p = view.projection(f"record:{CATALOG_RECORD}", catalog_id(project_id))
+    else:
+        with cp.store.read() as u:
+            p = u.projections.get(f"record:{CATALOG_RECORD}", catalog_id(project_id))
     if p is None:
         return False, None
     try:

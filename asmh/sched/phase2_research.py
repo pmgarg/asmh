@@ -158,10 +158,10 @@ class ResearchPlane:
             return self.s.catalog, tuple(self.s.extra_allow)
         return (R.SourceCatalog(), ()) if c is None else (R.SourceCatalog.from_mapping(c["catalog"]), tuple(c["extra_allow"]))
 
-    def granted(self, project_id: str, key: str) -> Any:
+    def granted(self, project_id: str, key: str, view: Any = None) -> Any:
         """`approved_stack` or `experiment_budget` of the owner's decision in force (one that does not verify grants
         nothing); the deployment policy while the owner's decision leaves it out or there is none."""
-        decided, c = owner_catalog(self.cp, project_id)
+        decided, c = owner_catalog(self.cp, project_id, view)
         if decided and c is None:
             return None
         if c is not None and key in c:
@@ -218,8 +218,9 @@ class ResearchPlane:
 
     def reserving(self, create_run: Callable[[Any], None]) -> Callable[[Any], None]:
         """The T03 effect run.create_or_resume, then, for an experiment task, the reservation of its OWN experiment
-        budget on the project account in the same transaction (one per run; a resumed run keeps its own). No grant, or no
-        room for it: the lease is refused and nothing commits."""
+        budget on the project account in the same transaction (one per run; a resumed run keeps its own). The grant is the one
+        in force now: a decision signed after the task was made opens it, one withdrawn before the lease closes it. No grant,
+        or no room for it: the lease is refused and nothing commits."""
         def effect(ctx: Any) -> None:
             create_run(ctx)
             t = ctx.view.projection("task", ctx.entity_id)
@@ -229,11 +230,11 @@ class ResearchPlane:
             # after the effect, so current_run_id still names the run before)
             (run_id,) = [r.entity_id for r in ctx.view.projections("execution_run") if r.data.get("task_id") == t.entity_id
                          and r.data.get("fencing_token") == t.data.get("lease_token")]
-            grant = thaw(t.data.get("experiment_budget"))
-            if not isinstance(grant, dict) or not grant.get("cost_usd"):
-                raise PreconditionFailed(f"task {t.entity_id}: a research experiment needs its own positive budget (G03)")
             if ctx.view.projection(f"record:{EXPERIMENT_BUDGET}", _budget_id(run_id)) is not None:
                 return
+            grant = thaw(self.granted(t.data["project_id"], EXPERIMENT_BUDGET, ctx.view))
+            if not isinstance(grant, dict) or not grant.get("cost_usd"):
+                raise PreconditionFailed(f"task {t.entity_id}: a research experiment needs its own positive budget (G03)")
             reserve_separate(ctx, t.data["project_id"], grant)
             ctx.put_entity(f"record:{EXPERIMENT_BUDGET}", _budget_id(run_id), "RECORDED",
                            {"run_id": run_id, "task_id": t.entity_id, "project_id": t.data["project_id"], "grant": grant,
@@ -400,8 +401,6 @@ class ResearchPlane:
                 "experiment_subtasks": ready,
                 "objective": f"Run the experiments {', '.join(ready)} of the committed research plan of: {d.get('objective')}",
                 "completion_check": "a spike_report.submit or research_plan.update of this run is accepted"}
-        if (grant := self.granted(project_id, "experiment_budget")) is not None:
-            data["experiment_budget"] = dict(grant)
         self.cp.engine.create("task", tid, project_id=project_id, actor=CONTROL_PLANE,
                               idempotency_key=f"experiment:{task.entity_id}:{len(exps)}", data=data)
         return [f"experiment task {tid} for {task.entity_id}"]

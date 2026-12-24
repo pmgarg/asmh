@@ -19,6 +19,7 @@ from asmh.adapters.container.stores import workspace_problems as adapter_workspa
 from asmh.adapters.experiments import MODES
 from asmh.core.api import InMemoryStateStore, PolicyDenied, PreconditionFailed, thaw
 from asmh.research import api as R
+from asmh.sched.phase2_research import ResearchSettings
 from asmh.security.roles import workspace_problems as sandbox_workspace_problems
 from tests.dev import test_integration_flow as IF
 from tests.dev.phase2_research_world import EXPERIMENT_BUDGET, DictTransport
@@ -26,7 +27,7 @@ from tests.dev.test_dep_controller import ORG, Registry, publish
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_phase2_research import experiment, level2, plane, records, spike_report  # noqa: F401
-from tests.dev.test_phase2_research_sources import call, pi, pi_image, wait_for  # noqa: F401
+from tests.dev.test_phase2_research_sources import OWN, Desk, call, pi, pi_image, wait_for  # noqa: F401
 
 DATA = b"3\n4\n5\n"
 DIGEST = "sha256:" + sha256(DATA).hexdigest()
@@ -161,6 +162,55 @@ def test_a_spike_whose_replay_differs_or_gives_nothing_is_rejected(lab, case):
     assert spikes(x) == ["REPLAY_FAILED"]
     (rp,) = records(x.f, "spike_replay")
     assert (rp.data["problem"] is None) == (case == "other_number"), thaw(rp.data)
+
+
+GRANT = {"tokens": 1000, "cost_usd": 0.4, "wall_seconds": 60}
+
+
+def signed_experiment(pi, tmp_path, trial_kw=None):  # noqa: F811
+    """No research policy in code (`ResearchSettings()` is what a plane without one gets): only the owner's signed file grants
+    the experiment. Also run in microVMs by tests/dev/kvm_research_experiment.py."""
+    root = tmp_path / "decisions"
+    root.mkdir()
+    f, t, model = pi(DictTransport({}), policy=ResearchSettings(), plane_kw={"requirement_review_dir": root}, trial_kw=trial_kw)
+    res, _ = level2(f)
+    f.step()
+    d = Desk(f, root)
+    d.job()
+    (exp,) = experiment(f)
+    x = SimpleNamespace(f=f, t=t, model=model, res=res, task=exp.entity_id, root=t.root.resolve())
+    waits = lambda: f.step() is not None and f.state(x.task) == "READY" and not records(f, "experiment_budget")       # noqa: E731
+    assert waits()                                                                    # nothing granted
+    assert d.place(d.catalog(OWN))[0] == "applied decision.json" and waits()          # a catalogue alone grants nothing
+    grants = d.catalog({**OWN, "experiment_budget": GRANT})
+    larger = json.loads(json.dumps(grants))
+    larger["body"]["content"]["experiment_budget"]["cost_usd"] = 0.9
+    assert "refused" in d.place(larger)[0] and waits()                                # not what the owner signed
+    assert d.place(grants)[0] == "applied decision.json"
+    d.place(d.catalog(OWN))
+    assert waits()                                                                    # withdrawn before the lease
+    assert "refused" in d.place(grants)[0] and waits()                                # the used file does not open it again
+    d.place(d.catalog({**OWN, "experiment_budget": GRANT}))
+    f.step()
+    assert f.state(x.task) == "LEASED"
+    x.run = f.data(x.task)["current_run_id"]
+    (b,) = records(f, "experiment_budget")
+    assert b.data["run_id"] == x.run and b.data["state"] == "RESERVED" and thaw(b.data["grant"]) == GRANT
+    code = 'import json; json.dump([{"name": "p95_ms", "option": "postgres", "value": 8 * 4}], open("metrics.json", "w"))'
+    got = run(x, call("write", path="bench.py", content=code), shell("python3 bench.py && cat metrics.json"),
+              shell("echo x > /product/new"), submit(report(x)))
+    assert '"value": 32' in got[1] and "exit code: 0" not in got[2] and '"ACCEPTED"' in got[3], got
+    ended(x)
+    return x
+
+
+def test_the_owners_signed_budget_alone_leads_to_a_leased_run_and_replayed_experiment(pi, tmp_path):  # noqa: F811
+    """Trusted: the owner's key in the reviewer register, and the budget record T03 writes from the decision in force at the
+    lease. Untrusted: the decision directory. Probed: no decision, one without a grant, an altered one, one withdrawn, one used."""
+    x = signed_experiment(pi, tmp_path)
+    assert spikes(x) == ["REPLAYED_CONSISTENT"], [thaw(p.data) for p in records(x.f, "spike_replay")]
+    assert [p.data["state"] for p in records(x.f, "experiment_budget")] == ["SETTLED"]
+    assert not (x.root / "scratch" / x.task).exists()
 
 
 def test_no_dependency_reaches_an_experiment_that_the_admission_or_the_deny_floor_refuses(lab):
