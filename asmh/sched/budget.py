@@ -79,6 +79,8 @@ class BudgetControl:
                 self.admission.admit(run_id, f"{purpose} reservation")
                 # ... and again inside the reservation's transaction (BudgetLedger.admission: the stop flag)
                 return self.ledger.reserve(run_id, maximum, purpose=purpose, idempotency_key=idempotency_key)
+            except BudgetExhausted as exc:          # first: it is a PolicyDenied (phase 2 review R4B-4; before, the
+                return self._exhausted_reraise(exc, maximum)   # branch below caught it and the task never suspended)
             except PolicyDenied as exc:
                 if exc.extensions.get("suspend_run") and self.stopped is not None:
                     try:
@@ -86,8 +88,6 @@ class BudgetControl:
                     except AsmhError:               # refused: the reservation stays refused regardless
                         pass
                 raise
-            except BudgetExhausted as exc:
-                return self._exhausted_reraise(exc, maximum)
         try:
             return self.ledger.reserve(run_id, maximum, purpose=purpose, idempotency_key=idempotency_key)
         except BudgetExhausted as exc:
