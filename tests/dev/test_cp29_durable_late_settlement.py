@@ -357,14 +357,30 @@ def test_late_reply_commit_is_never_answered_past_the_budget(tmp_path, base_regi
     took = time.perf_counter() - t0
     late_allow = first.status == 200 and first.body.get("decision") != "DENY" and took > BUDGET_S
     assert not late_allow, (first, took)  # AT-NFR-PF-01: NEGATIVE late-reply-commit-no-allow-past-budget
-    (rec,) = records(w.p.store, w, "k-late-reply")
+    (rec,) = [r for r in records(w.p.store, w, "k-late-reply") if r["decision"] != "DENY"]
     assert rec["decision"] == "ALLOW"                                  # decided and released in time
     again = send(w, "k-late-reply")
-    assert again.status == 409 and "decision" not in again.body and again.body["reason"] == "REQUEST_REFUSED", again
+    assert _no_decision_or_its_supersession(w, "k-late-reply", again), again
     assert executed(first) + executed(again) == 0                      # at most once: its answer was never in time
     q, b2 = restarted(w, base_registry)
-    assert send(w, "k-late-reply", p=q, b2=b2).status == 409
-    assert len(records(q.store, w, "k-late-reply")) == 1
+    assert _no_decision_or_its_supersession(w, "k-late-reply", send(w, "k-late-reply", p=q, b2=b2), q.store)
+    # checkpoint 30 cold review (finding 3): the 503 answer was never delivered (the reply cache is no delivery
+    # record): once no endpoint can deliver it, the ALLOW is superseded ONCE (was: kept as delivered, 1 record)
+    time.sleep(0.3)
+    PolicyEngine(base_registry, q.store).refresh()
+    recs = records(q.store, w, "k-late-reply")
+    assert len(recs) == 2 and recs[1]["decision"] == "DENY" and recs[1]["supersedes"]["cause"] == "unconfirmed_release"
+
+
+def _no_decision_or_its_supersession(w: Run, key: str, reply: Any, store: Any = None) -> bool:
+    """A re-send past the bound of a released ALLOW nobody was answered: no decision (409 REQUEST_REFUSED) while a
+    delivery could still be committing, then the request's ONE superseding platform DENY; never the ALLOW."""
+    if reply.status == 409 and "decision" not in reply.body and reply.body.get("reason") == "REQUEST_REFUSED":
+        return True
+    deny = [r for r in records(store or w.p.store, w, key) if r["decision"] == "DENY"]
+    return (reply.status == 200 and executed(reply) == 0 and len(deny) == 1
+            and reply.body["decision_id"] == deny[0]["decision_id"]
+            and deny[0]["supersedes"]["cause"] == "unconfirmed_release")
 
 
 @pytest.mark.parametrize("late", [True, False])

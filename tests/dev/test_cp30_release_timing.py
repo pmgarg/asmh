@@ -463,39 +463,46 @@ def test_answer_check_verifies_the_whole_answer_against_the_settlement_digest(tm
                                   "alternate_path", "alternate_root"])
 def test_trust_anchor_the_delivery_record(tmp_path, base_registry, case):
     """What the new classification trusts: past its bound, a released non-DENY is a final decision of the run only with
-    the B2 endpoints' stored reply of exactly that decision (scope b2:<run>:permission, key = the request's idempotency
-    key, status 200, body = the logged decision under its settlement digest). Who writes it: the run endpoints, in the
-    reply transaction, only after the engine's answer check passed inside the bound; any holder of the store's write
-    access can forge it (named residual, the CP22-03 whole-store class). The request's reply was lost (503) and the
-    probe's row is put in place before the classification point. CONTROL (the genuine reply, re-sent in time) and
-    ALTERED WITH ITS OWN METADATA (a forged reply consistent with the decision: the residual): the ALLOW stays the
-    run's. ABSENT, EMPTY ({}), OLDER COPY (an earlier request's stored reply copied under this key), ALTERNATE PATH
-    (the reply under the run's events scope) and ALTERNATE ROOT (keyed by the request key): superseded, one platform
-    DENY. Pre-fix: every case kept the ALLOW in the run's history."""
+    the B2 endpoints' delivery record of exactly that decision (checkpoint 30 cold review finding 3: scope
+    b2:<run>:permission:delivered, key = the request's idempotency key, {status 200, decision id, decision, settlement
+    digest} under its own digest; was the stored reply, scope b2:<run>:permission, which is committed before the
+    endpoint's last checks). Who writes it: the run endpoints, only after their final authorization and budget checks
+    passed inside the bound; any holder of the store's write access can forge it (named residual, the CP22-03
+    whole-store class). The request's reply was lost (503) and the probe's row is put in place before the
+    classification point. CONTROL (the genuine record, re-sent in time) and ALTERED WITH ITS OWN METADATA (a forged
+    record consistent with the decision, under its own digest: the residual): the ALLOW stays the run's. ABSENT, EMPTY
+    ({}), OLDER COPY (an earlier request's delivery record copied under this key), ALTERNATE PATH (the genuine stored
+    reply, under the reply cache's scope: no longer delivery evidence) and ALTERNATE ROOT (keyed by the request key):
+    superseded, one platform DENY. Pre-fix (checkpoint 29): every case kept the ALLOW in the run's history."""
     w, _ = timed_world(tmp_path, base_registry)
     db = w.tmp / "plane.db"
     earlier = send(w, "k-earlier")
     assert earlier.status == 200
     lost_reply(w).fail_reply = 1
     assert send(w, "k-anchor").status == 503
-    scope, k = f"b2:{w.run}:permission", full("k-anchor")
+    scope, k = f"b2:{w.run}:permission:delivered", full("k-anchor")
     answered = answer_of(w.p.store, w, "k-anchor")
-    genuine = {"status": 200, "body": answered, "answer_by": release_row(w.p.store, w, "k-anchor")["deadline_at"]}
+    genuine = {"status": 200, "decision_id": answered["decision_id"], "decision": answered["decision"],
+               "decision_digest": record_digest(answered)}
     if case == "control":
-        assert send(w, "k-anchor").body == answered                     # re-sent in time: the genuine stored reply
+        assert send(w, "k-anchor").body == answered                     # re-sent in time: the genuine record
     elif case != "absent":
+        digest = None
         if case == "empty":
             resp = {}
         elif case == "older_copy":
-            resp = reply_row(w.p.store, w, "k-earlier")
+            with w.p.store.read() as u:
+                resp = thaw(u.idempotency.get(scope, full("k-earlier")).response)
         else:
             resp = genuine
-        if case == "alternate_path":
-            scope = f"b2:{w.run}:events"
+        if case == "alternate_path":                                    # the stored reply (the reply cache's scope)
+            scope, digest = f"b2:{w.run}:permission", record_digest(body_for(w, "k-anchor"))
+            resp = {"status": 200, "body": answered,
+                    "answer_by": release_row(w.p.store, w, "k-anchor")["deadline_at"]}
         elif case == "alternate_root":
             k = rk(w, "k-anchor")
         _tamper(db, ("INSERT INTO idempotency(scope, key, request_digest, response) VALUES (?,?,?,?)",
-                     (scope, k, record_digest(body_for(w, "k-anchor")), json.dumps(resp, sort_keys=True))))
+                     (scope, k, digest or record_digest(resp), json.dumps(resp, sort_keys=True))))
     sleep_until(release_row(w.p.store, w, "k-anchor")["deadline_at"] + DUE_S)
     q, _ = restarted(w, base_registry)
     did = settled_decision_id(rk(w, "k-anchor"))

@@ -9,12 +9,14 @@ counted every raw non-DENY as "let through" (an ALLOW plus its superseding DENY:
 nothing was authorised) and asmh/security/dep_install accepted a raw dep.add ALLOW/ASK by id without looking for its
 supersession.
 
-The rule, exactly the engine's (PolicyEngine._released / _trusted_platform / _catch_up / _note, mirrored here with the
-engine's own pure helpers; tests/dev/test_cp30_settled_decisions.py cross-checks the two on every scenario):
+The rule, exactly the engine's (PolicyEngine._released / _trusted_platform / _catch_up / _note: the release state is
+the engine's own function `release_state`, the rest mirrored with the engine's own pure helpers; tests/dev/test_cp30_settled_decisions.py cross-checks the two on every scenario):
 
 * a settled request's OWN non-DENY record (decision id `settled_decision_id(key)`) is FINAL only when RELEASED: its
   release row (RELEASE_SCOPE, its decision id) holds exactly its release fact under that fact's digest, with a deadline,
-  and no event exists under the request's superseding decision id. With such an event it is SUPERSEDED (`by_trusted`:
+  no event exists under the request's superseding decision id, and its timeliness is established (the engine's own
+  function asmh.policy.engine.release_state: LIVE, observed inside its bound, or FINAL, past it with the B2 delivery
+  record; OPEN and DUE are no decision: checkpoint 30 cold review finding 2). With such an event it is SUPERSEDED (`by_trusted`:
   whether that event is the engine's trusted platform DENY bound to it); without either it is UNRESOLVED (no proof
   that it was final by its deadline; the request's next access supersedes it). Neither is a decision of the run.
 * a non-DENY record WITHOUT a request key (the PEP's own path) is FINAL unless the engine's trusted platform DENY bound
@@ -41,9 +43,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ReadView, record_digest, thaw
-from asmh.policy.engine import (RELEASE_SCOPE, platform_cause, release_fact, settled_key, superseded_id,
-                                superseding_decision_id)
+from asmh.core.api import ReadView
+from asmh.policy.engine import (FINAL as _RELEASE_FINAL, LIVE as _RELEASE_LIVE, platform_cause, release_state,
+                                settled_key, superseded_id, superseding_decision_id)
 
 FINAL, SUPERSEDED, UNRESOLVED = "final", "superseded", "unresolved"
 
@@ -85,34 +87,18 @@ def _find(u: Any, subject_id: str, key: str) -> Any:
     return u.event_by_key(subject_id, key) if isinstance(u, ReadView) else u.events.find(subject_id, key)
 
 
-def _idem(u: Any, scope: str, key: str) -> Any:
+def released(u: Any, ev: Any, now: float | None = None) -> bool:
+    """PolicyEngine._released: the settled request's non-DENY record `ev` is its authoritative decision. THE engine's
+    rule, by calling the engine's own function (asmh.policy.engine.release_state, with its delivery-record port
+    b2_delivered): not superseded, its release row holds exactly its release fact (with its bound) under that fact's
+    digest, AND its timeliness is established: LIVE (observed now inside its bound) or FINAL (past it, delivered).
+    OPEN (past its bound, no delivery record yet) and DUE (no longer deliverable, not yet superseded) are no decision.
+    Cold review (finding 2): was the release row's structure only, so a release whose writer crashed after its COMMIT
+    before answering was a FINAL grant and a let-through here while the engine left it out. `u`: a unit of work, a
+    ReadView or None (no store proof: False). `now`: for a probe only."""
     if u is None:
-        return None
-    return u.idempotency_record(scope, key) if isinstance(u, ReadView) else u.idempotency.get(scope, key)
-
-
-def _deadline_at(fact: Any) -> float | None:
-    v = fact.get("deadline_at") if isinstance(fact, Mapping) else None
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-
-
-def released(u: Any, ev: Any) -> bool:
-    """PolicyEngine._released: the settled request's non-DENY record `ev` is its authoritative decision: no event under
-    the request's superseding id, and its release row holds exactly its release fact (with a deadline) under that
-    fact's digest. `u`: a unit of work, a ReadView or None (no store proof: False)."""
-    key = settled_key(ev.payload)
-    if u is None or key is None or _find(u, superseding_decision_id(key), key) is not None:
         return False
-    rec = _idem(u, RELEASE_SCOPE, str(ev.payload.get("decision_id")))
-    if rec is None:
-        return False
-    try:
-        resp, bound = thaw(rec.response), release_fact(ev)
-        return (isinstance(resp, Mapping) and set(resp) == set(bound) | {"deadline_at"}
-                and all(resp.get(k) == v for k, v in bound.items()) and _deadline_at(resp) is not None
-                and rec.request_digest == record_digest(resp))
-    except Exception:  # noqa: BLE001 - a release that cannot be read as one is no release (fail closed)
-        return False
+    return release_state(u, ev, now)[0] in (_RELEASE_LIVE, _RELEASE_FINAL)
 
 
 def trusted_platform(u: Any, ev: Any) -> bool:
@@ -193,8 +179,9 @@ def authority_refusal(u: Any, ev: Any) -> str | None:
         return (f"the policy decision {d.decision_id} ({d.decision}) was superseded by {d.superseded_by} (DENY "
                 f"fail_closed decision_deadline: it was not final by its deadline)")
     if d.status == UNRESOLVED:
-        return (f"the policy decision {d.decision_id} ({d.decision}) was never released (no proof that it was final "
-                f"by its deadline)")
+        return (f"the policy decision {d.decision_id} ({d.decision}) was never released, or its release's timeliness "
+                f"is not established (past its bound with no delivery record: no proof that it was final by its "
+                f"deadline)")
     if d.claimed_by is not None:
         return (f"the policy decision {d.decision_id} ({d.decision}) has a superseding record {d.claimed_by} that is "
                 f"not the engine's trusted platform DENY (fail closed)")
