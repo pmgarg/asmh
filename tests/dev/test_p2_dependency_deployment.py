@@ -237,14 +237,14 @@ def test_phase_1_composes_no_dependency_path(world, approve, base_registry, monk
     assert p.cp.dependency_check_of(p.prj) is None
 
 
-def test_what_the_owner_accepted_with_an_existing_repository_is_no_new_dependency(world, proposed_registry, tmp_path):  # noqa: F811
+def test_what_the_owner_accepted_with_an_existing_repository_is_no_new_dependency(world, base_registry, tmp_path):  # noqa: F811
     """FR-RL-01 is about every new or changed dependency. simdjson carries scripts/javascript/package.json: unchanged since the accepted
     intake it is neither. Probes: no intake, another writer's intake, changed, moved, added, a link, asmh.deps.json, phase 1."""
     config, fetchers, _ = world
     repo = make_repo(tmp_path / "r", {"lib.c": "int f;\n", "scripts/javascript/package.json": '{"dependencies": {"a": "1"}}\n',
                                       "asmh.deps.json": "{}\n", "tools/requirements.txt": "b==1\n"}) and tmp_path / "r"
     accepted = git(repo, "rev-parse", "HEAD")
-    p = _platform(proposed_registry)
+    p = _platform(base_registry)
     assert _compose(p, config(admission_policy=str(V4), source_archives=[]), fetchers).controller is not None
     p.cp.integration_controller(GitHost(repo), checks(), project_id=p.prj)
     subject = {"principal": "asmh-integration-controller", "kind": "service", "role": "controller"}
