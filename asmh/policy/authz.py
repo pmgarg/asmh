@@ -104,11 +104,13 @@ def _pattern(path: str) -> re.Pattern[str]:
     return re.compile("^" + out + re.escape(path[pos:]) + "$")
 
 
-# ------------------------------------------------------------------ approved K4 overlays (owner decision 5)
-K4_OVERLAYS = ("CR-0040.k4-threat-model-operations.json",)
+# ------------------------------------------------------------------ approved K4 overlays (CR-0040, CR-0054)
+K4_OVERLAYS = ("CR-0040.k4-threat-model-operations.json", "CR-0054.k4-owner-operations.json")
 # the approved bytes of each runtime copy: an overlay file edited without this pin (and its review) is refused
 K4_OVERLAY_SHA256 = {"CR-0040.k4-threat-model-operations.json":
-                     "95fba7215d226df3754acddbd7b61ef34b0efb15f3014d48084e084a19803480"}
+                     "95fba7215d226df3754acddbd7b61ef34b0efb15f3014d48084e084a19803480",
+                     "CR-0054.k4-owner-operations.json":
+                     "9a25d8271d3450f33375eb9a95b4113f3221ac32bf297a0fb9b8b5148c9ee997"}
 _K4_OVERLAY_FIELDS = {"cr", "status", "decision", "contract", "base", "base_version", "base_sha256", "add_paths",
                       "add_request_schemas"}
 
