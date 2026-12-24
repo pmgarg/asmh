@@ -21,9 +21,11 @@ S2.7.8, S2.7.9; FR-AC-05..FR-AC-14; review findings R8, R10). No agent and no se
 
 Extraction (R8). `resolve_sources` gives a source confidence 1.0 only when the controller itself finds it: the exact
 text in the accepted request or a tracked file (TEXT, CODE), the exact rows of a tracked CSV/TSV file (TABLE), a tracked
-OpenAPI or Protocol Buffers file it can parse (API_SPEC). IMAGE, PDF and DIAGRAM have no deterministic extractor among
-the dependencies of this product: they are always low confidence, whatever confidence the planner claims, and become a
-question the owner answers (record:source_extraction, a REVIEW with required role owner)."""
+OpenAPI or Protocol Buffers file it can parse (API_SPEC), the exact text of a tracked PDF file's pages (PDF, read by
+asmh.arch.pdf_text; `source_texts` gives the planner that text). What an IMAGE or DIAGRAM shows, and a scanned or otherwise
+unreadable PDF, is described by the planner's model alone: always low confidence, whatever confidence it claims, and a
+question the owner answers (record:source_extraction, a REVIEW with required role owner; C10.2). Trust: a tracked file is what
+the project's baseline commit holds; the planner writes only the claim that is looked for in it."""
 from __future__ import annotations
 
 import copy
@@ -31,6 +33,7 @@ import csv
 import io
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
@@ -39,7 +42,7 @@ import yaml
 from asmh.arch.api import (PROFILES, CompileResult, HeldArtifacts, ProposedSynthesizer, SpecSynthesizer,
                            check_submitted_report, compare_architectures, comparison_problems, compile_design,
                            coverage_report, current_design_record, derive_coverage, derive_implementation_state,
-                           design_record_digest, feasibility_check, freeze_basis, requirement_graph, spec_catalogue)
+                           design_record_digest, feasibility_check, freeze_basis, pdf_text, requirement_graph, spec_catalogue)
 from asmh.core.api import (IDEMPOTENCY_SCOPE, AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest,
                            thaw)
 from asmh.req.api import accepted_request_text
@@ -65,6 +68,13 @@ STATES = ("NOT_STARTED", "IN_PROGRESS", "IMPLEMENTED", "VERIFIED", "INTEGRATED")
 
 def _norm(t: Any) -> str:
     return " ".join(str(t or "").split())
+
+
+def _states(text: str, said: str) -> bool:
+    """Whether `text` holds the words `said` one after the other. A value is never found inside a longer one: "limit is 50" is not
+    in "limit is 500" nor in "limit is 50.5"."""
+    want, have = (_norm(unicodedata.normalize("NFKC", x)) for x in (said, text))
+    return bool(want) and re.search(rf"(?<![^\W_])(?<!\d[.,]){re.escape(want)}(?![^\W_])(?![.,]\d)", have) is not None
 
 
 def _iso(at: datetime) -> str:
@@ -102,10 +112,13 @@ def extract(source: Mapping[str, Any], request_text: str | None,
            **({"extraction": str(source["extraction"])} if source.get("extraction") else {})}
     sid, said = out["source_id"], _norm(out.get("extraction"))
     body = None if sid == "request" else tracked(sid)
-    text = request_text if sid == "request" else body.decode("utf-8", "replace") if body is not None else None
+    # a PDF named as TEXT is read as a PDF: its raw bytes hold strings no page shows
+    pdf = out["modality"] == "PDF" or out["modality"] in ("TEXT", "CODE") and (body or b"")[:1024].lstrip().startswith(b"%PDF-")
+    text = request_text if sid == "request" else None if body is None else pdf_text(body) if pdf \
+        else body.decode("utf-8", "replace")
     found = False
-    if out["modality"] in ("TEXT", "CODE") and text and said:
-        found = said in _norm(text)
+    if out["modality"] in ("TEXT", "CODE", "PDF") and (not pdf or body is not None) and text and said:
+        found = _states(text, said)
     elif out["modality"] == "TABLE" and body is not None and said and sid.lower().endswith((".csv", ".tsv")):
         d = "\t" if sid.lower().endswith(".tsv") else ","
         want = _rows(out["extraction"], d)
@@ -138,9 +151,17 @@ def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracke
             if ref.get("kind") in VISUAL:
                 sid = str(ref.get("source_id"))
                 out.setdefault(rid, {}).setdefault(sid, {
-                    "source_id": sid, "modality": "TABLE" if ref["kind"] in ("TABLE", "CELL") else "IMAGE",
+                    "source_id": sid, "modality": "PDF" if sid.lower().endswith(".pdf") else
+                    "TABLE" if ref["kind"] in ("TABLE", "CELL") else "IMAGE",
                     "confidence": 0.0})
     return {rid: [s for _, s in sorted(v.items())] for rid, v in sorted(out.items())}
+
+
+def cited_files(view: Any, project_id: str, suffix: str) -> list[str]:
+    """The files with ``suffix`` that the project's APPROVED requirements cite as a source."""
+    return sorted({str(ref.get("source_id")) for r in view.projections("requirement")
+                   if r.data.get("project_id") == project_id and r.state == "APPROVED" and not r.data.get("stale")
+                   for ref in r.data.get("source_refs") or () if str(ref.get("source_id")).lower().endswith(suffix)})
 
 
 def extraction_id(project_id: str, requirement: Mapping[str, Any], source: Mapping[str, Any]) -> str:
@@ -356,6 +377,18 @@ class DesignCompiler:
             raise ValidationError("; ".join(errs))
         return self._store(project_id, proposal, cur, submitted_by=by, submission_digest=digest,
                            idempotency_key=idempotency_key)
+
+    def source_texts(self, project_id: str) -> list[tuple[str, str | None]]:
+        """(file, its text or None when it cannot be read) of every PDF an APPROVED requirement cites: what a DESIGN task is shown, and
+        the text its extraction is looked for in. A file the repository baseline does not track is not read."""
+        repo = self.repository_of(project_id)
+        with self.engine.store.read() as u:
+            cited = cited_files(ReadView(u), project_id, ".pdf")
+        out = []
+        for f in cited:
+            body = repo.baseline_file(f) if repo is not None else None
+            out.append((f, None if body is None else pdf_text(body)))
+        return out
 
     @staticmethod
     def _proposal(view, pid, submitted, cur, tracked, by, run_id, task_id) -> dict[str, Any]:
