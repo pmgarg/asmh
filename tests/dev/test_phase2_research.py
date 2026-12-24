@@ -10,7 +10,7 @@ import pytest
 from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, thaw
 from asmh.research import api as R
 from asmh.sched.api import Scheduler
-from asmh.sched.phase2_research import ResearchSettings, depth_id, selected_level
+from asmh.sched.phase2_research import ResearchSettings, depth_request_id, selected_level
 from tests.dev import test_integration_flow as IF
 from tests.dev.phase2_research_world import EXPERIMENT_BUDGET, PG_DOC, QA, QUESTION, DictTransport, Plane, settings
 from tests.dev.research_world import PG_TEXT, ScriptedJudge
@@ -103,7 +103,7 @@ def test_a_human_lowers_the_depth_only_with_a_granted_review_and_an_agent_never(
         f.research.set_depth(res, 1, {"id": "nobody", "kind": "human"})
     assert f.research.set_depth(res, 1, IF.OWNER) == {"status": "REVIEW_REQUESTED", "level": 2}
     assert f.depth(res)["level"] == 2                                                   # requested, not applied
-    (apr,) = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_id(res)]
+    (apr,) = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_request_id(res, 1)]
     f.p.grant(apr.entity_id, IF.REVIEWER)
     assert f.research.set_depth(res, 1, IF.OWNER) == {"status": "APPLIED", "level": 1}
     f.step()
@@ -144,7 +144,7 @@ def test_p05_takes_a_level_1_task_on_the_automated_route(plane):
     res = f.new_product()
     f.step()
     f.research.set_depth(res, 1, IF.OWNER)
-    (apr,) = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_id(res)]
+    (apr,) = [a for a in f.p.listing("approval") if (a.data.get("subject") or {}).get("id") == depth_request_id(res, 1)]
     f.p.grant(apr.entity_id, IF.REVIEWER)
     f.research.set_depth(res, 1, IF.OWNER)
 

@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
 from asmh.policy.api import enforced_openapi
@@ -60,18 +60,26 @@ def _host(h: Any) -> str:
     return c
 
 
-def _checked(h: Any, problem: Callable[[str], str | None]) -> str:
-    host = _host(h)
-    if why := problem(host):
-        raise ValidationError(f"{h!r}: {why}")
-    return host
+def _checked(hosts: Iterable[Any], problem: Callable[[str], str | None], left_out: list[str] | None) -> list[str]:
+    out = []
+    for h in hosts:
+        host = _host(h)
+        if (why := problem(host)) is None:
+            out.append(host)
+        elif left_out is None:
+            raise ValidationError(f"{h!r}: {why}")
+        else:
+            left_out.append(f"{host}: {why}")
+    return out
 
 
-def catalog_content(content: Any) -> dict[str, Any]:
+def catalog_content(content: Any, *, left_out: list[str] | None = None) -> dict[str, Any]:
     """The checked content of a catalogue decision: {catalog: {organisation: {quality, domains, current_version?,
     version_pattern?}}, extra_allow: [host], approved_stack?: [name], experiment_budget?: {tokens, cost_usd, wall_seconds}}.
     An empty catalogue is valid: it closes the web for the project. approved_stack: technologies the project has already
-    approved (C09.1 rule 1); experiment_budget: the grant of one experiment (G03; without it no experiment is leased)."""
+    approved (C09.1 rule 1); experiment_budget: the grant of one experiment (G03; without it no experiment is leased).
+    `left_out`: for a decision already in force, read again after the list of shared hosts grew: such a host is left out and named
+    here, and the rest of the decision stands. Without it (signing and applying) the whole decision is refused."""
     if not isinstance(content, Mapping) or set(content) - {"catalog", "extra_allow", *OPTIONAL_KEYS} \
             or not isinstance(content.get("catalog"), Mapping) or not isinstance(content.get("extra_allow", []), (list, tuple)):
         raise ValidationError("a research catalogue is {catalog: {organisation: entry}, extra_allow: [host]}")
@@ -86,9 +94,11 @@ def catalog_content(content: Any) -> dict[str, Any]:
             raise ValidationError(f"catalogue entry {org!r}: version_pattern holds {{v}} exactly once")
         if cur is not None and not isinstance(cur, str):
             raise ValidationError(f"catalogue entry {org!r}: current_version is text")
-        out[org] = {"quality": e["quality"], "domains": [_checked(d, R.shared_domain) for d in e["domains"]], "version_pattern": pat,
-                    **({"current_version": cur} if cur is not None else {})}
-    checked: dict[str, Any] = {"catalog": out, "extra_allow": sorted({_checked(h, R.shared_provider) for h in content.get("extra_allow", [])})}
+        domains = _checked(e["domains"], R.shared_domain, left_out)
+        if domains:
+            out[org] = {"quality": e["quality"], "domains": domains, "version_pattern": pat,
+                        **({"current_version": cur} if cur is not None else {})}
+    checked: dict[str, Any] = {"catalog": out, "extra_allow": sorted(set(_checked(content.get("extra_allow", []), R.shared_provider, left_out)))}
     if "approved_stack" in content:
         stack = content["approved_stack"]
         if not isinstance(stack, (list, tuple)) or any(not isinstance(n, str) or not n.strip() for n in stack):
@@ -181,13 +191,13 @@ def verify_api_catalog(view: Any, p: Any, human_roles: Callable[[str], Any], *, 
     return dict(body)
 
 
-def owner_catalog(cp: Any, project_id: str, view: Any = None) -> tuple[bool, dict[str, Any] | None]:
+def owner_catalog(cp: Any, project_id: str, view: Any = None, left_out: list[str] | None = None) -> tuple[bool, dict[str, Any] | None]:
     """(the owner has decided a catalogue, its content). (True, None): a decision is recorded but does not verify now
     (altered, revoked key, other project): no source is allowed. (False, None): never decided, deployment policy rules.
-    `view`: read inside the caller's transaction."""
+    `view`: read inside the caller's transaction. `left_out`: filled with the hosts of the decision that may not be used any more."""
     if view is None:
         with cp.store.read() as u:
-            return owner_catalog(cp, project_id, ReadView(u))
+            return owner_catalog(cp, project_id, ReadView(u), left_out)
     p = view.projection(f"record:{CATALOG_RECORD}", catalog_id(project_id))
     if p is None:
         return False, None
@@ -196,7 +206,7 @@ def owner_catalog(cp: Any, project_id: str, view: Any = None) -> tuple[bool, dic
             body = verify_api_catalog(view, p, cp.directory.human_roles, project_id=project_id)
         else:
             body = verify_decision(thaw(p.data.get("signed")), cp.reviewer_trust, cp.directory.human_roles, project_id=project_id)
-        content = catalog_content(body["content"])
+        content = catalog_content(body["content"], left_out=[] if left_out is None else left_out)
         # the signed decision is the one that made THIS version: an older signed file put back in the record is refused
         if body["decision"] != CATALOG or body["replaces"].get("version") != p.version - 1:
             return True, None
@@ -223,10 +233,13 @@ class ResearchDecisions:
             checks = [(p, u.projections.get("record:claim_ledger", str(p.data.get("ledger_id"))))
                       for p in u.projections.list(f"record:{R.CLAIM_CHECK}")
                       if p.data.get("project_id") == project_id and p.data.get("status") == "AWAITING_HUMAN"]
+        left_out: list[str] = []
+        owner_catalog(self.cp, project_id, None, left_out)
         proposed = self.cp.phase2_research.proposed_sources(project_id)
         return {"format": "asmh-research-packet/1", "project_id": project_id,
                 "catalog": {"replaces": state_of(cat), "in_force": self.cp.phase2_research.catalog_view(project_id),
-                            **({"proposed": proposed} if proposed is not None else {})},
+                            **({"proposed": proposed} if proposed is not None else {}),
+                            **({"left_out": left_out} if left_out else {})},
                 "depths": [{"task_id": p.data["task_id"], "objective": tasks[p.entity_id].data.get("objective"),
                             "level": p.data["level"], "rule": p.data["rule"], "replaces": state_of(p)}
                            for p in depths if tasks[p.entity_id] is not None and tasks[p.entity_id].state in
@@ -250,7 +263,10 @@ class ResearchDecisions:
     def apply(self, project_id: str, signed: Any) -> str:
         """APPLIED, or REVIEW_REQUESTED: a depth below the rule result waits for a GRANTED REVIEW (LLD C09.1)."""
         body = verify_decision(signed, self.cp.reviewer_trust, self.cp.directory.human_roles, project_id=project_id)
-        _fresh(body["decided_at"], _now())
+        # a depth whose REVIEW was asked for was used in time: its file waits here for the reviewer, however long they take
+        if not (body["decision"] == DEPTH and self.cp.phase2_research.depth_review_asked(
+                str(body["content"].get("task_id")), body["content"].get("level"))):
+            _fresh(body["decided_at"], _now())
         if body["decision"] == CATALOG:
             catalog_content(body["content"])
             rid = catalog_id(project_id)

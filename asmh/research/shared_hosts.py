@@ -19,6 +19,8 @@ BY_PATH = frozenset("""
     sourceforge.net pastebin.com huggingface.co medium.com dev.to docs.google.com drive.google.com sites.google.com
     storage.googleapis.com s3.amazonaws.com reddit.com stackoverflow.com wikipedia.org scribd.com dropbox.com dropboxusercontent.com
 """.split())
+# hosts of BY_PATH whose subdomains are other people's too (docs.github.com is GitHub's own; team.medium.com is anyone's)
+COMMUNITY = frozenset("medium.com sourceforge.net wikipedia.org reddit.com githubusercontent.com dropboxusercontent.com scribd.com".split())
 SECOND_LEVEL = frozenset("ac co com edu gob gov go ne net nom or org".split())        # co.uk, com.au, go.jp, ...
 
 
@@ -35,7 +37,8 @@ def shared_domain(host: str) -> str | None:
     """Why `host` with its subdomains is not one organisation's, so it cannot carry an organisation's quality."""
     if why := shared_provider(host):
         return why
-    at = sorted(p for p in BY_PATH if p == host or p.endswith("." + host) or host.endswith("." + p))
+    at = sorted(p for p in BY_PATH if p == host or p.endswith("." + host))
+    at = at or sorted(p for p in COMMUNITY if host.endswith("." + p))
     return (f"anyone can publish at {at[0]}: it cannot carry the quality of one organisation. Name the organisation's own domain, or "
             "allow the host as an UNVERIFIED source (extra_allow)") if at else None
 

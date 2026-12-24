@@ -21,33 +21,42 @@ from asmh.sched.research_decisions import SOURCES_PATH, api_operation_in_force
 REGISTER = "governance/reviewers/register.json"
 
 
-def owner_channel(register: Any, directory: Any, *, sandbox_roots: Iterable[Any] = ()) -> dict[str, Any]:
+def owner_channel(register: Any, directory: Any, *, sandbox_roots: Iterable[Any] = (), register_owners: Iterable[int] = ()) -> dict[str, Any]:
     """The two ControlPlane arguments of the owner's signed files: ControlPlane(..., **owner_channel(register, directory)).
     `register`: the owner's reviewer register (REGISTER of the protected governance checkout); `directory`: created for this
-    account alone. Raises when either is missing, reachable by a sandbox or writable by another account."""
+    account alone; `register_owners`: further accounts (uids) that may hold the register, for a governance checkout this account
+    can only read. Raises when either path is missing, reachable by a sandbox or replaceable by another account."""
     from asmh.evals.api import OWNER_APPROVER, ReviewerRegister, ReviewerTrust
-    reg, d, roots = Path(os.fspath(register)), Path(os.fspath(directory)), tuple(sandbox_roots)
+    reg, d, roots = Path(os.fspath(register)).absolute(), Path(os.fspath(directory)).absolute(), tuple(sandbox_roots)
     if reg.is_symlink() or d.is_symlink():
         raise PolicyDenied("the reviewer register and the decision directory are named by their own path, not by a link")
     if not reg.is_file():
         raise ValidationError(f"no reviewer register at {reg}: without it no signed decision can be verified")
+    if d.exists() and (not d.is_dir() or d.stat().st_uid != os.getuid()):
+        raise PolicyDenied(f"{d} is not a directory of this account")
     for p in (reg, d):
         if roots and is_under_any(p, roots):
             raise PolicyDenied(f"{p} is inside (or contains) a sandbox or workspace root")
-    for p in (reg, reg.resolve().parent):
-        st = p.stat()
-        if st.st_uid not in (os.getuid(), 0) or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise PolicyDenied(f"{p} can be written by another account: the register decides whose signature counts")
-    for p in reg.resolve().parent.parents:
-        mode = p.stat().st_mode
-        if mode & stat.S_IWOTH and not mode & stat.S_ISVTX:
-            raise PolicyDenied(f"{p} can be written by another account: the register below it could be replaced")
+    _only_written_by(reg, {0, os.getuid(), *register_owners}, "the register decides whose signature counts")
+    _only_written_by(d.parent, {0, os.getuid()}, "the owner reads the packets in it before signing")
     trust = ReviewerTrust(ReviewerRegister.load(reg))
     if not _owner_keys(trust, OWNER_APPROVER):
         raise ValidationError(f"{reg} has no active {OWNER_APPROVER} key: nobody could sign a decision")
-    if d.exists() and (not d.is_dir() or d.stat().st_uid != os.getuid()):
-        raise PolicyDenied(f"{d} is not a directory of this account")
     return {"reviewer_trust": trust, "requirement_review_dir": prepare_state_dir(d)}
+
+
+def _only_written_by(path: Path, owners: set[int], why: str) -> None:
+    """`path` and every directory above it belong to `owners` and no other account may write there: whoever can write one of
+    them can replace what lies below. A directory with the sticky bit (/tmp) lets nobody replace another account's entry."""
+    path = path.resolve()
+    for p in (path, *path.parents):
+        if not p.exists():
+            continue
+        st = p.stat()
+        open_to_all = st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not (p.is_dir() and st.st_mode & stat.S_ISVTX)
+        if st.st_uid not in owners or open_to_all:
+            raise PolicyDenied(f"{p} can be written by another account (owner uid {st.st_uid}, mode {st.st_mode & 0o7777:o}): {why}. "
+                               "Remove group and world write (chmod g-w,o-w), or place it elsewhere")
 
 
 def _owner_keys(trust: Any, role: str) -> list[Any]:

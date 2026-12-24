@@ -291,7 +291,10 @@ class RunnerApprovalReviewer:
             return known
         d = self.dir / a["id"]
         content, related = content_of(self.p.store, getattr(self.p.cp, "protected_store_of", None), a)
-        packet = {"format": PACKET_FORMAT, "effect": EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
+        research = getattr(self.p.cp, "phase2_research", None)
+        more, effect = research.review_content(str(a.get("project_id")), a) if research is not None else ({}, "")
+        content.update(json.loads(json.dumps(more, default=str)))
+        packet = {"format": PACKET_FORMAT, "effect": effect or EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
                   "content": content, "related": related}

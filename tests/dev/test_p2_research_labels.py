@@ -118,3 +118,25 @@ def test_who_judges_a_claim_sees_what_the_experiment_really_ran(plane, tmp_path)
     (check,) = json.loads((d.dir / "packet.json").read_text())["claim_checks"]
     assert check["job_id"] == job and check["experiments"][0]["copied_from"] == ["saved.json"]
     assert check["experiments"][0]["committed_files"][0]["text"] == row["text"] and check["experiments"][0]["commands"] == list(e["commands"])
+
+
+def test_files_cut_off_no_experiment_and_a_secret_does_not_stop_the_check(plane):  # noqa: F811
+    """The run writes the files: as many characters as it likes, and what looks like a key. The checker still gets the commands and
+    the copied files of EVERY experiment, and the context is not refused."""
+    f = plane(settings(experiment_budget=EXPERIMENT_BUDGET))
+    f.files = {}
+    f.research.output_of = lambda run, digest: f.files.get((run, digest))
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    row = {"path": "s", "kind": "file", "bytes": 9, "digest": None, "holds": [], "read": True, "cut": False, "text": "\x01" * 4000}
+    f.research.experiments = SimpleNamespace(replay=lambda tid, commit, rep: {
+        "commit": "0" * 40, "exit": 0, "output_digest": None, "problem": None, "inputs": [{**row, "text": f"aws_key = {key}"}, {**row, "read": False}]
+        + [row] * 6, "metrics": [{k: m[k] for k in ("name", "option", "value")} for m in rep["metrics"]]}, destroy=lambda tid: False)
+    res, tid, run, tok = L2.main_scenario(f)
+    assert f.finish(tid, run, tok) == "SUCCEEDED", f.result
+    f.step()
+    (e,) = f.research.experiments_of(f.prj, res)
+    assert key not in json.dumps(e) and "withheld" in e["committed_files"][0]["text"] and e["files_not_read"] == 1
+    second = {**e, "spike_id": "SECOND", "commands": ["cp answers metrics.json"], "copied_from": ["answers"]}
+    f.research.experiments_of = lambda pid, task: [e, second]
+    shown = bundle(f, f.check_job())
+    assert "cp answers metrics.json" in shown and '\\"answers\\"' in shown and "an empty list proves nothing" in shown and key not in shown

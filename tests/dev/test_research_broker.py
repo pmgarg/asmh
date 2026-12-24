@@ -79,9 +79,11 @@ def test_a_shared_host_never_carries_an_organisations_quality():
     def cat(domain):
         return R.SourceCatalog.from_mapping({"PG": {"quality": "PRIMARY_OFFICIAL", "domains": [domain]}})
     for bad in ("github.com", "raw.githubusercontent.com", "GitHub.io", "github.io.", "googleapis.com", "windows.net", "co.uk", "medium.com",
-                "gist.github.com", "team.medium.com"):
+                "gist.github.com", "team.medium.com", "github.com."):
         with pytest.raises(ValidationError, match="anyone can publish|every customer|registry"):
             cat(bad)
+    for own in ("docs.github.com", "docs.gitlab.com", "bucket.s3.amazonaws.com", "developers.google.com"):       # the organisation's own
+        assert cat(own).domains() == {own}
     assert cat("postgres.github.io").domains() == {"postgres.github.io"} and cat("bbc.co.uk").domains() == {"bbc.co.uk"}
     w = World()
     b = R.ResearchBroker(w.engine, w.transport, w.catalog, extra_allow=("github.com",))        # readable, UNVERIFIED

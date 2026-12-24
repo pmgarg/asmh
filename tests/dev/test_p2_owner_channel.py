@@ -17,6 +17,7 @@ from asmh.core.api import AsmhError, InMemoryStateStore
 from asmh.evals.reviewers import REGISTER_FORMAT
 from asmh.sched.api import owner_channel
 from asmh.sched.composition import ControlPlane
+from asmh.sched.owner_channel import _only_written_by
 from tests.dev import test_integration_flow as IF
 from tests.dev.k5_fixtures import synthetic_owner_credential_file, synthetic_owner_key, typed_phrase
 from tests.dev.phase2_research_world import DIRECTORY
@@ -80,7 +81,10 @@ def test_a_phase_2_plane_without_the_channel_says_so_at_its_start(register, tmp_
 def test_a_register_someone_else_can_write_or_that_names_no_owner_is_refused(register, tmp_path):
     good, d = register.read_text(), tmp_path / "decisions"
 
-    def refused(match, reg=register, directory=d, **kw):
+    def refused(match, reg=register, directory=d, make=None, **kw):
+        if make is not None:
+            directory.parent.mkdir()
+            directory.parent.chmod(make)
         with pytest.raises((AsmhError, ValueError), match=match):
             owner_channel(reg, directory, **kw)
         assert not d.exists()
@@ -97,15 +101,29 @@ def test_a_register_someone_else_can_write_or_that_names_no_owner_is_refused(reg
     register.parent.chmod(0o777)
     refused("written by another account")
     register.parent.chmod(0o755)
-    tmp_path.chmod(0o777)                                                    # the register's folder could be swapped for another
+    register.chmod(0o664)                                                    # umask 002
+    refused("chmod g-w")
+    register.chmod(0o644)
+    refused("written by another account", directory=tmp_path / "open" / "d", make=0o777)
+    tmp_path.chmod(0o775)                                                    # a folder above both could be swapped for another
     refused("written by another account")
     tmp_path.chmod(0o700)
     link = tmp_path / "link.json"
     link.symlink_to(register)
     refused("not by a link", reg=link)
+    tmp_path.chmod(0o700)
     refused("sandbox or workspace root", sandbox_roots=(str(tmp_path / "governance"),))
     refused("sandbox or workspace root", directory=tmp_path / "work" / "d", sandbox_roots=(str(tmp_path / "work"),))
     taken = tmp_path / "file"
     taken.write_text("")
     refused("not a directory", directory=taken)
     assert owner_channel(register, d)["requirement_review_dir"] == d and os.access(d, os.W_OK)
+
+
+
+def test_a_register_of_another_account_counts_only_when_that_account_is_named(register):
+    """`register_owners`: every folder above the register is judged too, so the accounts that hold them must be trusted ones."""
+    holders = {p.stat().st_uid for p in (register, *register.resolve().parents)}
+    with pytest.raises(AsmhError, match="can be written by another account"):
+        _only_written_by(register, {4242}, "x")
+    _only_written_by(register, holders | {4242}, "x")

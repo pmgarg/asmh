@@ -43,6 +43,9 @@ cp = ControlPlane(store, directory, clock, deployed_phase=2, sandbox_roots=sandb
 cp.start()                                 # recovery; cp.startup_problems and the log `asmh.startup` name what is missing
 jobs = cp.maintenance(project_id)          # call jobs.run_due() regularly: it writes the packets and applies the signed files
 ```
+Neither path, nor a folder above it, may be writable by another account: a checkout made with umask 002 needs `chmod -R g-w`. A register
+held by a separate governance account is named with `register_owners=(uid,)`; the plane then only reads it.
+
 For each project the plane writes `<directory>/<project>/research/packet.json`. The owner copies it, signs (for example
 `reviewer_cli.py research-catalog --packet packet.json --catalog catalog.yaml --out catalog.json --credential-file KEY`) and puts only the
 signed file back beside it. Without the channel nothing opens: no page is fetched and a claim check waits for good.

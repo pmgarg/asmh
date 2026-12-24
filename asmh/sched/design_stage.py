@@ -52,7 +52,7 @@ from asmh.schemas.registry import k5
 
 RESEARCH_PLAN = "research_plan"
 # phase 2 (C09): what a RISK_ACCEPTANCE or REVIEW of level 1 research, or a REVIEW that lowers a depth, binds
-RESEARCH_SUBJECTS = ("research_evidence", "research_control", "research_depth")
+RESEARCH_SUBJECTS = ("research_evidence", "research_control", "research_depth_request")
 CLAIM_LEDGER = "claim_ledger"
 ADR = "architecture_decision"
 ADR_ACCEPTANCE = "adr_acceptance"

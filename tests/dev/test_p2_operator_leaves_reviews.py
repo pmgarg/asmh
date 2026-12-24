@@ -18,7 +18,7 @@ from asmh.evals.conductor import Conductor, HumanDecision
 from asmh.evals.operator import DECISION_RECORD, OPERATOR, EvaluationOperator, RuleCheck
 from asmh.evals.protocol import protocol_digest
 from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, load_credential
-from asmh.sched.phase2_research import depth_id
+from asmh.sched.phase2_research import depth_request_id
 from tests.dev import phase2_research_world as W
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p2_real_trial_people as TP
@@ -79,6 +79,9 @@ def test_contested_research_is_put_to_the_person_and_the_dependant_goes_on(trial
     assert ask.entity_id in {p["approval"] for p in c.pending_human()}                    # the trial pauses for a person
     packet = signed(x, ask.entity_id)
     assert packet["content"][f"record:research_evidence/{ev.entity_id}"]
+    (shown,) = packet["content"][f"research/{res}"]["claims"]                             # what they decide about, not only its ids
+    assert shown["status"] == "CONTESTED" and shown["statement"] and packet["effect"].startswith("APPROVE lets the work")
+    assert [p["quote"] for p in shown["contradicting"]] == [W.LAB_NO] and shown["supporting"][0]["url"] == W.PG_DOC
     c._answer_approvals()
     assert thaw(f.p.proj("approval", ask.entity_id).data)["approver"]["id"] == TP.RR.OWNER_ID and f.p.state("approval", ask.entity_id) == "GRANTED"
     f.step()
@@ -92,10 +95,14 @@ def test_a_lower_research_depth_is_put_to_the_person(trial):
     c = x.conductor()
     f.step()
     assert f.research.set_depth(res, 1, {"id": TP.RR.OWNER_ID, "kind": "human"})["status"] == "REVIEW_REQUESTED"
-    (ask,) = reviews(f, depth_id(res))
+    (ask,) = reviews(f, depth_request_id(res, 1))
     for _ in range(2):
         assert c._answer_approvals() == [f"left open {ask.entity_id}"]
-    assert denials(f) == [] and (x.root / ask.entity_id / "packet.json").is_file()
+    assert denials(f) == []
+    packet = json.loads((x.root / ask.entity_id / "packet.json").read_text())
+    (asked,) = packet["content"].values()
+    assert (asked["requested_level"], asked["current_level"], asked["task_id"]) == (1, 2, res)
+    assert f"task {res} from 2 to 1, and to no other level" in packet["effect"]
 
 
 def test_the_operator_still_decides_a_research_plan_and_nothing_of_another_project_or_unknown(trial):

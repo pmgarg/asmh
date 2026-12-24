@@ -21,6 +21,7 @@ copies of the dependencies, the same image and read-only inputs, no network, no 
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import math
@@ -33,6 +34,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from asmh.context.api import contains_secret
 from asmh.core.api import PolicyDenied, PreconditionFailed, Unavailable, record_digest, thaw
 from asmh.adapters.container import compat
 
@@ -52,7 +54,16 @@ MAX_METRICS_BYTES = 1 << 20
 REPLAY_TIMEOUT_S = 600
 MAX_READ_FILES, MAX_READ_BYTES = 500, 8 << 20                       # committed inputs searched for the reported values
 MAX_INPUTS, MAX_FILE_CHARS, MAX_SHOWN_CHARS = 50, 4000, 24_000     # of them kept for the reviewer
-NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w])")
+NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?=(?:[A-Za-z]{1,3})?(?!\w))")     # a unit may follow it
+SAME_VALUE = 1e-3                                                    # a copy may be rounded or altered in a late digit
+WITHHELD = "(withheld: it looks like it holds a secret)"
+
+
+def _stands_in(value: float, numbers: list[float]) -> bool:
+    """`value` is one of the sorted `numbers`, but for rounding."""
+    off = abs(value) * SAME_VALUE
+    i = bisect.bisect_left(numbers, value - off)
+    return i < len(numbers) and numbers[i] <= value + off
 
 
 def store_paths(root: Path, task_id: Any) -> dict[str, Path]:
@@ -224,6 +235,8 @@ class ExperimentWorkspaces:
             if problem:
                 return {**out, "problem": problem}
             out["inputs"] = self._inputs(clone, commit, report)
+            shutil.rmtree(clone / ".git")          # the commands get the committed tree alone: what is removed below, or stood in
+                                                   # an earlier commit, could else be read back from the history unseen
             for n in [METRICS_FILE, LOCK_FILE, *(p.name for p in clone.glob("asmh-deps-*"))]:
                 p = clone / n
                 shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink(missing_ok=True)
@@ -263,31 +276,36 @@ class ExperimentWorkspaces:
     def _inputs(clone: Path, commit: str, report: Mapping[str, Any]) -> list[dict[str, Any]]:
         """What the experiment run committed for its commands to read, from the commit's own blobs (never through the work
         tree, where a link could point elsewhere): path, kind, size, digest, the start of its text, and `holds`, the reported
-        metrics whose value stands in it as a number. Files holding a reported value come first, so none is cut off."""
+        metrics whose value stands in it as a number. `read` False: too large, or past the limits, so nothing is known about it.
+        Files holding a reported value come first, then those nobody read. The controller's note is listed like any file: the
+        run can write it. Text that looks like it holds a secret is withheld (it goes to a model and into records)."""
         def git(*args: str) -> bytes:
             r = subprocess.run(["git", "-C", str(clone), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, timeout=60,
                                env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"})
             if r.returncode != 0:
                 raise PreconditionFailed(f"committed inputs of the experiment: {r.stderr.decode('utf-8', 'replace')[:200]}")
             return r.stdout
-        rows, budget = [], MAX_READ_BYTES
+        entries = []
         for line in git("ls-tree", "-r", "-l", "-z", commit).split(b"\0"):
             if not line:
                 continue
             meta, _, raw = line.partition(b"\t")
             mode, _kind, blob, size = meta.decode("ascii").split()
             path = raw.decode("utf-8", "replace")
-            if path in (NOTE_FILE, LOCK_FILE, METRICS_FILE) or path.startswith("asmh-deps-") or size == "-":
-                continue                              # the controller's own, or removed before the commands run
-            row = {"path": path[:300], "kind": "link" if mode == "120000" else "file", "bytes": int(size), "digest": None,
+            if path in (LOCK_FILE, METRICS_FILE) or path.startswith("asmh-deps-") or size == "-":
+                continue                              # removed before the commands run
+            entries.append((int(size), path, mode, blob))
+        rows, budget, files, values = [], MAX_READ_BYTES, 0, [(f"{m['name']}/{m['option']}", float(m["value"])) for m in report.get("metrics") or ()]
+        for size, path, mode, blob in sorted(entries):          # small ones first: one large file hides no other
+            row = {"path": path[:300], "kind": "link" if mode == "120000" else "file", "bytes": size, "digest": None,
                    "text": None, "holds": [], "read": False}
-            if len(rows) < MAX_READ_FILES and (budget := budget - row["bytes"]) >= 0:
+            if files < MAX_READ_FILES and size <= budget:
+                files, budget = files + 1, budget - size
                 data = git("cat-file", "blob", blob)
                 text = data.decode("utf-8", "replace")
-                numbers = {float(n) for n in NUMBER.findall(text)}
-                row.update(read=True, digest="sha256:" + hashlib.sha256(data).hexdigest(), text=None if b"\0" in data else text,
-                           holds=sorted({f"{m['name']}/{m['option']}" for m in report.get("metrics") or ()
-                                         if float(m["value"]) in numbers}))
+                numbers = sorted({float(n) for n in NUMBER.findall(text)})
+                row.update(read=True, digest="sha256:" + hashlib.sha256(data).hexdigest(), text=WITHHELD if contains_secret(text) else None if b"\0" in data else text,
+                           holds=sorted({name for name, v in values if _stands_in(v, numbers)}))
             rows.append(row)
         rows.sort(key=lambda r: (not r["holds"], r["read"], r["path"]))           # then what nobody has read, by name
         left = MAX_SHOWN_CHARS
