@@ -55,6 +55,16 @@ def test_a_marked_component_runs_the_full_suite(world, tmp_path, monkeypatch, ma
     assert scope(world, monkeypatch, path) == (want, None)
 
 
+@pytest.mark.parametrize("left", ["pay/README.md", "pay/__init__.py"])
+def test_a_renamed_mark_is_not_kept_by_a_file_left_under_the_old_name(world, tmp_path, monkeypatch, left):  # noqa: F811   (review 4, A3)
+    repo = world[1]
+    (repo / "pay").mkdir()
+    (repo / left).write_text("" if left.endswith(".py") else "moved to app\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "moved")
+    assert scope((world[0], repo, git(repo, "rev-parse", "HEAD"), world[3]), monkeypatch, bundle(tmp_path / "bundle", ["pay"])) == ("FULL_SUITE", None)
+
+
 def test_an_altered_bundle_refuses_the_report(world, tmp_path, monkeypatch):  # noqa: F811
     path = bundle(tmp_path / "bundle", ["app"])
     (path / "profile.json").write_text((path / "profile.json").read_text().replace('["app"]', '["tests"]'))
