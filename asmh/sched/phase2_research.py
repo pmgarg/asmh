@@ -30,10 +30,11 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.adapters.api import run_result_of
 from asmh.arch.api import CapabilityRegister
+from asmh.context.api import CONSUMES
 from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
                            Unavailable, ValidationError, new_id, record_digest, reserve_separate, settle_separate, thaw)
 from asmh.research import api as R
-from asmh.sched.design_stage import content_digest, granted_on
+from asmh.sched.design_stage import adr_evidence, content_digest, granted_on
 from asmh.sched.leases import lease_of
 from asmh.sched.research_decisions import OPTIONAL_KEYS, ResearchDecisions, owner_catalog
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
@@ -56,6 +57,12 @@ STATUS_RULE = {
     "UNSUPPORTED": "UNSUPPORTED, no eligible evidence: do not rely on it",
     "SOURCE_UNAVAILABLE": "SOURCE_UNAVAILABLE, not checkable: do not rely on it",
     "PROPOSED": "PROPOSED, not checked yet: do not rely on it"}
+EXPERIMENT_RULE = (
+    "The experiments of this research task, as the controller recorded them. REPLAYED_CONSISTENT says only that the reported commands "
+    "give the same numbers again. It does not say that they compute them: read `commands` and `committed_files`. `copied_from` "
+    "names committed files in which a reported number already stands. A number that the commands only copy, print or read back was not "
+    "measured: what rests on it alone is NEUTRAL for a passage and UNSUPPORTED for a report statement.")
+EXPERIMENT_CHARS = 60_000
 PASSAGE_WINDOW = 1500                     # characters of the snapshot shown around a quote
 
 
@@ -477,6 +484,25 @@ class ResearchPlane:
                                                   **got}, project_id, self._record(SPIKE_REPLAY, spike.entity_id))
         return {"rel_tol": self.ctl.spike_rel_tol_max, "metrics": got["metrics"]}
 
+    def experiments_of(self, project_id: str, task_id: str) -> list[dict[str, Any]]:
+        """Every spike of a research task as who judges its claims must see it (FR-RS-08, SR-16): what the run reports, what the
+        replay's commands gave, and the committed files those commands could read. REPLAYED_CONSISTENT means only that the
+        commands give the same numbers again; `copied_from` names the committed files in which a reported number already
+        stands, which the commands may have copied instead of computing it. Commands and files are the agent's: data."""
+        out = []
+        for sid in self.ctl.control(project_id, task_id)["spikes"]:
+            p, r = self._record(R.SPIKE, sid), self._record(SPIKE_REPLAY, sid)
+            if p is None or p.data.get("project_id") != project_id:
+                continue
+            rep, rp = thaw(p.data["report"]), thaw(r.data) if r is not None else {}
+            files = rp.get("inputs")
+            out.append({"spike_id": sid, "status": p.data.get("status"), **{k: rep.get(k) for k in (
+                "subtask_id", "hypothesis", "setup", "commands", "metrics", "conclusion") if rep.get(k) is not None},
+                "replay": {"metrics": rp.get("metrics"), "problem": rp.get("problem")} if rp else None,
+                "copied_from": sorted({f["path"] for f in files if f["holds"]}) if files is not None else None,
+                "committed_files": files if files is not None else "not recorded: judge the commands as if they copied the numbers"})
+        return out
+
     def _record(self, rt: str, rid: str) -> Any:
         with self.cp.store.read() as u:
             return u.projections.get(f"record:{rt}", rid)
@@ -572,14 +598,21 @@ class ResearchPlane:
         body = {"how_to_deliver": howto, "questions": b["subtasks"], "claims": claims,
                 **({"report": rep["report"]} if rep else {})}
         text = (rep or {}).get("body")
-        extra = [("claim-check-report", R.as_model_input(R.FetchedSource(
+        experiments = self.experiments_of(str(task.get("project_id")), str(order["task_id"]))
+        extra = []
+        if experiments:
+            dg = record_digest({"experiments": experiments})
+            extra = [("claim-check-experiments", EXPERIMENT_RULE + "\n" + R.as_model_input(R.FetchedSource(
+                dg, "", "", dg, "", "text/plain", json.dumps(experiments, indent=1, ensure_ascii=False)), max_chars=EXPERIMENT_CHARS))]
+        extra += [("claim-check-report", R.as_model_input(R.FetchedSource(
             rep["report"]["body_digest"], "", "", rep["report"]["body_digest"], "", "text/plain", text)))] if text else []
         return [*extra, ("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]
 
     def findings(self, task: Mapping[str, Any]) -> list[tuple[str, str]]:
         """(ref, text) context of a task that builds on research (FR-RS-02, FR-RS-06; C09.5 "the writer may only cite SUPPORTED
         claims as facts and must label CONTESTED ones"): one item per research task it depends on; for DESIGN, per research
-        task of the project. Outside the envelope stand only the controller's words: outcome, claim ids and the status the
+        task of the project; and for every other task that is shown the project's decisions, one item per ADR that cites claims
+        (an ADR carries claim ids and prose, no status: a contested claim reached the builder unlabelled through it). Outside the envelope stand only the controller's words: outcome, claim ids and the status the
         independent check gave them. Statements, quotes and a resolution are the research agent's and the web's: data. Every
         claim is named, contested ones first, whatever its status: a contested or refused claim is never left out silently."""
         pid, kind = str(task.get("project_id")), task.get("kind")
@@ -605,6 +638,23 @@ class ResearchPlane:
                     *(f"- {STATUS_RULE[s]}: {', '.join(i)}" for s, i in by.items())]
             out.append((f"research-findings/{t.entity_id}", "\n".join(text if claims else [*text, "- It has no claim: it settles nothing."])
                         + ("\n" + R.as_model_input(R.FetchedSource(dg, "", "", dg, "", "text/plain", body)) if claims else "")))
+        return out + (self._adr_claims(pid) if kind != "DESIGN" and "design" in CONSUMES.get(str(kind), ()) else [])
+
+    def _adr_claims(self, project_id: str) -> list[tuple[str, str]]:
+        with self.cp.store.read() as u:
+            rows = adr_evidence(ReadView(u), project_id, self.cp.clock.dt())
+        out = []
+        for p, status, statements in rows:
+            by: dict[str, list[str]] = {}
+            for c, st in status.items():
+                by.setdefault(st, []).append(c)
+            order = sorted(by, key=lambda st: (st != "CONTESTED", st == "SUPPORTED", st))
+            body = json.dumps({"claims": statements}, indent=1, ensure_ascii=False)
+            dg = record_digest({"claims": statements})
+            out.append((f"adr-evidence/{p.entity_id}", "\n".join([
+                f"Architecture decision {p.entity_id} rests on research claims, whose status now is:",
+                *(f"- {STATUS_RULE[st]}: {', '.join(by[st])}" for st in order)])
+                + "\n" + R.as_model_input(R.FetchedSource(dg, "", "", dg, "", "text/plain", body))))
         return out
 
     def committers(self) -> dict[str, Callable]:

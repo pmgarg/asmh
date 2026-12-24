@@ -351,3 +351,24 @@ def test_a_dataset_that_is_not_the_approved_file_starts_no_experiment(lab, tmp_p
     with pytest.raises(PolicyDenied, match="not the approved file"):
         prepared(x)
     assert x.t.experiments.record(x.task) is None
+
+
+def test_a_spike_that_only_copies_its_answer_is_shown_as_such(lab):
+    """SR-16 compares numbers, so a command that copies a committed file replays consistently. What the reviewer is shown comes from
+    the commit's own blobs, read by the controller before the commands ran; the agent can write the files, not this record.
+    Probed: an invented number copied from a file, a link, a binary file and a file that holds none of the numbers."""
+    x = lab()
+    saved = json.dumps([{"name": "p95_ms", "option": "postgres", "value": 12.75}])
+    got = run(x, call("write", path="saved.json", content=saved), call("write", path="notes.md", content="112.75 or 12.751 are other numbers"),
+              shell("ln -s /etc/passwd link; printf 'a\\0b' > blob.bin; cp saved.json metrics.json"),
+              submit(report(x, value=12.75, commands=["cp saved.json metrics.json"])))
+    assert '"ACCEPTED"' in got[-1], got
+    ended(x)
+    assert spikes(x) == ["REPLAYED_CONSISTENT"]
+    (e,) = x.f.research.experiments_of(x.f.prj, x.res)
+    assert e["commands"] == ["cp saved.json metrics.json"] and e["copied_from"] == ["saved.json"], e
+    files = {f["path"]: f for f in e["committed_files"]}
+    assert set(files) == {"saved.json", "notes.md", "link", "blob.bin"} and e["committed_files"][0]["path"] == "saved.json"
+    assert files["saved.json"]["holds"] == ["p95_ms/postgres"] and json.loads(files["saved.json"]["text"])[0]["value"] == 12.75
+    assert files["link"]["kind"] == "link" and files["link"]["text"] == "/etc/passwd" and files["blob.bin"]["text"] is None
+    assert files["notes.md"]["holds"] == []

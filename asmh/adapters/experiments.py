@@ -50,6 +50,9 @@ LOCK_FILE = "asmh-experiment.lock.json"
 METRICS_FILE = "metrics.json"
 MAX_METRICS_BYTES = 1 << 20
 REPLAY_TIMEOUT_S = 600
+MAX_READ_FILES, MAX_READ_BYTES = 500, 8 << 20                       # committed inputs searched for the reported values
+MAX_INPUTS, MAX_FILE_CHARS, MAX_SHOWN_CHARS = 50, 4000, 24_000     # of them kept for the reviewer
+NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w])")
 
 
 def store_paths(root: Path, task_id: Any) -> dict[str, Path]:
@@ -201,10 +204,12 @@ class ExperimentWorkspaces:
 
     # ------------------------------------------------------------------ the replay (SR-16)
     def replay(self, task_id: str, commit: Any, report: Mapping[str, Any]) -> dict[str, Any]:
-        """{metrics, problem, commit, exit, output_digest}: the metrics the reported commands produce again, or none and why.
+        """{metrics, problem, commit, exit, output_digest, inputs}: the metrics the reported commands produce again, or none and
+        why. A replay shows that the commands give these numbers again, not that they compute them: a command that copies a
+        committed file does too. `inputs` (see `_inputs`) lets the person and the independent checker see which it was.
         Unavailable: the sandbox itself did not start, which says nothing about the spike."""
         rec = self.record(task_id)
-        out: dict[str, Any] = {"metrics": [], "commit": commit, "exit": None, "output_digest": None}
+        out: dict[str, Any] = {"metrics": [], "commit": commit, "exit": None, "output_digest": None, "inputs": []}
         if rec is None:
             return {**out, "problem": "the experiment task has no recorded workspace"}
         if report.get("environment_digest") != rec["environment_digest"]:
@@ -218,6 +223,7 @@ class ExperimentWorkspaces:
             problem = self._clone(paths["scratch_workspace"], commit, clone)
             if problem:
                 return {**out, "problem": problem}
+            out["inputs"] = self._inputs(clone, commit, report)
             for n in [METRICS_FILE, LOCK_FILE, *(p.name for p in clone.glob("asmh-deps-*"))]:
                 p = clone / n
                 shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink(missing_ok=True)
@@ -252,6 +258,49 @@ class ExperimentWorkspaces:
         if r.returncode == 0:
             r = _git("-C", str(clone), "checkout", "-q", "--detach", commit)
         return None if r.returncode == 0 else f"commit {commit[:12]} of the experiment run is not in its scratch workspace"
+
+    @staticmethod
+    def _inputs(clone: Path, commit: str, report: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """What the experiment run committed for its commands to read, from the commit's own blobs (never through the work
+        tree, where a link could point elsewhere): path, kind, size, digest, the start of its text, and `holds`, the reported
+        metrics whose value stands in it as a number. Files holding a reported value come first, so none is cut off."""
+        def git(*args: str) -> bytes:
+            r = subprocess.run(["git", "-C", str(clone), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, timeout=60,
+                               env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"})
+            if r.returncode != 0:
+                raise PreconditionFailed(f"committed inputs of the experiment: {r.stderr.decode('utf-8', 'replace')[:200]}")
+            return r.stdout
+        rows, budget = [], MAX_READ_BYTES
+        for line in git("ls-tree", "-r", "-l", "-z", commit).split(b"\0"):
+            if not line:
+                continue
+            meta, _, raw = line.partition(b"\t")
+            mode, _kind, blob, size = meta.decode("ascii").split()
+            path = raw.decode("utf-8", "replace")
+            if path in (NOTE_FILE, LOCK_FILE, METRICS_FILE) or path.startswith("asmh-deps-") or size == "-":
+                continue                              # the controller's own, or removed before the commands run
+            row = {"path": path[:300], "kind": "link" if mode == "120000" else "file", "bytes": int(size), "digest": None,
+                   "text": None, "holds": [], "read": False}
+            if len(rows) < MAX_READ_FILES and (budget := budget - row["bytes"]) >= 0:
+                data = git("cat-file", "blob", blob)
+                text = data.decode("utf-8", "replace")
+                numbers = {float(n) for n in NUMBER.findall(text)}
+                row.update(read=True, digest="sha256:" + hashlib.sha256(data).hexdigest(), text=None if b"\0" in data else text,
+                           holds=sorted({f"{m['name']}/{m['option']}" for m in report.get("metrics") or ()
+                                         if float(m["value"]) in numbers}))
+            rows.append(row)
+        rows.sort(key=lambda r: (not r["holds"], r["read"], r["path"]))           # then what nobody has read, by name
+        left = MAX_SHOWN_CHARS
+        for r in rows:
+            if r["text"] is not None:
+                n = min(left, MAX_FILE_CHARS)
+                r["cut"], r["text"] = len(r["text"]) > n, r["text"][:n]
+                left -= len(r["text"])
+        more = len(rows) - MAX_INPUTS
+        return rows[:MAX_INPUTS] + ([{"path": f"({more} more files, none shown)", "kind": "omitted", "bytes": None, "digest": None,
+                                      "text": None, "holds": sorted({h for r in rows[MAX_INPUTS:] for h in r["holds"]}),
+                                      "read": all(r["read"] for r in rows[MAX_INPUTS:])}]
+                                    if more > 0 else [])
 
     @staticmethod
     def _metrics(clone: Path) -> tuple[list[dict[str, Any]], str | None]:

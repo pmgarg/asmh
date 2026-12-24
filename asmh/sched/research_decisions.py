@@ -199,7 +199,8 @@ class ResearchDecisions:
                             "level": p.data["level"], "rule": p.data["rule"], "replaces": state_of(p)}
                            for p in depths if tasks[p.entity_id] is not None and tasks[p.entity_id].state in
                            ("PENDING", "BLOCKED", "READY")],
-                "claim_checks": [self._check_row(p, led) for p, led in sorted(checks, key=lambda x: x[0].entity_id)]}
+                "claim_checks": [{**self._check_row(p, led), "experiments": self.cp.phase2_research.experiments_of(
+                    project_id, str(p.data.get("task_id")))} for p, led in sorted(checks, key=lambda x: x[0].entity_id)]}
 
     @staticmethod
     def _check_row(p: Any, led: Any) -> dict[str, Any]:
