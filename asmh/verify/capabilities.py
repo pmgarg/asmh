@@ -59,6 +59,7 @@ from typing import Any, Mapping
 from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network, is_tested_command
+from asmh.verify.quality_route import unseen
 
 BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW, TEST_HOST_CHECK, PROTOCOL_TEST = (
     "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW", "TEST_HOST_CHECK", "PROTOCOL_TEST")
@@ -1083,6 +1084,8 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> li
             req_text += _requirement_strings(t)
             if why := _nfr(t):
                 nfr.append(f"{c} ({why})")
+            elif isinstance(r := t.get("requirement"), Mapping) and unseen(route, r.get("measured")):      # S2.2.3: this route never observes it
+                nfr.append(f"{c} (a {r['measured']} target of requirement {r.get('id')})")
         elif t is not None:
             crit_text.append(str(t))
     fields = [

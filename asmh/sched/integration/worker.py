@@ -91,7 +91,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None,
                  dependency_subject: Mapping | None = None,
                  platform_trajectory_of: Callable[[str], list] | None = None,
-                 quality_targets_of: Callable[[str, str], list] | None = None) -> MergeChecks:
+                 quality_targets_of: Callable[[str, str, str], list] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -251,7 +251,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
     def quality_targets(task_id: str, tree: str) -> list:
         pid = (data(task_id) or {}).get("project_id")
         if quality_targets_of is not None:
-            return list(quality_targets_of(pid, tree))
+            return list(quality_targets_of(pid, tree, task_id))
         with engine.store.read() as u:
             v = ReadView(u)
             return [Reason("QUALITY_NOT_MEASURED", f"QLT-1: requirement {p.entity_id} was routed to the QUALITY gate, which "

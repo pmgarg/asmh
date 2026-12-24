@@ -180,6 +180,10 @@ class SystemVerification:
     # owner decision 7 (phase 2): profile id -> fn(repo, candidate, plan) -> {check: {outcome, failure_class, detail}}, the
     # controller's own run of the profile's checks. A profile without one has no results (its checks are then never PASS)
     profile_checks: Mapping[str, Callable[[Any, str, Any], Mapping[str, Mapping]]] = field(default_factory=dict)
+    # S2.2.3 (phase 2): (project id, repo, commit, attempt id, run) -> (worst outcome, problems, failures, rows) of every approved quality
+    # target on the integrated candidate (GateControl.system_targets). None = not composed: a target that was routed to the
+    # QUALITY gate then leaves the run UNVERIFIABLE (fail closed)
+    quality_of: Callable[..., tuple] | None = None
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -279,6 +283,11 @@ class SystemVerification:
                 outcome = "FAIL" if "FAIL" in (outcome, worst) else "UNVERIFIABLE"
         else:
             pfails = []
+        qworst, qprobs, qfails, qrows = self.quality_of(project_id, repo, run.candidate.commit, aid, run) if self.quality_of is not None \
+            else ("UNVERIFIABLE", self._unmeasured(project_id), [], [])
+        if qprobs:                                    # one for every target that is not PASS
+            problems, pfails = list(problems) + qprobs, pfails + qfails
+            outcome = "FAIL" if "FAIL" in (outcome, qworst) else "UNVERIFIABLE"
         data = {"project_id": project_id, "request_id": request_id, "by": CONTROLLER["id"], "candidate": run.candidate.commit,
                 "candidate_digest": run.candidate.digest, "environment_digest": record_digest(dict(run.executor)),
                 "suite": dict(suite), "criteria": list(crit), "level2_criteria": list(plan.criteria),
@@ -298,11 +307,20 @@ class SystemVerification:
                 # checkpoint 24 (FR-VR-07): the release-scope regression run (scope, suite, per-test level 1 outcome)
                 "regression": attempt_regression(run),
                 # checkpoint 24 (FR-VR-29): the test plan in force and its domain-mandatory check outcomes
-                **({"test_plan": plan_rec} if plan_rec is not None else {})}
+                **({"test_plan": plan_rec} if plan_rec is not None else {}),
+                **({"quality_targets": qrows} if qrows else {})}                       # S2.2.3: every target with its check and result
         rid = "art_" + request_id.split("_", 1)[-1]
         self.engine.put_record(SYSTEM_RECORD, rid, data, project_id=project_id, actor=dict(CONTROLLER),
                                idempotency_key=f"system:{request_id}")
         return data | {"id": rid}
+
+    def _unmeasured(self, project_id: str) -> list[str]:
+        from asmh.verify.quality_route import measured_by
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            ids = sorted(p.entity_id for p in view.projections("requirement") if p.data.get("project_id") == project_id
+                         and p.state == "APPROVED" and not p.data.get("stale") and measured_by(view, project_id, thaw(p.data)))
+        return [f"QLT-1: requirement {i} was routed to the QUALITY gate, which this plane does not compose (fail closed)" for i in ids]
 
     def _judge(self, project_id: str, run: Any, ids: Mapping[str, str], plan: VerificationPlan, criteria: tuple,
                expected: Iterable[Mapping] | None, cli_criteria: tuple, uncovered: tuple, tree: str | None

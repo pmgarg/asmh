@@ -96,7 +96,7 @@ class TraceControl:
         self.cp = cp
         self.hosts: dict[str, Any] = {}
         self._rows: tuple[str, list[dict]] | None = None         # the symbols of the tree last read (immutable by its id)
-        self._runs: dict[tuple, dict] = {}                       # (project, tree) -> the merge-tree attempt that verified it
+        self._runs: dict[tuple, dict] = {}                       # (project, tree, merge request) -> the merge-tree attempt that verified it
 
     def maintainer(self, design_of: Any) -> Phase2TraceMaintainer:
         m = Phase2TraceMaintainer(self.cp.engine, current_of=self.cp._trace_versions,
@@ -141,17 +141,22 @@ class TraceControl:
     def run_of(self, pid: str, base: Mapping[str, Any], host: Any) -> dict:
         """The merge-tree verification of the integrated tree: {attempt, coverage, tests} from the attempt the verification
         controller recorded for this merge request on exactly this tree; empty when there is none (nothing is inferred)."""
-        tree = base["tree"]
-        if (pid, tree) not in self._runs:
-            want = {"kind": "merge_request", "id": str(base.get("merge_request"))}
-            hit = [a for a in attempts_of(self.cp.engine, pid) if a["status"] == "EXECUTED" and not a["problems"]
-                   and a["data"].get("subject") == want and a["data"].get("outcome") in ("PASS", "UNVERIFIABLE")
-                   and self._git(host, "rev-parse", a["data"]["candidate"] + "^{tree}").strip() == tree]
+        key = (pid, base["tree"], str(base.get("merge_request")))
+        if key not in self._runs:
+            hit = [r for r in self.runs_of(pid, base, host) if r["outcome"] in ("PASS", "UNVERIFIABLE")]
             if not hit:
                 return {"attempt": None, "coverage": {}, "tests": {}}
-            d = hit[-1]["data"]
-            self._runs = {(pid, tree): {"attempt": hit[-1]["id"], "coverage": d.get("coverage") or {}, "tests": d.get("tests") or {}}}
-        return self._runs[(pid, tree)]
+            self._runs = {key: {k: hit[-1][k] for k in ("attempt", "coverage", "tests")}}
+        return self._runs[key]
+
+    def runs_of(self, pid: str, base: Mapping[str, Any], host: Any) -> list[dict]:
+        """Every whole verification the controller recorded of exactly this tree for this merge request, oldest first, whatever its
+        outcome (read from the event log each time: a later run is never hidden by an earlier read)."""
+        want = {"kind": "merge_request", "id": str(base.get("merge_request"))}
+        return [{"attempt": a["id"], "outcome": a["data"].get("outcome"), "coverage": a["data"].get("coverage") or {},
+                 "tests": a["data"].get("tests") or {}} for a in attempts_of(self.cp.engine, pid)
+                if a["status"] == "EXECUTED" and not a["problems"] and a["data"].get("subject") == want
+                and self._git(host, "rev-parse", a["data"]["candidate"] + "^{tree}").strip() == base["tree"]]
 
     def _symbols(self, pid: str, base: Mapping[str, Any], files: Mapping[str, str], run: Mapping[str, Any]) -> list[dict]:
         if self._rows is None or self._rows[0] != base["tree"]:
