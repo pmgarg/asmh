@@ -93,6 +93,11 @@ def test_the_limit_is_judged_only_with_a_calibration_and_on_enough_whole_answers
     for bad in ({"whole": False}, {"whole": None}, {"ms": None}, {"ms": float("nan")}, {"status": None, "ms": None}):
         assert judge(cal, [*fast, dict(fast[0], **bad)]) == "UNKNOWN", bad                         # one answer that never ended
     assert judge(cal, [*fast, *answers(9000.0)]) == "FAIL"
+    refused = lambda ms, st: [dict(x, status=st) for x in answers(ms)]                             # noqa: E731
+    assert judge(cal, [*fast, *refused(9000.0, 500)]) == judge(cal, [*fast, *refused(9000.0, 400)]) == "FAIL"    # review 4, CV9
+    assert judge(cal, [*fast, *refused(10.0, 400)]) == "PASS"
+    assert judge(cal, [*fast, dict(refused(10.0, 500)[0], whole=False)]) == "UNKNOWN"
+    assert judge(cal, [*answers(*[10.0] * 19), *refused(10.0, 400)]) == "UNKNOWN"                  # an error is no sample of the answer
     for other in ({"timing": {"max_ms": 200}}, {**CONTRACT, "timing": {}}, {**CONTRACT, "timing": {"max_ms": 200, "quantile": 0.95}},
                   {**CONTRACT, "timing": {"max_ms": 11}}, {**CONTRACT, "trigger": {"kind": "CALL", "ref": "IF-API"}}, {}):
         assert judge(cal, fast, other) == "UNKNOWN", other

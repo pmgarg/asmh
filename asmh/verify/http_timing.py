@@ -192,7 +192,8 @@ class HttpTimingCalibrations(PC.PerformanceCalibrations):
         return None if limit[0] >= least else f"the limit {limit[0]} ms is below {least} ms, the smallest this machine's harness can judge"
 
     def judge_answers(self, contract: Mapping, exchanges: Sequence[Mapping] | None) -> tuple[str, str]:
-        """(PASS, FAIL or UNKNOWN; why) of the contract's time limit over the answers the driver recorded."""
+        """(PASS, FAIL or UNKNOWN; why) of the contract's time limit over the answers the driver recorded. The slowest answer decides,
+        whatever its status; only answers with the status the limit is for make up the least number."""
         limit = limit_of(contract)
         why = self.timing_problem({"contract": contract}, {})
         env = None if why else self.current(WORKLOAD)[0]
@@ -201,10 +202,11 @@ class HttpTimingCalibrations(PC.PerformanceCalibrations):
         got = BEHAVIOUR.answers_to(limit[1], exchanges or ())
         if got is None:
             return "UNKNOWN", "an answer the limit is for never came or was not read whole"
-        if len(got) < MIN_SAMPLES:
-            return "UNKNOWN", f"{len(got)} answers were observed; the limit is judged on at least {MIN_SAMPLES}"
-        worst, noise = max(got), env["body"]["worst_ms"]
-        facts = f"slowest of {len(got)} answers {worst:.3f} ms, limit {limit[0]} ms, harness up to {noise} ms, calibration {env['body_digest']}"
+        times, good = got
+        if good < MIN_SAMPLES:
+            return "UNKNOWN", f"{good} answers with the stated status were observed; the limit is judged on at least {MIN_SAMPLES}"
+        worst, noise = max(times), env["body"]["worst_ms"]
+        facts = f"slowest of {len(times)} answers {worst:.3f} ms, limit {limit[0]} ms, harness up to {noise} ms, calibration {env['body_digest']}"
         if worst <= limit[0]:
             return "PASS", facts
         return ("FAIL", facts) if worst > limit[0] + noise else ("UNKNOWN", f"above the limit by no more than the harness adds: {facts}")
