@@ -1011,8 +1011,13 @@ class DesignStageController:
                 # CR-0022 condition 12: obligations of the current design no verifier route can observe are a
                 # capability gap of the VERIFIER, escalated once per design digest; no rework task is opened for them
                 comp_now, _ = compilation_of(design)
-                gaps = capability_gaps(comp_now, criteria_texts=approved_criterion_texts(view, project_id),
-                                       phase=self.phase)
+                # checkpoint 31 (E05): a design compiled against other requirement versions (its requirement was
+                # superseded by a change) is STALE, refused by P07 on that ground and replaced by the change's design;
+                # its obligations on no-longer-approved criteria are not a gap of the verifier, never escalated
+                stale = comp_now is not None and requirement_version_problems(view, project_id, comp_now)
+                gaps = [] if stale else capability_gaps(comp_now,
+                                                        criteria_texts=approved_criterion_texts(view, project_id),
+                                                        phase=self.phase)
                 gid = capability_gap_id(project_id, design_digest) if gaps else None
                 if gaps and view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,

@@ -2980,7 +2980,13 @@ class ControlPlane:
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
         if store is None:
             raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
-        current = baseline_currency(baseline, self._current_versions(project_id, {"project_id": project_id}))
+        # checkpoint 31 (E05): the requirement versions an approved successor superseded, from committed state (K2)
+        with self.store.read() as u:
+            superseded = {r.entity_id: r.data.get("version") for r in u.projections.list("requirement")
+                          if r.data.get("project_id") == project_id and r.state == "SUPERSEDED"
+                          and isinstance(r.data.get("version"), int)}
+        current = baseline_currency(baseline, self._current_versions(project_id, {"project_id": project_id}),
+                                    superseded=superseded)
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
                                approval_current=self.intake_approval_current(project_id))
 

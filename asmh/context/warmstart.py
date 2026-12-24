@@ -109,15 +109,23 @@ def _check_shape(b: VerifiedBaseline) -> None:
         raise PreconditionFailed("baseline has no evidence: it is not verified")
 
 
-def baseline_currency(b: VerifiedBaseline, current: Any) -> Any:
+def baseline_currency(b: VerifiedBaseline, current: Any, superseded: Mapping[str, int] | None = None) -> Any:
     """Checkpoint 28 (CP26-05, CR-0030): the verification currency a baseline's evidence is judged against: the
     versions in force NOW (`current`: requirement, suite, environment and policy versions, asmh.thread CurrentVersions)
     with the baseline's OWN subject: the candidate its merge verified (`evidence_commit`) and the build artifacts the
     integration controller recorded with it. Never the subject of the task that is about to start from it (a fresh task
-    has no candidate, a later one another: its currency would make every record of a verified baseline STALE)."""
+    has no candidate, a later one another: its currency would make every record of a verified baseline STALE).
+
+    Checkpoint 31 (E05, the owner's change on a delivered project): `superseded` {requirement id: version}, the
+    project's requirement versions an APPROVED successor has SUPERSEDED (K2 Q04, read from committed state by the
+    caller). A baseline was verified against such a version; the change's increment, the only way its successor is
+    ever verified, starts from that baseline (before: every record of it read STALE and no build of the change could
+    start). A version not in force for any other reason (withdrawn, or moved on under the same id) stays STALE, and an
+    id in force keeps its current version."""
     import dataclasses
+    reqs = {**{str(k): int(v) for k, v in dict(superseded or {}).items()}, **dict(current.requirements)}
     return dataclasses.replace(current, source_commit=b.evidence_commit,
-                               artifact_digests=frozenset(b.build_artifacts.values()))
+                               artifact_digests=frozenset(b.build_artifacts.values()), requirements=reqs)
 
 
 def verify_baseline_evidence(b: VerifiedBaseline, *, evidence_store: Any, current: Any) -> list[str]:
