@@ -29,6 +29,7 @@ Ports (composed by workstream A; absent = fail closed):
 from __future__ import annotations
 
 import copy
+import json
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
@@ -646,6 +647,10 @@ class ResearchController:
         if rep.get("status") != "CLAIMED" or "replay" in rep:
             raise PolicyDenied("SR-16: agent may only submit CLAIMED; replay status is derived by the controller")
         self._validate("spike-report", rep)
+        n = len(json.dumps({k: rep.get(k) for k in SPIKE_SHOWN}, ensure_ascii=False))
+        if n > SPIKE_SHOWN_MAX:
+            raise ValidationError(f"SR-16: {', '.join(SPIKE_SHOWN)} have {n} characters together, at most {SPIKE_SHOWN_MAX}, so that the "
+                                  "claim check reads all of them: put long scripts and data in committed files")
         c = self.control(project_id, task_id)
         plan = self.plan(task_id) or {"subtasks": []}
         node = next((x for x in plan["subtasks"] if x["id"] == rep.get("subtask_id")), None)
@@ -873,6 +878,8 @@ CREDIBILITY = {"PRIMARY_OFFICIAL": "PRIMARY", "PRIMARY_SOURCE_CODE": "PRIMARY", 
 
 
 REPORT_BODY_MAX = 20_000                  # characters: the claim check is shown the whole body
+SPIKE_SHOWN = ("subtask_id", "hypothesis", "setup", "commands", "metrics", "conclusion")       # of a spike report, to who judges its claims
+SPIKE_SHOWN_MAX = 20_000                  # characters of these together: the claim check is shown all of them
 
 
 def control_id(task_id: str) -> str:

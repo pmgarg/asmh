@@ -63,9 +63,10 @@ EXPERIMENT_RULE = (
     "The experiments of this research task, as the controller recorded them. REPLAYED_CONSISTENT says only that the reported commands "
     "give the same numbers again. It does not say that they compute them: read `commands` and `committed_files`. `copied_from` "
     "names committed files in which a reported number already stands; an empty list proves nothing (a number can be written in other "
-    "ways, and `files_not_read` files were not searched). A number that the commands only copy, print or read back was not "
+    "ways, and `files_not_read` files were not searched). A command or a file that is withheld, or that the text below cuts off, shows "
+    "nothing was computed. A number that the commands only copy, print or read back was not "
     "measured: what rests on it alone is NEUTRAL for a passage and UNSUPPORTED for a report statement.")
-EXPERIMENT_CHARS = 60_000
+EXPERIMENT_CHARS = 60_000                 # of committed files, after all that is known of every experiment
 PASSAGE_WINDOW = 1500                     # characters of the snapshot shown around a quote
 
 
@@ -574,8 +575,8 @@ class ResearchPlane:
                 continue
             rep, rp = thaw(p.data["report"]), thaw(r.data) if r is not None else {}
             files = rp.get("inputs")
-            out.append(clean({"spike_id": sid, "status": p.data.get("status"), **{k: rep.get(k) for k in (
-                "subtask_id", "hypothesis", "setup", "commands", "metrics", "conclusion") if rep.get(k) is not None},
+            out.append(clean({"spike_id": sid, "status": p.data.get("status"), **{k: rep.get(k) for k in R.SPIKE_SHOWN
+                                                                                                   if rep.get(k) is not None},
                 "replay": {"metrics": rp.get("metrics"), "problem": rp.get("problem")} if rp else None,
                 "copied_from": sorted({f["path"] for f in files if f["holds"]}) if files is not None else None,
                 "files_not_read": sum(not f["read"] for f in files) if files is not None else None,
@@ -683,10 +684,11 @@ class ResearchPlane:
         extra = []
         if experiments:
             dg = record_digest({"experiments": experiments})
-            extra = [("claim-check-experiments", EXPERIMENT_RULE + "\n" + R.as_model_input(R.FetchedSource(
-                dg, "", "", dg, "", "text/plain", json.dumps(
-                    {"experiments": [{k: v for k, v in e.items() if k != "committed_files"} for e in experiments],     # first: never cut off by files
-                     "committed_files": {e["spike_id"]: e["committed_files"] for e in experiments}}, indent=1, ensure_ascii=False)), max_chars=EXPERIMENT_CHARS))]
+            known = json.dumps([{k: v for k, v in e.items() if k != "committed_files"} for e in experiments], indent=1, ensure_ascii=False)
+            files = json.dumps({e["spike_id"]: e["committed_files"] for e in experiments}, indent=1, ensure_ascii=False)
+            content = f"experiments: {known}\n\ncommitted_files: {files}"      # what the run wrote never cuts off a command or `copied_from`
+            extra = [("claim-check-experiments", EXPERIMENT_RULE + "\n" + R.as_model_input(
+                R.FetchedSource(dg, "", "", dg, "", "text/plain", content), max_chars=len(known) + EXPERIMENT_CHARS))]
         extra += [("claim-check-report", R.as_model_input(R.FetchedSource(
             rep["report"]["body_digest"], "", "", rep["report"]["body_digest"], "", "text/plain", text)))] if text else []
         return [*extra, ("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]

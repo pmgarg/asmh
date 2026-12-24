@@ -24,7 +24,7 @@ from asmh.research.broker import (CatalogEntry, FetchedSource, ResearchBroker, S
 from asmh.research.shared_hosts import shared_domain, shared_provider  # noqa: F401
 from asmh.research.checker import ClaimChecker, Judge, quote_in_snapshot  # noqa: F401
 from asmh.research.controller import (CLAIM_CHECK, CONTROLLER, EXPERIMENT_PROFILE, LEVEL1_NODE, RESEARCH_OF,  # noqa: F401
-                                      SPIKE, ResearchController, plan_record_digest, subtask_subject)
+                                      SPIKE, SPIKE_SHOWN, ResearchController, plan_record_digest, subtask_subject)
 from asmh.research.depth import NUMERIC_PROFILES, signals_digest  # noqa: F401
 from asmh.research.semantics import derived_id, url_host  # noqa: F401
 from asmh.research.semantics import AUTOMATED_LEVEL1_FROM_PHASE, worst_applicability  # noqa: F401
