@@ -45,13 +45,25 @@ def elicitation(p, t):
     return out
 
 
+def research_on_pi(p, t):
+    """The same agent as a real run: it reads the page with its own tool and knows its plan and ledger from their acks."""
+    yield "tool", "fetch_source", {"url": S.DOC}
+    yield from _research(p, t, lambda: {"plan_id": "{{research_plan.update/ack:committed.id}}",
+                                        "ledger_id": "{{research_evidence.add/ack:committed.id}}"})
+
+
 def research(p, t):
     """The research agent: read the page, plan, claim with its quote, decide with the claim, report."""
+    now = p.proj("task", t.entity_id)
+    p.cp.phase2_research.fetch(now.data["current_run_id"], now.data["lease_token"], S.DOC)
+    yield from _research(p, t, lambda: p.cp.research.control(p.prj, t.entity_id))
+
+
+def _research(p, t, control):
     t = p.proj("task", t.entity_id)
     run, w = t.data["current_run_id"], object.__new__(World)
     w.prj = p.prj
     by = lambda a: dict(a, produced_by={"principal": {"id": f"research:{run}", "kind": "agent_role"}})          # noqa: E731
-    p.cp.phase2_research.fetch(run, t.data["lease_token"], S.DOC)
     plan = w.plan([{"id": "ST-1", "question": S.QUESTION, "depth": 0, "type": "SEARCH", "addresses": ["U1"], "status": "SUCCEEDED"},
                    {"id": "ST-2", "question": "synthesis", "depth": 1, "type": "SYNTHESIS", "depends_on": ["ST-1"], "addresses": ["U1"]}],
                   question=S.QUESTION, executions=[{"iteration": 1, "action_ids": ["ST-1"]}])
@@ -61,7 +73,7 @@ def research(p, t):
     led = w.ledger([{"id": "CLM-1", "statement": CLAIM, "subtask_ids": ["ST-1"], "supporting": [w.passage("SRC-1", QUOTE)]}], [source])
     yield "research_evidence.add", "artifact", {"question": S.QUESTION, "level": 2, "sources": [{"url": S.DOC}],
                                                 "stopping_reason": "the official documentation answers it", "claim_ledger": by(led)}
-    c, zero = p.cp.research.control(p.prj, t.entity_id), "sha256:" + "0" * 64
+    c, zero = control(), "sha256:" + "0" * 64
     yield "adr.draft", "artifact", {
         "title": "HTTP server class", "context": S.QUESTION, "choice": "ThreadingHTTPServer", "unresolved_limitations": [],
         "options": [{"name": "ThreadingHTTPServer", "pros": ["one thread per request"], "cons": [], "evidence_claims": ["CLM-1"]},
@@ -84,7 +96,7 @@ def verification_job(p, t):
         "report_statements": STATEMENTS, "report_digest": b["report"]["report_version_digest"]})]
 
 
-SCRIPT = {**F.TRIAL_SCRIPT, "ELICITATION": elicitation, "RESEARCH": research, "VERIFICATION_JOB": verification_job}
+SCRIPT = {**F.TRIAL_SCRIPT, "ELICITATION": elicitation, "RESEARCH": research, "RESEARCH@pi": research_on_pi, "VERIFICATION_JOB": verification_job}
 
 
 def qa_stand_in(p):

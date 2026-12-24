@@ -258,6 +258,7 @@ class Conductor:
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
+        self._said: set[tuple[str, str]] = set()
         self._tokens: dict[str, Any] = {}
         self._round_seq: int | None = None          # CP25-05: last event seq a round measured its progress on
         self._round_started_at: float | None = None  # CP25-05: lease clock when the last round started
@@ -823,6 +824,7 @@ class Conductor:
             failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}",
                                **({"failed": failed} if failed else {})})
+            self._say_error(rec.errors[-1])
             return
         except _infrastructure_errors() as exc:
             # checkpoint 22 full review Fe2e-04: an outage of the plane's own infrastructure inside an actor's turn
@@ -831,8 +833,18 @@ class Conductor:
             # else moves (E09), instead of the exception aborting the conductor and its runner with no outcome
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"[:2000],
                                "infrastructure": True})
+            self._say_error(rec.errors[-1])
             return
         rec.actions.extend({"round": rec.rounds, "actor": actor, "action": a} for a in done)
+
+    def _say_error(self, e: Mapping[str, Any]) -> None:
+        """Who watches the run reads an actor's error when it first happens (review 4 R4B-7: a launcher that raised every round
+        was repeated about 75 times and said so only in the final report). Each different error of an actor once."""
+        key = (e["actor"], e["error"])
+        if key not in self._said:
+            self._said.add(key)
+            logging.getLogger("asmh.evals.conductor").warning("round %s: %s: %s (said once; the report lists every round)", e["round"],
+                                                              e["actor"], e["error"][:500])
 
     # ------------------------------------------------------------------------------------------------ humans
     def open_approvals(self) -> list[dict]:

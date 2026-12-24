@@ -18,7 +18,8 @@ named in the runtime's prompt: "for one <KIND> task (<task id>)"). Each action i
                                       Its tool result (the K1 proposal-ack) becomes {{ack}}; when that text is, or
                                       holds, a JSON object, {{ack:<field>}} is its field, nested ones dotted
                                       ({{ack:committed.id}}; a non-string value as compact JSON). Like {{shell}}, the latest propose wins, and later
-                                      write/edit/shell/propose/text actions are expanded with it
+                                      write/edit/shell/propose/text actions are expanded with it.
+                                      {{<kind>/ack:<field>}} is the ack of the latest propose of that kind
     ("output", name, content)         the `write` tool on `outputs/<name>` (a run without a writable workspace,
                                       CR-0014); a body names it as {{output:<name>}}, which the RUNTIME replaces
                                       by the uploaded output's digest
@@ -283,7 +284,9 @@ class ScriptedAgent:
                     env["commit"] = shas[-1]
             elif actions[i][0] not in ACTIONS:          # a propose: its ack replaces the previous one's fields
                 env = {k: v for k, v in env.items() if k != "ack" and not k.startswith("ack:")}
-                env.update(_ack_env(out))
+                fields = _ack_env(out)
+                env.update(fields)
+                env.update({f"{actions[i][0]}/{k}": v for k, v in fields.items()})       # kept: a later body may name an earlier kind's ack
         if n >= len(actions):
             return {"text": "done" + claims}
         a = actions[n]

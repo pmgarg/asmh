@@ -183,7 +183,21 @@ def test_the_research_slice_pauses_for_its_claim_check_and_then_runs_the_paired_
     """S2.7.6 through the paid slice's own harness, one process per generation, scripted model in both arms: no research starts
     before the owner signed its sources (finding 6 of review 3: the script's own list was used); the claim check that nobody signed yet pauses the run (it is no approval: the run ended STALLED for good), the signed file applies it in
     the next generation, and the baseline (its sessions in containers) runs once, after the full run has ended."""
-    asked, g, state = drive(tmp_path, research=True)
+    asked, g, _state = drive(tmp_path, research=True)
+    _slice_finished(asked, g, tmp_path)
+
+
+def test_the_research_slice_runs_on_real_pi_containers_with_every_persons_decision(tmp_path, pi_image):  # noqa: F811
+    """Review 4 R4B-5: the paid slice's own composition, except its provider and its microVMs: the research run reads the page
+    with its own `fetch_source` through the broker, the claim check run is a run of the runtime, and both arms end and are archived."""
+    asked, g, state = drive(tmp_path, pi=True, research=True)
+    # the gateway of both arms metered its scripted provider's tokens, so a cost is there; that it is no provider's is still said
+    _slice_finished(asked, g, tmp_path, costs=())
+    assert g["slice"]["cost_usd"]["full"] == g["report"]["charged_usd_cumulative"] > 0
+    _on_pi(g, state)
+
+
+def _slice_finished(asked: list, g: dict, tmp_path: Path, costs: tuple = ("no measured cost of both workflows",)) -> None:
     assert g["report"]["outcome"] == "DONE", (asked, g)
     assert asked.count("research-sources") == 1 and asked.index("research-sources") < asked.index("claim-check"), asked
     archives = list((tmp_path / "r" / "slices").iterdir())
@@ -193,7 +207,7 @@ def test_the_research_slice_pauses_for_its_claim_check_and_then_runs_the_paired_
     from asmh.evals.slice_archive import slice_problems
     assert slice_problems(archives[0]) == ["full: the model was SCRIPTED, not a provider's",
                                            "baseline: the model was SCRIPTED, not a provider's",
-                                           "no measured cost of both workflows", "no human review is recorded"]
+                                           *costs, "no human review is recorded"]
 
 
 @pytest.mark.parametrize("entry,code", [

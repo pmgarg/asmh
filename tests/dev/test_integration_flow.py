@@ -3301,11 +3301,15 @@ class PiRuntime:
         if kind == "IMPLEMENTATION":
             return _pi_build(self.p, t)
         acts = []
-        for k, target, body, *files in self.script.get(kind, lambda p, t: [])(self.p, t):
+        # "<kind>@pi": the kind's script where the scripted double acts on the plane directly (a run's own tool call here)
+        for k, target, body, *files in self.script.get(f"{kind}@pi", self.script.get(kind, lambda p, t: []))(self.p, t):
             if k == "result":
                 continue
+            if k == "tool":
+                acts.append((k, target, body))
+                continue
             for n, blob in enumerate(files[0] if files else (), 1):     # a run output, named by digest in the body
-                name = f"output-{n}.py"
+                name = f"output-{n}.{'md' if k == 'research_report.submit' else 'py'}"      # a report is prose
                 acts.append(("output", name, blob.decode() if isinstance(blob, bytes) else blob))
                 body = _replace_value(body, bytes_digest(blob if isinstance(blob, bytes) else blob.encode()),
                                       f"{{{{output:{name}}}}}")
