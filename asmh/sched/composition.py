@@ -81,6 +81,7 @@ from asmh.sched.design_stage import (DesignStageController, DesignStagePredicate
                                     approved_criterion_texts, artifact_binds, compilation_of, derive_coverage, granted_on)
 from asmh.arch.api import current_design_record
 from asmh.sched import phase2_compat, phase2_product
+from asmh.sched.phase2_owner_ops import OwnerOperations
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
 from asmh.sched.phase2_design import DesignCompiler
@@ -4425,7 +4426,7 @@ class ControlPlane:
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
                          extra={"verification": self.verification_decision,
                                 "threat_models": self.threat_model_desk(),
-                                **({"statements": self.phase2.statements} if self.phase2 is not None else {}),
+                                **({"statements": self.phase2.statements, "owner_operations": OwnerOperations(self)} if self.phase2 is not None else {}),
                                 **dict(extra or {})})
 
     def threat_model_desk(self):

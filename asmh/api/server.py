@@ -60,6 +60,7 @@ class Request:
     body: Any
     raw_token: str | None
     idempotency_key: str | None
+    if_match: str | None = None
 
     @property
     def actor(self) -> dict[str, str]:
@@ -173,6 +174,7 @@ class ApiApp:
     (asmh.adapters.api.RunEndpoints), verification (callable job_id, verdict, rationale, actor -> dict; WS-D),
     threat_models (asmh.verify threat_model.ThreatModelDesk; CR-0040 overlay operations),
     statements (asmh.sched phase2_statements.Statements; phase 2),
+    owner_operations (asmh.sched phase2_owner_ops.OwnerOperations; phase 2, overlay of owner decisions 12 and 13),
     intents (callable intent_id, body, actor -> dict; WS-A), evidence (callable project_id, id -> dict; WS-B),
     trace (callable project_id, query -> dict), trace_validation (callable project_id -> dict).
     """
@@ -217,7 +219,7 @@ class ApiApp:
         why = phase_refusal(auth.operation)
         if why is not None:
             raise Unavailable(why, disabled=True)
-        req = Request(auth, auth.path_params, query, body, bearer, headers.get("idempotency-key"))
+        req = Request(auth, auth.path_params, query, body, bearer, headers.get("idempotency-key"), headers.get("if-match"))
         handler = self.routes[operation_key(auth.operation)]
         self._current.req = req
         try:
@@ -488,6 +490,39 @@ class ApiApp:
         desk = self._need("threat_models")
         self._get("project", req.project_id, None)
         return Response(202, desk.review(req.project_id, req.params["id"], req.body["expected_digest"], req.actor))
+
+    # ------------------------------------------------------------------ owner decisions 12 and 13 (K4 overlay)
+    # routed only while the overlay is in force (`operations()`); the component checks the role in the plane's directory
+    def _owner_operations(self, req: Request) -> Any:
+        ops = self._need("owner_operations")                   # phase 1 or unwired: 503 (fail closed)
+        self._get("project", req.project_id, None)
+        return ops
+
+    def h_get_v1_projects_projectid_research_sources(self, req: Request) -> Response:
+        view = self._owner_operations(req).sources(req.project_id, req.actor)
+        return Response(200, view, {"ETag": view["etag"]})
+
+    def h_put_v1_projects_projectid_research_sources(self, req: Request) -> Response:
+        """The catalogue the owner decides replaces the one whose ETag the request names in If-Match (412 otherwise)."""
+        view = self._owner_operations(req).set_sources(req.project_id, dict(req.body), req.actor, req.if_match)
+        return Response(200, view, {"ETag": view["etag"]})
+
+    def h_post_v1_projects_projectid_tasks_id_research_depth(self, req: Request) -> Response:
+        ops = self._owner_operations(req)
+        self._get("task", req.params["id"], req.project_id)     # a task of THIS project (404 otherwise)
+        return Response(202, ops.set_depth(req.params["id"], req.body["level"], req.actor))
+
+    def h_put_v1_projects_projectid_environments(self, req: Request) -> Response:
+        return Response(200, self._owner_operations(req).environments(req.project_id, req.body["environments"], req.actor))
+
+    def h_get_v1_projects_projectid_regression_scenarios(self, req: Request) -> Response:
+        return Response(200, {"items": self._owner_operations(req).scenarios(req.project_id, req.actor)})
+
+    def h_post_v1_projects_projectid_regression_scenarios_id_review(self, req: Request) -> Response:
+        out = self._owner_operations(req).review(req.project_id, req.params["id"], dict(req.body), req.actor)
+        if out is None:
+            raise NotFound(f"regression scenario {req.params['id']} not found in this project")
+        return Response(202, out)
 
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
         return Response(202, self._need("intents")(req.params["id"], dict(req.body), req.actor))
