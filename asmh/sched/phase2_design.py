@@ -255,7 +255,7 @@ def read_specs(repository: Any) -> dict[str, Any] | None:
 
 def build_catalogue(view: Any, project_id: str, repository: Any, specs: Mapping[str, Any] | None) -> dict[str, Any]:
     """`specs`: `read_specs` of the same repository, made before the view was opened. The interfaces the project already has: those of its
-    own designs that were implemented, those of the design the implementation works from (C10.5: changing a STABLE contract needs a new
+    own designs that were implemented, those of the last accepted design the implementation works from (C10.5: changing a STABLE contract needs a new
     version, whether or not it is built yet), the API specifications
     tracked in its baseline (full signatures) and the baseline's indexed interfaces. `status` UNAVAILABLE with the reason
     when the project has a baseline whose index cannot be used now: P07 then waits, reuse is never assumed absent."""
@@ -266,7 +266,8 @@ def build_catalogue(view: Any, project_id: str, repository: Any, specs: Mapping[
     base = current_baseline(view, project_id)
     out: dict[str, Any] = {"commit": (base or {}).get("commit"), "index_digest": None, "status": "CURRENT"}
     try:
-        entries.update({i["id"]: i for i in (AD.in_force(view, project_id) or {"content": {"interfaces": ()}})["content"]["interfaces"]})
+        force = AD.in_force(view, project_id)                 # a design not accepted yet is no contract a later version answers to
+        entries.update({i["id"]: i for i in (AD.accepted_base(force) or force or {"content": {"interfaces": ()}})["content"]["interfaces"]})
     except ValidationError as e:
         out.update(status="UNAVAILABLE", reason=str(e))
     if base is not None and out["status"] == "CURRENT":
@@ -627,7 +628,11 @@ class DesignCompiler:
             risk, project = self._risk(view, pid), view.projection("project", pid)
             settled = project is not None and project.state in AD.SETTLED
             if settled:
-                AD.in_force(view, pid)               # an altered record of the design in force: no design may replace it
+                force = AD.in_force(view, pid)       # an altered record of the design in force: no design may replace it
+                # another architecture to compare (SR-25), or a version of a design that is not in force itself, replaces nothing yet
+                settled = (force is None or cur is None or (force["id"], force["version"]) == (cur.entity_id, cur.version)) and not (
+                    submission and self.architecture is not None
+                    and self.architecture.asked_for(view, pid, proposal["produced_by"].get("task_id")))
         if errs:
             raise ValidationError("; ".join(errs))
         cat_ref = self._put_catalogue(pid, cat)
@@ -683,11 +688,19 @@ class DesignCompiler:
             done += self._coverage(project_id)
         elif state is not None and state.state in AD.SETTLED:
             done += self._settled(project_id, rec)
+            with self.engine.store.read() as u:
+                open_ = self.unaccepted(ReadView(u), project_id, rec)
+            if open_:                                # a design made after P07 gets what P07 would ask for, where the project is
+                done += self._extractions(project_id, rec)
+                done += self._recompile(project_id, rec, catalogue=False)
+                done += self.architecture.step(project_id) if self.architecture is not None else []
+                done += self._coverage(project_id)
+                done += self._accept(project_id)
         return done + self._implementation(project_id)
 
     def _settled(self, pid: str, rec: Any) -> list[str]:
         """The design in force of a project that left the design stage before this record existed. Nothing is fanned out: what the
-        earlier implementation worked from is not on record."""
+        earlier implementation worked from is not on record, and `review_pending` still judges it."""
         try:
             with self.engine.store.read() as u:
                 if AD.in_force(ReadView(u), pid) is not None:
@@ -699,22 +712,80 @@ class DesignCompiler:
                                idempotency_key=f"in-force:{rec.entity_id}:{rec.version}")
         return ["design in force recorded"]
 
+    def _accept(self, pid: str) -> list[str]:
+        """The current design of a settled project, once nothing P07 would wait for is open, is the one the implementation works
+        from; one that a selection put in its place (SR-25) brings the fan-out with it only now."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            rec = current_design_record(view, pid)
+            try:
+                prior = AD.in_force(view, pid)
+            except ValidationError:
+                return []                                # `_settled` said so
+            if prior is None or not self.unaccepted(view, pid, rec) or self.review_pending(view, pid) is not None:
+                return []
+        moved = (prior["id"], prior["version"]) != (rec.entity_id, rec.version)
+        try:
+            self.engine.put_record(AD.IN_FORCE, _stable(AD.IN_FORCE, pid), {
+                "id": rec.entity_id, "version": rec.version, "digest": design_record_digest(rec.data), "accepted": True}, project_id=pid,
+                actor=CONTROLLER, expected_version=prior["record_version"], idempotency_key=f"accepted:{rec.entity_id}:{rec.version}",
+                then=(lambda ctx: AD.fan_out(ctx, pid, prior["content"], thaw(rec.data)["content"])) if moved else None)
+        except Conflict:
+            return []                                    # another design came first: the next step reads it
+        return [f"design accepted {rec.entity_id} v{rec.version}"]
+
+    def unaccepted(self, view: Any, pid: str, rec: Any) -> bool:
+        """Past the design stage: the current design was made after P07 and is not accepted yet, or the review of its ALTERNATIVE lapsed
+        while builds are still planned on it (C10.19 counts a live review only)."""
+        p = view.projection("project", pid)
+        if p is None or p.state not in AD.SETTLED or rec is None or "compiled" not in rec.data:
+            return False
+        try:
+            force = AD.in_force(view, pid)
+        except ValidationError:
+            force = None
+        if force is None or not force["accepted"] or (force["id"], force["version"]) != (rec.entity_id, rec.version):
+            return True
+        comp = thaw(rec.data)["content"]
+        return p.state == "IMPLEMENTATION" and declares_alternative(comp) and not self.alternatives_approved(
+            view, pid, rec, comp, DS.approved_criteria(view, pid))
+
     def left_design(self, ctx: Any) -> None:
         """P07, in its own transaction (ProjectLifecycle): the design it accepted is the one the implementation works from now."""
         rec = current_design_record(ctx.view, ctx.entity_id)
         if rec is not None and "compiled" in rec.data:
-            AD.settle(ctx, ctx.entity_id, rec, None)
+            AD.settle(ctx, ctx.entity_id, rec, None, accepted=True)
 
     def review_pending(self, view: Any, project_id: str) -> str | None:
-        """Past the design stage (P07 asks this before): the current design adapts interfaces whose compatibility is UNKNOWN or
-        BREAKING, and no GRANTED REVIEW binds exactly this design (SR-27, C10.13 Alg. 2). Nothing is planned on it."""
+        """Past the design stage, why nothing may be planned on a current design P07 has not judged: what P07 waits for and a design can
+        be stored without. Each of them has its actor in `step` or in the design stage controller's step: the owner answers what a
+        source says; a route exists for every obligation, or the owner decides; SR-25 selected exactly this design and an architect
+        reviewed that (FR-AC-08); a REVIEW of this design where the compatibility of an adapted interface is UNKNOWN or BREAKING
+        (SR-27, C10.13 Alg. 2)."""
         rec, p = current_design_record(view, project_id), view.projection("project", project_id)
-        rows = ((thaw(rec.data).get("compiled") or {}).get("pending_reviews") or ()) if rec is not None else ()
-        if p is None or p.state not in AD.SETTLED or not rows or DS.granted_on(
-                view, project_id, "REVIEW", rec.entity_id, design_record_digest(rec.data), self.clock()) is not None:
+        if p is not None and p.state == "DESIGN" and view.projection(f"record:{AD.IN_FORCE}", _stable(AD.IN_FORCE, project_id)) is not None:
+            return "the project returned to its design stage (P09): P07 judges the new design before anything is planned on it"
+        if not self.unaccepted(view, project_id, rec):
+            return None
+        d = thaw(rec.data)
+        comp, crit = d["content"], DS.approved_criteria(view, project_id)
+        if asked := comp.get("low_confidence_extractions"):
+            return f"the design waits for the owner's answer about {', '.join(sorted({x['source_id'] for x in asked}))}"
+        if gaps := self._gaps(view, project_id, comp):
+            return "verifier capability gap, escalated to the owner (CR-0022 condition 12): " + "; ".join(gaps[:4])
+        if self.architecture is not None and self.architecture.required(view, project_id, rec) and not DS.DesignStagePredicates(
+                clock=self.clock, compiler=self).alternatives_approved(view, project_id, rec, comp, crit):
+            return "the design waits for a reviewed architecture selection of exactly this compilation (SR-25, FR-AC-08)"
+        rows = d["compiled"].get("pending_reviews") or ()
+        if not rows or DS.granted_on(view, project_id, "REVIEW", rec.entity_id, design_record_digest(rec.data), self.clock()) is not None:
             return None
         return ("adapted interfaces whose compatibility is not decided wait for a REVIEW of this design (SR-27): "
                 + ", ".join(sorted({f"{r['interface']} adapts {r['adapts']}" for r in rows})))
+
+    def _gaps(self, view: Any, pid: str, comp: Mapping[str, Any]) -> list[str]:
+        """Obligations no verifier route can observe; none of a design of other requirement versions (its change replaces it)."""
+        return [] if DS.requirement_version_problems(view, pid, comp) else DS.capability_gaps(
+            comp, criteria_texts=DS.approved_criterion_texts(view, pid), phase=2, timing=self.timing_of(pid))
 
     def _open_sources(self, pid: str, rec: Any) -> list[tuple[str, dict, dict]]:
         """(extraction id, requirement ref, source) of every source of the record that is still a question of it."""
@@ -771,10 +842,22 @@ class DesignCompiler:
             and self.architecture.pending(view, project_id, rec))
 
     def unsettled(self, view: Any, project_id: str, rec: Any) -> str | None:
-        """The same question for the protected-test orders, while the project is in DESIGN."""
+        """The same question for the protected-test orders, while the project is in DESIGN or its design is not accepted yet."""
         p = view.projection("project", project_id)
         return "the design waits for the owner's extraction answers or the architecture selection (SR-25)" \
-            if p is not None and p.state == "DESIGN" and self.awaiting_owner(view, project_id, rec) else None
+            if p is not None and (p.state == "DESIGN" or self.unaccepted(view, project_id, rec)) \
+            and self.awaiting_owner(view, project_id, rec) else None
+
+    def refused_sources(self, view: Any, project_id: str, rec: Any) -> tuple[str, list[str]] | None:
+        """(the last ask, the questions) when the owner refused a reading or let every ask of it lapse: nobody is asked any more, and P07
+        accepts no design with an open extraction, whoever reviews it. The author revises it, within the stage's rework bound."""
+        p = view.projection("project", project_id)
+        if p is None or rec is None or "compiled" not in rec.data or not (p.state == "DESIGN" or self.unaccepted(view, project_id, rec)) \
+                or not (rows := self._open_sources(project_id, rec)) or self.awaiting_sources(view, project_id, rec):
+            return None
+        asks = [a for x, _r, _s in rows if (e := view.projection(f"record:{EXTRACTION}", x)) is not None
+                for a in self._asks(view, project_id, x, DS.content_digest(e.data))]
+        return (max(asks, key=lambda a: (a.state == "DENIED", a.last_seq)).entity_id, sorted(extraction_question(s, r) for _x, r, s in rows)) if asks else None
 
     def awaiting_sources(self, view: Any, project_id: str, rec: Any) -> bool:
         if "compiled" not in rec.data:
@@ -787,9 +870,10 @@ class DesignCompiler:
                 return True
         return False
 
-    def _recompile(self, pid: str, rec: Any) -> list[str]:
-        """Compile the stored proposal again when a confirmation arrived or the project's catalogue changed (its index
-        became usable, or the baseline moved). Requirement changes are the planner's: P07 names them."""
+    def _recompile(self, pid: str, rec: Any, *, catalogue: bool = True) -> list[str]:
+        """Compile the stored proposal again when a confirmation arrived or (`catalogue`) the project's catalogue changed (its index
+        became usable, or the baseline moved: past the design stage every merge moves it). Requirement changes are the planner's: P07
+        names them."""
         d, repo = thaw(rec.data), self.repository_of(pid)
         specs = read_specs(repo)
         with self.engine.store.read() as u:
@@ -798,7 +882,7 @@ class DesignCompiler:
             cat = build_catalogue(view, pid, repo, specs)
             stale = DS.requirement_version_problems(view, pid, d["content"])
         dig = record_digest(cat)
-        if stale or not (confirmed or dig != d["compiled"]["catalogue"]["digest"]):
+        if stale or not (confirmed or catalogue and dig != d["compiled"]["catalogue"]["digest"]):
             return []
         try:
             new = self._store(pid, d["compiled"]["proposal"], rec, submitted_by=d["submitted_by"],
