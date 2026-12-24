@@ -40,6 +40,13 @@ Routes (the integration code as of CR-0020):
   observes results and exceptions, never state kept between calls, side effects or timing. ``phase`` (the control
   plane's deployed phase) opens it; every router defaults to phase 1, where it does not exist (fail closed). From phase
   2 a journey also runs a C or C++ command (the native CLI sandbox).
+  Its interfaces are LIBRARY_API and NUMERIC_ROUTINE (S2.4.4) interfaces bound to C or C++.
+* ``PROTOCOL_TEST`` (phase 2, S2.4.4; CONTROLLER_OBSERVED, tier 1 or 2): the BLACK_BOX harness (the same driver, candidate
+  and network) with a protected pytest file that speaks the product's own wire protocol over a TCP connection to
+  ASMH_TARGET_HOST:ASMH_TARGET_PORT. It reaches a ``PROTOCOL_MESSAGE`` interface whose signature declares
+  ``transport: "TCP"`` and a ``STATE_MACHINE`` whose every transition is taken on such a message, and it observes what the
+  product answers on the wire. A message without that declaration keeps the gap, and so does a design that also serves an
+  HTTP operation (the verifier starts the product on ONE port, so one of the two would be tested on the wrong one).
 * ``HUMAN_REVIEW`` (CR-0017): prohibitions and properties a person judges from the source; not a test obligation route.
 """
 from __future__ import annotations
@@ -52,10 +59,12 @@ from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network
 
-BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW, TEST_HOST_CHECK = (
-    "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW", "TEST_HOST_CHECK")
+BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW, TEST_HOST_CHECK, PROTOCOL_TEST = (
+    "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW", "TEST_HOST_CHECK", "PROTOCOL_TEST")
 NATIVE_LANGUAGES = frozenset({"c", "cpp"})          # interface binding languages the C++ toolchain sandboxes build
 NATIVE_PHASE = 2                                    # the phase whose control plane composes those sandboxes
+NATIVE_LIBRARY_KINDS = frozenset({"LIBRARY_API", "NUMERIC_ROUTINE"})      # kinds the test host calls (S2.7.4, S2.4.4)
+PROTOCOL_PHASE, PROTOCOL_TRANSPORT = 2, "TCP"       # S2.4.4: from this phase, and the transport the driver can speak
 ALL_OPERATORS = frozenset({"EQUALS", "NOT_EQUALS", "CONTAINS", "MATCHES", "LESS_THAN", "GREATER_THAN",
                            "WITHIN_TOLERANCE", "RAISES", "EMITS", "STATE_IS"})
 
@@ -92,13 +101,25 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     },
     TEST_HOST_CHECK: {
         "channel": "CONTROLLER_OBSERVED", "tiers": (1, 2), "from_phase": NATIVE_PHASE,
-        "interface_kinds": frozenset({"LIBRARY_API"}),
+        "interface_kinds": NATIVE_LIBRARY_KINDS,
         "requires_network_interface": False,
         "trigger_kinds": frozenset({"CALL"}),
         # what the test body's oracles can state: an exact value, a value within a tolerance, a thrown type
         "operators": frozenset({"EQUALS", "WITHIN_TOLERANCE", "RAISES"}),
         "launch_settings": False, "restart": False, "stored_files": False, "dependency_services": False,
         "events": False, "concurrency": False, "runtime_languages": NATIVE_LANGUAGES,
+    },
+    PROTOCOL_TEST: {
+        "channel": "CONTROLLER_OBSERVED", "tiers": (1, 2), "from_phase": PROTOCOL_PHASE,
+        # beside a served message; a message and a machine count only when protocol_served says so
+        "interface_kinds": frozenset({"DATA_ENTITY", "CONFIG_SCHEMA"}),
+        "requires_network_interface": False,
+        "trigger_kinds": frozenset({"CALL", "MESSAGE"}),
+        "operators": ALL_OPERATORS,                       # EMITS: a message the product sends on the test's connection
+        "levels": frozenset({"PROTOCOL_CONFORMANCE"}),
+        "launch_settings": True, "restart": False, "stored_files": False, "dependency_services": False,
+        # the product is a Python service; a wire message itself has no language (binding language OTHER)
+        "events": False, "concurrency": False, "runtime_languages": frozenset({"python", "other"}),
     },
     HUMAN_REVIEW: {"channel": "HUMAN", "tiers": (), "interface_kinds": frozenset(), "trigger_kinds": frozenset(),
                    "operators": frozenset(), "prohibitions": True},
@@ -515,7 +536,7 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
     level = obligation.get("level")
-    if level in UNSUPPORTED_LEVELS:
+    if level in UNSUPPORTED_LEVELS and level not in cap.get("levels", ()):
         return _r("NEED_LEVEL", f"{oid}: level {level} needs {UNSUPPORTED_LEVELS[level]}")
     if isinstance(contract.get("timing"), Mapping) and contract["timing"]:
         return _r("NEED_TIMING", f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified "
@@ -628,10 +649,40 @@ def _trigger_targets(ref: Any, obligation: Mapping, compilation: Mapping) -> tup
                 and _ref_matches(ref, i)]
 
 
-def _reaches(route: str, interface: Mapping) -> bool:
+def protocol_messages(compilation: Mapping) -> set[str]:
+    """Every name (id, name, signature message) of a wire message the design serves over TCP."""
+    out: set[str] = set()
+    for i in compilation.get("interfaces") or ():
+        sig = i.get("signature") if isinstance(i, Mapping) and isinstance(i.get("signature"), Mapping) else {}
+        if sig and i.get("kind") == "PROTOCOL_MESSAGE" and sig.get("transport") == PROTOCOL_TRANSPORT:
+            out |= {str(n) for n in (i.get("id"), i.get("name"), sig.get("message")) if n}
+    return out
+
+
+def protocol_served(interface: Mapping, compilation: Mapping) -> bool:
+    """S2.4.4: whether a test can drive this interface over the product's own TCP protocol: a PROTOCOL_MESSAGE declaring
+    ``signature.transport: "TCP"``, or a STATE_MACHINE whose every transition ({from, on, to}) is taken ``on`` such a
+    message. A machine with another transition, or none, has behaviour the wire does not show (fail closed)."""
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    if interface.get("kind") == "PROTOCOL_MESSAGE":
+        return sig.get("transport") == PROTOCOL_TRANSPORT
+    if interface.get("kind") != "STATE_MACHINE" or not isinstance(sig.get("transitions"), (list, tuple)):
+        return False
+    known = protocol_messages(compilation)
+    return bool(sig["transitions"]) and all(isinstance(t, Mapping) and str(t.get("on")) in known for t in sig["transitions"])
+
+
+def _speaks_protocol(ifs: list[Mapping], compilation: Mapping) -> bool:
+    return any(protocol_served(i, compilation) for i in ifs) and not any(
+        served_over_network(i) for i in compilation.get("interfaces") or () if isinstance(i, Mapping))
+
+
+def _reaches(route: str, interface: Mapping, compilation: Mapping) -> bool:
     """Whether ``route`` can exercise or observe this interface (the register's interface kinds; a BLACK_BOX test also
     reaches any interface the candidate serves over its network interface, whatever kind it is labelled, CR-0018)."""
     kind = interface.get("kind")
+    if route == PROTOCOL_TEST and protocol_served(interface, compilation):
+        return True
     if kind in INTRINSIC_KINDS:
         return False
     if route == BLACK_BOX_TEST and served_over_network(interface):
@@ -639,9 +690,12 @@ def _reaches(route: str, interface: Mapping) -> bool:
     return kind in CAPABILITIES[route].get("interface_kinds", frozenset())
 
 
-def _can_trigger(route: str, interface: Mapping) -> str | None:
+def _can_trigger(route: str, interface: Mapping, compilation: Mapping) -> str | None:
     """Why the trigger of ``route`` cannot be aimed at this interface (None: it can)."""
     kind = interface.get("kind")
+    if route == PROTOCOL_TEST:
+        return None if protocol_served(interface, compilation) else (
+            f"it is a {kind} interface no message of the product's TCP protocol reaches")
     if kind in INTRINSIC_KINDS:
         return f"it is a {kind} interface, which needs {MISSING_FOR_KIND.get(kind)}"
     if route == BLACK_BOX_TEST and not served_over_network(interface):
@@ -674,7 +728,7 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
     if cap.get("requires_network_interface") and not any(served_over_network(i) for i in ifs):
         return _r("NEED_NETWORK_INTERFACE", f"{oid}: no interface it names is served over the candidate's network "
                                             "interface, so no controller-observed test can reach it")
-    unreached = [i for i in ifs if not _reaches(route, i)]
+    unreached = [i for i in ifs if not _reaches(route, i, compilation)]
     if unreached:
         needs = sorted({MISSING_FOR_KIND.get(i.get("kind"), f"an observation route for {i.get('kind')} interfaces")
                         for i in unreached})
@@ -688,7 +742,8 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
         how = {BLACK_BOX_TEST: "calls the candidate over its network interface (CALL)",
                IN_PROCESS_TEST: "calls the candidate's code in its process (CALL)",
                PRODUCT_JOURNEY: "runs CLI commands (CLI)",
-               TEST_HOST_CHECK: "calls the installed library from the controller's test host (CALL)"}.get(route, "has no trigger")
+               TEST_HOST_CHECK: "calls the installed library from the controller's test host (CALL)",
+               PROTOCOL_TEST: "sends the product a message of its TCP protocol (MESSAGE or CALL)"}.get(route, "has no trigger")
         return _r("NEED_TRIGGER_KIND", f"{oid}: trigger {kind or 'missing'} cannot be performed by the {route} "
                                        f"route, which only {how}; write the trigger as the route performs it, or the "
                                        "obligation needs another verification route")
@@ -702,7 +757,7 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
         return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger ref {ref!r} names no interface of the obligation (by id, "
                                          f"name, operation or HTTP path); name the interface the {kind} trigger acts "
                                          f"on, one of {[str(i.get('id')) for i in ifs]}")
-    bad = [(i, why) for i in mine if (why := _can_trigger(route, i))]
+    bad = [(i, why) for i in mine if (why := _can_trigger(route, i, compilation))]
     if bad:
         return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger {kind} {ref!r} acts on " +
                   "; ".join(f"{i.get('id')}: {why}" for i, why in bad))
@@ -730,7 +785,8 @@ def _all_text(value: Any) -> str:
 OBSERVES = {BLACK_BOX_TEST: frozenset({"outputs", "state_changes", "side_effects", "errors"}),
             IN_PROCESS_TEST: frozenset({"outputs", "state_changes", "errors"}),
             PRODUCT_JOURNEY: frozenset({"state_changes", "side_effects"}),
-            TEST_HOST_CHECK: frozenset({"outputs", "errors"})}
+            TEST_HOST_CHECK: frozenset({"outputs", "errors"}),
+            PROTOCOL_TEST: frozenset({"outputs", "state_changes", "errors"})}
 # cold review N2-13: what a journey (named files exist with the expected content) cannot verify, matched as whole words.
 # A removal verb counts only with a file-system object near it ("moves on to step 2" and "clearly" do not count, "moves
 # export.csv to archive/" does); an absence claim (nothing else, unchanged, no new file ...) always counts.
@@ -1055,7 +1111,7 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
                 if untexted else None))
     trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
     out.append(("trigger", _r("NEED_TRIGGER", f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}")
-                if trig in MISSING_FOR_TRIGGER else None))
+                if trig in MISSING_FOR_TRIGGER and trig not in cap["trigger_kinds"] else None))
     out.append(("trigger", _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation "
                               "journey only when every criterion it covers is realised only by CLI_COMMAND interfaces "
                               "(CR-0018)") if trig == "CLI" and route == BLACK_BOX_TEST else None))
@@ -1063,7 +1119,8 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     bad_ops = sorted(ops - cap["operators"])
     where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",
              PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)",
-             TEST_HOST_CHECK: "by the controller's test host (returned value, thrown type)"}.get(route, "")
+             TEST_HOST_CHECK: "by the controller's test host (returned value, thrown type)",
+             PROTOCOL_TEST: "on the product's TCP connection"}.get(route, "")
     out.append(("assertion", _r("NEED_OPERATOR", f"{oid}: assertion operators {bad_ops} cannot be observed {where}")
                 if bad_ops else None))
     expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
@@ -1117,7 +1174,12 @@ def route_coverage(route: str, obligation: Mapping, compilation: Mapping, *,
 
 def native_library(interface: Mapping) -> bool:
     binding = interface.get("binding") if isinstance(interface.get("binding"), Mapping) else {}
-    return interface.get("kind") == "LIBRARY_API" and str(binding.get("language")).lower() in NATIVE_LANGUAGES
+    return interface.get("kind") in NATIVE_LIBRARY_KINDS and str(binding.get("language")).lower() in NATIVE_LANGUAGES
+
+
+def protocol_obligation(obligation: Mapping, compilation: Mapping) -> bool:
+    """Whether the obligation's test speaks the product's TCP protocol (what its author must be told)."""
+    return _speaks_protocol(_interfaces(obligation, compilation), compilation)
 
 
 def _choose(obligation: Mapping, compilation: Mapping, phase: int = 1) -> tuple[str | None, str | None]:
@@ -1131,6 +1193,9 @@ def _choose(obligation: Mapping, compilation: Mapping, phase: int = 1) -> tuple[
         return PRODUCT_JOURNEY, None                                     # CR-0018
     if phase >= NATIVE_PHASE and ifs and all(native_library(i) for i in ifs):
         return TEST_HOST_CHECK, None                                     # S2.7.4; its needs are checked like any route's
+    if phase >= PROTOCOL_PHASE and _speaks_protocol(ifs, compilation) and (tier != 1 or any(
+            i.get("kind") == "PROTOCOL_MESSAGE" for i in ifs)):
+        return PROTOCOL_TEST, None                                       # S2.4.4; a machine alone in tier 1 runs in process
     if tier == 1 and side_effects(obligation):
         if not any(served_over_network(i) for i in ifs):
             return None, _r("NEED_NETWORK_INTERFACE", f"{oid}: its side effects are observed only by the controller's "
@@ -1223,7 +1288,7 @@ def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapp
                 f"test whose body language is {LANGUAGE!r}" if route == TEST_HOST_CHECK else
                 f"obligation {obligation.get('id')} is not a library obligation the test host verifies; a test of body "
                 f"language {LANGUAGE!r} cannot verify it")
-    if route in (BLACK_BOX_TEST, TEST_HOST_CHECK) and mode != "BLACK_BOX":
+    if route in (BLACK_BOX_TEST, TEST_HOST_CHECK, PROTOCOL_TEST) and mode != "BLACK_BOX":
         return f"obligation {obligation.get('id')} needs a BLACK_BOX test (controller-observed)"
     if route == BLACK_BOX_TEST and side_effects(obligation) and test.get("disk") is None:
         return (f"obligation {obligation.get('id')} expects side effects {side_effects(obligation)[:3]}: its BLACK_BOX "
@@ -1242,4 +1307,5 @@ __all__ = ["CAPABILITY_GAP", "DESIGN_DEFECT", "ROUTE_REASON_KINDS", "ROUTE_UNRES
            "IN_PROCESS_TEST", "MISSING_FOR_KIND", "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "coverage_problem", "design_routes", "obligation_route", "register",
            "register_limit", "removal_effect", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
            "TEST_HOST_CHECK", "native_library", "runtime_languages",
+           "PROTOCOL_TEST", "protocol_messages", "protocol_served", "protocol_obligation",
            "criteria_mapping_problem", "unrouted_obligations", "route_problem_for_test", "unroutable"]

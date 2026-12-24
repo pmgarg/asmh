@@ -271,9 +271,9 @@ __all__ += ["ABI_CLASS", "ABI_TOOL", "AbiAnalyzer", "analyze_library_change", "r
             "tool_identity"]
 
 # S2.7.4: native (C and C++) products in the verifier, and protected tests the controller's test host runs
-from asmh.verify.capabilities import TEST_HOST_CHECK, native_library  # noqa: E402
+from asmh.verify.capabilities import PROTOCOL_TEST, TEST_HOST_CHECK, native_library, protocol_obligation  # noqa: E402
 from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnvironment  # noqa: E402
 from asmh.verify.testhost_tests import EXAMPLE as TESTHOST_EXAMPLE, LANGUAGE as TESTHOST_LANGUAGE  # noqa: E402
 
 __all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_EXAMPLE", "TESTHOST_LANGUAGE", "TEST_HOST_CHECK", "VerifierEnvironment",
-            "native_library"]
+            "native_library", "PROTOCOL_TEST", "protocol_obligation"]

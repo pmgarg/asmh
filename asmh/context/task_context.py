@@ -276,6 +276,22 @@ REALISATION_RULE = (
     "selection before the design is accepted, and until then it counts as JOINT."
     if RUNTIME_PHASE >= 2 else "")
 
+# Phase 2 (S2.4.4): a product that speaks its own protocol (asmh.verify.capabilities, route PROTOCOL_TEST)
+PROTOCOL_RULE = (
+    "\nA message of the product's own TCP protocol is a PROTOCOL_MESSAGE interface with signature.transport \"TCP\" beside "
+    "message, fields and encoding (state the exact framing and answer in its semantics); a STATE_MACHINE lists its "
+    "transitions as {from, on, to}, each `on` one of those messages. Without the transport nothing can verify it. The "
+    "verifier reaches one port of the product, so a design serves either its protocol or HTTP operations there, not both."
+    if RUNTIME_PHASE >= 2 else "")
+BUILDER_PROTOCOL_RULE = (
+    "- A PROTOCOL_MESSAGE interface with transport TCP is served as a plain TCP connection on that same port, not as HTTP: "
+    "read and answer exactly the framing its contract states." if RUNTIME_PHASE >= 2 else "")
+TEST_PROTOCOL_RULE = (
+    "- This obligation is about the product's own TCP protocol, not HTTP: open a connection with socket.create_connection "
+    "to the host and port above (with a timeout), send the bytes the interface contract states, name the message in the "
+    "test, and assert the answer's content. A test that passes when the product closes the connection or answers an "
+    "empty line is refused as vacuous.")
+
 # CR-0018 (APPROVED 2026-12-15 22:17 UTC): protected tests reach only what the running service exposes over its network
 # interface; a packaging/build/install criterion is declared as below and verified by a controller-observed
 # product-validation journey, never by a protected test.
@@ -365,7 +381,7 @@ DELIVERABLES: dict[str, str] = {
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
               + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
-              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE + REALISATION_RULE,
+              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE + REALISATION_RULE + PROTOCOL_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
@@ -1015,8 +1031,16 @@ class TaskContext:
                 and self._library_order(u, pid, order):
             extra.append(self._test_host_howto())
         elif task.get("assurance_type") == "TEST_AUTHORING":
-            extra += self._test_environment(task)
+            extra += self._test_environment(task, protocol=isinstance(order, Mapping) and self._protocol_order(u, pid, order))
         return self._requirement_items(reqs) + extra
+
+    def _protocol_order(self, u, pid: str, order: Mapping[str, Any]) -> bool:
+        """S2.4.4: the test of the ordered obligation speaks the product's own TCP protocol (the rule of the route itself)."""
+        from asmh.sched.api import compilation_of
+        from asmh.verify.api import protocol_obligation
+        rec = u.projections.get("record:design_compilation", str(order.get("design_record")))
+        comp = None if rec is None or rec.data.get("project_id") != pid else compilation_of(rec)[0]
+        return bool(comp) and protocol_obligation({"interfaces": list(order.get("interfaces") or ())}, comp)
 
     def _library_order(self, u, pid: str, order: Mapping[str, Any]) -> bool:
         """S2.7.4: the ordered obligation names only C or C++ library interfaces, so the controller's test host verifies it (the
@@ -1049,7 +1073,7 @@ class TaskContext:
             "on a library that returns a constant)."]
         return CandidateItem("CONSTRAINTS", "test-host", "\n".join(lines), "SPEC", pinned=True)
 
-    def _test_environment(self, task: Mapping[str, Any]) -> list[CandidateItem]:
+    def _test_environment(self, task: Mapping[str, Any], *, protocol: bool = False) -> list[CandidateItem]:
         """Real-model run 25 (the mirror of run 24): a black-box test that reaches the service at localhost or a fixed
         port fails or crashes in D's driver, which runs it in a separate container and names the service only through
         environment variables. Environment facts from the driver's own mapping (never test content), pinned for every
@@ -1078,6 +1102,8 @@ class TaskContext:
             "- Assert a non-2xx response as data, never let it raise: urllib.request raises HTTPError for 4xx/5xx, so "
             "catch urllib.error.HTTPError and read its .code and .read(). An uncaught exception is a CRASH, not a "
             "failed assertion."]
+        if protocol:
+            lines.append(TEST_PROTOCOL_RULE)
         if self.launch_configuration:
             lines.append(TEST_LAUNCH_RULE)
         if self.candidate_disk:
@@ -1195,6 +1221,8 @@ class TaskContext:
             "artifact's declared path is relative to that folder.",
             "Your own checks against 127.0.0.1 inside this workspace do not show these conditions: start the service "
             "exactly as above (binding 0.0.0.0) when you run it yourself."]
+        if BUILDER_PROTOCOL_RULE:
+            lines.append(BUILDER_PROTOCOL_RULE)
         if self.launch_configuration:
             lines.append(BUILDER_LAUNCH_RULE)
         return [CandidateItem("CONSTRAINTS", "verification-environment", "\n".join(lines), "SPEC", pinned=True)]

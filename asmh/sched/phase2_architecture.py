@@ -218,7 +218,7 @@ class ArchitectureStage:
         comp = d["content"]
         with self.engine.store.read() as u:
             view = ReadView(u)
-            gaps = DS.capability_gaps(comp, criteria_texts=DS.approved_criterion_texts(view, pid))
+            gaps = DS.capability_gaps(comp, criteria_texts=DS.approved_criterion_texts(view, pid), phase=2)
             basis = self.compiler._basis(view, pid)
         found = {"VERIFIER-ROUTES": not gaps, "ACYCLIC-CALLS": not derive_coverage(comp, ())["order_violations"]}
         feas = []

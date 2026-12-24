@@ -226,7 +226,8 @@ def test_non_web_domains_compile_through_the_same_stage(domain, kinds, level):  
     assert level in {o["level"] for o in comp["test_obligations"] if o["tier"] == 2}
     if domain == "TELECOM_PROTOCOL":
         assert [s["interfaces"] for s in comp["implementation_order"]] == [["IF-X0"], ["IF-X1"]]
-        # no phase 1 verifier route speaks a wire protocol: P07 stays closed and the gap is the owner's (CR-0022)
+        # these messages name no transport a verifier speaks: P07 stays closed and the gap is the owner's (CR-0022). With
+        # `transport: "TCP"` the same profile verifies: test_p2_protocol_trial.py (S2.4.4)
         assert p.listing("record:verifier_capability_gap") and any("no verifier" in f or "route" in f or "NEED_" in f
                                                                    for f in p07(p))
 
