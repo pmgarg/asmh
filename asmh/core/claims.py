@@ -347,8 +347,6 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/phase2_compat.py::merge_check": (
         "AUTHORITY", "S2.5.2/K06: an UNKNOWN library compatibility result merges only on an unexpired GRANT whose binds are "
         "exactly the current result's body digest; BREAKING is never granted"),
-    "asmh/sched/phase2_compat.py::_live": (
-        "NON_AUTHORITY", "decides only whether the architect must be asked again; merge_check compares the binds"),
     "asmh/sched/phase2_design.py::_waiting": (
         "NON_AUTHORITY", "C10.2: whether the owner already has the extraction question; the extraction is confirmed by "
         "the design stage's own binding check"),
