@@ -138,12 +138,26 @@ def _refill(old: Mapping, now: Iterable[str]) -> tuple[dict, list[str]]:
     return body, [] if len(gone) == 1 and new else gone
 
 
-def _exercised(cls: str, where: str, rec: Recorder, ran: list[int]) -> bool:
+def _absent(action: Mapping, obs: Mapping, surfaces: Mapping) -> bool:
+    """The build has no such page or route: a renamed or removed one says nothing about the defect it had. A 404 of an operation on
+    one record ("/orders/{id}") may be its answer about that record, so it is no missing route."""
+    code = obs.get("code") or (obs.get("response") or {}).get("code")
+    if action.get("op") == "page":
+        return code in (404, 405, 410)
+    if action.get("op") != "api" or code not in (404, 405, 410):
+        return False
+    path = next((str((o.get("http") or {}).get("path") or "") for o in surfaces.get("api") or () if o.get("name") == action.get("name")), "")
+    return code != 404 or "{" not in path
+
+
+def _exercised(cls: str, where: str, rec: Recorder, ran: list[int], surfaces: Mapping) -> bool:
     """Did the replay run the check that found the defect (on the new build's own answers)?"""
     es = [rec.entries[i] for i in ran]
     where = plain_name(where)                     # "create_order (invalid input)" is a finding on create_order
     tgt = [e for e in es if where in (e["action"].get("control"), e["action"].get("name"), e["action"].get("page"))]
     if not tgt:
+        return False
+    if any(_absent(e["action"], e["observation"], surfaces) for e in tgt):
         return False
     if any("no such control" in str(e["observation"].get("error") or "") or "no HTTP binding" in str(e["observation"].get("error") or "")
            for e in tgt):
@@ -185,10 +199,9 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
                 continue
         elif a["op"] == "api" and isinstance(a.get("body"), Mapping) and a["body"]:
             needs = next((o.get("required") for o in surfaces.get("api") or () if o.get("name") == a.get("name")), None) or ()
-            if any(f not in a["body"] for f in needs):       # maybe renamed: fields beside the required ones are kept as recorded
-                full, gone = _refill(a["body"], needs)
-                a["body"] = {**a["body"], **full}
-                lost += gone
+            full, gone = _refill(a["body"], needs)           # maybe renamed: fields beside the required ones are kept as recorded
+            a["body"] = {**a["body"], **full}
+            lost += gone                                     # a recorded bad value whose field is not declared any more: maybe optional now
         obs = rec.act(a, "replay")
         ran.append(len(rec.entries) - 1)
         if a["op"] in ("click", "api"):
@@ -199,7 +212,7 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
     found, _ = confirm([{"class": cls, "where": where, "source": "replay"}], rec, surfaces)
     if found:
         outcome = "RECURRED"
-    elif not lost and _exercised(cls, where, rec, ran):
+    elif not lost and _exercised(cls, where, rec, ran, surfaces):
         outcome = "NOT_RECURRED"
     else:
         outcome = "NOT_CHECKED"

@@ -159,6 +159,35 @@ def test_a_defects_own_input_that_can_no_longer_be_given_is_not_checked():
     assert replay(sc, s.act, s.surfaces)["outcome"] == "NOT_CHECKED"                 # no field left that could take it
 
 
+@pytest.mark.parametrize("code, want", [(500, "RECURRED"), (200, "NOT_RECURRED"), (404, "NOT_CHECKED"), (410, "NOT_CHECKED")])
+def test_a_page_that_is_gone_says_nothing_about_its_defect(code, want):
+    """Review 4, CV7: the page may have another name now and still fail."""
+    sc = scenario_from_ticket({"class": "SERVER_ERROR", "where": "new", "regression_test": "RT-1", "defect_key": "k",
+                               "reproduction": [{"action": {"op": "page", "page": "new"}}]})
+    act = lambda a: {"status": "PASS" if code < 400 else "FAIL", "code": code, "controls": []} if a["op"] == "page" else {"status": "PASS"}  # noqa: E731
+    assert replay(sc, act, {"pages": {"new": []}, "api": [], "channels": ["BROWSER"]})["outcome"] == want
+
+
+@pytest.mark.parametrize("path, code, want", [
+    ("/orders", 404, "NOT_CHECKED"), ("/orders", 405, "NOT_CHECKED"), ("/orders/{id}", 404, "NOT_RECURRED"), ("/orders/{id}", 405, "NOT_CHECKED"),
+    ("/orders", 400, "NOT_RECURRED"), ("/orders/{id}", 500, "RECURRED")])
+def test_a_missing_route_is_not_checked_and_a_missing_record_is_an_answer(path, code, want):
+    sc = bad_amount("create_order (invalid input)", "api")
+    s = Shop(("amount",), lambda b: code)
+    s.surfaces["api"][0]["http"] = {"method": "POST", "path": path}
+    assert replay(sc, s.act, s.surfaces)["outcome"] == want
+
+
+def test_a_bad_value_whose_field_became_optional_under_another_name_is_not_checked():
+    """Review 4, CV7: the server ignores the old name, so its answer says nothing; the manifest names required fields only."""
+    sc, s = bad_amount("create_order (invalid input)", "api"), Shop(("total",), lambda b: 500 if "total" in b else 201)
+    s.surfaces["api"][0]["required"] = []
+    assert replay(sc, s.act, s.surfaces)["outcome"] == "NOT_CHECKED"
+    s = Shop(("amount",), lambda b: 500 if "amount" in b else 201)                     # the old name is optional now and still fails
+    s.surfaces["api"][0]["required"] = []
+    assert replay(sc, s.act, s.surfaces)["outcome"] == "RECURRED"
+
+
 def test_a_write_the_new_build_refuses_is_not_checked():
     sc = scenario_from_ticket(sim_ticket("LOST_ON_RESTART"))
     p = sim("BROKEN_OP:create_expense")                         # every write now fails: persistence was never exercised
