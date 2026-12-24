@@ -25,7 +25,7 @@ from asmh.research.checker import ClaimChecker, Judge, quote_in_snapshot  # noqa
 from asmh.research.controller import (CLAIM_CHECK, CONTROLLER, EXPERIMENT_PROFILE, LEVEL1_NODE, RESEARCH_OF,  # noqa: F401
                                       SPIKE, ResearchController, plan_record_digest, subtask_subject)
 from asmh.research.depth import NUMERIC_PROFILES, signals_digest  # noqa: F401
-from asmh.research.semantics import derived_id  # noqa: F401
+from asmh.research.semantics import derived_id, url_host  # noqa: F401
 from asmh.research.semantics import AUTOMATED_LEVEL1_FROM_PHASE, worst_applicability  # noqa: F401
 from asmh.research.proposals import (KINDS as PROPOSAL_KINDS, proposal_committers,  # noqa: F401
                                      research_dependency, research_resolved, research_task_ids)
@@ -43,4 +43,4 @@ __all__ = ["ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accepted_subtasks
            "ExperimentPlan", "check_experiment_plan", "experiment_dependency_scope_ok", "iso_problems",
            "required_profile", "PROPOSAL_KINDS", "proposal_committers", "research_dependency", "research_resolved",
            "research_task_ids", "AUTOMATED_LEVEL2_FROM_PHASE", "AUTOMATED_LEVEL1_FROM_PHASE", "CLAIM_CHECK", "LEVEL1_NODE",
-           "RESEARCH_OF", "SPIKE", "derived_id", "NUMERIC_PROFILES", "signals_digest", "worst_applicability", "needs_experiment_profile"]
+           "RESEARCH_OF", "SPIKE", "derived_id", "url_host", "NUMERIC_PROFILES", "signals_digest", "worst_applicability", "needs_experiment_profile"]

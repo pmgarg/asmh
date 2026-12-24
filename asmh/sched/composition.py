@@ -3609,6 +3609,8 @@ class ControlPlane:
         jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
         if self.phase2 is not None:
             self.phase2.register_jobs(jobs, project_id, HEARTBEAT)
+        if self.phase2_research is not None:
+            self.phase2_research.register_jobs(jobs, project_id, HEARTBEAT)
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         phase2_product.register_jobs(self, project_id, jobs)     # S2.8.3: defect tickets (nothing before phase 2)
         return jobs

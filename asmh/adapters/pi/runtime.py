@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from asmh.adapters import proposal_tool as PT
+from asmh.adapters import source_tool as ST
 from asmh.adapters import tools as T
 from asmh.adapters.container.stores import OUTPUTS_ROOT
 from asmh.adapters.pi.channel import ModelTap, control_transport, forward_tcp_to_unix, serve_json
@@ -262,7 +263,7 @@ class Runtime:
             if self.suspended:
                 return {"isError": True, "text": f"[asmh: run suspended ({self.suspended})]"}
             offered = self.cfg.get("tools", T.TOOLS)
-            if name not in offered or name not in (*T.TOOLS, *self.proposal_tools()):
+            if name not in offered or name not in (*T.TOOLS, *self.proposal_tools(), ST.FETCH_SOURCE):
                 return {"isError": True, "text": f"[asmh: unknown tool {name!r}]"}
             verdict = self.loop.observe_tool_call(name, args)
             if verdict.action == "SUSPEND":
@@ -279,6 +280,8 @@ class Runtime:
         args_digest = "sha256:" + hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
         if name in PT.TOOL_NAMES:
             return self.proposal_tool(name, args, args_digest)
+        if name == ST.FETCH_SOURCE:
+            return self.source_tool(name, args, args_digest)
         # K6 names the registered tool (B's registry), never Pi's own name: one request per registered action
         reqs = self.permission_requests(name, args)
         if reqs is None:
@@ -402,6 +405,35 @@ class Runtime:
         if warn:
             text = "\n".join(warn) + "\n" + text
         self.calls.append({"tool": name, "decision": "PIPELINE", "executed": True, "redactions": hits})
+        return {"isError": err, "text": text}
+
+    # ------------------------------------------------------------------------------------------- web sources (FR-RS-04)
+    def source_tool(self, name: str, args: dict[str, Any], args_digest: str) -> dict[str, Any]:
+        """`fetch_source` asks the control plane's research broker over the control socket. No tool permission request:
+        nothing runs in the sandbox, and the broker decides role, lease and host for every call (as the proposal pipeline
+        decides a proposal). What comes back is the broker's untrusted-data envelope, passed on unchanged but for the
+        secret scan."""
+        t1, err, outcome = time.time(), True, "NOT_SENT"
+        url, first, problem = ST.request_of(args)
+        if problem:
+            text = f"[asmh: {problem}; nothing was fetched]"
+        else:
+            try:
+                got = self.shim.fetch_source(url, first)
+                text, err = (got["text"], False) if "text" in got else (f"[asmh: not fetched: {got['refused']}]", True)
+                outcome = "REFUSED" if err else "FETCHED"
+            except RunRevoked as e:
+                return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
+            except Exception as e:                    # noqa: BLE001 - delivery failure: reported, nothing assumed
+                text, outcome = f"[asmh: source not delivered: {type(e).__name__}: {e}]", "NOT_DELIVERED"
+        text, hits = redact(text, self.cfg.get("canaries", []))
+        self.span("asmh.tool", t1, time.time(), {
+            "asmh.tool.name": name, "asmh.tool.args_digest": args_digest, "asmh.tool.exit_code": 1 if err else 0,
+            "asmh.tool.output_bytes": len(text.encode()), "asmh.tool.redactions": hits, "asmh.tool.source_status": outcome})
+        warn = self.loop.turn_preamble()
+        if warn:
+            text = "\n".join(warn) + "\n" + text
+        self.calls.append({"tool": name, "decision": "BROKER", "executed": outcome == "FETCHED", "redactions": hits})
         return {"isError": err, "text": text}
 
     def expand_outputs(self, value: Any) -> Any:
@@ -540,6 +572,7 @@ class Runtime:
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1",
                "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ()),
+               "ASMH_SOURCE_HOSTS": json.dumps(self.cfg.get("source_hosts") or {}),
                "ASMH_MAX_TOKENS": str(int(self.cfg["max_tokens"]))}           # run 20: the profile's, every request
         Path(SESSION_DIR).mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + float(self.cfg.get("run_timeout_s", 1800))

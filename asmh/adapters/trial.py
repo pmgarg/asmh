@@ -343,6 +343,9 @@ class PiTrial:
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
                                    telemetry=self.telemetry, pipeline=pipeline, loop_monitor=self.loop_monitor)
         self.adapter.endpoints = self.b2
+        research = getattr(cp, "phase2_research", None)       # S2.3.1 (FR-RS-04): research runs fetch through the broker
+        if research is not None:
+            self.adapter.source_fetch, self.adapter.source_hosts = research.fetch, research.source_hosts
         # only kinds the bound pipeline commits are offered (run, prompt and context); no pipeline commits nothing
         committers = getattr(pipeline, "committers", None)
         composed = frozenset(committers or ()) if pipeline is not None else frozenset()

@@ -346,6 +346,26 @@ class Shim:
         return {"path": f"outputs/{name}", "digest": resp["digest"], "bytes": len(data),
                 "media_type": "application/octet-stream"}
 
+    def fetch_source(self, url: str, first: int = 0, *, timeout_s: float = 60.0) -> dict[str, Any]:
+        """One web source for a research run (FR-RS-04), through the control plane's research broker: {text} is the
+        broker's untrusted-data envelope, {refused} why there is none. Not a K1 endpoint: the adapter's own channel on the
+        run's control socket, authenticated with the run token, as `upload_output`. The sandbox has no network."""
+        if self._stopped is not None:
+            raise RunRevoked(self._stopped)
+        body = {**self._header(), "url": url, "first": first}
+        try:
+            status, resp = self._send("sources", body["idempotency_key"], body, timeout_s)
+        except (OSError, TimeoutError) as e:
+            raise DeliveryFailed("sources", None, str(e)) from e
+        if lease_lost(status, resp):
+            self._stop("STALE_OR_REVOKED_LEASE")
+            raise RunRevoked("control plane rejected the lease (409)")
+        if isinstance(resp, Mapping) and status == 200 and isinstance(resp.get("text"), str):
+            return {"text": resp["text"]}
+        if isinstance(resp, Mapping) and status in (400, 403, 404, 409, 503) and isinstance(resp.get("title"), str):
+            return {"refused": resp["title"]}
+        raise DeliveryFailed("sources", status, resp)
+
     def artifact(self, rel_path: str, media_type: str) -> dict[str, Any]:
         data = (self.cfg.workspace / rel_path).read_bytes()
         return {"path": rel_path, "digest": bytes_digest(data), "bytes": len(data), "media_type": media_type}

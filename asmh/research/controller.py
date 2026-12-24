@@ -79,14 +79,16 @@ def subtask_subject(plan_id: str, subtask_id: str) -> str:
 
 
 class ResearchController:
-    def __init__(self, engine: Any, *, catalog: SourceCatalog, approvals: Approvals | None = None,
+    def __init__(self, engine: Any, *, catalog: SourceCatalog | Callable[[str], SourceCatalog], approvals: Approvals | None = None,
                  judge_route: Callable[[str, Mapping], str] | None = None,
                  human_roles: Callable[[str], Iterable[str]] = lambda _id: (),
                  indexed_repositories: Callable[[str], Iterable[str]] = lambda _pid: (),
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE,
                  selected_level: Callable[[Any, str, str], int | None] | None = None):
-        self.engine, self.catalog, self.approvals = engine, catalog, approvals
+        self.engine, self.approvals = engine, approvals
+        # project id -> its curated catalog, read at use (one catalog for every project when given as such)
+        self.catalog_of = catalog if callable(catalog) else (lambda _pid: catalog)
         self.judge_route = judge_route or (lambda family, judge: "HUMAN_REVIEW")
         self.human_roles, self.indexed_repositories, self.clock = human_roles, indexed_repositories, clock
         self.spike_rel_tol_max = spike_rel_tol_max
@@ -293,7 +295,7 @@ class ResearchController:
         derivations = {}
         sources = []
         for s in led.get("sources") or []:
-            d = derive_source(s, catalog=self.catalog, fetched=fetched, replayed_origins=replayed,
+            d = derive_source(s, catalog=self.catalog_of(project_id), fetched=fetched, replayed_origins=replayed,
                               indexed_repositories=self.indexed_repositories(project_id))
             derivations[s["source_id"]] = {k: d[k] for k in ("catalog_org", "url_host", "snapshot_digest",
                                                              "declared_quality", "declared_fresh")}

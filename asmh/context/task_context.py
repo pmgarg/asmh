@@ -371,7 +371,8 @@ DELIVERABLES: dict[str, str] = {
 }
 # phase 2 (C09): stage rows that only a deployed phase 2 plane creates (asmh.sched.phase2_research), whose committers it composes
 PHASE2_DELIVERABLES: dict[str, str] = {
-    "RESEARCH/LEVEL1": "Answer the objective from primary documentation and code. Deliver exactly one "
+    "RESEARCH/LEVEL1": "Answer the objective from primary documentation and code, read with `fetch_source` in this run (a "
+                       "source not fetched in this run supports nothing). Deliver exactly one "
                        "`research_evidence.add`: `level` 1, the question, and a short claim ledger. Each claim is one checkable "
                        "statement with status PROPOSED (an independent checker decides it), at least one is DECISIVE and answers "
                        "the objective, and every passage quotes the fetched source word for word, with every number the "

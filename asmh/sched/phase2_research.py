@@ -33,6 +33,7 @@ from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDeni
 from asmh.research import api as R
 from asmh.sched.design_stage import content_digest, granted_on
 from asmh.sched.leases import lease_of
+from asmh.sched.research_decisions import ResearchDecisions, owner_catalog
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
 from asmh.sched.scheduler import SchedulerGuards
 from asmh.security.api import ResearchEgress, experiment_plan_check, run_profile_of
@@ -111,13 +112,13 @@ class ResearchPlane:
     def __init__(self, cp: Any, settings: ResearchSettings):
         self.cp, self.s = cp, settings
         self._level2 = CapabilityRegister(deployed_phase=cp.deployed_phase, research_depth=lambda view, pid: 2)
-        self._broker: R.ResearchBroker | None = None
+        self._brokers: dict[str, tuple[Any, R.ResearchBroker]] = {}
 
     # ================================================================== parts of the composition
     def controller(self, engine: Any) -> R.ResearchController:
         """ControlPlane.research_factory in phase 2."""
         return R.ResearchController(
-            engine, catalog=self.s.catalog, approvals=_StoreApprovals(self.cp),
+            engine, catalog=lambda pid: self.sources(pid)[0], approvals=_StoreApprovals(self.cp),
             judge_route=self._judge_route, human_roles=self.cp.directory.human_roles,
             indexed_repositories=self.s.indexed_repositories, clock=self.cp.clock.dt, phase=self.cp.deployed_phase,
             selected_level=selected_level)
@@ -131,14 +132,32 @@ class ResearchPlane:
         """capability-availability.yaml calibrated_judge (phase 4): before it every claim check is a human decision."""
         return "HUMAN_REVIEW"
 
-    @property
-    def broker(self) -> R.ResearchBroker:
-        if self._broker is None:
-            allow = self.s.catalog.domains() | set(self.s.extra_allow)
-            transport = self.s.transport or (ResearchEgress(sorted(allow)) if allow else _no_transport)
-            self._broker = R.ResearchBroker(self.cp.engine, transport, self.s.catalog, clock=self.cp.clock.dt,
-                                            extra_allow=self.s.extra_allow)
-        return self._broker
+    def sources(self, project_id: str) -> tuple[R.SourceCatalog, tuple[str, ...]]:
+        """(curated catalog, further UNVERIFIED hosts) of a project, read at every use: the owner's signed decision when
+        there is one (asmh.sched.research_decisions; one that does not verify allows nothing), else the deployment
+        policy of `ResearchSettings`."""
+        decided, c = owner_catalog(self.cp, project_id)
+        if not decided:
+            return self.s.catalog, tuple(self.s.extra_allow)
+        return (R.SourceCatalog(), ()) if c is None else (R.SourceCatalog.from_mapping(c["catalog"]), tuple(c["extra_allow"]))
+
+    def catalog_view(self, project_id: str) -> dict[str, Any]:
+        """The sources in force, in the form an owner's decision has."""
+        cat, extra = self.sources(project_id)
+        return {"catalog": {e.org: {"quality": e.quality, "domains": list(e.domains), "version_pattern": e.version_pattern,
+                                    **({"current_version": e.current_version} if e.current_version is not None else {})}
+                            for e in cat.entries}, "extra_allow": sorted(extra)}
+
+    def broker(self, project_id: str) -> R.ResearchBroker:
+        srcs = self.sources(project_id)
+        held = self._brokers.get(project_id)
+        if held is None or held[0] != srcs:
+            catalog, extra = srcs
+            allow = catalog.domains() | set(extra)
+            transport = (self.s.transport or ResearchEgress(sorted(allow))) if allow else _no_transport
+            held = self._brokers[project_id] = (srcs, R.ResearchBroker(self.cp.engine, transport, catalog,
+                                                                      clock=self.cp.clock.dt, extra_allow=extra))
+        return held[1]
 
     def run_profile(self) -> Callable[[Any], str | None]:
         """The profile a run was really launched with (B's sandbox record), read at use."""
@@ -292,6 +311,12 @@ class ResearchPlane:
                                        note="C09.1: highest selected research depth")
         return done
 
+    def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
+        """The owner's signed research decisions (catalogue, depth), where the plane has a decision directory."""
+        if self.cp.requirement_review_dir is not None:
+            dec = ResearchDecisions(self.cp, self.cp.requirement_review_dir)
+            jobs.register("research_decisions", every, lambda: dec.step(project_id))
+
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, Any]) -> dict[str, Any]:
         """C09.1 override by an authenticated human. Raising applies at once. Lowering below the rule result needs a
         GRANTED REVIEW bound to the current depth record: the first call requests it and changes nothing."""
@@ -313,7 +338,11 @@ class ResearchPlane:
                                    review_granted_for=d["signals_digest"] if ok else None)
         except PolicyDenied:
             if type(level) is int and level < derived.level and set(roles) & {"owner", "architect", "expert"} and not ok:
-                self._request(pid, "REVIEW", rid, content_digest(p.data), [f"human:{actor['id']}"])
+                asked = self._asked("REVIEW", rid, content_digest(p.data))
+                if asked == "DENIED":
+                    raise PolicyDenied(f"the REVIEW of lowering the research depth of {task_id} was denied (C09.1)")
+                if asked != "REQUESTED":                 # none, or a grant that has expired: ask (again), once
+                    self._request(pid, "REVIEW", rid, content_digest(p.data), [f"human:{actor['id']}"])
                 return {"status": "REVIEW_REQUESTED", "level": p.data["level"]}
             raise
         self._put(DEPTH, rid, {**{k: v for k, v in thaw(p.data).items() if k != "project_id"}, "level": new.level,
@@ -492,15 +521,20 @@ class ResearchPlane:
                 or task.state not in TERMINAL_TASK:
             return []
         dg = content_digest(rec.data)
-        with self.cp.store.read() as u:
-            asked = any(a.data.get("kind") == kind and (a.data.get("subject") or {}).get("id") == rec.entity_id
-                        and dg in ((a.data.get("binds") or {}).get("artifact_digests") or ())
-                        and a.state in ("REQUESTED", "GRANTED", "DENIED") for a in u.projections.list("approval"))
-        if asked:
+        if self._asked(kind, rec.entity_id, dg) is not None:
             return []
         self._request(project_id, kind, rec.entity_id, dg,
                       sorted(f"research:{r}" for r in self.ctl.control(project_id, task.entity_id)["run_ids"]))
         return [f"{kind} requested {rec.entity_id} ({out})"]
+
+    def _asked(self, kind: str, subject: str, digest: str) -> str | None:
+        """The state of the last REQUESTED, GRANTED or DENIED approval of `kind` for exactly this content, or None."""
+        with self.cp.store.read() as u:
+            found = [a for a in u.projections.list("approval") if a.data.get("kind") == kind
+                     and (a.data.get("subject") or {}).get("id") == subject
+                     and digest in ((a.data.get("binds") or {}).get("artifact_digests") or ())
+                     and a.state in ("REQUESTED", "GRANTED", "DENIED")]
+        return max(found, key=lambda a: a.last_seq).state if found else None
 
     def _request(self, project_id: str, kind: str, subject: str, digest: str, authors: Iterable[str]) -> None:
         self.cp.approvals.request(project_id=project_id, kind=kind, scope={"action": f"approve.{kind}",
@@ -511,10 +545,23 @@ class ResearchPlane:
                                   idempotency_key=f"research:{kind}:{subject}:{digest}:{self.cp.clock.iso()}")
 
     # ================================================================== the broker (FR-RS-04)
-    def fetch(self, run_id: str, fencing_token: int, url: str) -> str:
+    def source_hosts(self, run_id: str) -> dict[str, str]:
+        """{host: publisher as the catalogue names it ("" for a host without an entry)} that a run may ask `fetch_source` for; none (the runtime does not offer the tool) for every run but a
+        RESEARCH run of the `research` profile. Only what is shown: `fetch` decides again at every call."""
+        with self.cp.store.read() as u:
+            r = u.projections.get("execution_run", run_id)
+            t = u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
+        if t is None or t.data.get("kind") != "RESEARCH" or t.data.get("role") != "research" or t.data.get(R.RESEARCH_OF):
+            return {}
+        catalog, extra = self.sources(t.data["project_id"])
+        return {**{h: "" for h in extra}, **{d: e.org for e in catalog.entries for d in e.domains}}
+
+    def fetch(self, run_id: str, fencing_token: int, url: str, first: int = 0) -> str:
         """One fetch for a live RESEARCH run, answered as untrusted data. Trusted: the committed run, task and lease (the
-        caller has authenticated the run's token). Refused: an unknown or ended run, a run of another task kind, an older
-        fencing token, an expired lease, a run the admission barrier stopped, a host off the allow-list."""
+        caller has authenticated the run's token). Refused: an unknown or ended run, a run of another task kind, an
+        experiment run (it executes downloaded code; its profile has no broker route, trust-zones.yaml), an older fencing
+        token, an expired lease, a run the admission barrier stopped, a host off the allow-list. `first` > 0: a later
+        window of a page this run has already fetched, from the stored snapshot."""
         with self.cp.store.read() as u:
             r = u.projections.get("execution_run", run_id)
             t = u.projections.get("task", str(r.data.get("task_id"))) if r is not None else None
@@ -522,13 +569,16 @@ class ResearchPlane:
             raise PolicyDenied("research fetch: not the live run of a task")
         if t.data.get("kind") != "RESEARCH" or t.data.get("role") != "research":
             raise PolicyDenied("research fetch: only the research role reaches the research broker (FR-RS-04)")
+        if t.data.get(R.RESEARCH_OF) or r.data.get("profile") == R.EXPERIMENT_PROFILE:
+            raise PolicyDenied("research fetch: an experiment run has no route to the research broker (C09.14 G03)")
         if type(fencing_token) is not int or fencing_token != t.data.get("lease_token") \
                 or not lease_of(t.data).live(self.cp.clock.ts()):
             raise PolicyDenied("research fetch: the run's lease has ended (FR-CP-15)")
         if self.cp.run_admission is not None:
             self.cp.run_admission.admit(run_id, "research fetch")
-        src = self.broker.fetch(project_id=t.data["project_id"], task_id=self.ctl.root(t.entity_id), run_id=run_id, url=url)
-        return src.as_model_input()
+        who = {"project_id": t.data["project_id"], "task_id": self.ctl.root(t.entity_id), "run_id": run_id, "url": url}
+        broker = self.broker(t.data["project_id"])
+        return ((broker.fetched(**who) if first else None) or broker.fetch(**who)).as_model_input(first=first)
 
     def _put(self, rt: str, rid: str, body: Mapping[str, Any], project_id: str, prior: Any) -> Any:
         v = 0 if prior is None else prior.version

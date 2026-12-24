@@ -84,7 +84,7 @@ _EVIDENCE_AUDIT += ("usage_gap",)
 _EVIDENCE_AUDIT += ("runtime_rejection",)
 # phase 2 (C09, S2.3.1, S2.6.1): the research controller's and broker's records. Unclassified, each write was refused on
 # a protected plane, so no research could run there
-_EVIDENCE_AUDIT += ("research_control", "research_proposal", "research_depth", "research_fetch", "claim_check",
+_EVIDENCE_AUDIT += ("research_control", "research_proposal", "research_depth", "research_catalog", "research_fetch", "claim_check",
                     "experiment_budget", "constraint_check")      # constraint_check: S2.1 consistency check results
 # phase 2 composition: design (C10), repository (C08), constraint, trace, package and product-defect records. Unclassified,
 # each write was refused on every protected plane (found by the Fcold-01 scan once runtime phase 2 ran the suite)
