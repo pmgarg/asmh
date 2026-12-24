@@ -69,3 +69,8 @@ def test_the_ids_come_from_the_request_s_assistant_messages_in_order():
                         {"role": "assistant", "content": [{"type": "text", "text": "x"},
                                                           {"type": "tool_use", "id": "toolu_s0r1", "name": "write"}]}]}
     assert _issued(req) == ["toolu_s0", "toolu_s0r1"]
+
+
+def test_a_re_issued_call_never_reaches_the_loop_monitor_s_warning():
+    from asmh.context.loop import WARN_AT
+    assert 1 + TRANSIENT_RETRIES < WARN_AT          # the call and its re-issues are identical calls in the window

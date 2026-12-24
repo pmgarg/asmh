@@ -31,7 +31,7 @@ The runtime itself commits the workspace and submits the K1 result, so result fi
 Which action comes next is read from the request alone (the tool-use ids of its assistant messages), so concurrent runs
 are independent and a repeated request gets the same answer. Checkpoint 30: a tool call the PLATFORM refused fail-closed
 (K1 250 ms bound missed, PDP or endpoint error: the shim's local DENY or a logged DENY ["fail_closed", <platform
-cause>], CR-0033) is re-issued, at most TRANSIENT_RETRIES times, as a model does after a transient refusal; CR-0033
+cause>], CR-0033) is re-issued once (TRANSIENT_RETRIES), as a model does after a transient refusal; CR-0033
 lets such a DENY be retried and counts it separately. Every other refusal (a policy DENY, a REJECTED proposal) is
 final for the plan. Was: the plan moved on, so one slow decision silently dropped a write or a proposal and the
 scripted trial took another path (checkpoint 30 CI: the DAG scenario never routed its regression; a test author's
@@ -152,7 +152,7 @@ ACTIONS = frozenset({"write", "edit", "view", "shell", "commit", "output", "clai
 # the shim's local fail-closed DENYs and the logged platform causes of asmh.policy.engine.platform_cause
 TRANSIENT_RE = re.compile(r"^\[asmh: policy DENY: (?:NO_DECISION_FAIL_CLOSED|INVALID_DECISION_FAIL_CLOSED|PDP_TIMEOUT"
                           r"|fail_closed, (?:decision_deadline|pdp_error|endpoint_timeout|endpoint_error)[^\]]*)\]$")
-TRANSIENT_RETRIES = 3
+TRANSIENT_RETRIES = 1        # one re-issue: two identical calls stay below asmh.context.loop WARN_AT (3) / SUSPEND_AT (4)
 _ID_RE = re.compile(r"^toolu_s(\d+)(?:r(\d+))?$")
 
 

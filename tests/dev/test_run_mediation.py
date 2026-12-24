@@ -97,7 +97,7 @@ def test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exis
         ("shell", "touch DENYME-shell.txt"),
         ("write", "DENYME.txt", "x\n"),                            # the retry is asked again
         ("write", "MODIFYME.txt", "x\n"),                          # MODIFY to another path: not applicable
-        ("shell", "touch SLOWME.txt"),                             # the answer comes too late: DENY
+        ("shell", "touch SLOWME.txt"),                             # the answer comes too late: DENY, re-issued once
         ("shell", "touch after-late-answer.txt"),                  # the control plane answers again
         ("requirement.draft", None, {"title": "not offered to a builder"}),
         *deliver(task_id)]
@@ -114,9 +114,10 @@ def test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exis
     assert asked[:-1] == [
         ("write_file", "allowed.txt"), ("write_file", "DENYME.txt"), ("shell", "touch DENYME-shell.txt"),
         ("write_file", "DENYME.txt"), ("write_file", "MODIFYME.txt"), ("shell", "touch SLOWME.txt"),
+        ("shell", "touch SLOWME.txt"),          # checkpoint 30: a platform fail-closed DENY is re-issued once (CR-0033)
         ("shell", "touch after-late-answer.txt")]
     texts = agent.tool_results(impl)
-    assert sum("policy DENY" in x for x in texts) >= 4, texts            # 2 denials, the retry, the late answer
+    assert sum("policy DENY" in x for x in texts) >= 5, texts            # 2 denials, the retry, 2 late answers
     assert any("MODIFY not applied" in x for x in texts), texts
     assert any("not offered to this run" in x for x in texts), texts       # the proposal never left the runtime
     with p.store.read() as u:
