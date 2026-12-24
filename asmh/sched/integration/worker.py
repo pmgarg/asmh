@@ -275,7 +275,9 @@ class IntegrationWorker:
     def __init__(self, controller_of: Callable[[str], IntegrationController | None], verifier: Any, *,
                  job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
                  product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None,
-                 waits: Any = None, publisher: Any = None):
+                 waits: Any = None, publisher: Any = None,
+                 mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None):
+        self.mutation_scope_of = mutation_scope_of        # owner decision 8 of 2026-12-24 (RepositoryUnderstanding.mutation_scope)
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
         self.product, self.candidate_source_of = product, candidate_source_of
         # CR-0030 (FR-VR-09 integration baseline): the verification controller's evidence publisher of the project
@@ -416,7 +418,8 @@ class IntegrationWorker:
                                    merge_request=mr_id, task_id=mr.task, candidate=mr.requested_commit,
                                    target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
                                    candidate_run=job.get("candidate_run"), verifying_run=new_id("run"),
-                                   expected=job.get("expected"), **self._attest(ctl, job))
+                                   expected=job.get("expected"), mutation_scope_of=self.mutation_scope_of,
+                                   **self._attest(ctl, job))
             ctl.record_integration(mr_id, iv)
             cur = iv
         if self.product is not None and cur.outcome == "PASS" and self.product.runtime_interfaces(project_id):

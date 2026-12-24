@@ -30,15 +30,16 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
-from asmh.repo.api import (CommandRunner, CoverageMap, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
-                           discover, validate)
+from asmh.repo.api import (WHOLE_REPOSITORY, CommandRunner, CoverageMap, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
+                           discover, mutation_scope, validate)
 from asmh.schemas.registry import k5
-from asmh.sched.integration.controller import latest_verified_baseline
+from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
 
 INDEX_RECORD = "repository_index"
 IMPACT_RECORD = "impact_analysis"
@@ -404,9 +405,49 @@ class RepositoryUnderstanding:
             out = job(request)
             if not out:
                 return out
-            report, comps, _why = self.impact_of(request["subject"]["id"], out["candidate"], out["repo"])
+            report, comps, why = self.impact_of(request["subject"]["id"], out["candidate"], out["repo"])
+            scope = self._mutation_scope(report, why, out["repo"])
+            if scope is not None:
+                out = {**out, "plan": replace(out["plan"], mutation_scope=scope)}
             return {**out, "impact_report": report, "test_components": comps} if report is not None else out
         return wrapped
+
+    def existing_repository(self) -> bool:
+        """The project works on a repository that existed before it: its baseline 0, as the integration controller wrote it,
+        is the commit the owner accepted at intake (CR-0010), not ASMH's own empty initial commit."""
+        with self.engine.store.read() as u:
+            v = ReadView(u)
+            return any(p.data.get("project_id") == self.project_id and p.data.get("sequence") == 0
+                       and p.data.get("intake") == "BROWNFIELD_BASELINE_INDEX"
+                       and provenance_problem(v, BASELINE_RECORD, p.entity_id, INTEGRATION_CONTROLLER) is None
+                       for p in u.projections.list(f"record:{BASELINE_RECORD}"))
+
+    def mutation_scope(self, task_id: str, candidate: str, repo: Any) -> dict | None:
+        """Owner decision 8 of 2026-12-24: what level 3 mutates in ``candidate``; None on a repository ASMH created. It trusts this
+        controller's index and impact analysis only (:meth:`impact_of`); a refused or APPROXIMATE one narrows nothing."""
+        if not self.existing_repository():
+            return None
+        report, _comps, why = self.impact_of(task_id, candidate, repo)
+        return self._mutation_scope(report, why, repo)
+
+    def system_job(self, job: Callable[[Mapping], Any]) -> Callable[[Mapping], Any]:
+        """The ``system_job`` port: the release verification of an existing repository is no task's change and has no impact
+        report, so its level 3 mutates the whole repository, and its evidence says so."""
+        def wrapped(request: Mapping) -> Any:
+            out = job(request)
+            if not out or not self.existing_repository():
+                return out
+            return {**out, "plan": replace(out["plan"], mutation_scope={
+                "mode": WHOLE_REPOSITORY, "reason": "a system verification has no impact analysis"})}
+        return wrapped
+
+    def _mutation_scope(self, report: Mapping | None, why: str | None, repo: Any) -> dict | None:
+        if not self.existing_repository():
+            return None
+        ix, _meta, stale = self.current()
+        if report is None or ix is None:
+            return {"mode": WHOLE_REPOSITORY, "reason": f"no impact analysis: {why or stale}"[:300]}
+        return mutation_scope(ix, repo, report)
 
     def _put(self, record_type: str, rid: str, data: Mapping[str, Any], version: int) -> Any:
         return self.engine.put_record(record_type, rid, dict(data), project_id=self.project_id, actor=dict(INDEXER),

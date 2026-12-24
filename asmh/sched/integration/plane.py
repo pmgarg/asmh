@@ -217,6 +217,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                    executed_of=lambda base: {} if host is None or cp.phase2 is None else
                                                    cp.phase2.trace.run_of(project_id, base, host))      # C08.2
         plane.build_job = plane.repository.build_job(build_job)
+        plane.system_job = plane.repository.system_job(system_job)
         register = getattr(cp, "register_repository", None)
         if callable(register):
             register(plane.repository)               # C10's reuse catalogue reads it (FR-AC-11)
@@ -278,6 +279,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
                                      waits=getattr(cp, "waits", None),               # checkpoint 23 B7
                                      publisher=publisher,      # CR-0030: merge-tree attempts with per-test evidence
+                                     mutation_scope_of=plane.repository.mutation_scope if plane.repository else None,
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
     _register_currency(cp, plane)
     return plane

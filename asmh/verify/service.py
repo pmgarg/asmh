@@ -781,6 +781,9 @@ class VerificationPlan:
     # S2.7.5: (obligation id, its contract) of the CURRENT design, for the obligations that state a behaviour in
     # executable form: what the controller's own observation is judged against (never the authored test's copy)
     obligation_contracts: tuple[tuple[str, Mapping], ...] = ()
+    # owner decision 8 of 2026-12-24: what level 3 mutates of a change to an EXISTING repository (asmh.repo.api.mutation_scope,
+    # set by the controller from phase 2); None: a repository ASMH created, mutated whole
+    mutation_scope: Mapping | None = None
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -799,6 +802,13 @@ def level4_check(plan: "VerificationPlan") -> dict:
                 {"item": c, "critical": True,
                  "text": f"the frozen candidate, built and run, meets acceptance criterion {c} as the approved "
                          "requirement intends (semantic check, not only its tests)"} for c in plan.criteria]}}
+
+
+def _mutation_facts(r: MU.MutationResult, scope: Mapping | None) -> dict | None:
+    """What the evidence records of a level 3 run on an existing repository (owner decision 8): the scope and the counts, no
+    survivor (its text could point at a protected test). None on a repository ASMH created."""
+    return None if scope is None else {"mutation": {"scope": dict(scope), "score": r.score, "threshold": r.threshold, "mutants": r.mutants,
+                                                    "killed": r.killed, "survived": r.survived, "unverifiable": r.unverifiable}}
 
 
 def level_gaps(results: Iterable["CheckResult"]) -> tuple[str, ...]:
@@ -1197,7 +1207,8 @@ class VerifierService:
                                 "the unmutated candidate; mutation score undefined")]
         sources = {p: (fc.root / p).read_text(errors="replace") for p in fc.files if p.endswith(".py")}
         results = []
-        for m in MU.generate_mutants(sources, plan.max_mutants):
+        mutants, scope = MU.scoped_mutants(MU.generate_mutants, sources, plan.max_mutants, plan.mutation_scope, fc.commit)
+        for m in mutants:
             status = "SURVIVED"
             for crit, files in suites:                                       # one criterion per run, then aggregate
                 o = run(crit, files, m)
@@ -1219,7 +1230,7 @@ class VerifierService:
         return [CheckResult(3, "mutation", r.outcome, r.failure_class,
                             f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of "
                             f"{r.mutants}; {len(suites)} in-process criteria and {len(blackbox)} black-box tests run "
-                            "separately)")]
+                            "separately)", facts=_mutation_facts(r, scope))]
 
     @staticmethod
     def _native_test(session, rec: Mapping, body: bytes) -> tuple[str, str | None, str]:
@@ -1248,7 +1259,8 @@ class VerifierService:
                                 "unmutated candidate; mutation score undefined")]
         sources = {p: (fc.root / p).read_text(errors="replace") for p in fc.files if MU.cxx_product_source(p)}
         results, unbuilt = [], 0
-        for m in MU.generate_cxx_mutants(sources, plan.max_mutants):
+        mutants, scope = MU.scoped_mutants(MU.generate_cxx_mutants, sources, plan.max_mutants, plan.mutation_scope, fc.commit)
+        for m in mutants:
             with self.native.open(self._session.fc, plan.native, mutant=m, timeout_s=plan.timeout_s) as s:
                 if not s.build()[0]:
                     unbuilt += 1                          # does not compile (or fails its own build): says nothing here
@@ -1258,7 +1270,7 @@ class VerifierService:
         r = MU.mutation_outcome(results, threshold)
         return [CheckResult(3, "mutation", r.outcome, r.failure_class,
                             f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of {r.mutants} "
-                            f"built C++ mutants; {unbuilt} did not build; {len(tests)} test host tests)")]
+                            f"built C++ mutants; {unbuilt} did not build; {len(tests)} test host tests)", facts=_mutation_facts(r, scope))]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Unavailable, ValidationError, bytes_digest, new_id, record_digest
-from asmh.verify.attempts import evidence_id_for
+from asmh.verify.attempts import attempt_mutation, evidence_id_for
 from asmh.verify.disk import obligation_disk
 from asmh.verify.launch import DEFAULT_LAUNCH, run_launch
 from asmh.verify.rubrics import EvidenceFact, HeldEvidence
@@ -86,7 +86,9 @@ class EvidencePublisher:
             profile = "candidate_in_process" if "candidate_in_process" in profiles else \
                 "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
             details = "; ".join(f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
-                                for r in rs)[:2000]
+                                for r in rs)
+            note = _mutation_note(run)                       # owner decision 8: the signed record names the level 3 scope
+            details = details[:2000 - len(note)] + note
             gaps = list(run.gaps)
             eid = evidence_id_for(attempt_id, ob) if attempt_id is not None else new_id("evd")
             # CR-0022: the obligation's disk observation, bound to this evidence id (attempt) and the candidate
@@ -168,6 +170,17 @@ class EvidencePublisher:
                "result": {"outcome": "PASS", "details": details[:2000], "logs_digest": logs_digest, "gaps": []},
                "observation": dict(OBSERVATION["candidate_blackbox"]), "obligation_id": obligation_id}
         return self.store.append_evidence(self.producer.produce(rec))
+
+
+def _mutation_note(run: Any) -> str:
+    """The scope level 3 mutated on an existing repository, as text of the signed record (its full form is the attempt's
+    ``mutation``, at the digest given here); "" when the run has none."""
+    m = attempt_mutation(run)
+    if m is None:
+        return ""
+    s = m["scope"]
+    return f"; level 3 mutation scope {s['mode']} ({s.get('reason') or 'changed lines and the code the impact report names'}) " \
+           f"{record_digest(m)}"
 
 
 class StoreHeldEvidence:

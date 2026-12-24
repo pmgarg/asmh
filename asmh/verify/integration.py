@@ -61,10 +61,12 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
                       expected: Iterable[Mapping] | None = None, engine: Any = None, publisher: Any = None,
                       clock: Callable[[], str] | None = None, requirement_versions: Mapping[str, int] | None = None,
                       suite: Mapping[str, str] | None = None,
-                      obligation_criteria: Mapping[str, Iterable[str]] | None = None) -> IntegrationVerification:
+                      obligation_criteria: Mapping[str, Iterable[str]] | None = None,
+                      mutation_scope_of: Callable[[str, str, Any], Mapping | None] | None = None) -> IntegrationVerification:
     """CR-0030: with ``engine``, ``publisher`` (the verification controller's EvidencePublisher of the project), ``clock``,
     ``requirement_versions`` and ``suite`` (the task's verification job inputs) the run is a recorded attempt with
-    signed, per-test evidence (module docstring)."""
+    signed, per-test evidence (module docstring). ``mutation_scope_of(task, commit, repo)`` (owner decision 8 of 2026-12-24):
+    what level 3 mutates in the merge tree of an existing repository; it never narrows the test suite."""
     head = host.head(target_branch)
     if head is None:
         raise ValueError(f"target branch {target_branch!r} does not exist on the host")
@@ -79,7 +81,8 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
         return IntegrationVerification(rec, None)
     prospective = host.commit_tree(mt.tree, [head, candidate], f"prospective merge of {candidate[:12]} into "
                                    f"{target_branch} at {head[:12]} (integration verification)\n")
-    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION"})
+    full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION", "mutation_scope": None if mutation_scope_of is None else
+                               mutation_scope_of(task_id, prospective, host.repo)})
     attest = None not in (engine, publisher, clock, requirement_versions, suite)
     aid = None
     if attest:
@@ -111,12 +114,12 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
     except BaseException as e:
         _end_attempt(engine, project_id, aid, clock, run, ids, f"{type(e).__name__}: {e}")
         raise
-    from asmh.verify.attempts import attempt_tests, finish_attempt
+    from asmh.verify.attempts import attempt_mutation, attempt_tests, finish_attempt
     from asmh.verify.environments import record_environment
     from asmh.verify.own_coverage import attempt_coverage
     record_environment(engine, project_id, dict(run.executor))
     finish_attempt(engine, project_id, aid, "EXECUTED", clock=clock, executor=dict(run.executor), evidence_ids=ids,
-                   outcome=run.outcome, tests=attempt_tests(run), coverage=attempt_coverage(run))
+                   outcome=run.outcome, tests=attempt_tests(run), coverage=attempt_coverage(run), mutation=attempt_mutation(run))
     return IntegrationVerification(rec, run.outcome, run.results, attempt_id=aid, commit=prospective)
 
 

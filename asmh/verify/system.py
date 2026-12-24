@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
-from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
+from asmh.verify.attempts import (attempt_mutation, attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
                                    start_attempt)
 from asmh.verify.build_jobs import SUITE_ID, stated_contracts
 from asmh.verify.environments import record_environment
@@ -244,7 +244,7 @@ class SystemVerification:
         record_environment(self.engine, project_id, dict(run.executor))
         finish_attempt(self.engine, project_id, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
                        evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run),
-                       regression=attempt_regression(run))             # checkpoint 24: FR-VR-07
+                       regression=attempt_regression(run), mutation=attempt_mutation(run))             # checkpoint 24: FR-VR-07
         crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
         outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
                                                           tuple(uncovered), tree)

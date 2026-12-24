@@ -26,7 +26,7 @@ import copy
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Iterable, Mapping
+from typing import Callable, Iterable, Mapping
 
 MAX_MUTANTS = 30                       # registered threshold site (CONTROLLER_RECORD)
 AOR = {ast.Add: ast.Sub, ast.Sub: ast.Add, ast.Mult: ast.FloorDiv, ast.Div: ast.Mult, ast.FloorDiv: ast.Mult,
@@ -102,8 +102,51 @@ def _apply(tree: ast.AST, index: int) -> ast.AST:
     return ast.fix_missing_locations(t)
 
 
-def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS) -> list[Mutant]:
-    """Deterministic first-order mutants of the non-test Python files (path -> source)."""
+CHANGED_AND_IMPACTED, WHOLE_REPOSITORY = "CHANGED_AND_IMPACTED", "WHOLE_REPOSITORY"
+Lines = Mapping[str, "Iterable[tuple[int, int]] | None"]       # path -> [first, last] lines to mutate; None: the whole file
+
+
+def _within(lines: Lines | None, path: str, first: int, last: int) -> bool:
+    """Whether a site on lines first..last of ``path`` is in the scope (None: every file)."""
+    if lines is None:
+        return True
+    if path not in lines:
+        return False
+    return lines[path] is None or any(a <= last and first <= b for a, b in lines[path])
+
+
+def scope_lines(scope: Mapping | None, commit: str) -> tuple[Lines | None, dict | None]:
+    """Owner decision 8 of 2026-12-24: (the lines level 3 may mutate, what the evidence records). ``scope`` is the controller's
+    (asmh.repo.impact.mutation_scope, through the verification plan): None for a repository ASMH created, which is mutated
+    whole and records nothing. A scope of another commit, or of an unknown form, narrows nothing."""
+    if scope is None:
+        return None, None
+    rec = {k: v for k, v in dict(scope).items() if k != "lines"}
+    lines = scope.get("lines")
+    why = (scope.get("reason") or "no scope was computed") if scope.get("mode") != CHANGED_AND_IMPACTED else \
+        "the scope is of another commit" if scope.get("head_commit") != commit else \
+        "the scope names no line" if not isinstance(lines, Mapping) or not lines else None
+    if why:
+        return None, {**rec, "mode": WHOLE_REPOSITORY, "reason": str(why)[:300]}
+    return lines, {**rec, "lines": {p: None if v is None else [list(x) for x in v] for p, v in lines.items()}}
+
+
+def scoped_mutants(generate: "Callable[..., list[Mutant]]", files: Mapping[str, str], max_mutants: int, scope: Mapping | None,
+                   commit: str) -> tuple[list[Mutant], dict | None]:
+    """(the mutants of ``generate`` in the scope, the scope the evidence records). A scope that holds no mutation site is no
+    reason to test nothing: the whole repository is mutated, and the record says so."""
+    lines, rec = scope_lines(scope, commit)
+    ms = generate(files, max_mutants, lines)
+    if lines is not None and not ms:
+        lines, rec = scope_lines({**rec, "mode": WHOLE_REPOSITORY, "reason": "the change and the code it affects hold no "
+                                  "mutation site"}, commit)
+        ms = generate(files, max_mutants)
+    return ms, rec
+
+
+def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None) -> list[Mutant]:
+    """Deterministic first-order mutants of the non-test Python files (path -> source), only at sites that touch ``lines`` when
+    given."""
     if type(max_mutants) is not int or max_mutants < 1:
         raise ValueError("max_mutants must be a positive integer")
     all_sites = []
@@ -116,7 +159,9 @@ def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS) -
             continue                                      # level 1 (clean rebuild) reports it
         nodes = list(ast.walk(tree))
         for idx, op, desc in _sites(tree):
-            all_sites.append((path, tree, idx, op, desc, getattr(nodes[idx], "lineno", 0)))
+            at = getattr(nodes[idx], "lineno", 0)
+            if _within(lines, path, at, getattr(nodes[idx], "end_lineno", None) or at):
+                all_sites.append((path, tree, idx, op, desc, at))
     if len(all_sites) > max_mutants:
         step = len(all_sites) / max_mutants
         all_sites = [all_sites[int(k * step)] for k in range(max_mutants)]
@@ -148,10 +193,10 @@ def cxx_product_source(path: str) -> bool:
     return p.suffix in CXX_SOURCES and not CXX_NOT_PRODUCT & {x.lower() for x in p.parts[:-1]} and not is_test_file(path)
 
 
-def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS) -> list[Mutant]:
+def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None) -> list[Mutant]:
     """Deterministic first-order mutants of the product's C and C++ sources (path -> source): one operator, boolean or integer
     literal changed in the text, outside comments, literals and preprocessor lines. The text is not parsed, so a mutant may not
-    compile; the caller builds each one and does not count those. At most ``max_mutants``, evenly spaced over all sites."""
+    compile; the caller builds each one and does not count those. ``lines``: as in :func:`generate_mutants`. At most ``max_mutants``, evenly spaced over all sites."""
     if type(max_mutants) is not int or max_mutants < 1:
         raise ValueError("max_mutants must be a positive integer")
     sites = []
@@ -161,6 +206,9 @@ def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANT
         src = files[path]
         masked = _CXX_OPAQUE.sub(lambda m: "".join("\n" if c == "\n" else "\0" for c in m.group(0)), src)
         for m in _CXX_SITES.finditer(masked):
+            at = src.count("\n", 0, m.start()) + 1 if lines is not None else 0
+            if not _within(lines, path, at, at):
+                continue
             old = m.group(0)
             op, new = _CXX_OPS[old] if m.group("op") else ("BCR", "false" if old == "true" else "true") if m.group("bool") \
                 else ("CRP", str(int(old) + 1))

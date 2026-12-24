@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from asmh.core.api import ValidationError
+from asmh.core.api import ValidationError, record_digest
 from asmh.repo.coverage import CoverageMap, changed_since
 from asmh.repo.index import HUB_PREFIXES, TEST_FILE, RepoIndex
 
@@ -55,6 +55,7 @@ BUILD_CONTROL = re.compile(
     r"settings\.gradle(\.kts)?|gradle\.properties|CMakeLists\.txt|[^/]*\.cmake|CMakePresets\.json|meson\.build|BUILD(\.bazel)?|"
     r"WORKSPACE|(GNU)?[Mm]akefile|[^/]*\.mk|configure(\.ac)?|Dockerfile[^/]*|docker-compose[^/]*|compose\.ya?ml|"
     r"\.gitmodules|\.gitattributes|\.python-version|\.nvmrc|\.tool-versions|[^/]*\.pth)$|(^|/)\.github/|(^|/)\.gitlab-ci")
+CHANGED_AND_IMPACTED, WHOLE_REPOSITORY = "CHANGED_AND_IMPACTED", "WHOLE_REPOSITORY"
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -69,9 +70,8 @@ class Change:
         return sorted(self.lines)
 
 
-def diff_change(root: str | Path, base: str, head: str) -> Change:
-    """The change between two commits with the changed lines in BASE coordinates (an insertion counts against the
-    lines around it)."""
+def _diff_hunks(root: str | Path, base: str, head: str) -> tuple[str, str, dict[str, list[tuple[int, int, int, int]] | None]]:
+    """(base commit, head commit, {path: [(base line, count, head line, count)]}); None: the whole file changed."""
     def git(*a: str) -> str:
         r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
         if r.returncode != 0:
@@ -79,7 +79,7 @@ def diff_change(root: str | Path, base: str, head: str) -> Change:
         return r.stdout
     b = git("rev-parse", "--verify", f"{base}^{{commit}}").strip()
     h = git("rev-parse", "--verify", f"{head}^{{commit}}").strip()
-    ch = Change(b, h)
+    out: dict[str, list[tuple[int, int, int, int]] | None] = {}
     # the names come NUL-separated from git: a quoted or odd path (non-ASCII, a space, " b/") is never lost by parsing
     names = {n for n in git("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", b, h).split("\0") if n}
     cur: str | None = None
@@ -90,20 +90,56 @@ def diff_change(root: str | Path, base: str, head: str) -> Change:
             half = rest[2:(len(rest) - 1) // 2]
             cur = half if rest == f"a/{half} b/{half}" and half in names else None
             if cur is not None:
-                ch.lines.setdefault(cur, set())
+                out.setdefault(cur, [])
         elif line.startswith("Binary files") and cur is not None:
-            ch.lines[cur] = None
-        elif cur is not None and (m := _HUNK.match(line)):
-            a, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
-            s = ch.lines[cur]
-            if s is not None:
-                s.update(range(a, a + n) if n else (max(a, 1), a + 1))
-    for p, s in list(ch.lines.items()):
-        if s is not None and not s:
-            ch.lines[p] = None              # mode-only or empty-hunk change: treat the whole file as changed
-    for p in names - set(ch.lines):
-        ch.lines[p] = None                  # its hunks could not be attributed: the whole file changed
-    return ch
+            out[cur] = None
+        elif cur is not None and out[cur] is not None and (m := _HUNK.match(line)):
+            a, n, c, k = (int(m.group(i) if m.group(i) is not None else 1) for i in (1, 2, 3, 4))
+            out[cur].append((a, n, c, k))
+    # no hunk (a mode-only change), or hunks that could not be attributed: the whole file changed
+    return b, h, {p: out.get(p) or None for p in names | set(out)}
+
+
+def _span(at: int, count: int) -> Iterable[int]:
+    return range(at, at + count) if count else (max(at, 1), at + 1)      # no line on this side: the lines around the place
+
+
+def diff_change(root: str | Path, base: str, head: str) -> Change:
+    """The change between two commits with the changed lines in BASE coordinates (an insertion counts against the
+    lines around it)."""
+    b, h, hunks = _diff_hunks(root, base, head)
+    return Change(b, h, {p: None if hs is None else {x for a, n, _c, _k in hs for x in _span(a, n)} for p, hs in hunks.items()})
+
+
+def mutation_scope(index: RepoIndex, root: str | Path, report: Mapping[str, Any]) -> dict[str, Any]:
+    """Owner decision 8 of 2026-12-24: what level 3 mutates in a change to an existing repository, in HEAD coordinates: the changed
+    lines, and the code ``report`` (the impact analysis of exactly this change) names: each affected symbol's lines, and the
+    whole of an affected file of which no symbol is named. ``root`` holds both commits. Only COMPLETE, fresh information that
+    reached its fixpoint narrows anything; else WHOLE_REPOSITORY, with the reason."""
+    change = report["change"]
+    out: dict[str, Any] = {"base_commit": change["base_commit"], "head_commit": change["head_commit"],
+                           "impact_report_digest": record_digest(dict(report))}
+    end = report["closure"]
+    if report["completeness"] != "COMPLETE" or not report["index_fresh"] or not end["fixpoint"] or end["cost_limit_hit"]:
+        kinds = sorted({u["kind"] for u in report["uncertainty"]})
+        return {**out, "mode": WHOLE_REPOSITORY, "reason": f"the impact analysis is {report['completeness']}, not COMPLETE: {kinds}"}
+    if index.commit != change["base_commit"]:
+        return {**out, "mode": WHOLE_REPOSITORY, "reason": "the index is of another commit than the change's base"}
+    b, h, hunks = _diff_hunks(root, change["base_commit"], change["head_commit"])
+    if (b, h) != (change["base_commit"], change["head_commit"]) or sorted(hunks) != sorted(change["changed_files"]):
+        return {**out, "mode": WHOLE_REPOSITORY, "reason": "the impact analysis names another change than the repository holds"}
+    lines: dict[str, list[list[int]] | None] = {
+        p: None if hs is None else [[min(s), max(s)] for _a, _n, c, k in hs if (s := _span(c, k))] for p, hs in hunks.items()}
+
+    def moved(path: str, line: int) -> int:
+        return line + sum(k - n for a, n, _c, k in hunks.get(path) or () if (a + n - 1 if n else a) < line)
+    named = [index.symbols["sym:" + s] for s in report["affected"]["symbols"]]
+    for s in named:
+        if lines.setdefault(s.file, []) is not None:
+            lines[s.file].append([moved(s.file, s.start), moved(s.file, s.end)])
+    for f in set(report["affected"]["files"]) - {s.file for s in named} - set(hunks):
+        lines[f] = None
+    return {**out, "mode": CHANGED_AND_IMPACTED, "lines": {p: None if v is None else sorted(v) for p, v in sorted(lines.items())}}
 
 
 def _module_name(path: str) -> str:

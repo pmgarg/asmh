@@ -111,7 +111,7 @@ def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], r
 def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *, clock: Callable[[], str],
                    reason: str | None = None, executor: Mapping | None = None, evidence_ids: Any = None,
                    outcome: str | None = None, tests: Mapping[str, Any] | None = None,
-                   regression: Mapping[str, Any] | None = None,
+                   regression: Mapping[str, Any] | None = None, mutation: Mapping[str, Any] | None = None,
                    coverage: Mapping[str, Any] | None = None) -> dict:
     """The one terminal version of a STARTED attempt (Conflict if it already has one). ``tests`` (CP20-04,
     :func:`attempt_tests`): per obligation, the protected tests the run executed for it (handle, body digest, outcome).
@@ -146,11 +146,20 @@ def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *
         data["tests"] = {str(k): [dict(t) for t in v] for k, v in sorted(dict(tests).items())}
     if regression is not None:
         data["regression"] = thaw(dict(regression))
+    if mutation is not None:
+        data["mutation"] = thaw(dict(mutation))
     if coverage is not None:
         data["coverage"] = {str(k): [str(x) for x in v] for k, v in sorted(dict(coverage).items())}
     engine.put_record(RECORD, attempt_id, data, project_id=project_id, actor=dict(CONTROLLER),
                       idempotency_key=f"attempt:{attempt_id}:{status}", expected_version=1)
     return data
+
+
+def attempt_mutation(run: Any) -> dict[str, Any] | None:
+    """Owner decision 8 of 2026-12-24: the scope and counts of the run's level 3 on an existing repository; None when the run
+    records none (no level 3 result, or a repository ASMH created)."""
+    return next((thaw(dict(m)) for r in getattr(run, "results", None) or () if r.level == 3
+                 and (m := (getattr(r, "facts", None) or {}).get("mutation"))), None)
 
 
 def attempt_regression(run: Any) -> dict[str, Any] | None:
@@ -356,6 +365,6 @@ def recover_attempts(engine: Any, project_id: str, *, kind: str, live: set[str] 
     return done
 
 
-__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempt_regression", "attempt_tests", "attempts_of",
+__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempt_mutation", "attempt_regression", "attempt_tests", "attempts_of",
            "regression_problems", "evidence_tests", "finish_attempt",
            "job_attempt_problems", "recover_attempts", "start_attempt"]
