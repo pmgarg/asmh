@@ -608,7 +608,7 @@ def conversations(wire: Sequence[Mapping[str, Any]]) -> list[list[tuple[str, lis
 
 _TYPE_KEYS = frozenset({"type", "cmd", "command", "op", "operation", "action", "event", "message", "msg", "kind", "method", "jsonrpc"})
 _COUNTER = re.compile(r"seq(?:uence)?|nonce|txn|transaction|request_?id|re?qid|msg_?id|message_?id|correlation_?id|trace_?id", re.I)
-_NAMING = re.compile(r"(?i).*(?:id|uuid|key|name|number|user|session|imsi|msisdn|imei|ref)")
+_NAMING = re.compile(r"(?i).*(?:id|uuid|key|name|number|user|session|ref)")
 
 
 def _subject(line: str, names: Iterable[str]) -> str:
