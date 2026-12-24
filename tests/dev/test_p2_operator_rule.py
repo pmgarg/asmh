@@ -13,6 +13,7 @@ from asmh.evals import operator as O
 from asmh.evals.protocol import protocol_digest
 from asmh.verify.api import ANALYSIS_VERSION
 from tests.dev import test_integration_flow as IF
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import store  # noqa: F401
 
 GOOD = {"status": "PROPOSED", "binding_problems": [], "saw_candidate": False, "mode": "BLACK_BOX", "analysis": {"ok": True, "checks": {}},
@@ -92,3 +93,52 @@ def test_a_tier_1_test_of_a_compiled_design_passes_version_7_under_the_same_chec
     assert _failed(p, v7, ob) == _failed(p, v6, ob) == set()
     monkeypatch.setattr("asmh.arch.api.manual_design_reviewed", lambda view, pid: False)
     assert _failed(p, v7, put(True, 1)) == {O.PHASE2_TIER_CHECK}
+
+
+@pytest.mark.parametrize("version", [7, 6])
+def test_the_running_trial_grants_a_tier_1_test_review_under_version_7_and_leaves_it_to_a_person_under_6(
+        producer, verifier, base_registry, tmp_path, monkeypatch, version):  # noqa: F811
+    """One whole phase 2 trial per version, the same in all but the digest the owner-approved protocol names (synthetic owner key).
+    Every review of a test goes to the operator first; the synthetic person decides only what the operator leaves open."""
+    from asmh.evals.conductor import HumanDecision
+    from tests.dev.test_vertical_slice_protocol import approved
+    plain, asked, packaged = IF._Phase2Reviewer.decide, [], IF._eval_protocol
+
+    def protocol(qa=None):
+        proto = packaged(qa)[0]
+        proto["human_steps"]["operator_rule_digest"] = O.rule_digest(O.load_rule(2 if version == 7 else 1))
+        return proto, approved(proto)
+
+    def decide(self, a):
+        subj = a.get("subject") or {}
+        if a.get("kind") != "TEST_REVIEW" or subj.get("type") != "protected_test":
+            return plain(self, a)
+        got = self.op.decide(a)
+        ob = self.p.protected_store(a["project_id"]).review_facts(IF.PROTECTED_CONTROLLER, subj["id"], purpose="tier of the test")["obligation_id"]
+        tier = next(o["tier"] for o in self.p.cp._compilation(a["project_id"])["test_obligations"] if o["id"] == ob)
+        asked.append((a["id"], tier, got, self.op.log[-1]))
+        return got if got is not None else HumanDecision(grant=True, principal=dict(IF.REVIEWER))
+    monkeypatch.setattr(IF, "_eval_protocol", protocol)
+    monkeypatch.setattr(IF._Phase2Reviewer, "decide", decide)
+    from asmh.core.api import InMemoryStateStore
+    st = InMemoryStateStore()
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    try:
+        p, rec, _op, _agents = IF.trial(st, evidence=ev, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry)
+        assert not rec.errors and rec.outcome == "DONE", (rec.errors, rec.outcome, rec.blockers)
+        assert {t for _i, t, _g, _d in asked} == {1, 2}
+        decided = {r.entity_id: thaw(r.data) for r in p.listing(f"record:{O.DECISION_RECORD}")}
+        for aid, tier, got, said in asked:
+            a = p.proj("approval", aid)
+            by = O.OPERATOR if version == 7 or tier == 2 else IF.REVIEWER
+            assert a.state == "GRANTED" and thaw(a.data)["approver"] == by, (tier, thaw(a.data))
+            assert said.approval_id == aid and said.outcome == ("GRANT" if by == O.OPERATOR else "LEFT_OPEN"), said
+            assert (got is None) == (by != O.OPERATOR) == (aid not in decided)            # what it leaves open it does not decide
+            if got is not None:
+                assert decided[aid]["outcome"] == "GRANT" and decided[aid]["rule_digest"] == O.rule_digest(O.load_rule(2 if version == 7 else 1))
+            else:
+                assert "tier 1 obligation is a person's" in said.reason, said
+    finally:
+        ev.close()
+        st.close()
