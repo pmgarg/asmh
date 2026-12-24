@@ -3536,8 +3536,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         p.recovery = p.cp.start()          # F-core-02: the anchor's first bootstrap binds the empty trial store
     p.prj = resume["project"] if resume else new_id("prj")
     if policy_bundle is not None:                       # ControlPlane.policy_registry: durable high water, then load
-        from asmh.policy.api import EngineBundleHighWater
-        policy_registry.high_water = EngineBundleHighWater(p.eng, project_id=p.prj)
+        p.cp.policy_registry(policy_bundle[0], project_id=p.prj)
         policy_registry.load(policy_bundle[1])
     if resume and resume.get("protected"):              # carried objects get the NEW plane's ports (no old handle)
         for st in resume["protected"].values():

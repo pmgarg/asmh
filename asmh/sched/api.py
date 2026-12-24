@@ -56,8 +56,14 @@ def verification_plane(cp, project_id, **ports):
     return _plane(cp, project_id, **ports)
 
 
-__all__ += ["verification_plane"]
+def control_plane(store, directory, clock, **ports):
+    """A ControlPlane (asmh.sched.composition), for the start of a deployment (asmh.evals.deployment_start)."""
+    from asmh.sched.composition import ControlPlane
+    return ControlPlane(store, directory, clock, **ports)
 
 
-from asmh.sched.owner_channel import owner_channel, owner_channel_problems  # noqa: E402
-__all__ += ["owner_channel", "owner_channel_problems"]
+__all__ += ["verification_plane", "control_plane"]
+
+
+from asmh.sched.owner_channel import only_written_by, owner_channel, owner_channel_problems  # noqa: E402
+__all__ += ["only_written_by", "owner_channel", "owner_channel_problems"]

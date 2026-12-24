@@ -37,15 +37,15 @@ def owner_channel(register: Any, directory: Any, *, sandbox_roots: Iterable[Any]
     for p in (reg, d):
         if roots and is_under_any(p, roots):
             raise PolicyDenied(f"{p} is inside (or contains) a sandbox or workspace root")
-    _only_written_by(reg, {0, os.getuid(), *register_owners}, "the register decides whose signature counts")
-    _only_written_by(d.parent, {0, os.getuid()}, "the owner reads the packets in it before signing")
+    only_written_by(reg, {0, os.getuid(), *register_owners}, "the register decides whose signature counts")
+    only_written_by(d.parent, {0, os.getuid()}, "the owner reads the packets in it before signing")
     trust = ReviewerTrust(ReviewerRegister.load(reg))
     if not _owner_keys(trust, OWNER_APPROVER):
         raise ValidationError(f"{reg} has no active {OWNER_APPROVER} key: nobody could sign a decision")
     return {"reviewer_trust": trust, "requirement_review_dir": prepare_state_dir(d)}
 
 
-def _only_written_by(path: Path, owners: set[int], why: str) -> None:
+def only_written_by(path: Path, owners: set[int], why: str) -> None:
     """`path` and every directory above it belong to `owners` and no other account may write there: whoever can write one of
     them can replace what lies below. A directory with the sticky bit (/tmp) lets nobody replace another account's entry."""
     path = path.resolve()
@@ -80,4 +80,4 @@ def owner_channel_problems(cp: Any) -> list[str]:
             "research stays closed or waits. Compose asmh.sched.api.owner_channel(register, directory) into the ControlPlane"]
 
 
-__all__ = ["REGISTER", "owner_channel", "owner_channel_problems"]
+__all__ = ["REGISTER", "only_written_by", "owner_channel", "owner_channel_problems"]

@@ -55,7 +55,7 @@ from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, Side
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
-from asmh.policy.api import HIGH_RESIDUAL_CHECK, EngineBundleHighWater, PolicyBundleRegistry, high_residual_check
+from asmh.policy.api import HIGH_RESIDUAL_CHECK, EngineBundleHighWater, high_residual_check
 from asmh.policy.api import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, REQUEST_REFUSED, approval_operator_overlay,
                              policy_scope_binds)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
@@ -3958,9 +3958,31 @@ class ControlPlane:
         return digest
 
     def policy_registry(self, trust: Any, *, project_id: str) -> Any:
-        """B's PolicyBundleRegistry with its durable anti-rollback state in this plane's event log (review P05):
-        `project_id` is the project under which the control plane keeps its own records."""
-        return PolicyBundleRegistry(trust, high_water=EngineBundleHighWater(self.engine, project_id=project_id))
+        """The registry this plane's policy engine decides with, over `trust`, with its durable anti-rollback state in this plane's event
+        log (review P05): `project_id` is the project under which the control plane keeps its own records. The engine is built before
+        the plane, so its registry gets the state here, and a bundle is loaded only after it (asmh.evals.deployment_start)."""
+        reg = getattr(self.policy_engine, "registry", None)
+        if reg is None:
+            raise PolicyDenied("the plane composes no policy engine: no policy bundle can be in force")
+        if reg.trust is not trust:
+            raise PolicyDenied("the plane's policy engine verifies bundles against another signer register")
+        if reg.high_water is None and reg.active() is not None:
+            raise PolicyDenied("a bundle was loaded before the durable rollback state was there: compose the plane with an empty registry")
+        if reg.high_water is None:
+            reg.high_water = EngineBundleHighWater(self.engine, project_id=project_id)
+        elif (reg.high_water.engine, reg.high_water.project_id) != (self.engine, project_id):
+            raise PolicyDenied("the registry's rollback state is kept by another plane or project")
+        return reg
+
+    def policy_bundle_problems(self) -> list[str]:
+        """Why no signed bundle decides on this plane with rollback refused after a restart (empty: one does)."""
+        reg = getattr(self.policy_engine, "registry", None)
+        if reg is None or reg.active() is None:
+            return ["OWNER: no signed policy bundle is in force on this plane"]
+        hw = reg.high_water
+        if hw is None or getattr(hw, "engine", None) is not self.engine:
+            return ["the policy registry keeps no rollback state in this plane's event log (ControlPlane.policy_registry)"]
+        return []
 
     def _protected_held(self) -> bool:
         """True while the calling thread is inside a call on one of this plane's persistent protected stores."""
