@@ -1,0 +1,605 @@
+"""C10.1 to C10.7 design compiler (ARC, P15 §4 Alg. 1 to 3; FR-AC-05; S2.4.1, S2.4.2).
+
+Division of work (token principle 1: deterministic code before a model):
+
+* the ONLY non-deterministic step is GEN_INTERFACES of P15 Alg. 2: a `Synthesizer` proposes interfaces for the part
+  of a requirement node not covered by adapted ancestor interfaces. In production the synthesizer is the planner-role
+  session (C11 runtime, C05 model routing), composed by the control plane; `SpecSynthesizer` covers structured sources
+  (OpenAPI operations, Protocol Buffers messages) without a model, and `ProposedSynthesizer` replays the interfaces of
+  a submitted design_compilation.submit so the control plane re-derives everything else itself;
+* everything else is computed here: the requirement decomposition graph (C10.1), confidence-gated extraction (C10.2),
+  the resumable post-order driver with cycle detection (C10.3), reuse / adapt / create against ancestors and the
+  brownfield catalogue with the duplicate guard (C10.4, C10.15), events, data flows and call edges (C10.5), test
+  obligations with executable contracts from the approved Given/When/Then criteria (C10.6, C10.14) and the
+  bottom-up implementation order refined by the profile's layer order and the call edges (C10.7).
+
+The output is a K5 design-compilation. design_state is UNPROCESSED / WORKING / DESIGNED; implementation_state is
+always NOT_STARTED here (it is derived from evidence later, SR-08, C10.13).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Iterable, Mapping, Protocol, Sequence
+
+from asmh.arch.profiles import USER_FACING, Profile
+from asmh.arch.semantic import derive_flow_compat, derive_interface_reuse, normalise_signature, sr08_interface
+from asmh.core.api import ValidationError
+
+LOW_CONFIDENCE = 0.7            # C10.2 (TBC)
+MAX_INTERFACES_PER_NODE = 7     # C10.1 (TBC): a larger requirement is decomposed by a DESIGN task
+DESIGN_CONTROLLER = {"id": "asmh-design-controller", "kind": "service"}
+SCHEMA = "artifacts/design-compilation.schema.json"
+
+
+class CycleError(ValidationError):
+    """A requirement cycle is a specification defect: the compile pauses and the owner is consulted (C10.11)."""
+
+    def __init__(self, cycle: list[str]):
+        super().__init__(f"requirement cycle {' -> '.join(cycle)}")
+        self.cycle = cycle
+
+
+# ------------------------------------------------------------------------------------------------ C10.1 graph
+@dataclass
+class Node:
+    id: str                                   # RN-<n>
+    requirement: dict[str, Any]               # versionRef {id, version}
+    criteria: list[dict[str, Any]]            # approved criteria {id, given, when, then}
+    children: list[str] = field(default_factory=list)
+    depends_on: list[str] = field(default_factory=list)
+    sources: list[dict[str, Any]] = field(default_factory=list)   # {source_id, modality, extraction, confidence, ...}
+
+
+@dataclass
+class RequirementGraph:
+    nodes: dict[str, Node]
+    roots: list[str]
+    by_requirement: dict[str, str]
+
+    def ancestors(self, nid: str) -> list[str]:
+        parents = {c: p for p, n in self.nodes.items() for c in n.children}
+        out = []
+        while nid in parents:
+            nid = parents[nid]
+            out.append(nid)
+        return out
+
+
+def requirement_graph(requirements: Sequence[Mapping[str, Any]],
+                      sources: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> RequirementGraph:
+    """Nodes are APPROVED requirement versions (K5 requirement entities); `parent` gives the derives edges and
+    `depends_on` the dependency edges. sources: requirement id -> extracted sources (C10.2)."""
+    reqs = sorted(requirements, key=lambda r: r["id"])
+    for r in reqs:
+        if r.get("state") not in (None, "APPROVED"):
+            raise ValidationError(f"requirement {r['id']} v{r.get('version')} is {r.get('state')}, not APPROVED")
+    ids = {r["id"]: f"RN-{n}" for n, r in enumerate(reqs, 1)}
+    nodes: dict[str, Node] = {}
+    for r in reqs:
+        nodes[ids[r["id"]]] = Node(ids[r["id"]], {"id": r["id"], "version": r["version"]},
+                                   [dict(c) for c in r.get("acceptance_criteria", [])],
+                                   sources=[dict(s) for s in (sources or {}).get(r["id"], [])])
+    for r in reqs:
+        p = (r.get("parent") or {}).get("id")
+        if p in ids:
+            nodes[ids[p]].children.append(ids[r["id"]])
+        for d in r.get("depends_on") or []:
+            did = d.get("id") if isinstance(d, dict) else d
+            if did in ids:
+                nodes[ids[r["id"]]].depends_on.append(ids[did])
+    for n in nodes.values():
+        n.children.sort(key=lambda x: int(x[3:]))
+    child = {c for n in nodes.values() for c in n.children}
+    roots = [n for n in sorted(nodes, key=lambda x: int(x[3:])) if n not in child]
+    return RequirementGraph(nodes, roots, ids)
+
+
+def low_confidence(graph: RequirementGraph, threshold: float = LOW_CONFIDENCE) -> list[dict[str, str]]:
+    """C10.2: extractions below the threshold (an unparseable attachment has confidence 0) must be confirmed by the
+    design owner before the compilation can be COMPLETE; each becomes an elicitation question."""
+    out = []
+    for n in graph.nodes.values():
+        for s in n.sources:
+            if float(s.get("confidence", 0)) < threshold:
+                what = s.get("extraction") or "(nothing could be extracted)"
+                out.append({"source_id": s["source_id"],
+                            "question": f"Confirm the {s.get('modality', 'TEXT').lower()} extraction of {s['source_id']} "
+                                        f"for requirement {n.requirement['id']} v{n.requirement['version']}: "
+                                        f"{what[:300]}"})
+    return out
+
+
+def elicitation_questions(compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """AT-FR-AC-05: low-confidence extractions as consultation questions for C06 (structured consultation)."""
+    return [{"kind": "EXTRACTION_CONFIRMATION", "source_id": x["source_id"], "question": x["question"],
+             "blocking": True} for x in compilation.get("low_confidence_extractions", [])]
+
+
+# ------------------------------------------------------------------------------------------------ C10.4 synthesis
+class Synthesizer(Protocol):
+    def synthesize(self, node: Node, adapted: Sequence[Mapping[str, Any]], profile: Profile) -> list[dict[str, Any]]:
+        """Interfaces (K5 design-compilation interface items) for the part of `node` that `adapted` (ancestor and
+        catalogue interfaces) does not cover. Each names the criteria of `node` it realises."""
+        ...
+
+
+class ProposedSynthesizer:
+    """The interfaces a planner session proposed per node (design_compilation.submit); everything else is re-derived."""
+
+    def __init__(self, proposed: Mapping[str, Sequence[Mapping[str, Any]]]):
+        self.proposed = {k: [copy.deepcopy(dict(i)) for i in v] for k, v in proposed.items()}
+
+    def synthesize(self, node: Node, adapted: Sequence[Mapping[str, Any]], profile: Profile) -> list[dict[str, Any]]:
+        return copy.deepcopy(self.proposed.get(node.id, []))
+
+
+class SpecSynthesizer:
+    """Deterministic interfaces from structured sources (modality API_SPEC): an OpenAPI 3 document gives one
+    API_OPERATION per operation, a Protocol Buffers source one PROTOCOL_MESSAGE per message. A criterion is realised by
+    an operation only when the criterion's text names its path or operationId (or the message name); criteria no
+    interface names are left to the planner session (`fallback`)."""
+
+    def __init__(self, fallback: Synthesizer | None = None):
+        self.fallback = fallback
+
+    def synthesize(self, node: Node, adapted: Sequence[Mapping[str, Any]], profile: Profile) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for s in node.sources:
+            if s.get("modality") != "API_SPEC" or float(s.get("confidence", 0)) < LOW_CONFIDENCE:
+                continue
+            doc = s.get("document")
+            if isinstance(doc, Mapping) and "openapi" in doc and "API_OPERATION" in profile.interface_kinds:
+                out += _openapi_interfaces(doc, node)
+            elif isinstance(doc, str) and "PROTOCOL_MESSAGE" in profile.interface_kinds:
+                out += _proto_interfaces(doc, node)
+        covered = {c for i in out for c in i["realises"]}
+        if self.fallback is not None and any(c["id"] not in covered for c in node.criteria):
+            out += self.fallback.synthesize(node, list(adapted) + out, profile)
+        return out
+
+
+def _iid(text: str) -> str:
+    return "IF-" + (re.sub(r"[^A-Z0-9]+", "-", text.upper()).strip("-") or "X")[:60]
+
+
+def _realised_by(node: Node, *names: str) -> list[str]:
+    names = tuple(n.lower() for n in names if n)
+    return [c["id"] for c in node.criteria
+            if any(n in " ".join((c.get("given", ""), c.get("when", ""), c.get("then", ""))).lower() for n in names)]
+
+
+def _openapi_interfaces(doc: Mapping[str, Any], node: Node) -> list[dict[str, Any]]:
+    out = []
+    for path, ops in sorted((doc.get("paths") or {}).items()):
+        for method, op in sorted(ops.items()):
+            if method.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+                continue
+            opid = op.get("operationId") or f"{method}_{path}"
+            realises = _realised_by(node, path, opid)
+            if not realises:
+                continue
+            body = (((op.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema")
+            ok = next((r for c, r in sorted((op.get("responses") or {}).items()) if str(c).startswith("2")), {}) or {}
+            ret = ((ok.get("content") or {}).get("application/json") or {}).get("schema")
+            sig: dict[str, Any] = {"event_in": f"{opid}.requested", "operation": f"{method.upper()} {path}",
+                                   "event_out": f"{opid}.completed"}
+            if isinstance(body, dict):
+                sig["parameters"] = body
+            if isinstance(ret, dict):
+                sig["returns"] = ret
+            errors = [{"code": str(c), "condition": (r or {}).get("description", "") or f"HTTP {c}"}
+                      for c, r in sorted((op.get("responses") or {}).items()) if str(c)[:1] in "45"]
+            out.append({"id": _iid(opid), "kind": "API_OPERATION", "name": opid, "location": f"api:{path}",
+                        "signature": sig, "consumes": [], "produces": [], "realises": realises,
+                        "requirement_nodes": [node.id], "reuse": {"decision": "NEW"}, "status": "PROPOSED",
+                        "binding": {"language": "OTHER", "encoding": "JSON"},
+                        "semantics": {"operation": f"{method.upper()} {path}",
+                                      "postconditions": [op.get("summary") or f"{opid} completed"],
+                                      "errors": errors, "state_effects": [],
+                                      "idempotent": method.upper() in ("GET", "PUT", "DELETE", "HEAD", "OPTIONS"),
+                                      "version": str((doc.get("info") or {}).get("version") or "1.0")
+                                      if re.fullmatch(r"\d+(\.\d+){0,2}", str((doc.get("info") or {}).get("version")
+                                                                                 or "")) else "1.0"}})
+    return out
+
+
+_PROTO_MSG = re.compile(r"\bmessage\s+([A-Za-z_]\w*)\s*\{([^{}]*)\}", re.S)
+_PROTO_FIELD = re.compile(r"(repeated\s+|optional\s+)?([A-Za-z_][\w.]*)\s+([A-Za-z_]\w*)\s*=\s*(\d+)")
+
+
+def _proto_interfaces(text: str, node: Node) -> list[dict[str, Any]]:
+    out = []
+    for m in _PROTO_MSG.finditer(text):
+        name, body = m.group(1), m.group(2)
+        realises = _realised_by(node, name)
+        if not realises:
+            continue
+        fields = [{"name": f.group(3), "type": f.group(2), "number": int(f.group(4)),
+                   "repeated": bool(f.group(1) and "repeated" in f.group(1))} for f in _PROTO_FIELD.finditer(body)]
+        out.append({"id": _iid(name), "kind": "PROTOCOL_MESSAGE", "name": name, "location": f"proto:{name}",
+                    "signature": {"message": name, "fields": fields, "encoding": "PROTOBUF"},
+                    "consumes": [], "produces": [], "realises": realises, "requirement_nodes": [node.id],
+                    "reuse": {"decision": "NEW"}, "status": "PROPOSED",
+                    "binding": {"language": "OTHER", "encoding": "PROTOBUF"},
+                    "semantics": {"operation": f"encode/decode {name}",
+                                  "postconditions": [f"{name} round-trips through its wire encoding"],
+                                  "errors": [], "state_effects": [], "idempotent": True, "version": "1.0"}})
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ compile
+@dataclass
+class CompileResult:
+    compilation: dict[str, Any]
+    reuse_decisions: list[dict[str, Any]]
+    pending_reviews: list[dict[str, Any]]       # ADAPT_NEEDS_REVIEW: interface-contract PENDING_REVIEW + REVIEW approval
+    needs_decomposition: list[str]              # nodes with more than MAX_INTERFACES_PER_NODE interfaces (C10.1)
+    problems: list[str]                         # SR-08 and derivation problems; a compilation with problems is refused
+
+
+def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synthesizer, *, project_id: str,
+                   version: int = 1, produced_by: Mapping[str, Any] | None = None,
+                   catalogue: Sequence[Mapping[str, Any]] = (), previous: Mapping[str, Any] | None = None,
+                   now: datetime | None = None) -> CompileResult:
+    """P15 Alg. 1 over `graph`. `catalogue`: interfaces already known (earlier compilations of the project and the
+    brownfield catalogue, C10.15). `previous`: an earlier (possibly stopped) compilation; its DESIGNED nodes are not
+    synthesised again (resume, and no repeated model work for unchanged requirements)."""
+    state: dict[str, str] = {n: "UNPROCESSED" for n in graph.nodes}
+    prev_ifs: dict[str, list[dict]] = {}
+    if previous:
+        req_of = {n.id: (n.requirement["id"], n.requirement["version"]) for n in graph.nodes.values()}
+        for pn in previous.get("nodes", []):
+            nid = graph.by_requirement.get(pn["requirement"]["id"])
+            if nid and req_of[nid] == (pn["requirement"]["id"], pn["requirement"]["version"]) \
+                    and pn.get("design_state") == "DESIGNED":
+                prev_ifs[nid] = [copy.deepcopy(i) for i in previous.get("interfaces", [])
+                                 if pn["id"] in i.get("requirement_nodes", [])]
+    interfaces: dict[str, dict] = {}
+    per_node: dict[str, list[str]] = {}
+    order_nodes: list[str] = []
+    decisions: list[dict] = []
+    pending: list[dict] = []
+    problems: list[str] = []
+    stack: list[str] = []
+
+    def visit(r: str) -> None:
+        if state[r] == "DESIGNED":
+            return
+        if state[r] == "WORKING":
+            raise CycleError(stack[stack.index(r):] + [r])
+        state[r] = "WORKING"
+        stack.append(r)
+        node = graph.nodes[r]
+        for d in node.depends_on:                      # a dependency is designed first (it is not a child)
+            visit(d)
+        ancestors_i = [i for a in graph.ancestors(r) for i in (interfaces[x] for x in per_node.get(a, []))]
+        if r in prev_ifs:
+            new = prev_ifs[r]
+        else:
+            new = synthesizer.synthesize(node, ancestors_i + list(catalogue), profile)
+        ids = []
+        for i in new:
+            i = _place(i, r, node)
+            if i["kind"] not in profile.interface_kinds:
+                problems.append(f"C10.9: {i['id']} kind {i['kind']} is not in profile {profile.domain}")
+            known = [x for x in list(interfaces.values()) + list(catalogue) if x["id"] != i["id"]]
+            d, match, ev = derive_interface_reuse(i, known)
+            decisions.append({"interface": i["id"], "decision": d, "existing": match, "evidence": ev, "node": r})
+            if d == "REUSE":
+                tgt = interfaces.get(match)
+                if tgt is None:                        # a catalogue interface becomes part of this design as is
+                    tgt = copy.deepcopy(next(x for x in catalogue if x["id"] == match))
+                    tgt["reuse"] = {"decision": "REUSED", "of": match}
+                    tgt["realises"], tgt["requirement_nodes"] = [], []
+                    tgt["status"] = "PROPOSED"
+                    tgt.pop("verification", None)
+                    tgt.pop("origin", None)
+                    interfaces[match] = tgt
+                tgt["realises"] = sorted(set(tgt["realises"]) | set(i["realises"]))
+                tgt["requirement_nodes"] = sorted(set(tgt["requirement_nodes"]) | {r}, key=lambda x: int(x[3:]))
+                ids.append(match)
+                continue
+            if d in ("ADAPT", "ADAPT_NEEDS_REVIEW"):
+                i["reuse"] = {"decision": "ADAPTED", "of": match, "change": json.dumps(ev.get("compatibility"))}
+                if d == "ADAPT_NEEDS_REVIEW":
+                    pending.append({"interface": i["id"], "adapts": match, "compatibility": ev.get("compatibility"),
+                                    "source": "SR-27"})
+            if i["id"] in interfaces:
+                problems.append(f"SR-08: interface id {i['id']} is defined twice")
+                continue
+            interfaces[i["id"]] = i
+            ids.append(i["id"])
+        per_node[r] = ids
+        if len(ids) > MAX_INTERFACES_PER_NODE:
+            needs_decomp.append(r)
+        for c in node.children:
+            visit(c)
+        state[r] = "DESIGNED"
+        stack.pop()
+        order_nodes.append(r)                          # post-order: children before parents
+
+    needs_decomp: list[str] = []
+    for root in graph.roots:
+        visit(root)
+    for n in graph.nodes:                              # nodes reachable only through depends_on cycles are visited too
+        visit(n)
+
+    ifs = list(interfaces.values())
+    seen: dict[tuple, str] = {}
+    for i in ifs:                                      # SR-08 and the duplicate guard (G12)
+        problems += sr08_interface(i)                  # status is PROPOSED here, so only keys and postconditions
+        k = (i["kind"], repr(normalise_signature(i["signature"])))
+        if k in seen:
+            problems.append(f"SR-08: {i['id']} duplicates {seen[k]} (same normalised signature)")
+        seen[k] = i["id"]
+    events, flows, ev_problems = derive_events(ifs)
+    problems += ev_problems
+    edges = derive_call_edges(ifs, flows, profile)
+    obligations = derive_obligations(graph, ifs, profile, order_nodes)
+    order = implementation_order(ifs, edges, profile, order_nodes)
+    n = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    comp = {
+        "artifact_type": "DesignCompilation", "schema_version": "1.0.0-draft.3", "project_id": project_id,
+        "version": version, "created_at": n.strftime("%Y-%m-%dT%H:%M:%S.") + f"{n.microsecond // 1000:03d}Z",
+        "produced_by": dict(produced_by or {"principal": dict(DESIGN_CONTROLLER)}),
+        "domain_profile": profile.domain,
+        "requirement_versions": [graph.nodes[x].requirement for x in sorted(graph.nodes, key=lambda x: int(x[3:]))],
+        "nodes": [_node_record(graph.nodes[x], state[x]) for x in sorted(graph.nodes, key=lambda x: int(x[3:]))],
+        "interfaces": sorted(ifs, key=lambda i: i["id"]),
+        "events": events,
+        "data_flows": [{"event": f["event"], "producer": f["producer"], "consumer": f["consumer"]} for f in flows],
+        "call_edges": edges,
+        "test_obligations": obligations,
+        "implementation_order": order,
+        "low_confidence_extractions": low_confidence(graph),
+    }
+    by_id = {i["id"]: i for i in ifs}
+    for f in comp["data_flows"]:                       # SR-01: computed, never declared
+        v = derive_flow_compat(comp, f)              # the comparator says BREAKING; the K5 flow enum says INCOMPATIBLE
+        f["compatibility"] = v if v in ("COMPATIBLE", "UNKNOWN") else "INCOMPATIBLE"
+        if f["compatibility"] == "INCOMPATIBLE":
+            problems.append(f"C10.5: flow {f['event']} {f['producer']} -> {f['consumer']} is INCOMPATIBLE")
+        elif f["compatibility"] == "UNKNOWN":         # not provable statically: an executed contract test decides
+            crit = sorted(set(by_id[f["producer"]].get("realises", [])) | set(by_id[f["consumer"]].get("realises", [])))
+            comp["test_obligations"].append({
+                "id": "TO-C-" + re.sub(r"[^A-Z0-9_-]+", "-", f"{f['producer'][3:]}-{f['consumer'][3:]}-{f['event']}".upper()),
+                "level": "CONTRACT" if "CONTRACT" in profile.test_levels else "INTEGRATION",
+                "interfaces": [f["producer"], f["consumer"]], "criteria": crit, "tier": 2,
+                "scenario_step": f"payload of {f['event']} produced by {f['producer']} is accepted by {f['consumer']}",
+                "contract": {"preconditions": [], "inputs": {}, "trigger": {"kind": "EVENT", "ref": f["event"]},
+                             "expected": {"events_emitted": [f["event"]]},
+                             "assertions": [{"subject": f"{f['consumer']} accepts {f['event']}", "operator": "EQUALS",
+                                             "expected": True}], "polarity": "POSITIVE", "cleanup": []}})
+    ids = [o["id"] for o in comp["test_obligations"]]
+    problems += [f"C10.6: obligation id {x} is not unique" for x in sorted({x for x in ids if ids.count(x) > 1})]
+    return CompileResult(comp, decisions, pending, needs_decomp, problems)
+
+
+def _place(i: Mapping[str, Any], r: str, node: Node) -> dict[str, Any]:
+    i = copy.deepcopy(dict(i))
+    i.setdefault("consumes", [])
+    i.setdefault("produces", [])
+    i.setdefault("reuse", {"decision": "NEW"})
+    i["status"] = "PROPOSED"                           # agents may set only PROPOSED (SR-08)
+    i.pop("verification", None)
+    crit = {c["id"] for c in node.criteria}
+    i["realises"] = sorted(c for c in i.get("realises", []) if c in crit) or sorted(i.get("realises", []))
+    i["requirement_nodes"] = sorted(set(i.get("requirement_nodes", [])) | {r}, key=lambda x: int(x[3:]))
+    return i
+
+
+def _node_record(n: Node, state: str) -> dict[str, Any]:
+    return {"id": n.id, "requirement": n.requirement, "children": list(n.children), "depends_on": list(n.depends_on),
+            "scenarios": [{"id": f"SC-{c['id'].rsplit('.', 1)[-1]}-{n.id}", "criterion": c["id"],
+                           "steps": [{"given": c.get("given", ""), "when": c.get("when", ""),
+                                      "then": c.get("then", "")}]} for c in n.criteria],
+            "sources": [{k: s[k] for k in ("source_id", "modality", "extraction", "confidence") if k in s}
+                        for s in n.sources],
+            "design_state": state, "implementation_state": "NOT_STARTED"}
+
+
+# ------------------------------------------------------------------------------------------------ C10.5
+def derive_events(ifs: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[dict], list[str]]:
+    """Events are the names interfaces produce or consume; the payload schema comes from a producer's declaration
+    (signature.event_schemas[e], or payload_schema of an EVENT_MESSAGE named e). A data flow exists for every
+    producer and consumer of the same event. An event no interface declares a schema for is a problem: compatibility
+    is computed, never assumed."""
+    prod: dict[str, list[str]] = {}
+    cons: dict[str, list[str]] = {}
+    schema: dict[str, Any] = {}
+    problems: list[str] = []
+    for i in sorted(ifs, key=lambda x: x["id"]):
+        sig = i.get("signature") or {}
+        for e in i.get("produces", []):
+            prod.setdefault(e, []).append(i["id"])
+        for e in i.get("consumes", []):
+            cons.setdefault(e, []).append(i["id"])
+        for e, s in (sig.get("event_schemas") or {}).items():
+            if e in i.get("produces", []) and isinstance(s, dict):
+                schema.setdefault(e, s)
+        if i["kind"] == "EVENT_MESSAGE" and isinstance(sig.get("payload_schema"), dict):
+            schema.setdefault(sig.get("name") or i["name"], sig["payload_schema"])
+    for i in ifs:                                      # consumer declarations only when no producer declares one
+        for e, s in ((i.get("signature") or {}).get("event_schemas") or {}).items():
+            if isinstance(s, dict):
+                schema.setdefault(e, s)
+    events = []
+    for e in sorted(set(prod) | set(cons)):
+        if e not in schema:
+            problems.append(f"C10.5: event {e} has no declared payload schema")
+            continue
+        events.append({"name": e, "payload_schema": schema[e]})
+    flows = [{"event": e, "producer": p, "consumer": c} for e in sorted(prod) for p in prod[e]
+             for c in cons.get(e, []) if p != c]
+    return events, flows, problems
+
+
+def derive_call_edges(ifs: Sequence[Mapping[str, Any]], flows: Sequence[Mapping[str, Any]],
+                      profile: Profile) -> list[list[str]]:
+    """C10.5: call edges derived from flows, [caller, callee]. The interface in the later layer of the profile calls
+    the one in the earlier layer (a UI producing a request event calls the API consuming it; an API writing an entity
+    calls the data layer); flows within one layer are asynchronous and give no call edge."""
+    kind = {i["id"]: i["kind"] for i in ifs}
+    out: set[tuple[str, str]] = set()
+    for f in flows:
+        lp, lc = profile.layer_of(kind[f["producer"]]), profile.layer_of(kind[f["consumer"]])
+        if lp > lc:
+            out.add((f["producer"], f["consumer"]))
+        elif lc > lp:
+            out.add((f["consumer"], f["producer"]))
+    return [list(e) for e in sorted(out)]
+
+
+# ------------------------------------------------------------------------------------------------ C10.6, C10.14
+_RAISES = re.compile(r"\b(error|errors|reject|rejected|rejects|refuse|refused|fail|fails|failed|invalid|denied|"
+                     r"raises?|exception)\b", re.I)
+_EMITS = re.compile(r"\b(emit|emits|emitted|publish|publishes|published|event|notif\w*|sends?)\b", re.I)
+_STATE = re.compile(r"\b(state|becomes|transitions?|stored|persist\w*|saved|recorded)\b", re.I)
+_NUM = re.compile(r"\b(within|tolerance|accurate|precision|error of|relative|absolute)\b", re.I)
+
+
+def _trigger(kind: str) -> str:
+    return {"UI_VIEW": "UI_ACTION", "CLI_COMMAND": "CLI", "EVENT_MESSAGE": "MESSAGE", "PROTOCOL_MESSAGE": "MESSAGE",
+            "JOB": "SCHEDULE", "DATA_PIPELINE_STAGE": "SCHEDULE"}.get(kind, "CALL")
+
+
+def _assertion(then: str, kinds: Sequence[str]) -> dict[str, Any]:
+    if _RAISES.search(then):
+        op = "RAISES"
+    elif "NUMERIC_ROUTINE" in kinds and _NUM.search(then):
+        op = "WITHIN_TOLERANCE"
+    elif _EMITS.search(then):
+        op = "EMITS"
+    elif _STATE.search(then):
+        op = "STATE_IS"
+    else:
+        op = "EQUALS"
+    a: dict[str, Any] = {"subject": "observable outcome of the trigger", "operator": op, "expected": then}
+    if op == "WITHIN_TOLERANCE":
+        a["tolerance"] = {}
+    return a
+
+
+def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]], profile: Profile,
+                       order_nodes: Sequence[str]) -> list[dict[str, Any]]:
+    """For every approved criterion: one tier-2 (acceptance) obligation per realising interface, at that interface's
+    level, and, when several interfaces realise it (JOINT, C10.19), one more tier-2 obligation over all of them at the
+    interaction's level (END_TO_END, INTEGRATION or PROTOCOL_CONFORMANCE). Given -> preconditions and fixtures (ancestor
+    obligations as fixtures), When -> trigger, Then -> assertions (C10.14 TEST_CONTRACT). One tier-1 UNIT obligation per
+    interface is given to builders. Tier-2 tests are written by the test-authoring session (C13.3), never builders."""
+    by_id = {i["id"]: i for i in ifs}
+    realisers: dict[str, list[str]] = {}
+    for i in ifs:
+        for c in i.get("realises", []):
+            realisers.setdefault(c, []).append(i["id"])
+    obls: list[dict[str, Any]] = []
+    node_obls: dict[str, list[str]] = {}
+    for r in reversed(order_nodes):                    # ancestors first: their obligations are the fixtures of children
+        node = graph.nodes[r]
+        fixtures = [o for a in graph.ancestors(r) for o in node_obls.get(a, [])]
+        for c in node.criteria:
+            rs = sorted(realisers.get(c["id"], []))
+            if not rs:
+                continue                               # SR-01 reports criteria_without_interface
+            groups = [[x] for x in rs] + ([rs] if len(rs) > 1 else [])
+            for g in groups:
+                kinds = [by_id[x]["kind"] for x in g]
+                level = profile.level_for(kinds)
+                oid = f"TO-{c['id'].rsplit('.', 1)[-1]}-{r[3:]}-{'-'.join(x[3:] for x in g)}"[:120]
+                oid = "TO-" + re.sub(r"[^A-Z0-9_-]+", "-", oid[3:].upper())
+                lead = next((x for x in g if by_id[x]["kind"] in USER_FACING), g[0])
+                obls.append({
+                    "id": oid, "level": level, "interfaces": list(g), "criteria": [c["id"]],
+                    "scenario_step": f"{c['id']}: given {c.get('given', '')}; when {c.get('when', '')}; "
+                                     f"then {c.get('then', '')}",
+                    "tier": 2, "fixtures_from": list(fixtures),
+                    "contract": {"preconditions": [c.get("given", "")], "fixtures": list(fixtures), "inputs": {},
+                                 "trigger": {"kind": _trigger(by_id[lead]["kind"]),
+                                             "ref": (by_id[lead].get("signature") or {}).get("operation")
+                                             or by_id[lead]["id"]},
+                                 "sequence": [c.get("when", "")], "expected": {},
+                                 "assertions": [_assertion(c.get("then", ""), kinds)],
+                                 "polarity": "NEGATIVE" if _RAISES.search(c.get("then", "")) else "POSITIVE",
+                                 "cleanup": []}})
+                node_obls.setdefault(r, []).append(oid)
+    for i in sorted(ifs, key=lambda x: x["id"]):
+        post = list((i.get("semantics") or {}).get("postconditions") or [])
+        obls.append({"id": "TO-U-" + i["id"][3:], "level": profile.level_for([i["kind"]]), "interfaces": [i["id"]],
+                     "criteria": list(i.get("realises", []))[:1] or [], "tier": 1,
+                     "contract": {"preconditions": list((i.get("semantics") or {}).get("preconditions") or []),
+                                  "inputs": {}, "trigger": {"kind": _trigger(i["kind"]), "ref": i["id"]},
+                                  "expected": {}, "assertions": [{"subject": i["id"], "operator": "EQUALS",
+                                                                  "expected": p} for p in post] or
+                                  [{"subject": i["id"], "operator": "EQUALS", "expected": "postcondition holds"}],
+                                  "polarity": "POSITIVE", "cleanup": []}})
+    return [o for o in obls if o["criteria"]]
+
+
+# ------------------------------------------------------------------------------------------------ C10.7
+def implementation_order(ifs: Sequence[Mapping[str, Any]], edges: Sequence[Sequence[str]], profile: Profile,
+                         order_nodes: Sequence[str]) -> list[dict[str, Any]]:
+    """Bottom-up order (P15 Alg. 3): callees before callers (call edges), then the profile's layer order, then the
+    post-order of the requirement nodes. Each step is the set of interfaces that become ready together in one layer."""
+    kind = {i["id"]: i["kind"] for i in ifs}
+    node_pos = {n: k for k, n in enumerate(order_nodes)}
+    first_node = {i["id"]: min((node_pos.get(n, len(node_pos)) for n in i.get("requirement_nodes", [])),
+                               default=len(node_pos)) for i in ifs}
+    callees: dict[str, set[str]] = {i["id"]: set() for i in ifs}
+    for a, b in edges:
+        if a in callees and b in callees:
+            callees[a].add(b)
+    done: set[str] = set()
+    steps: list[dict[str, Any]] = []
+    remaining = set(callees)
+    while remaining:
+        ready = sorted((x for x in remaining if callees[x] <= done),
+                       key=lambda x: (profile.layer_of(kind[x]), first_node[x], x))
+        if not ready:                                  # a call cycle: break it at the earliest layer, recorded
+            ready = sorted(remaining, key=lambda x: (profile.layer_of(kind[x]), first_node[x], x))[:1]
+        layer = profile.layer_of(kind[ready[0]])
+        batch = [x for x in ready if profile.layer_of(kind[x]) == layer]
+        steps.append({"step": len(steps) + 1, "interfaces": batch, "layer": profile.layer_name(kind[batch[0]])})
+        done |= set(batch)
+        remaining -= set(batch)
+    return steps
+
+
+def planning_tasks(compilation: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """C10.7 task plan: one IMPLEMENTATION task per order step (interfaces of one layer that become ready together),
+    depending on the steps of their callees; each carries its target interfaces, the realised child interfaces it may
+    use (D_r) and its tier-1 obligations. The scheduler (C03) creates the tasks; this is the plan it reads."""
+    step_of = {x: s["step"] for s in compilation["implementation_order"] for x in s["interfaces"]}
+    calls: dict[str, set[str]] = {}
+    for a, b in compilation.get("call_edges", []):
+        calls.setdefault(a, set()).add(b)
+    out = []
+    for s in compilation["implementation_order"]:
+        deps = sorted({step_of[b] for a in s["interfaces"] for b in calls.get(a, ()) if b in step_of} - {s["step"]})
+        out.append({"step": s["step"], "interfaces": list(s["interfaces"]), "layer": s["layer"], "depends_on_steps": deps,
+                    "realised_dependencies": sorted({b for a in s["interfaces"] for b in calls.get(a, ())}),
+                    "tier1_obligations": sorted(o["id"] for o in compilation["test_obligations"]
+                                                if o["tier"] == 1 and set(o["interfaces"]) & set(s["interfaces"])),
+                    "acceptance_obligations": sorted(o["id"] for o in compilation["test_obligations"]
+                                                     if o["tier"] == 2 and set(o["interfaces"]) & set(s["interfaces"]))})
+    return out
+
+
+def order_respected(compilation: Mapping[str, Any], task_steps: Iterable[int]) -> bool:
+    """AT-FR-AC-05: implementation tasks follow the compiled order (a task's step never precedes a callee's step)."""
+    seen: set[int] = set()
+    plan = {t["step"]: t for t in planning_tasks(compilation)}
+    for s in task_steps:
+        if not set(plan[s]["depends_on_steps"]) <= seen:
+            return False
+        seen.add(s)
+    return True
+
+
+__all__ = ["CompileResult", "CycleError", "LOW_CONFIDENCE", "MAX_INTERFACES_PER_NODE", "Node", "ProposedSynthesizer",
+           "RequirementGraph", "SpecSynthesizer", "Synthesizer", "compile_design", "derive_call_edges",
+           "derive_events", "derive_obligations", "elicitation_questions", "implementation_order", "low_confidence",
+           "order_respected", "planning_tasks", "requirement_graph"]

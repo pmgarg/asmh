@@ -12,6 +12,16 @@ dependencies = [
   "rfc3339-validator==0.1.4",
   "rfc3986-validator==0.1.1",
   "cryptography==51.0.1",      # WS-B S1.13.1/S1.13.2 encryption at rest (AESGCM, HKDF, key wrap); PyPI, Apache-2.0 OR BSD-3-Clause
+  # Phase 2 w1 (C08, LLD C08.1 "Tree-sitter symbol graph"): parser runtime and grammars; PyPI, MIT
+  "tree-sitter==0.27.0",
+  "tree-sitter-python==0.25.0",
+  "tree-sitter-c==0.24.2",
+  "tree-sitter-cpp==0.23.4",
+  "tree-sitter-javascript==0.25.0",
+  "tree-sitter-typescript==0.23.2",
+  "tree-sitter-go==0.25.0",
+  "tree-sitter-rust==0.24.2",
+  "tree-sitter-java==0.23.5",
 ]
 
 [project.scripts]

@@ -42,11 +42,11 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.arch.api import current_design_record, design_record_digest, register as capability_register
+from asmh.arch.api import (cli_only_criteria, current_design_record, derive_coverage, derive_flow_compat, design_record_digest,
+                           register as capability_register)
 from asmh.core.api import (RUNTIME_PHASE, Conflict, GuardContext, NotFound, PolicyDenied, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.policy.api import binds_digest, select_architecture
-from asmh.sched.schema_compat import compare as schema_compare
 from asmh.schemas.registry import k5
 
 RESEARCH_PLAN = "research_plan"
@@ -62,102 +62,7 @@ HIGH_RISK = ("MEDIUM", "HIGH", "CRITICAL")
 
 
 # ------------------------------------------------------------------------------------------------ SR-01 coverage
-def derive_flow_compat(comp: Mapping[str, Any], f: Mapping[str, Any]) -> str:
-    """C10.5 data-flow compatibility (reference semantic.derive_flow_compat)."""
-    ifs = {i["id"]: i for i in comp.get("interfaces", [])}
-    ps = ((ifs.get(f["producer"]) or {}).get("signature") or {}).get("event_schemas", {}).get(f["event"])
-    cs = ((ifs.get(f["consumer"]) or {}).get("signature") or {}).get("event_schemas", {}).get(f["event"])
-    if isinstance(ps, dict) and isinstance(cs, dict):
-        return schema_compare(ps, cs, "INPUT")[0]
-    ev = next((e for e in comp.get("events", []) if e.get("name") == f["event"]), {})
-    return "COMPATIBLE" if isinstance(ev.get("payload_schema"), dict) and ps is None and cs is None else "UNKNOWN"
-
-
-def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
-                    alternatives_approved: bool = False) -> dict[str, Any]:
-    """SR-01 design coverage, ported from the reference kernel (semantic.derive_coverage) without behaviour change."""
-    approved_criteria = list(approved_criteria)
-    ifs = comp["interfaces"]
-    obls = comp["test_obligations"]
-    iid = {i["id"] for i in ifs}
-    crit_if = {c for i in ifs for c in i.get("realises", [])}
-    crit_t2 = {c for o in obls if o.get("tier") == 2 for c in o.get("criteria", [])}
-    if_tested = {i for o in obls for i in o.get("interfaces", [])}
-    prod: dict[str, list] = {}
-    cons: dict[str, list] = {}
-    for i in ifs:
-        for e in i.get("produces", []):
-            prod.setdefault(e, []).append(i["id"])
-        for e in i.get("consumes", []):
-            cons.setdefault(e, []).append(i["id"])
-    dangling = [{"event": e["name"], "problem": "NO_PRODUCER"} for e in comp.get("events", []) if e["name"] not in prod]
-    dangling += [{"event": e["name"], "problem": "NO_CONSUMER"} for e in comp.get("events", [])
-                 if e["name"] not in cons and not any(i.get("external_consumer") for i in ifs
-                                                      if e["name"] in i.get("produces", []))]
-    order = [x for s in comp.get("implementation_order", []) for x in s["interfaces"]]
-    pos = {x: n for n, x in enumerate(order)}
-    viol = [f"{a}->{b}" for a, b in comp.get("call_edges", []) if a in pos and b in pos and pos[a] < pos[b]]
-    flows = [dict(f, compatibility=derive_flow_compat(comp, f)) for f in comp.get("data_flows", [])]
-    unknown = [f"{f['event']}:{f['producer']}->{f['consumer']}" for f in flows if f["compatibility"] != "COMPATIBLE"]
-    contract_tested = {(tuple(sorted(o["interfaces"]))) for o in obls if o.get("level") == "CONTRACT"}
-    unknown_untested = [u for u, f in zip(unknown, [f for f in flows if f["compatibility"] != "COMPATIBLE"])
-                        if tuple(sorted([f["producer"], f["consumer"]])) not in contract_tested]
-    no_contract = [o["id"] for o in obls if not o.get("contract") or not o["contract"].get("assertions")]
-    realisers: dict[str, set] = {}
-    for i in ifs:
-        for c in i.get("realises", []):
-            realisers.setdefault(c, set()).add(i["id"])
-    mismatch = sorted(c for c in approved_criteria if c in realisers and c in crit_t2 and not any(
-        o.get("tier") == 2 and c in o.get("criteria", []) and set(o.get("interfaces", [])) & realisers[c] for o in obls))
-    decl = {d.get("criterion"): d for d in comp.get("realisation_modes", []) if isinstance(d, dict)}
-    t2 = [o for o in obls if o.get("tier") == 2]
-    # CR-0018 (owner 2026-12-15 22:17 UTC): a criterion realised only by CLI_COMMAND interfaces (packaging, build and
-    # install scripts the service does not expose) is covered by a tier 1 obligation; its controller observation is the
-    # mandatory product-validation journey (CR-0017 cli step), never a protected test
-    cli_only = cli_only_criteria(comp)
-
-    def _covers(c, rs):
-        rs = set(rs)
-        return any(c in o.get("criteria", []) and rs <= set(o.get("interfaces", []))
-                   and (str(o.get("level", "")).strip().upper() in ("CONTRACT", "INTEGRATION", "E2E")
-                        or (len(rs) == 1 and set(o.get("interfaces", [])) == rs))
-                   for o in (obls if c in cli_only else t2))
-    resp_gap = []
-    for c in sorted(set(approved_criteria) & set(realisers)):
-        rs = realisers[c]
-        d = decl.get(c) or {}
-        if d.get("mode") == "ALTERNATIVE" and alternatives_approved and d.get("selected") and set(d["selected"]) <= rs:
-            need = set(d["selected"])
-        else:
-            need = rs
-        if _covers(c, need):
-            continue
-        resp_gap += [f"{c}:{r}" for r in sorted(need) if not _covers(c, [r])]
-    ac = set(approved_criteria)
-    dangling_refs = sorted({f"{o['id']}->{x}" for o in obls for x in o.get("interfaces", []) if x not in iid}
-                           | {f"{o['id']}->{c}" for o in obls for c in o.get("criteria", []) if approved_criteria and c not in ac}
-                           | {f"{i['id']}->{c}" for i in ifs for c in i.get("realises", []) if approved_criteria and c not in ac}
-                           | {f"{a}->{b}" for a, b in comp.get("call_edges", []) if a not in iid or b not in iid}
-                           | {f"order->{x}" for x in order if x not in iid})
-    if_ids = [i["id"] for i in ifs]
-    ob_ids = [o["id"] for o in obls]
-    dup = sorted({x for x in if_ids if if_ids.count(x) > 1} | {x for x in ob_ids if ob_ids.count(x) > 1}
-                 | {x for x in order if order.count(x) > 1})
-    missing_order = sorted(iid - set(order)) if ifs else []
-    d = {"criteria_without_interface": sorted(ac - crit_if),
-         "criteria_without_test_obligation": sorted(c for c in ac - crit_t2 if c not in cli_only
-                                                    or not any(c in o.get("criteria", []) for o in obls)),
-         "interfaces_without_criterion": sorted(i["id"] for i in ifs if not i.get("realises")),
-         "interfaces_without_test": sorted(iid - if_tested),
-         "dangling_events": dangling, "order_violations": viol,
-         "unresolved_low_confidence": [x["source_id"] for x in comp.get("low_confidence_extractions", [])],
-         "dataflow_unknown": unknown, "dataflow_unknown_without_contract_test": unknown_untested,
-         "obligations_without_executable_contract": no_contract, "criterion_test_interface_mismatch": mismatch,
-         "criterion_responsibility_uncovered": resp_gap, "dangling_references": dangling_refs,
-         "duplicate_ids": dup, "interfaces_missing_from_order": missing_order}
-    d["verdict"] = "INCOMPLETE" if any(v for v in d.values()) else "COMPLETE"
-    # every key but `verdict` is a finding list (empty when COMPLETE): in-run checks, P07 and rework render them all
-    return d
+# derive_coverage and derive_flow_compat (C10.5, SR-01) come from asmh.arch.api: one copy, owned by C10 (phase 2 w1).
 
 
 def criteria_by_product_validation(comp: Mapping[str, Any], approved_criteria: Iterable[str]) -> list[str]:
@@ -362,18 +267,6 @@ def setting_reference_problems(view, project_id: str, comp: Mapping[str, Any]) -
                            f"with criteria including {cid}, and give the criterion a tier 2 obligation whose "
                            f"launch_settings names {n}")
     return out
-
-
-def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
-    """CR-0018: the criteria a design compilation realises only by CLI_COMMAND interfaces (packaging, build and install
-    scripts the service does not expose). The mandatory product-validation journey observes them; no protected test
-    and no build-task verification (T12) can."""
-    kind_of = {i["id"]: i.get("kind") for i in comp.get("interfaces", []) or ()}
-    realisers: dict[str, set] = {}
-    for i in comp.get("interfaces", []) or ():
-        for c in i.get("realises", []) or ():
-            realisers.setdefault(c, set()).add(i["id"])
-    return {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs)}
 
 
 def current_cli_only_criteria(view, project_id: str) -> set[str]:
