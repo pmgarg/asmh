@@ -18,6 +18,15 @@ reproduction steps"). This module closes that residual:
   reviewer who finds no criterion it violates records a SPEC_GAP triage, which routes the ticket to requirement clarification.
 * :func:`route_work_item` maps a ticket's root-cause route to the owner of the next step (builder repair, architect redesign,
   research question, requirement clarification, QA obligation repair). A passing test suite is never an input here.
+* Forms. ``REPLAY`` (above); ``NATIVE_REPLAY``: the recorded ``cli`` / ``call`` action of a command-line or library product, run
+  twice and judged by the native oracle of its class; ``SESSION_CHECK``: a defect the session itself re-checks (a QA journey or
+  check, a lifecycle phase, the packaging or integration comparison) has no action list of its own, so its executable form is that
+  check of a session of the same stage, read from the session's ``regressions`` (:func:`asmh.verify.journeys.exercised`).
+* Persistence: with an ``engine`` every change is one ``record:regression_scenario`` write by the verification controller (one
+  hash-chained event with the full after-state). Loading trusts nothing but the committed events: each entry must be the last
+  committed write of its record, made by the controller for this project, with an unchanged scenario digest and an unbroken
+  ``prev`` link over its own versions. An altered or older copy, or one written by anybody else, is refused (never skipped, never
+  reset): the whole suite does not load, so no session can run without the scenarios it should replay.
 """
 from __future__ import annotations
 
@@ -26,12 +35,17 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
 from asmh.verify.explorer_job import CONFIRMABLE, Recorder, confirm
 from asmh.verify.journeys import synth
-from asmh.verify.protected_store import CONTROLLER
+from asmh.verify.native_explorer import CLASSES as NATIVE_CLASSES, REPEATS, confirm_native, decode, encode
+from asmh.verify.protected_store import CONTROLLER, SCENARIO_LANGUAGE
 
 STEP_OPS = ("page", "click", "api", "restart")
+NATIVE_OPS = ("cli", "call")
+SCENARIO_RECORD = "regression_scenario"
+GENESIS = "sha256:" + "0" * 64
+FORMS = ("REPLAY", "NATIVE_REPLAY", "SESSION_CHECK")
 OUTCOMES = ("RECURRED", "NOT_RECURRED", "NOT_CHECKED")
 REVIEW_ROLES = frozenset({"qa", "reviewer", "owner"})
 ROUTE_OWNERS = {
@@ -64,6 +78,42 @@ def scenario_from_ticket(ticket: Mapping) -> dict:
           "steps": steps, "assertion": {"oracle": "DEFECT_ABSENT", "class": cls, "where": where}}
     sc["digest"] = _digest(sc)
     return sc
+
+
+def native_scenario(ticket: Mapping) -> dict | None:
+    """The NATIVE_REPLAY scenario of a crash, hang, exit or nondeterminism found on a CLI command or library function."""
+    if ticket.get("class") not in NATIVE_CLASSES:
+        return None
+    for s in ticket.get("reproduction") or []:
+        a = s.get("action") if isinstance(s, Mapping) else None
+        if isinstance(a, Mapping) and a.get("op") in NATIVE_OPS:
+            step = {k: copy.deepcopy(a[k]) for k in ("op", "command", "name", "fn", "args", "stdin") if k in a}
+            sc = {"id": str(ticket.get("regression_test")), "form": "NATIVE_REPLAY", "defect_key": ticket.get("defect_key"),
+                  "class": ticket["class"], "where": ticket.get("where"), "steps": [step],
+                  "assertion": {"oracle": "DEFECT_ABSENT", "class": ticket["class"], "where": ticket.get("where")}}
+            return {**sc, "digest": _digest(sc)}
+    return None
+
+
+def session_scenario(ticket: Mapping) -> dict:
+    """The SESSION_CHECK scenario: the session check of the ticket's stage that found the defect is its executable form."""
+    if not ticket.get("class") or not ticket.get("stage"):
+        raise ValidationError("a session check needs the ticket's defect class and stage")
+    sc = {"id": str(ticket.get("regression_test")), "form": "SESSION_CHECK", "defect_key": ticket.get("defect_key"),
+          "class": ticket["class"], "where": ticket.get("where"), "stage": ticket["stage"], "steps": [],
+          "assertion": {"oracle": "DEFECT_ABSENT", "class": ticket["class"], "where": ticket.get("where")}}
+    return {**sc, "digest": _digest(sc)}
+
+
+def scenario_for(ticket: Mapping) -> dict:
+    """The most direct executable form a ticket's recorded reproduction supports (every defect has one, FR-VR-38)."""
+    sc = native_scenario(ticket)
+    if sc is not None:
+        return sc
+    try:
+        return scenario_from_ticket(ticket)
+    except ValidationError:
+        return session_scenario(ticket)
 
 
 def _fields_now(rec: Recorder, control: str) -> list[str] | None:
@@ -133,14 +183,37 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
             "trajectory_digest": rec.head, "steps": len(ran)}
 
 
+def replay_native(scenario: Mapping, act: Callable[[dict], dict]) -> dict:
+    """Run a NATIVE_REPLAY scenario on a started CLI or library product: the recorded action, ``REPEATS`` times."""
+    if _digest({k: v for k, v in scenario.items() if k != "digest"}) != scenario.get("digest"):
+        raise ValidationError("regression scenario was changed after it was derived")
+    rec = Recorder(lambda a: encode(act(decode(a))))
+    for _ in range(REPEATS):
+        rec.act(copy.deepcopy(scenario["steps"][0]), "replay")
+    found, _ = confirm_native([{"class": scenario["class"], "at": [i]} for i in range(REPEATS)]
+                              if scenario["class"] != "NONDETERMINISTIC"
+                              else [{"class": "NONDETERMINISTIC", "at": list(range(REPEATS))}], rec)
+    # an action the new build does not offer (REFUSED, no command) or that was not measured never counts as fixed
+    ran = all("exit_code" in e["observation"] and e["observation"].get("status") != "UNKNOWN" for e in rec.entries)
+    return {"scenario": scenario["id"], "outcome": "RECURRED" if found else "NOT_RECURRED" if ran else "NOT_CHECKED",
+            "evidence": found[0]["evidence"] if found else [], "trajectory_digest": rec.head, "steps": len(rec.entries)}
+
+
 # ---------------------------------------------------------------------------------------------------------------- review
+STATUSES = ("PROPOSED", "REVIEWED", "SUBMITTED", "ADMITTED", "REJECTED")
+
+
 @dataclass
 class _Entry:
     scenario: dict
     ticket: dict
-    status: str = "PROPOSED"                 # PROPOSED -> REVIEWED -> ADMITTED | REJECTED
+    status: str = "PROPOSED"                 # PROPOSED -> REVIEWED -> (SUBMITTED ->) ADMITTED | REJECTED
     review: dict | None = None
     handle: str | None = None
+    approval: str | None = None              # the TEST_REVIEW approval of a SUBMITTED scenario
+    rid: str | None = None                   # persisted record id, its version and the digest of its last body
+    version: int = 0
+    head: str = GENESIS
 
 
 @dataclass
@@ -150,12 +223,51 @@ class RegressionSuite:
     clock: Callable[[], str]
     human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
     entries: dict[str, _Entry] = field(default_factory=dict)
+    engine: object | None = None             # a TransitionEngine: persisted (module docstring); None: in memory
+
+    def __post_init__(self):
+        if self.engine is None:
+            return
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            for p in view.projections(f"record:{SCENARIO_RECORD}"):
+                if p.data.get("project_id") == self.project_id:
+                    e = _load_entry(view, p, self.project_id)
+                    if e.scenario["id"] in self.entries:
+                        raise Conflict(f"two regression scenario records of {e.scenario['id']} (refused)")
+                    self.entries[e.scenario["id"]] = e
+
+    def _save(self, e: _Entry) -> None:
+        if self.engine is None:
+            return
+        rid = e.rid or new_id("art")
+        body = _body(e)
+        p = self.engine.put_record(SCENARIO_RECORD, rid, body, project_id=self.project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"rs:{self.project_id}:{e.scenario['id']}:{e.version}",
+                                   expected_version=e.version)
+        e.rid, e.version, e.head = rid, p.version, _digest(body)
+
+    def _change(self, e: _Entry, **over) -> None:
+        """Change an entry and persist it; memory never runs ahead of the committed record."""
+        before = {k: getattr(e, k) for k in over}
+        for k, v in over.items():
+            setattr(e, k, v)
+        try:
+            self._save(e)
+        except AsmhError:
+            for k, v in before.items():
+                setattr(e, k, v)
+            raise
 
     def propose(self, ticket: Mapping) -> dict:
-        sc = scenario_from_ticket(ticket)
+        sc = scenario_for(ticket) if self.engine is not None else scenario_from_ticket(ticket)
+        if ticket.get("project_id") not in (None, self.project_id):
+            raise ValidationError("a regression scenario is derived from a ticket of this project")
         if sc["id"] in self.entries:
             return copy.deepcopy(self.entries[sc["id"]].scenario)
-        self.entries[sc["id"]] = _Entry(sc, copy.deepcopy(dict(ticket)))
+        e = _Entry(sc, copy.deepcopy(dict(ticket)))
+        self._save(e)
+        self.entries[sc["id"]] = e
         return copy.deepcopy(sc)
 
     def _human(self, principal: Mapping) -> str:
@@ -176,13 +288,13 @@ class RegressionSuite:
         if decision == "ACCEPT":
             if not criterion or not obligation_id or not isinstance(requirement, Mapping):
                 raise ValidationError("an accepted regression scenario names its criterion, obligation and requirement version")
-            e.review = {"decision": "ACCEPT", "by": {"kind": "human", "id": who}, "reason": str(reason), "criterion": criterion,
-                        "obligation_id": obligation_id, "requirement": {"id": requirement["id"], "version": requirement["version"]},
-                        "at": self.clock()}
-            e.status = "REVIEWED"
+            r = {"decision": "ACCEPT", "by": {"kind": "human", "id": who}, "reason": str(reason), "criterion": criterion,
+                 "obligation_id": obligation_id, "requirement": {"id": requirement["id"], "version": requirement["version"]},
+                 "at": self.clock()}
+            self._change(e, review=r, status="REVIEWED")
         elif decision in ("REJECT", "SPEC_GAP"):
-            e.review = {"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason), "at": self.clock()}
-            e.status = "REJECTED"
+            self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason),
+                                    "at": self.clock()}, status="REJECTED")
         else:
             raise ValidationError("decision is ACCEPT, REJECT or SPEC_GAP")
         return copy.deepcopy(e.review)
@@ -207,14 +319,16 @@ class RegressionSuite:
                "criterion": r["criterion"], "requirement": dict(r["requirement"]), "interface": str(e.scenario["where"]),
                "mode": "BLACK_BOX",
                "contract": {"preconditions": ["product started from the exact build under validation"],
-                            "trigger": {"kind": "UI_ACTION" if any(s["op"] == "click" for s in e.scenario["steps"]) else "CALL",
+                            "trigger": {"kind": "UI_ACTION" if any(s["op"] == "click" for s in e.scenario["steps"]) else
+                                        "CLI" if any(s["op"] == "cli" for s in e.scenario["steps"]) else "CALL",
                                         "ref": str(e.scenario["where"])},
-                            "sequence": [canonical_json(s).decode() for s in e.scenario["steps"]],
+                            "sequence": [canonical_json(s).decode() for s in e.scenario["steps"]]
+                            or [f"the {e.scenario.get('stage')} session check of {e.scenario['class']}"],
                             "expected": {"outputs": {"defect_absent": e.scenario["class"]}},
                             "inputs": {}, "polarity": "NEGATIVE",
                             "assertions": [{"subject": "replay.outcome", "operator": "EQUALS", "expected": "NOT_RECURRED"}],
                             "cleanup": ["discard the product sandbox"]},
-               "body": {"language": "asmh-regression-scenario+json", "content_digest": bytes_digest(body),
+               "body": {"language": SCENARIO_LANGUAGE, "content_digest": bytes_digest(body),
                         "entry": e.scenario["id"]},
                "authoring": {"job_task_id": e.ticket.get("session_task_id") or _task_id(e.ticket),
                              "inputs_digest": _digest(e.ticket.get("reproduction")), "saw_candidate": False},
@@ -228,13 +342,88 @@ class RegressionSuite:
         rec, body = self.protected_test(scenario_id)
         h = store.admit(CONTROLLER, rec, body, obligation=obligation, approved_criteria=approved_criteria, critical=True)
         store.record_review(CONTROLLER, h, approval)
-        e = self.entries[scenario_id]
-        e.handle, e.status = h, "ADMITTED"
+        self._change(self.entries[scenario_id], handle=h, status="ADMITTED")
         return h
+
+    def submit(self, store, scenario_id: str, *, obligation: Mapping, approved_criteria: Iterable[str],
+               request_review: Callable[[str, Mapping], str]) -> str:
+        """A REVIEWED scenario enters the protected store as a critical test (PROPOSED there: it decides nothing yet) and its
+        TEST_REVIEW is requested; :meth:`bind_review` admits it once a human granted exactly this body."""
+        e = self.entries.get(scenario_id)
+        rec, body = self.protected_test(scenario_id)
+        try:
+            h = store.admit(CONTROLLER, rec, body, obligation=obligation, approved_criteria=approved_criteria, critical=True)
+        except Conflict:                     # admitted before a crash lost this suite's write: the same record and body
+            h = _handle_of(store, body)
+            if h is None:
+                raise
+        self._change(e, handle=h, approval=request_review(h, rec), status="SUBMITTED")
+        return h
+
+    def bind_review(self, store, scenario_id: str, approval: Mapping | None) -> str:
+        """The next state of a SUBMITTED scenario from its TEST_REVIEW approval as committed (None: not found, waits)."""
+        e = self.entries.get(scenario_id)
+        if e is None or e.status != "SUBMITTED":
+            raise ValidationError("not a SUBMITTED regression scenario")
+        if approval is None or approval.get("id") != e.approval:
+            return e.status
+        if approval.get("state") == "GRANTED":
+            if not store.usable_for_pass(e.handle):
+                store.record_review(CONTROLLER, e.handle, {k: v for k, v in approval.items() if k != "subject"})
+            self._change(e, status="ADMITTED")
+        elif approval.get("state") == "DENIED":
+            self._change(e, status="REJECTED")
+        elif approval.get("state") not in ("REQUESTED",):       # expired or stale: the human is asked again
+            self._change(e, status="REVIEWED", approval=None)
+        return e.status
 
     def admitted(self, scenario_id: str, store) -> bool:
         e = self.entries.get(scenario_id)
         return bool(e and e.status == "ADMITTED" and e.handle and store.usable_for_pass(e.handle))
+
+
+def _handle_of(store, body: bytes) -> str | None:
+    d = bytes_digest(body)
+    return next((r["handle"] for r in store.inventory(CONTROLLER, purpose="regression scenario recovery")
+                 if (r.get("file_digest") or r.get("body_digest")) == d), None)
+
+
+def _body(e: _Entry) -> dict:
+    return {"scenario_id": e.scenario["id"], "scenario": copy.deepcopy(e.scenario), "ticket": copy.deepcopy(e.ticket),
+            "status": e.status, "review": copy.deepcopy(e.review), "handle": e.handle, "approval": e.approval, "prev": e.head}
+
+
+def committed_writes(view: ReadView, record_type: str, rid: str, project_id: str) -> list[dict]:
+    """The committed after-states of one controller record, oldest first, checked against the event log: every write by the
+    verification controller for ``project_id`` and the projection equal to the last one (an altered or older projection, or a
+    foreign writer or project, is refused with Conflict)."""
+    etype = f"record:{record_type}"
+    states = []
+    for ev in view.record_provenance(etype, rid):
+        after = thaw(ev.payload).get("projection")
+        if not isinstance(after, Mapping) or not isinstance(after.get("data"), Mapping):
+            continue
+        if thaw(ev.envelope.get("actor")) != dict(CONTROLLER) or ev.envelope.get("project_id") != project_id:
+            raise Conflict(f"{etype} {rid} was not written by the verification controller of this project (refused)")
+        states.append(dict(after))
+    cur = view.projection(etype, rid)
+    if cur is None or not states or thaw(cur.data) != states[-1]["data"] or cur.version != states[-1].get("version", cur.version):
+        raise Conflict(f"{etype} {rid} is not its last committed write (altered or older copy, refused)")
+    return [s["data"] for s in states]
+
+
+def _load_entry(view: ReadView, p, project_id: str) -> _Entry:
+    head, d = GENESIS, None
+    for d in committed_writes(view, SCENARIO_RECORD, p.entity_id, project_id):
+        body = {k: v for k, v in d.items() if k != "project_id"}
+        if body.get("prev") != head:
+            raise Conflict(f"regression scenario record {p.entity_id}: broken version chain (refused)")
+        head = _digest(body)
+    sc = d.get("scenario") or {}
+    if _digest({k: v for k, v in sc.items() if k != "digest"}) != sc.get("digest") or d.get("scenario_id") != sc.get("id") \
+            or d.get("status") not in STATUSES:
+        raise Conflict(f"regression scenario record {p.entity_id}: scenario changed after it was derived (refused)")
+    return _Entry(sc, d["ticket"], d["status"], d.get("review"), d.get("handle"), d.get("approval"), p.entity_id, p.version, head)
 
 
 def _task_id(ticket: Mapping) -> str:

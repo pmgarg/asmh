@@ -1,0 +1,194 @@
+"""Phase 2 product validation inside the build loop (S2.8.1, S2.8.3, S2.7.4; FR-VR-34, FR-VR-35, FR-VR-38; LLD C13.23, C13.24).
+
+:class:`Phase2Product` is what :class:`asmh.verify.product_loop.ProductValidation` composes when the deployed phase is 2 or later
+(``phase=``); with phase 1 nothing here is reached. It adds to every session of :class:`ProductValidationService`:
+
+* **the runtime of the product's category** (:meth:`runner_for`): a CLI_TOOL whose manifest starts it by command name runs in the
+  CLI sandbox, a LIBRARY behind the TEST_HOST adapter in the test-host sandbox; every other product keeps the web sandbox;
+* **the exploratory validation job** (:meth:`extend`): after the session's own journeys, checks and phase 1 exploration, the
+  ``product_explorer`` job runs through the same recorded ``act()`` (browser and API adapters), or the native exploration for a
+  CLI or library product. Deterministic policy only: no model is called. The action budget is bounded; an exhausted one is
+  INCOMPLETE, so the session is UNVERIFIABLE. Its confirmed findings join the session's findings, so each becomes a defect ticket
+  with the recorded reproduction steps. The job's input is derived from the manifest's declared surfaces only;
+* **regression replay** (same method): the scenario of every OPEN ticket and every ADMITTED scenario is replayed on the new build.
+  A recurrence is a finding (the ticket stays open, the session FAILS). An ADMITTED scenario that could not be replayed, or whose
+  protected body is not the scenario the suite holds, makes the session UNVERIFIABLE; for a ticket whose scenario no human admitted
+  yet, a replay that could not run leaves the phase 1 class-and-place re-check to decide (LLD C13.23, RV14-APV-b).
+
+A session without this record (an injected runner that did not run the job) is UNVERIFIABLE, never PASS: :meth:`verdict`.
+Trusted: the controller's recordings and the committed scenario records (:class:`RegressionSuite` refuses altered, older or foreign
+copies); the manifest is untrusted data."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.core.api import AsmhError, NotFound, canonical_json
+from asmh.verify.cli_runtime import CXX_IMAGE, cli_runner
+from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX_ACTIONS, PROFILE, ExplorationJob,
+                                      job_inputs)
+from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
+                                         native_inputs)
+from asmh.verify.protected_store import CONTROLLER
+from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native
+from asmh.verify.testhost_runtime import testhost_runner
+
+PHASE = 2                       # the phase whose deployment activates this module
+MAX_REPLAYS = 200               # replayed scenarios of one session; more is INCOMPLETE, never silently dropped
+EXPLORATION_FORMAT = "asmh-phase2-exploration/1"
+
+
+def native_adapter(manifest: Mapping) -> str | None:
+    """``CLI`` or ``TEST_HOST`` when the manifest describes a native product of that category, else None (web sandbox). The CLI
+    sandbox needs a startup that names a declared command; a CLI product with a startup command line is a web-sandbox product."""
+    prof = manifest.get("profile") if isinstance(manifest.get("profile"), Mapping) else {}
+    itf = manifest.get("interfaces") if isinstance(manifest.get("interfaces"), Mapping) else {}
+    start = manifest.get("startup") if isinstance(manifest.get("startup"), Mapping) else {}
+    adapters = set(prof.get("adapters") or [])
+    if prof.get("category") == "LIBRARY" and "TEST_HOST" in adapters and isinstance(itf.get("library"), Mapping):
+        return "TEST_HOST"
+    if prof.get("category") == "CLI_TOOL" and adapters == {"CLI"} and start.get("command_name"):
+        return "CLI"
+    return None
+
+
+@dataclass
+class Phase2Product:
+    engine: Any
+    clock: Callable[[], str]
+    human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
+    protected_store_of: Callable[[str], Any] = lambda _pid: None
+    explore_budget: int | None = None           # total actions of the web job (None: the job's own per-surface allowance and cap)
+    native_budget: int = DEFAULT_BUDGET
+
+    # ------------------------------------------------------------------ composition
+    def identity(self, manifest: Mapping | None) -> dict:
+        """What this phase adds to the product-validation environment identity: a session made without the job, with another
+        budget, or in another native toolchain image is not current."""
+        native = native_adapter(manifest) if manifest is not None else None
+        return {"exploration": EXPLORATION_FORMAT, "explore_budget": self.explore_budget, "native_budget": self.native_budget,
+                "adapter": native, "native_image": CXX_IMAGE if native else None}
+
+    def suite(self, project_id: str) -> RegressionSuite:
+        return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
+
+    def runner_for(self, manifest: Mapping, *, judge=None, extend=None) -> Callable | None:
+        a = native_adapter(manifest)
+        return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend) if a else None
+
+    # ------------------------------------------------------------------ inside one session
+    def extend(self, project_id: str, open_tests: Iterable[str], obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
+        """Run the exploratory job and the regression replays on the started product; ``obs`` is updated in place."""
+        if (obs.get("phases") or {}).get("START") != "PASS" or not isinstance(obs.get("exploration"), dict):
+            return                               # the lifecycle already failed: there is no running product to explore
+        native = native_adapter(manifest)
+        _fresh(act)
+        if native:
+            job = NativeExploration(act, native_inputs(manifest), budget=self.native_budget)
+        else:
+            job = ExplorationJob(act, job_inputs(manifest), budget=self.explore_budget)
+        rec = job.run()
+        ex = obs["exploration"]
+        known = {(f.get("class"), _base(f.get("where"))) for f in ex.get("findings") or []}
+        new = [dict(f) for f in rec["findings"] if (f["class"], _base(f.get("where"))) not in known]
+        ex["findings"] = list(ex.get("findings") or []) + new
+        ex["trajectory"] = list(ex.get("trajectory") or []) + [{"action": e["action"], "observation": e["observation"]}
+                                                               for e in job.recorder.entries]
+        ex["incomplete"] = bool(ex.get("incomplete")) or bool(rec["incomplete"])
+        ex["completed"] = not ex["incomplete"] or bool(ex["findings"])
+        ex["budget"] = int(ex.get("budget") or 0) + (self.native_budget if native else self.explore_budget
+                                                     or rec["sweep_actions"] + rec["adaptive_budget"])
+        ex["job"] = {k: rec.get(k) for k in ("profile", "inputs_digest", "complete", "incomplete", "actions", "refused_actions",
+                                             "trajectory_digest", "unconfirmed", "model_usage")}
+        ex["job"]["format"] = EXPLORATION_FORMAT
+        obs["replays"] = self._replays(project_id, set(open_tests), act, manifest)
+        known |= {(f["class"], _base(f.get("where"))) for f in new}
+        for r in obs["replays"].values():
+            if r["outcome"] == "RECURRED" and (r["class"], _base(r["where"])) not in known:
+                known.add((r["class"], _base(r["where"])))
+                ex["findings"].append({"class": r["class"], "where": r["where"], "mandatory": True, "source": "regression",
+                                       "scenario": r["scenario"], "reproduction": [{"action": dict(s)} for s in r["reproduction"]]})
+                ex["completed"] = True
+
+    def _replays(self, project_id: str, open_tests: set, act, manifest: Mapping) -> dict:
+        out: dict[str, dict] = {}
+        store = self.protected_store_of(project_id)
+        todo = []
+        for sid, e in sorted(self.suite(project_id).entries.items()):
+            admitted = e.status == "ADMITTED"
+            if e.scenario.get("form") == "SESSION_CHECK" or e.status == "REJECTED" or not (admitted or sid in open_tests):
+                continue
+            todo.append((sid, e, admitted))
+        for n, (sid, e, admitted) in enumerate(todo):
+            sc, problem = e.scenario, None
+            if admitted:
+                problem, admitted = _admission(store, e)
+            if n >= MAX_REPLAYS:
+                r, problem = {"outcome": "NOT_CHECKED"}, "the session's replay budget is spent"
+            else:
+                _fresh(act)
+                r = replay_native(sc, act) if sc.get("form") == "NATIVE_REPLAY" else replay(sc, act, job_inputs(manifest))
+            if admitted and r["outcome"] == "NOT_CHECKED" and problem is None:
+                problem = "the admitted regression test could not be exercised on this build"
+            out[sid] = {**r, "scenario": sid, "class": sc["class"], "where": sc.get("where"), "reproduction": sc["steps"],
+                        "admitted": admitted, "problem": problem}
+        return out
+
+    def verdict(self, obs: Mapping, v: Mapping) -> dict:
+        """The session verdict with this phase's own fail-closed reasons (a definite FAIL stays FAIL)."""
+        why = []
+        if (obs.get("phases") or {}).get("START") == "PASS":
+            if ((obs.get("exploration") or {}).get("job") or {}).get("format") != EXPLORATION_FORMAT:
+                why.append("exploratory validation job: NOT_RUN (phase 2, FR-VR-34)")
+            bad = sorted(f"{sid}: {r['problem']}" for sid, r in (obs.get("replays") or {}).items() if r.get("problem"))
+            if bad:
+                why.append(f"regression replay: NOT_RUN for {bad[:5]}")
+        if not why:
+            return dict(v)
+        return {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "reasons": list(v["reasons"]) + why}
+
+    def regressions(self, regs: Mapping[str, str], obs: Mapping) -> dict:
+        """The session's per-ticket regression answers with the replay's: a recurrence always counts, a replay that ran is
+        stronger than the class-and-place re-check, and one that did not run never turns an answer into 'fixed'."""
+        out = dict(regs)
+        for sid, r in (obs.get("replays") or {}).items():
+            if sid in out and (r["outcome"] == "RECURRED" or (r["outcome"] == "NOT_RECURRED" and out[sid] != "RECURRED")):
+                out[sid] = r["outcome"]
+        return out
+
+    def propose(self, project_id: str, tickets: Iterable[Mapping]) -> list[str]:
+        """Derive and persist the regression scenario of each ticket that has none (idempotent)."""
+        suite, out = self.suite(project_id), []
+        for t in tickets:
+            if t.get("regression_test") not in suite.entries:
+                out.append(suite.propose(t)["id"])
+        return out
+
+
+def _base(where) -> str:
+    return str(where or "").replace(" (invalid input)", "")
+
+
+def _fresh(act: Callable[[dict], dict]) -> None:
+    """A running product before the next independent run: restart, and start again when it does not come back."""
+    act({"op": "restart"})
+    if act({"op": "probe", "what": "health"}).get("status") != "PASS":
+        act({"op": "start"})
+
+
+def _admission(store: Any, e) -> tuple[str | None, bool]:
+    """(problem, still admitted) of an ADMITTED scenario from the protected store itself: STALE or disputed there means it needs
+    a new review (it then counts like an unadmitted one); a missing or different body is a problem."""
+    if store is None:
+        return "no protected test store is composed", True
+    try:
+        if not store.usable_for_pass(e.handle):
+            return None, False
+        body = store.read_body(CONTROLLER, e.handle, purpose="regression replay (FR-VR-38)")
+    except (NotFound, AsmhError) as x:
+        return f"the protected test store does not serve it: {type(x).__name__}", True
+    return (None if body == canonical_json(e.scenario) else "the protected body is not this scenario"), True
+
+
+__all__ = ["ADAPTIVE_ACTIONS_PER_SURFACE", "ADAPTIVE_MAX_ACTIONS", "EXPLORATION_FORMAT", "NATIVE_PROFILE", "PHASE", "PROFILE",
+           "Phase2Product", "REPEATS", "native_adapter"]

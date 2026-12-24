@@ -52,7 +52,7 @@ def manifest():
                     "oracles": ["EXPECTED_OUTPUT", "NUMERICAL", "DIFFERENTIAL"]},
         "build": {"command": ["sh", "build.sh"], "artifact": "dist/numstat.tar.gz"}, "install": {"script": "install.sh"},
         "startup": {"command_name": "numstat", "args": ["--version"]}, "readiness": {}, "dependencies": [],
-        "interfaces": {"cli": [{"name": "numstat", "path": "numstat"}], "pages": {}, "api": [], "page_views": {}, "devices": []},
+        "interfaces": {"cli": [{"name": "numstat", "argv": ["{target}/numstat"]}], "pages": {}, "api": [], "page_views": {}, "devices": []},
         "journeys": [], "resource_budgets": {"cli_timeout_ms": 5000}, "monitoring": {}, "cleanup": {},
         "environment": {"network": "DENY_EXCEPT_DECLARED"},
         "checks": [
@@ -170,7 +170,7 @@ def test_correct_cli_product_passes(tmp_path, stage):
     sess = s.validate(snapshot(tmp_path), stage, REQV, environment=ENV)
     r = sess.record
     assert r["verdict"] == "PASS", r["reasons"]
-    assert all(c["verdict"] == "PASS" for c in r["checks"]) and len(r["checks"]) == 7
+    assert all(c["verdict"] == "PASS" for c in r["checks"]) and len(r["checks"]) == len(manifest()["checks"]) == 6
     bundle = s.store.get(CONTROLLER, "evidence", r["evidence_digest"], purpose="gate")
     assert bundle["separation"]["runtime"] == "CLI_PRODUCT_SANDBOX" and {o["action"]["op"] for o in bundle["observations"]} >= {"build", "install", "cli"}
 
@@ -193,3 +193,20 @@ def test_seeded_cli_defect_is_caught(tmp_path, variant):
     assert {c["failure_class"] for c in r["checks"] if c["id"] in failing} <= classes | {"WRONG_ANSWER"}
     assert classes & {c["failure_class"] for c in r["checks"] if c["id"] in failing}
     assert {t["where"] for t in tickets if t["class"] == "CHECK_FAILED"} >= failing
+
+
+def test_command_resolution_follows_the_declared_argv_contract():
+    """Trusts only the CR-0017 declaration: absent, the old ``path`` form, an image tool, a path outside the prefix and an
+    unavailable placeholder are all refused; declared arguments come before the action's own."""
+    def resolve(cli_decl):
+        sb = CliSandbox.__new__(CliSandbox)
+        sb.manifest = {"interfaces": {"cli": cli_decl}}
+        return CliSandbox._command(sb, "numstat")
+    assert resolve([{"name": "numstat", "argv": ["{target}/numstat", "--json"], "timeout_s": 3}]) == \
+        (["/opt/product/numstat", "--json"], 3000, None)
+    for bad in ([], [{"name": "numstat", "path": "numstat"}], [{"name": "numstat", "argv": []}],
+                [{"name": "numstat", "argv": ["/bin/sh"]}], [{"name": "numstat", "argv": ["sh"]}],
+                [{"name": "numstat", "argv": ["{target}/../../bin/sh"]}],
+                [{"name": "numstat", "argv": ["{target}/numstat", "{source}/x"]}]):
+        argv, _t, why = resolve(bad)
+        assert argv is None and why, bad

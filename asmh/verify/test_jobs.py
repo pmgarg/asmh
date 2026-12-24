@@ -149,6 +149,19 @@ def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, reque
         return _request_review(approvals, project_id, item, requested_by, required_role)
     return request
 
+
+def request_test_review(approvals: Any, state_store: Any, project_id: str, store: Any, handle: str) -> str:
+    """The controller's TEST_REVIEW request of one admitted test as the store holds it now (S2.8.3 regression scenarios): asked
+    afresh after an earlier request lapsed (the attempt counts the project's committed requests of this handle)."""
+    f = store.review_facts(CONTROLLER, handle, purpose="TEST_REVIEW request (FR-VR-06)")
+    with state_store.read() as u:
+        attempt = sum(1 for p in ReadView(u).projections("approval") if p.data.get("project_id") == project_id
+                      and (p.data.get("subject") or {}) == {"type": REVIEW_SUBJECT, "id": handle}
+                      and p.state not in LIVE_ASK)
+    return _request_review(approvals, project_id, {"handle": handle, "body_digest": f["body_digest"],
+                                                   "requirement": dict(f["requirement"])}, CONTROLLER, "reviewer", attempt=attempt)
+
+
 ORDER_KEY = "test_order"
 REWORK_RECORD = "test_rework"
 MAX_REWORK = 2          # CR-0016 revision 2: rework jobs per order key before the obligation escalates to the owner

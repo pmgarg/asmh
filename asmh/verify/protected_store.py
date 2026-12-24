@@ -157,6 +157,17 @@ def _launch_bound(record: Mapping) -> str | None:
     return LAUNCH.launch_configuration_digest(settings) if settings else None
 
 
+# S2.8.3 (FR-VR-38): the body language of a product regression scenario (asmh.verify.regression_scenarios). It is protected and
+# reviewed like any other critical test, but it is executed by product validation (every session replays it), never by the
+# verifier's pytest driver: it is not a file of a level 2 / 3 run, never makes an obligation ready (P07) and its review is
+# bound by the regression suite's own step.
+SCENARIO_LANGUAGE = "asmh-regression-scenario+json"
+
+
+def is_scenario(record: Mapping) -> bool:
+    return (record.get("body") or {}).get("language") == SCENARIO_LANGUAGE
+
+
 def _disk_bound(record: Mapping) -> str | None:
     """CR-0022: the disk expectation digest a TEST_REVIEW binds with the body (None: the test has no disk expectation)."""
     return DISK.disk_expectation_digest(record) if record.get("disk") is not None else None
@@ -252,30 +263,8 @@ class ProtectedTestStore:
         if problems:
             raise PolicyDenied("protected test refused", issues=problems)
         LAUNCH.validate_protected_test(rec)
-        # CR-0020: the launch settings the test asks for, against the APPROVED design's declared startup settings and
-        # its obligation's launch_settings (no declaration list supplied: only the default launch is admissible)
-        problems += LAUNCH.launch_problems(rec, obligation, configuration)
-        if LAUNCH.launch_settings(rec) and configuration is None:
-            problems.append("no approved design configuration supplied: a test with launch settings is refused (CR-0020)")
-        # CR-0022: the disk expectation is admissible, and a test of an obligation with expected side effects carries one
-        problems += DISK.disk_expectation_problems(rec)
-        if DISK.side_effects(obligation) and rec.get("disk") is None:
-            problems.append(f"obligation {obligation.get('id')} expects side effects: its BLACK_BOX test must declare "
-                            "the disk expectation the controller observes (CR-0022)")
-        dmine = _disk_bound(rec)
-        dother = sorted({str(_disk_bound(e.record)) for h, e in self._tests.items()
-                         if e.record.get("obligation_id") == rec.get("obligation_id") and self.usable_for_pass(h)}
-                        - {str(dmine)})
-        if dother:
-            problems.append(f"the usable tests of obligation {rec.get('obligation_id')} declare another disk expectation "
-                            f"({dother[0]}); every test of an obligation observes the same (CR-0022)")
-        mine = LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(rec))
-        other = sorted({LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(e.record))
-                        for h, e in self._tests.items() if e.record.get("obligation_id") == rec.get("obligation_id")
-                        and self.usable_for_pass(h)} - {mine})
-        if other:
-            problems.append(f"the usable tests of obligation {rec.get('obligation_id')} launch with configuration "
-                            f"{other[0]}; every test of an obligation launches the same way (CR-0020)")
+        if not is_scenario(rec):           # a scenario runs in the product sandbox, not under the test launcher
+            problems += self._launch_and_disk_problems(rec, obligation, configuration)
         if rec["criterion"].split(".")[0] != rec["requirement"]["id"]:
             problems.append("criterion belongs to another requirement than the test names")
         if rec.get("obligation_id") != obligation.get("id"):
@@ -291,6 +280,35 @@ class ProtectedTestStore:
         self._tests[handle] = _Entry(rec, bytes(body), handle, critical=critical,
                                      authored_by=dict(authored_by) if authored_by is not None else None)
         return handle
+
+    def _launch_and_disk_problems(self, rec: Mapping, obligation: Mapping, configuration) -> list[str]:
+        problems: list[str] = []
+        # CR-0020: the launch settings the test asks for, against the APPROVED design's declared startup settings and
+        # its obligation's launch_settings (no declaration list supplied: only the default launch is admissible)
+        problems += LAUNCH.launch_problems(rec, obligation, configuration)
+        if LAUNCH.launch_settings(rec) and configuration is None:
+            problems.append("no approved design configuration supplied: a test with launch settings is refused (CR-0020)")
+        # CR-0022: the disk expectation is admissible, and a test of an obligation with expected side effects carries one
+        problems += DISK.disk_expectation_problems(rec)
+        if DISK.side_effects(obligation) and rec.get("disk") is None:
+            problems.append(f"obligation {obligation.get('id')} expects side effects: its BLACK_BOX test must declare "
+                            "the disk expectation the controller observes (CR-0022)")
+        dmine = _disk_bound(rec)
+        dother = sorted({str(_disk_bound(e.record)) for h, e in self._tests.items()
+                         if e.record.get("obligation_id") == rec.get("obligation_id") and self.usable_for_pass(h)
+                         and not is_scenario(e.record)}
+                        - {str(dmine)})
+        if dother:
+            problems.append(f"the usable tests of obligation {rec.get('obligation_id')} declare another disk expectation "
+                            f"({dother[0]}); every test of an obligation observes the same (CR-0022)")
+        mine = LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(rec))
+        other = sorted({LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(e.record))
+                        for h, e in self._tests.items() if e.record.get("obligation_id") == rec.get("obligation_id")
+                        and self.usable_for_pass(h) and not is_scenario(e.record)} - {mine})
+        if other:
+            problems.append(f"the usable tests of obligation {rec.get('obligation_id')} launch with configuration "
+                            f"{other[0]}; every test of an obligation launches the same way (CR-0020)")
+        return problems
 
     def record_review(self, principal: Mapping, handle: str, approval: Mapping, *, purpose: str = "TEST_REVIEW"):
         """Bind a GRANTED TEST_REVIEW approval to a critical test (FR-VR-06). The store checks the approval's binding
@@ -452,7 +470,7 @@ class ProtectedTestStore:
         self._gate(principal, "dispute", "verification.dispute", obligation_id, {"controller"})
         out = []
         for h, e in sorted(self._tests.items()):
-            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h):
+            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h) and not is_scenario(e.record):
                 e.disputed = {**{str(k): v for k, v in dict(reason).items()}, "at": self.clock()}
                 out.append(h)
         return out
@@ -462,7 +480,8 @@ class ProtectedTestStore:
         Controller only (the failure route binds a failure to the exact tests that failed)."""
         self._gate(principal, "usable_tests", purpose, obligation_id, {"controller"})
         return [{"handle": h, "body_digest": bytes_digest(e.body)} for h, e in sorted(self._tests.items())
-                if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h)]
+                if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h)
+                and not is_scenario(e.record)]
 
     def disputes(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Disputed tests (no bodies): handle, obligation, body digest, requirement, the dispute. Controller only."""
@@ -495,7 +514,7 @@ class ProtectedTestStore:
         which qualification and acceptance refuse (CR-0024 C1/C2)."""
         self._gate(principal, "criterion_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "IN_PROCESS" and self.usable_for_pass(h)}
+                and e.record["mode"] == "IN_PROCESS" and self.usable_for_pass(h) and not is_scenario(e.record)}
 
     def blackbox_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
         """The BLACK_BOX test files of ONE criterion, for the controller's test driver only (candidate_blackbox: the
@@ -503,7 +522,8 @@ class ProtectedTestStore:
         as ``criterion_subset``."""
         self._gate(principal, "blackbox_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "BLACK_BOX" and self.usable_for_pass(h)}       # as criterion_subset (FR-VR-06)
+                and e.record["mode"] == "BLACK_BOX" and self.usable_for_pass(h)        # as criterion_subset (FR-VR-06)
+                and not is_scenario(e.record)}
 
     def status(self, handle: str) -> str:
         e = self._entry(handle)
@@ -526,7 +546,7 @@ class ProtectedTestStore:
         out: dict[str, bool] = {o: False for o in (wanted or [])}
         for h, e in self._tests.items():
             oid = e.record.get("obligation_id")
-            if wanted is not None and oid not in out:
+            if (wanted is not None and oid not in out) or is_scenario(e.record):
                 continue
             out[oid] = out.get(oid, False) or self.usable_for_pass(h)
         return dict(sorted(out.items()))
@@ -541,7 +561,7 @@ class ProtectedTestStore:
         out = {o: "MISSING" for o in wanted}
         for h, e in self._tests.items():
             oid = e.record.get("obligation_id")
-            if oid not in out or out[oid] == "READY":
+            if oid not in out or out[oid] == "READY" or is_scenario(e.record):
                 continue
             if self.usable_for_pass(h):
                 out[oid] = "READY"
@@ -653,7 +673,7 @@ class ProtectedTestStore:
         self._gate(principal, "awaiting_review", purpose, "*", {"controller"})
         out = []
         for h, e in sorted(self._tests.items()):
-            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and not is_scenario(e.record):
                 r = e.record["requirement"]
                 out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "criterion": e.record["criterion"],
                             "mode": e.record.get("mode"),

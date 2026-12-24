@@ -24,7 +24,8 @@ from asmh.arch.compiler import (CompileResult, CycleError, ProposedSynthesizer, 
 from asmh.arch.coverage import (check_submitted_report, cli_only_criteria, coverage_report,  # noqa: F401
                                 derive_coverage, satisfaction)
 from asmh.arch.profiles import PROFILES, Profile, check_profile_record, profile  # noqa: F401
-from asmh.arch.semantic import (compat_evidence, derive_flow_compat, derive_implementation_state,  # noqa: F401
+from asmh.arch.semantic import (analyzer_required, compat_analysis, compat_evidence, contract_digest,  # noqa: F401
+                                tool_covers, derive_flow_compat, derive_implementation_state,  # noqa: F401
                                 derive_interface_reuse, interface_change, schema_compat, sr08_interface)
 
 __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
@@ -36,7 +37,7 @@ __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "Cap
            "elicitation_questions", "order_respected", "planning_tasks", "requirement_graph", "spec_catalogue",
            "check_submitted_report", "cli_only_criteria", "coverage_report", "derive_coverage", "satisfaction",
            "PROFILES", "Profile", "check_profile_record", "profile",
-           "compat_evidence", "derive_flow_compat", "derive_implementation_state", "derive_interface_reuse",
+           "analyzer_required", "compat_analysis", "compat_evidence", "contract_digest", "tool_covers", "derive_flow_compat", "derive_implementation_state", "derive_interface_reuse",
            "interface_change", "schema_compat", "sr08_interface"]
 
 # Phase 2 (S2.2.2, S2.2.3): ADR rule checks and quality targets into the ARCHITECTURE and QUALITY gates

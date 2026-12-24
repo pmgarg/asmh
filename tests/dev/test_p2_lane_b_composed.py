@@ -1,5 +1,5 @@
 """Phase 2 lane B on the composed plane (S2.2.1 to S2.2.5, S2.5.1, S2.5.2, S2.6.5, S2.7.2, S2.7.5, S2.7.7; review R11,
-R12): one real store, one ControlPlane with phase=2, the production verification plane, a real Git host and the real
+R12): one real store, one ControlPlane with deployed_phase=2, the production verification plane, a real Git host and the real
 Docker verifier. The flow is driven through the proposal pipeline, the approval route, the plane's workers and the
 outbox; nothing is written by hand except the human decisions."""
 from __future__ import annotations
@@ -51,7 +51,7 @@ class Flow:
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
         store = InMemoryStateStore()
         self.p = p = IF.Platform(store, evidence=self.evidence, policy_engine=IF._policy_engine(registry, store),
-                                 **({"phase": phase} if phase else {}))
+                                 **({"deployed_phase": phase} if phase else {}))
         self.acks = []
         original = IF.to_requirements
 

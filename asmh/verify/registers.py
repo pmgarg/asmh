@@ -133,6 +133,10 @@ COMPARATORS = {
     "verify.recovery_qualification:accuracy_report": "qualifying",   # S1.9.5: only real, human-labelled, owner threshold
     "verify.protected_store:ProtectedTestStore.usable_for_pass": True,
     "verify.integration:integration_current": True,
+    # phase 2 (S2.8.1, S2.8.3, S2.7.4)
+    "verify.phase2_product:Phase2Product.verdict": "PASS",
+    "verify.regression_scenarios:replay_native": "NOT_RECURRED",
+    "verify.abi_analyzer:classify_abidiff": "COMPATIBLE",
     "verify.integration:merge_tree_passes": True,
     "verify.system:SystemVerification._judge": "PASS",
     "verify.disk:judge": "PASS",                       # CR-0022: the controller's disk observation decision
@@ -177,6 +181,10 @@ NOT_DECISIONS = {
     "verify.oracles:_visual": "as above",
     "verify.oracles:_security": "as above",
     "verify.oracles:_differential": "as above",
+    **{f"verify.cli_runtime:CliSandbox.{m}": "an observation of a command-line product, as the ProductSandbox ones below"
+       for m in ("_install", "_logs", "_probe", "_start")},
+    **{f"verify.testhost_runtime:TestHostSandbox.{m}": "an observation of a library behind the test host, as the ones below"
+       for m in ("_compile_host", "_probe", "_start")},
     "verify.product_runtime:ProductSandbox._build": "an observation of the product; runtime_verdict and derive_product_verdict decide",
     "verify.product_runtime:ProductSandbox._install": "as above",
     "verify.product_runtime:ProductSandbox._cli": "as above (CR-0017: a declared CLI command; the journey decides)",
