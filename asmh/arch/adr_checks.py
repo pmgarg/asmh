@@ -9,8 +9,10 @@ architecture package. `compile_checks` turns each into a `Check` registered with
   forbidden?: [{from, to}], independent?: [[prefix, ...]]}`. Layers are ordered top to bottom: a module may import
   only its own layer or a layer below it; `forbidden` pairs never import each other in the stated direction;
   `independent` groups never import one another. The import graph comes from the Python AST of the repository
-  files (static and literal dynamic imports, relative imports resolved). An unparsable file is UNKNOWN for the
-  whole check (it might hide an import), never PASS.
+  files (static and literal dynamic imports, relative imports resolved, imports from a source folder such as src/ resolved to
+  its modules). An unparsable file is UNKNOWN for the whole check (it might hide an import), never PASS. So is a file of
+  another language (or of none that is known) that lies in a layer, a forbidden "from" or an independent group: nothing here
+  reads its imports, so the rule is UNVERIFIABLE over it.
 * CONTRACT_TEST (level 1 + level 2): level 1 compares the repository's OpenAPI operations with the compilation's
   API_OPERATION interfaces (every compiled method/path present); level 2 runs the spec's command (for example
   Schemathesis against the running product) through the verifier's sandbox runner port.
@@ -153,28 +155,38 @@ def suite_problems(adrs: Iterable[Mapping[str, Any]], suite: Iterable[Check]) ->
 
 # --------------------------------------------------------------------------------------------- layering
 def _module_of(path: str, root: str) -> str | None:
-    if not path.endswith(".py"):
-        return None
     p = path[len(root):] if root and path.startswith(root) else path
-    parts = p[:-3].strip("/").split("/")
+    parts = p.strip("/").split("/")
+    parts[-1] = parts[-1].rsplit(".", 1)[0] or parts[-1]
     if parts[-1] == "__init__":
         parts = parts[:-1]
     return ".".join(parts) if parts else None
 
 
+def unread_source(files: Mapping[str, str]) -> dict[str, str]:
+    """{path: language} of the files :func:`import_graph` does not read although they hold source or may (language "unknown")."""
+    from asmh.repo.api import source_language
+    return {p: lang for p, t in sorted(files.items()) if (lang := source_language(p, t)) not in (None, "python")}
+
+
 def import_graph(files: Mapping[str, str], root: str = "") -> tuple[dict[str, set[str]], list[str]]:
-    """{module: imported modules} and the unparsable files. Relative imports are resolved against the package."""
+    """{module: imported modules} of the Python files (also those a "#!" line makes Python) and the unparsable ones. Relative imports are
+    resolved against the package; an absolute import that names no module as such also stands for the modules it names from a folder
+    that is no package itself (src/shop/a.py is "src.shop.a" here and imported as "shop.a")."""
+    from asmh.repo.api import source_language
     g: dict[str, set[str]] = {}
-    bad = []
+    bad, packages = [], set()
     for path in sorted(files):
-        mod = _module_of(path, root)
+        mod = _module_of(path, root) if source_language(path, files[path]) == "python" else None
         if mod is None:
             continue
         try:
             tree = ast.parse(files[path])
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             bad.append(path)
             continue
+        if path.endswith("__init__.py"):
+            packages.add(mod)
         pkg = mod if path.endswith("__init__.py") else mod.rpartition(".")[0]
         deps: set[str] = set()
         for n in ast.walk(tree):
@@ -193,7 +205,15 @@ def import_graph(files: Mapping[str, str], root: str = "") -> tuple[dict[str, se
             elif isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("import_module", "__import__") \
                     and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
                 deps.add(n.args[0].value)
-        g[mod] = deps
+        g.setdefault(mod, set()).update(deps)              # a.py and a/__init__.py, or a.pyi, are one module: no import is dropped
+    alias: dict[str, set[str]] = {}
+    for m in g:
+        parts = m.split(".")
+        for i in range(1, len(parts)):
+            if ".".join(parts[:i]) not in packages:
+                alias.setdefault(".".join(parts[i:]), set()).add(m)
+    for deps in g.values():
+        deps.update(*(alias[d] for d in list(deps) if d not in g and d in alias))
     return g, bad
 
 
@@ -232,11 +252,14 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
         return {"verdict": "FAIL", "evidence": viol}
     if bad:
         return {"verdict": "UNVERIFIABLE", "evidence": [f"unparsable: {b}" for b in bad]}
-    if not g:
-        return {"verdict": "UNVERIFIABLE", "evidence": ["the repository has no Python module: nothing was checked"]}
     named = [(f"layer {L['name']}", L["modules"]) for L in layers] + \
         [(f"forbidden {f['from']} -> {f['to']}", [f["from"]]) for f in spec.get("forbidden") or []] + \
         [(f"independent {p}", [p]) for grp in spec.get("independent") or [] for p in grp]
+    if unread := [f"{n}: {p} ({lang}) is not read" for p, lang in unread_source(files).items() if (m := _module_of(p, spec.get("root", "")))
+                  for n, ps in named if any(_under(m, x) for x in ps)]:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only", *unread[:50]]}
+    if not g:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["the repository has no Python module: nothing was checked"]}
     if empty := [n for n, ps in named if not any(_under(m, p) for m in g for p in ps)]:
         return {"verdict": "UNVERIFIABLE", "evidence": [f"{n}: no module of the repository belongs to it" for n in empty]}
     return {"verdict": "PASS", "evidence": [f"{len(g)} modules, no layering violation"]}
@@ -290,8 +313,10 @@ def check_contract_static(openapi: Mapping[str, Any], compilation: Mapping[str, 
 
 # --------------------------------------------------------------------------------------------- execution
 def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: Mapping[str, Any] | None = None,
-              runner: Runner | None = None, metrics: Mapping[str, float] | None = None) -> dict[str, Any]:
-    """Execute one compiled check. Missing inputs or no runner give UNVERIFIABLE (never PASS)."""
+              runner: Runner | None = None, metrics: Mapping[str, float] | None = None,
+              unmeasured: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Execute one compiled check. Missing inputs or no runner give UNVERIFIABLE (never PASS). ``unmeasured``: why a metric the
+    controller knows is not in ``metrics`` for this tree."""
     s = c.spec
     out: dict[str, Any]
     if c.kind == "LAYERING":
@@ -321,7 +346,8 @@ def run_check(c: Check, *, files: Mapping[str, str] | None = None, compilation: 
             r = _run_command(s["command"], s, runner)
             val = (r.get("metrics") or {}).get(s["metric"]) if r["verdict"] == "PASS" else None
         if not _finite(val):
-            out = {"verdict": "UNVERIFIABLE", "evidence": [f"no measurement of {s['metric']}"]}
+            out = {"verdict": "UNVERIFIABLE", "evidence": [f"no measurement of {s['metric']}" + (
+                f": {why}" if (why := (unmeasured or {}).get(s["metric"])) else "")]}
         else:
             ok = (s.get("max") is None or val <= s["max"]) and (s.get("min") is None or val >= s["min"])
             out = {"verdict": "PASS" if ok else "FAIL",
@@ -365,4 +391,4 @@ def architecture_items(results: Iterable[Mapping[str, Any]], suite_gaps: Sequenc
 
 
 __all__ = ["KINDS", "Check", "adr_problems", "architecture_items", "canonical_path", "check_contract_static", "check_layering",
-           "compile_checks", "import_graph", "openapi_operations", "operation_of", "run_check", "spec_problems", "suite_problems"]
+           "compile_checks", "import_graph", "openapi_operations", "operation_of", "run_check", "spec_problems", "suite_problems", "unread_source"]
