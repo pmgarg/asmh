@@ -9671,12 +9671,27 @@
        "id": "tests/dev/test_cp30_dt01_required_when.py::test_a_run_with_no_recorded_start_is_refused_running_on_the_composed_plane",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_mr01_identity.py::test_a_routing_table_with_an_empty_or_invalid_model_identity_is_refused_and_no_plane_starts_a_run",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp30_mr01_identity.py::test_a_valid_routed_identity_starts_the_run_on_exactly_that_identity",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_cp30_at_l3b_runs.py::test_at_fr_mr_01_a_started_run_carries_provider_model_and_version_and_a_partial_model_is_refused",
        "scenario": "started-run-records-provider-model-and-version",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_mr01_identity.py::test_a_valid_routed_identity_starts_the_run_on_exactly_that_identity",
+       "scenario": "valid-routed-identity-recorded-on-the-started-run",
        "case": "sqlite"
       }
      ],
@@ -9690,6 +9705,31 @@
        "node": "tests/dev/test_cp30_dt01_required_when.py::test_a_run_with_no_recorded_start_is_refused_running_on_the_composed_plane",
        "scenario": "started-run-without-a-model-refused",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_mr01_identity.py::test_a_routing_table_with_an_empty_or_invalid_model_identity_is_refused_and_no_plane_starts_a_run",
+       "scenario": "empty-or-invalid-model-identity-refused-by-the-composed-routing-table",
+       "case": "empty-model-id-sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_mr01_identity.py::test_a_routing_table_with_an_empty_or_invalid_model_identity_is_refused_and_no_plane_starts_a_run",
+       "scenario": "empty-or-invalid-model-identity-refused-by-the-composed-routing-table",
+       "case": "blank-provider-sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_mr01_identity.py::test_a_routing_table_with_an_empty_or_invalid_model_identity_is_refused_and_no_plane_starts_a_run",
+       "scenario": "empty-or-invalid-model-identity-refused-by-the-composed-routing-table",
+       "case": "missing-version-sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_mr01_identity.py::test_a_routing_table_with_an_empty_or_invalid_model_identity_is_refused_and_no_plane_starts_a_run",
+       "scenario": "empty-or-invalid-model-identity-refused-by-the-composed-routing-table",
+       "case": "int-model-id-sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp30_mr01_identity.py::test_a_routing_table_with_an_empty_or_invalid_model_identity_is_refused_and_no_plane_starts_a_run",
+       "scenario": "empty-or-invalid-model-identity-refused-by-the-composed-routing-table",
+       "case": "unknown-model-id-sqlite"
       }
      ],
      "artefacts": [],
@@ -9705,13 +9745,13 @@
       "asmh/security/model_routes.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "owner decision 4 (2026-12-23; CR-0039 overlay) makes a run's model required once it starts, not in REQUESTED: a run started on the composed plane through the routing table carries provider, model id and version, a run record whose model lacks any of the three is refused by the K5 core-entity check, and a run with no recorded model is refused RUNNING on the composed ControlPlane (nothing committed); NOT proven: the K5 common model definition (frozen) accepts an empty provider/model id/version string, and the drafted fix approved by decision 4 does not cover it (needs its own CR); production writers take the model from the validated routing table (empty pins refused there) or the start request",
+     "verdict_reason": "owner decision 4 (2026-12-23; CR-0039 overlay) makes a run's model required once it starts, not in REQUESTED: a run started on the composed plane through the routing table carries provider, model id and version, a run record whose model lacks any of the three is refused by the K5 core-entity check, and a run with no recorded model is refused RUNNING on the composed ControlPlane (nothing committed); checkpoint 30 MR-01: the composed routing path (RoutedModels + routing_gate on the RunPlatform) refuses a routing table whose entry has an empty, blank, padded, missing, non-string or unpinned (any case) model identity or a blank profile pin (asmh.router.routing._check_entry, no served list needed) and an unknown (unserved) model, composing no run path (no run, route or routing record); NOT proven: the K5 common model definition (frozen) accepts an empty provider/model id/version string on a direct core-entity write and on a fixed model= port (PiTrial without routing=, never an evaluation trial); closing that needs its own CR",
      "independent_verdict": null,
      "limitations": [
-      "an empty-string provider/model id/version passes the frozen K5 model definition (no minLength) and the CR-0039 overlay; not refused by the plane's K5 check (needs a CR)"
+      "an empty-string provider/model id/version passes the frozen K5 model definition (no minLength) and the CR-0039 overlay on a direct core-entity write or a fixed model= port; the routing table path refuses it (needs a CR for the K5 check)"
      ],
      "blocked_on": "CR",
-     "review": "checkpoint 30 D2: REQUESTED limitation closed by owner decision 4; empty-string pins remain",
+     "review": "checkpoint 30 D2: REQUESTED limitation closed by owner decision 4; checkpoint 30 MR-01: routing-path identity refusal proven (tests/dev/test_cp30_mr01_identity.py); direct K5 empty-string pins remain",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
