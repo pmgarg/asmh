@@ -205,3 +205,20 @@ def test_a_cr_that_names_the_requirement_apart_from_the_part_never_qualifies(rep
     _cr(repo)                                             # positive control: the same part in FR-XX-01's own item
     r = _run(repo, _partial_map())
     assert r["status"] == "PART_DEFERRED", r
+
+
+def test_a_part_wrapped_over_the_lines_of_a_quoted_paragraph_qualifies(repo):
+    """Checkpoint 30: CR-0037 states each release part inside a quoted, wrapped list item ("> ... the same semantics\\n
+    >       failing the gate of a release (L02)."). The part is found across the line breaks once the quote markers are
+    read away, and still only inside the one item that names the requirement."""
+    words = PART.split()
+    wrapped = " ".join(words[:4]) + "\n>       " + " ".join(words[4:])
+    text = CR_TEXT.replace(f'("{PART}")', f'("{wrapped}")')
+    assert PART not in text
+    _cr(repo, text)
+    r = _run(repo, _partial_map())
+    assert r["status"] == "PART_DEFERRED" and r["acceptance_tests"][0]["deferred_part_problems"] == [], r
+    _cr(repo, text.replace("FR-XX-01 (", "FR-XX-02 (") + "\nThis record also names FR-XX-01 elsewhere.\n")
+    r = _run(repo, _partial_map())                        # negative: the wrapped part sits in another requirement's item
+    assert r["status"] != "PART_DEFERRED", r
+    assert any("together with the part's clause text" in x for x in r["acceptance_tests"][0]["deferred_part_problems"])

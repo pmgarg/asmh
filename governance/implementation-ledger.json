@@ -6169,7 +6169,13 @@
        "OWNER",
        "CR"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review",
+      "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused",
+      "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes"
+     ],
+     "cp30": "owner ledger request (checkpoint 30; builder status, the independent review decides): the rubric items are the owner's decision 10 (CR-0045, approved 2026-12-23) and are composed (ControlPlane.rubric_of), proven by the tests above; the 'fails the gate' clause of a release is deferred to phase 4 by CR-0037 (approved), reported as deferred, never passed."
     }
    ],
    "evidence_scope": "COMPONENT",
@@ -8387,7 +8393,11 @@
        "CR"
       ],
       "why": "the runner-reported environments half is composed (system.environments_of = test_plan.runner_environments, proven by the FR-VR-29 test); the WEB-* profile gate items in gate.evaluate are release-bound and wait on cp23-CR-DRAFT-D-release-bound-gate-items (FR-VR-29 held CR)."
-     }
+     },
+     "exercised": [
+      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped"
+     ],
+     "cp30": "owner ledger request (checkpoint 30; builder status, the independent review decides): the runner-reported environments half is composed and proven by the test above; the WEB-* profile gate items in gate.evaluate are the release part, deferred to phase 4 by CR-0037 (approved), reported as deferred, never passed."
     }
    ],
    "evidence_scope": "COMPONENT",
