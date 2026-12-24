@@ -544,7 +544,7 @@ FOREIGN_MANIFESTS = frozenset({
     "pnpm-lock.yaml", "bun.lockb", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
     "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "packages.config", "mix.exs",
     "pubspec.yaml", "Podfile", "vcpkg.json", "conanfile.txt", "conanfile.py", "deno.json", "deno.lock"})
-_FOREIGN_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
+FOREIGN_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
 
 
 def _pyproject_problems(path: Path) -> list[str]:
@@ -574,7 +574,7 @@ _NPM_FILES = _NPM_MANIFESTS | {"bun.lock", "bunfig.toml", ".npmrc", "npmrc", ".y
                                "rush.json", "deno.json", "deno.jsonc", "deno.lock"}
 
 
-def _npm_file(path: str) -> bool:
+def npm_file(path: str) -> bool:
     parts = path.lower().split("/")
     return parts[-1] in _NPM_FILES or parts[-1].endswith(".npmrc") or any(d in (".yarn", "node_modules") for d in parts[:-1])
 
@@ -584,8 +584,8 @@ def _npm_as_accepted(tree: Path, accepted: Mapping[str, str] | None) -> bool:
     if not accepted:
         return False
     now = {r: p for p in tree.rglob("*") for r in [p.relative_to(tree).as_posix()]
-           if (p.is_symlink() or p.is_file()) and not r.startswith(".git/") and _npm_file(r)}
-    return set(now) == {r for r in accepted if _npm_file(r)} and all(_is_accepted(p, accepted[r]) for r, p in now.items())
+           if (p.is_symlink() or p.is_file()) and not r.startswith(".git/") and npm_file(r)}
+    return set(now) == {r for r in accepted if npm_file(r)} and all(_is_accepted(p, accepted[r]) for r, p in now.items())
 
 
 def _is_accepted(p: Path, blob: str | None) -> bool:
@@ -606,7 +606,7 @@ def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subjec
             continue
         if npm_unchanged and p.name in _NPM_MANIFESTS:
             continue                                             # not new and not changed since the owner accepted the repository
-        if p.name in FOREIGN_MANIFESTS or _FOREIGN_RE.search(p.name):
+        if p.name in FOREIGN_MANIFESTS or FOREIGN_RE.search(p.name):
             problems.append(f"{rel}: a dependency manifest the controller does not mediate (unsupported ecosystem "
                             f"or installer): refused")
         elif p.name == "pyproject.toml":

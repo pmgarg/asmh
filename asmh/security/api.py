@@ -150,3 +150,6 @@ __all__ += ["scan_container", "container_pids", "scan_microvm"]
 from asmh.security.research_route import (EXPERIMENT_PROFILE as RESEARCH_EXPERIMENT_PROFILE,  # noqa: F401,E402
                                           ResearchEgress, experiment_plan_check, run_profile_of)
 __all__ += ["RESEARCH_EXPERIMENT_PROFILE", "ResearchEgress", "experiment_plan_check", "run_profile_of"]
+
+from asmh.security.outside_code import candidate_outside_code, new_outside_code  # noqa: E402  (review 4 D-8, FR-RL-01)
+__all__ += ["candidate_outside_code", "new_outside_code"]

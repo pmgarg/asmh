@@ -30,21 +30,25 @@ python3 -I tools/verify_baseline.py && python3 -I implementation/check_inventory
 ```
 
 ## Starting a control plane from phase 2 on
-The repository ships the control plane as a library; a deployment composes and starts it. From phase 2 on the owner decides the
-research sources, a research depth, a claim check, the requirement review and the stakeholder map with files they sign on their own
-machine (`tools/reviewer_cli.py`). The plane verifies those files against the reviewer register, so it needs the register and a directory:
+The repository ships the control plane as a library; a deployment starts it with one call. From phase 2 on two kinds of signed files
+decide on it: the policy bundle, which its author and a security reviewer signed, and the owner's decisions on the research sources, a
+research depth, a claim check, the requirement review and the stakeholder map, which people sign on their own machine
+(`tools/reviewer_cli.py`). The start needs a file that says whose signatures count (`tools/control_plane_deployment.example.json`):
 ```python
-from asmh.sched.api import owner_channel
-from asmh.sched.composition import ControlPlane
+from asmh.evals.deployment_start import start_control_plane
 
-channel = owner_channel("/srv/governance/governance/reviewers/register.json",   # the protected governance checkout, never a workspace
-                        "/var/lib/asmh/decisions", sandbox_roots=sandbox_roots)  # made for the control plane's account alone
-cp = ControlPlane(store, directory, clock, deployed_phase=2, sandbox_roots=sandbox_roots, **channel)
-cp.start()                                 # recovery; cp.startup_problems and the log `asmh.startup` name what is missing
-jobs = cp.maintenance(project_id)          # call jobs.run_due() regularly: it writes the packets and applies the signed files
+deployment = start_control_plane(
+    store, directory, clock, deployed_phase=2, sandbox_roots=sandbox_roots,
+    checkout=checkout,                            # the dispatched checkout: its own copies of the registers are never trusted
+    config_path="/etc/asmh/control-plane.json",   # default $ASMH_CONTROL_PLANE_CONFIG
+    dependencies="/etc/asmh/dependencies.json")   # default $ASMH_DEPENDENCY_CONFIG (tools/dependency_deployment.example.json)
+cp = deployment.cp                                # recovered, with the signed bundle in force; deployment.problems names what is missing
+jobs = cp.maintenance(project_id)                 # call jobs.run_due() regularly: it writes the packets and applies the signed files
 ```
-Neither path, nor a folder above it, may be writable by another account: a checkout made with umask 002 needs `chmod -R g-w`. A register
-held by a separate governance account is named with `register_owners=(uid,)`; the plane then only reads it.
+The start is refused without the signers' register, the reviewer register or a bundle that two registered people signed, and for a bundle
+that is older than one this store already had in force. Without the dependency file it starts, and no package reaches a project. Neither
+register, nor a folder above it, may be writable by another account: a checkout made with umask 002 needs `chmod -R g-w`. Registers held by
+a separate governance account are named with `"register_owners": [uid]` in the file; the plane then only reads them.
 
 For each project the plane writes `<directory>/<project>/research/packet.json`. The owner copies it, signs (for example
 `reviewer_cli.py research-catalog --packet packet.json --catalog catalog.yaml --out catalog.json --credential-file KEY`) and puts only the

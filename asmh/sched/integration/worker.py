@@ -14,7 +14,7 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
   ``ControlPlane.trajectory_of``), the unreviewed MANDATORY trajectory-constraint FAILs over the controller event log;
 * ``undeclared_dependencies``: the port ``undeclared_dependencies_of(task_id, candidate)`` (C19.5 dependency admission);
   without it, every dependency manifest the candidate changed against its merge base with the target counts as never
-  admitted (fail closed; nothing changed = nothing undeclared);
+  admitted (fail closed; nothing changed = nothing undeclared); ``outside_code_of`` (from phase 2) adds the forms that are no manifest;
 * ``constraint_graph``: the port ``constraint_graph_of(task_id, tree)``; without it, a task whose requirements carry
   prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None). Phase 1 composes
   ``ProductValidation.prohibition_review`` (CR-0017: the human judged source review of this merge tree);
@@ -91,7 +91,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None,
                  dependency_subject: Mapping | None = None,
                  platform_trajectory_of: Callable[[str], list] | None = None,
-                 quality_targets_of: Callable[[str, str, str], list] | None = None) -> MergeChecks:
+                 quality_targets_of: Callable[[str, str, str], list] | None = None,
+                 outside_code_of: Callable[[Any, str, str], list] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -198,6 +199,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
             return [Reason(CHECK_ERROR, "no dependency admission reader and no repository host composed (fail closed)")]
         try:
             changed = host.changed_paths(host.head(target_branch), cand)
+            outside = list(outside_code_of(host, host.head(target_branch), cand)) if outside_code_of is not None else []
         except AsmhError as e:
             return [Reason(CHECK_ERROR, f"the candidate's changes cannot be read ({type(e).__name__}): fail closed")]
         # B's section 9: the ROOT asmh.deps.json is the one sanctioned declaration of admitted dependencies; when a
@@ -205,7 +207,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         # below), so it is not "undeclared". Every other manifest, and any nested asmh.deps.json, is still flagged;
         # without a controller the root declaration is flagged too (nothing could verify it: fail closed)
         checked = dependency_check_of is not None and dependency_check_of(d.get("project_id")) is not None
-        return sorted(p for p in changed if is_dependency_manifest(p) and not (checked and p == DEPS_FILE))
+        return sorted(p for p in changed if is_dependency_manifest(p) and not (checked and p == DEPS_FILE)) + outside
 
     def requirements(task_id: str) -> list[dict]:
         d = data(task_id) or {}

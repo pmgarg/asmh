@@ -23,7 +23,7 @@ import io
 import subprocess
 import tarfile
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from asmh.core.interfaces.errors import ValidationError
 
@@ -96,6 +96,30 @@ def tree_id_of(entries: list[tuple[bytes, str, str]], like: str) -> str:
     return _tree_hash(algo, root).hex()
 
 
+def read_blobs(repo: Path | str, oids: Iterable[str], *, timeout: float = 120) -> dict[str, bytes]:
+    """{object id: content} of blobs of ``repo``, each hashed against its id."""
+    want = list(dict.fromkeys(oids))
+    contents: dict[str, bytes] = {}
+    if not want:
+        return contents
+    out = _git(Path(repo), "cat-file", "--batch", data="".join(f"{o}\n" for o in want).encode(), timeout=timeout)
+    i = 0
+    for oid in want:
+        nl = out.index(b"\n", i)
+        head = out[i:nl].decode(errors="replace").split(" ")
+        if len(head) != 3 or head[0] != oid or head[1] != "blob":
+            raise ValidationError(f"object {oid} is not a readable blob ({' '.join(head)[:80]})")
+        size = int(head[2])
+        body = out[nl + 1:nl + 1 + size]
+        if len(body) != size or out[nl + 1 + size:nl + 2 + size] != b"\n":
+            raise ValidationError(f"object {oid}: truncated")
+        if _obj(_algo(oid), b"blob", body).hex() != oid:
+            raise ValidationError(f"object {oid} does not hash to its id")
+        contents[oid] = body
+        i = nl + 2 + size
+    return contents
+
+
 def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[bytes, str, list[str]]:
     """(tar bytes, tree id, paths) of the tree of ``rev`` (a commit or tree id) in ``repo``: every tracked file with
     the exact bytes and mode of its blob, every symlink as a link, every submodule as an empty directory. No
@@ -114,24 +138,7 @@ def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[b
     if tree_id_of(listing, tree) != tree:
         raise ValidationError(f"the listing of tree {tree} does not hash to it")
     blobs = [oid for _p, mode, oid in listing if mode != "160000"]
-    contents: dict[str, bytes] = {}
-    if blobs:
-        out = _git(repo, "cat-file", "--batch", data="".join(f"{o}\n" for o in dict.fromkeys(blobs)).encode(),
-                   timeout=timeout)
-        i = 0
-        for oid in dict.fromkeys(blobs):
-            nl = out.index(b"\n", i)
-            head = out[i:nl].decode(errors="replace").split(" ")
-            if len(head) != 3 or head[0] != oid or head[1] != "blob":
-                raise ValidationError(f"object {oid} is not a readable blob ({' '.join(head)[:80]})")
-            size = int(head[2])
-            body = out[nl + 1:nl + 1 + size]
-            if len(body) != size or out[nl + 1 + size:nl + 2 + size] != b"\n":
-                raise ValidationError(f"object {oid}: truncated")
-            if _obj(algo, b"blob", body).hex() != oid:
-                raise ValidationError(f"object {oid} does not hash to its id")
-            contents[oid] = body
-            i = nl + 2 + size
+    contents = read_blobs(repo, blobs, timeout=timeout)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT, encoding="utf-8",
                       errors="surrogateescape") as t:

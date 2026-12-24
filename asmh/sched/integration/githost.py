@@ -22,9 +22,9 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import Conflict, ValidationError, tree_archive
+from asmh.core.api import Conflict, ValidationError, read_blobs, tree_archive
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -136,7 +136,7 @@ class GitHost:
 
     def changed_paths(self, target_revision: str, candidate: str) -> list[str]:
         """Paths the candidate changed since its merge base with the target revision (what a merge would bring in)."""
-        base = self._git("merge-base", _sha(target_revision, "target revision"), _sha(candidate, "candidate")).stdout.strip()
+        base = self.merge_base(target_revision, candidate)
         out = self._git("diff", "--name-only", "--no-renames", "-z", base, candidate).stdout
         return sorted(x for x in out.split("\0") if x)
 
@@ -144,6 +144,19 @@ class GitHost:
         """Every file path in ``tree`` (the exact merge tree), recursively."""
         out = self._git("ls-tree", "-r", "-z", "--name-only", _sha(tree, "tree")).stdout
         return sorted(x for x in out.split("\0") if x)
+
+    def merge_base(self, target_revision: str, candidate: str) -> str:
+        return self._git("merge-base", _sha(target_revision, "target revision"), _sha(candidate, "candidate")).stdout.strip()
+
+    def entries(self, commit: str) -> dict[str, tuple[str, str]]:
+        """{path: (mode, object id)} of every file, link and submodule of ``commit``."""
+        out = self._git("ls-tree", "-r", "-z", _sha(commit, "commit")).stdout
+        rows = (x.split("\t", 1) for x in out.split("\0") if x)
+        return {path: (meta.split()[0], meta.split()[2]) for meta, path in rows}
+
+    def blobs(self, oids: Iterable[str]) -> dict[str, bytes]:
+        """The content of the blobs, each checked against its id."""
+        return read_blobs(self.repo, oids)
 
     def regular_files(self, commit: str) -> dict[str, str]:
         """{path: blob id} of every regular file of ``commit`` (no links, no submodules)."""

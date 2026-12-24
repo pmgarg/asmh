@@ -17,7 +17,7 @@ from asmh.core.api import AsmhError, InMemoryStateStore
 from asmh.evals.reviewers import REGISTER_FORMAT
 from asmh.sched.api import owner_channel
 from asmh.sched.composition import ControlPlane
-from asmh.sched.owner_channel import _only_written_by
+from asmh.sched.owner_channel import only_written_by
 from tests.dev import test_integration_flow as IF
 from tests.dev.k5_fixtures import synthetic_owner_credential_file, synthetic_owner_key, typed_phrase
 from tests.dev.phase2_research_world import DIRECTORY
@@ -40,14 +40,25 @@ def register(tmp_path):
 
 
 def test_the_readmes_composition_starts_a_plane_without_a_problem(register, tmp_path, caplog):
-    (code,) = [b for b in re.findall(r"```python\n(.*?)```", (ROOT / "README.md").read_text(), re.S) if "owner_channel" in b]
-    code = code.replace("/srv/governance/governance/reviewers/register.json", str(register)).replace("/var/lib/asmh/decisions", str(tmp_path / "decisions"))
+    """With the real signed bundle of the package and the owners' real signer register (a copy of the protected one)."""
+    (code,) = [b for b in re.findall(r"```python\n(.*?)```", (ROOT / "README.md").read_text(), re.S) if "start_control_plane" in b]
+    signers, dep, conf = (register.parent / n for n in ("policy-signers.json", "dependencies.json", "control-plane.json"))
+    signers.write_bytes((ROOT / "governance/policies/policy-signers.json").read_bytes())
+    example = json.loads((ROOT / "tools/control_plane_deployment.example.json").read_text())
+    conf.write_text(json.dumps({**example, "policy_signers": str(signers), "reviewer_register": str(register),
+                                "decision_directory": str(tmp_path / "decisions")}))
+    dep.write_bytes((ROOT / "tools/dependency_deployment.example.json").read_bytes())
+    code = code.replace("/etc/asmh/control-plane.json", str(conf)).replace("/etc/asmh/dependencies.json", str(dep))
     ns = {"store": InMemoryStateStore(), "directory": DIRECTORY, "clock": IF.Clock(), "sandbox_roots": (str(tmp_path / "work"),),
-          "project_id": "prj_01J00000000000000000000000"}
-    with caplog.at_level(logging.WARNING, logger="asmh.startup"):
+          "project_id": "prj_01J00000000000000000000000", "checkout": ROOT}
+    with caplog.at_level(logging.WARNING):
         exec(compile(code, "README.md", "exec"), ns)
-    assert ns["cp"].startup_problems == [] and not [r for r in caplog.records if r.name == "asmh.startup"]
-    assert "research_decisions" in ns["jobs"].jobs and (tmp_path / "decisions").stat().st_mode & 0o777 == 0o700
+    try:
+        assert ns["deployment"].problems == [] and not [r for r in caplog.records if r.name in ("asmh.startup", "asmh.deployment")]
+        assert ns["cp"].policy_bundle_in_force()["version"] == "1.1.0-phase2.1" and ns["cp"].policy_bundle_problems() == []
+        assert "research_decisions" in ns["jobs"].jobs and (tmp_path / "decisions").stat().st_mode & 0o777 == 0o700
+    finally:
+        ns["deployment"].registry.close()
 
 
 def test_a_decision_signed_from_the_documented_directory_is_applied(plane, register, tmp_path):  # noqa: F811
@@ -125,5 +136,5 @@ def test_a_register_of_another_account_counts_only_when_that_account_is_named(re
     """`register_owners`: every folder above the register is judged too, so the accounts that hold them must be trusted ones."""
     holders = {p.stat().st_uid for p in (register, *register.resolve().parents)}
     with pytest.raises(AsmhError, match="can be written by another account"):
-        _only_written_by(register, {4242}, "x")
-    _only_written_by(register, holders | {4242}, "x")
+        only_written_by(register, {4242}, "x")
+    only_written_by(register, holders | {4242}, "x")

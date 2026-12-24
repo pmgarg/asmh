@@ -1,0 +1,7 @@
+{
+ "format": "asmh-control-plane-deployment/1",
+ "operations_project": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+ "policy_signers": "/srv/asmh/governance/policies/policy-signers.json",
+ "reviewer_register": "/srv/asmh/governance/reviewers/register.json",
+ "decision_directory": "/srv/asmh/owner/decisions"
+}

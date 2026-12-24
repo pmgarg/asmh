@@ -286,6 +286,12 @@ class QualifiedTrialRunner:
             "the plane reports no data-protection check (S1.13.1)"])())
         if dp_problems:
             raise PolicyDenied(f"trial {trial_id}: data protection: " + "; ".join(dp_problems), issues=dp_problems)
+        # review 4 D-5: from phase 2 the plane decides with a signed bundle whose rollback is refused after a restart
+        # (asmh.evals.deployment_start); a plane without one would only fail closed later, after the start line
+        if int(getattr(self.cp, "deployed_phase", 1) or 1) >= 2:
+            bundle = list(getattr(self.cp, "policy_bundle_problems", lambda: ["the plane reports no policy bundle check"])())
+            if bundle:
+                raise PolicyDenied(f"trial {trial_id}: " + "; ".join(bundle), issues=bundle)
         # checkpoint 24 round 4 (S1.18.1): no QA key, no qualified product validation: refused before the start line
         qa_problems = list(self.qa_signers.problems())
         if qa_problems:
