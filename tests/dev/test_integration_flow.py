@@ -3321,6 +3321,30 @@ def _replace_value(v, old, new):
     return new if v == old else v
 
 
+class _Phase2Reviewer:
+    """The phase 2 decisions of a SCRIPTED trial that the evaluation operator's frozen rule (CR-0012) leaves to a person,
+    decided by the synthetic reviewer: the test of a tier 1 obligation of the design compiler (the rule decides tier 2
+    only) and the design's requirement mapping (S2.5.2). Never composed for a real-model run. Everything else: `op`."""
+
+    def __init__(self, p, op):
+        self.p, self.op = p, op
+
+    def __getattr__(self, name):
+        return getattr(self.op, name)
+
+    def decide(self, a):
+        from asmh.evals.conductor import HumanDecision
+        subj = a.get("subject") or {}
+        if self.p.cp.design_compiler is not None:
+            if a.get("kind") == "REVIEW" and subj.get("type") == "design_mapping":
+                return HumanDecision(grant=True, principal=dict(REVIEWER))
+            if a.get("kind") == "TEST_REVIEW" and subj.get("type") == "protected_test" and self.p.protected_store(
+                    a["project_id"]).review_facts(PROTECTED_CONTROLLER, subj["id"], purpose="scripted trial test review"
+                                                  )["obligation_id"].startswith("TO-U-"):
+                return HumanDecision(grant=True, principal=dict(REVIEWER))
+        return self.op.decide(a)
+
+
 class TrialSourceReviewer:
     """The human source reviewer of a SCRIPTED trial (CR-0017 part 2): a CR-0021 trial spec carries the request's
     prohibitions, each checked by a person's judged review of the source; the evaluation operator never decides one
@@ -3335,17 +3359,6 @@ class TrialSourceReviewer:
 
     def decide(self, a):
         subj = a.get("subject") or {}
-        if a.get("kind") == "TEST_REVIEW" and self.p.cp.design_compiler is not None:
-            # phase 2: the operator's frozen rule (CR-0012) decides tests of tier 2 obligations only; the test of a tier 1
-            # obligation of the design compiler is a human reviewer's
-            facts = self.p.protected_store(a["project_id"]).review_facts(PROTECTED_CONTROLLER, subj["id"],
-                                                                         purpose="scripted trial test review")
-            if facts["obligation_id"].startswith("TO-U-"):
-                from asmh.evals.conductor import HumanDecision
-                return HumanDecision(grant=True, principal=dict(REVIEWER))
-        if a.get("kind") == "REVIEW" and subj.get("type") == "design_mapping":       # phase 2 (S2.5.2): a person confirms it
-            from asmh.evals.conductor import HumanDecision
-            return HumanDecision(grant=True, principal=dict(REVIEWER))
         if a.get("kind") != "REVIEW" or subj.get("type") != "judged_review":
             return self.op.decide(a)
         from asmh.verify.api import HumanJudgedReview
@@ -3821,6 +3834,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None
+    if not real:                                           # phase 2: decisions the operator leaves to a person
+        op = _Phase2Reviewer(p, op)
     reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
     p.source_reviewer = reviewer if source_review else None
     extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0

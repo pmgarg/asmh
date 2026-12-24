@@ -39,21 +39,21 @@ def test_complete_in_phase_1_without_semantic_assurance():
 
 
 def test_each_gap_blocks():
-    assert trace_report(full()[1:], [C1], cur)["unrealised_criteria"] == [C1]
-    assert trace_report([full()[0], full()[2]], [C1], cur)["unimplemented_interfaces"] == ["if-approve"]
+    assert trace_report(full()[1:], [C1], cur, phase=1)["unrealised_criteria"] == [C1]
+    assert trace_report([full()[0], full()[2]], [C1], cur, phase=1)["unimplemented_interfaces"] == ["if-approve"]
     nobeh = full()[:2] + [link("verifies", TEST, ("CRITERION", C1), behavioural="FAIL")]
-    assert trace_report(nobeh, [C1], cur)["criteria_without_behavioural_evidence"] == [C1]
-    assert trace_report(full(), [C1, C2], cur)["verdict"] == "INCOMPLETE"                       # C2 uncovered
+    assert trace_report(nobeh, [C1], cur, phase=1)["criteria_without_behavioural_evidence"] == [C1]
+    assert trace_report(full(), [C1, C2], cur, phase=1)["verdict"] == "INCOMPLETE"                       # C2 uncovered
     proposed = [dict(lk, validation={"status": "PROPOSED", "assurance": {"structural": "PASS"}}) for lk in full()]
-    assert trace_report(proposed, [C1], cur)["verdict"] == "INCOMPLETE"
-    assert trace_report([], [], cur)["verdict"] == "INCOMPLETE"                                # nothing approved
+    assert trace_report(proposed, [C1], cur, phase=1)["verdict"] == "INCOMPLETE"
+    assert trace_report([], [], cur, phase=1)["verdict"] == "INCOMPLETE"                                # nothing approved
 
 
 def test_stale_endpoint_never_counts():
     links = full()
     VERSIONS[("CODE_SYMBOL", "approve()")] = "4"                                              # code moved on
     try:
-        assert trace_report(links, [C1], cur)["unimplemented_interfaces"] == ["if-approve"]
+        assert trace_report(links, [C1], cur, phase=1)["unimplemented_interfaces"] == ["if-approve"]
     finally:
         VERSIONS[("CODE_SYMBOL", "approve()")] = "3"
 
@@ -62,7 +62,7 @@ def test_discovered_only_links_are_reported_not_blocking():
     extra = link("verifies", TEST, ("CRITERION", C1), origin="INDEPENDENT_DISCOVERY", behavioural="PASS")
     extra["from"] = {"type": "TEST", "id": "t-other", "version": "1"}
     VERSIONS[("TEST", "t-other")] = "1"
-    r = trace_report(full() + [extra], [C1], cur)
+    r = trace_report(full() + [extra], [C1], cur, phase=1)
     assert r["verdict"] == "COMPLETE" and r["discovered_not_proposed"] == [f"t-other -verifies-> {C1}"]
 
 
@@ -78,7 +78,7 @@ def test_guard_reads_approved_criteria_from_the_view_and_fails_closed():
     req = NS(data={"project_id": PRJ, "criteria": [C1]}, state="APPROVED")
     ctx = NS(machine="project", entity=NS(entity_id=PRJ, data={}), command=NS(project_id=PRJ),
              view=View([req], full()))
-    g = trace_guards(lambda view, pid: cur)["trace_report_complete"]
+    g = trace_guards(lambda view, pid: cur, phase=1)["trace_report_complete"]
     ok, why = g(ctx)
     assert ok and "COMPLETE" in why
     ctx.view = View([req], full()[:2])

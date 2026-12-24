@@ -198,7 +198,7 @@ def build_project() -> dict[str, Any]:
         op = f"POST /cost-centres/cc{i:02d}/claims/{{claim_id}}/decision"
         ifs.append(dict(iface0, id=f"IF-CC{i:02d}", name=f"decide a claim of CC-{i:02d}",
                         location=f"service/decisions/cc{i:02d}.py", realises=crits_of[rid],
-                        requirement_nodes=[f"RN-{i}"], signature={"operation": op},
+                        requirement_nodes=[f"RN-{i}"], signature={"operation": op, "event_in": f"IF-CC{i:02d}.requested", "event_out": f"IF-CC{i:02d}.done"},
                         semantics=dict(iface0["semantics"], operation=op, postconditions=[
                             f"the claim of CC-{i:02d} holds the decision", "one audit entry per decision"])))
         obs.append(dict(ob0, id=f"TO-CC{i:02d}", interfaces=[f"IF-CC{i:02d}"], criteria=crits_of[rid], tier=2,
@@ -208,18 +208,13 @@ def build_project() -> dict[str, Any]:
                 requirement_versions=[{"id": k, "version": v} for k, v in sorted(versions.items())],
                 implementation_order=[{"interfaces": [f"IF-CC{i:02d}" for i in range(N_REQUIREMENTS)],
                                        "layer": "api", "step": 1}])
-    rec_id = new_id("art")
-    rec = p.eng.put_record("design_compilation", rec_id, {"project_id": p.prj, "content": comp}, project_id=p.prj,
-                           actor=F.DESIGNER, idempotency_key="design-1", expected_version=0)
-    p.grant(p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
-                                "target": f"artifact/{rec_id}"},
-                                binds={"artifact_digests": [F.design_record_digest(rec.data)]},
-                                subject=("artifact", rec_id), requested_by=F.SVC, required_role="reviewer"),
-            F.REVIEWER)
-    F.DS.register_arch_checks(p.eng, p.prj, idempotency_key="arch-1")
-    # D's protected-test orders: one TEST_AUTHORING verification job per tier-2 obligation (SR-15)
+    comp["domain_profile"] = "GENERIC"
+    rec = p.cp.design_compiler.commit(p.prj, comp, by=F.DESIGNER, idempotency_key="design-1")
+    comp = F.thaw(rec.data)["content"]           # the obligations of both tiers and the order are the compiler's
+    p.cp.design_stage.step(p.prj)
+    # D's protected-test orders: one TEST_AUTHORING verification job per obligation (SR-15)
     orders = p.cp.protected_test_jobs({"tokens": 100000, "cost_usd": 1.0, "wall_seconds": 600}).order_missing(p.prj)
-    assert sum(o.get("action") == "ORDERED" for o in orders) == N_REQUIREMENTS, orders[:3]
+    assert sum(o.get("action") == "ORDERED" for o in orders) == len(comp["test_obligations"]) >= N_REQUIREMENTS, orders[:3]
     test_job = p.tasks("VERIFICATION_JOB")[0]
     F.protected_tests(p, comp)
     F.fire_project(p.eng, p.prj, "P07", actor=F.SVC, key="p07")

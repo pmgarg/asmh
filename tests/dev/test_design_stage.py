@@ -129,7 +129,8 @@ class World:
 
 
 def preds(**kw):
-    return DS.DesignStagePredicates(clock=lambda: NOW, **kw)
+    # the phase 1 fallbacks (reviewed manual records); the phase 2 route is tests/dev/test_phase2_design.py's
+    return DS.DesignStagePredicates(clock=lambda: NOW, **{"phase": 1, **kw})
 
 
 # ------------------------------------------------------------------------------------------------ differential

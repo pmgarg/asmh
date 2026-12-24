@@ -40,7 +40,8 @@ class World:
         if observe:
             self.observe(record()["id"], "TO-1")
         self.cv = CURRENT
-        self.m = TraceMaintainer(self.engine, current_of=self.current_of, evidence_store_of=lambda pid: self.ev,
+        # the phase 1 derivation and STRUCTURAL_ONLY fallback; phase 2 is tests/dev/test_p2_trace.py and test_p2_lane_b_composed.py
+        self.m = TraceMaintainer(self.engine, phase=1, current_of=self.current_of, evidence_store_of=lambda pid: self.ev,
                                  current_versions=lambda view, pid: self.cv, design_of=lambda view, pid: self.design,
                                  clock=lambda: AT)
 
@@ -74,7 +75,7 @@ class World:
     def report(self):
         with self.store.read() as u:
             v = ReadView(u)
-            return project_trace_report(v, PRJ, self.current_of(v, PRJ))
+            return project_trace_report(v, PRJ, self.current_of(v, PRJ), phase=1)
 
 
 @pytest.fixture(params=["memory", "sqlite"])

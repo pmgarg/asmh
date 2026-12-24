@@ -165,7 +165,7 @@ def test_at_fr_tg_08_register_entries_change_only_on_evidence_events_on_the_comp
 def _planner_before_any_cycle(p):
     """The integration flow's road to a LEASED PLANNING task (tests/dev/test_integration_flow.py to_planning), stopped
     BEFORE its planning cycle: requirements approved, design reviewed, the capability defined, no cycle derived."""
-    from tests.dev.test_integration_flow import (approved_requirement, fire_project, manual_design, to_design,
+    from tests.dev.test_integration_flow import (approved_requirement, fire_project, accepted_design, to_design,
                                                  to_requirements)
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
@@ -173,7 +173,7 @@ def _planner_before_any_cycle(p):
     p.fire("requirement", rid, "Q02")
     to_design(p)
     p.tick()
-    manual_design(p)
+    accepted_design(p)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")
     p.tick()
     planner = p.task_of("PLANNING")
@@ -223,7 +223,7 @@ def test_at_fr_sm_14_phase_1_fallback_paths_finish_with_their_approval_and_are_r
     import json as _json
     from tests.dev.test_integration_flow import (DESIGNER, REVIEWER, ROOT, DS, approved_requirement, compilation,
                                                  design_record_digest, fire_project, manual_design, to_requirements)
-    p = Platform(InMemoryStateStore())
+    p = Platform(InMemoryStateStore(), deployed_phase=1)
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
     p.grant(apr, OWNER)
@@ -264,7 +264,7 @@ def test_at_fr_sm_14_structural_only_and_single_version_fallbacks_refuse_the_wor
     task are never READY (T01 refused on capability_available, never a silent pass), while the same job kind with an
     assurance type available in phase 1 passes that guard."""
     from tests.dev.k5_fixtures import k5_task
-    p = Platform(InMemoryStateStore())
+    p = Platform(InMemoryStateStore(), deployed_phase=1)
     to_implementation(p)
 
     def t01_failures(**data):
