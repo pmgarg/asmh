@@ -452,6 +452,41 @@ def test_fa_j06_joint_and_alternative_coverage():
         assert d["verdict"] == want and d == RS.derive_coverage(comp, ["C1", "C2"], alternatives_approved=approved)
 
 
+def test_joint_criterion_over_ui_and_api_at_end_to_end_is_complete():
+    """Owner decision 5: END_TO_END, the K5 spelling of the reference's E2E, counts as joint coverage. It trusts only the
+    approved compilation's own obligations; a tier 1 obligation or one that misses a realiser still leaves the gap."""
+    RS, _ = _ref()
+
+    def comp(**kw):
+        c = _j06([dict({"id": "TO-1", "criteria": ["C1"], "interfaces": ["IF-A", "IF-B"], "level": "END_TO_END"}, **kw),
+                  {"id": "TO-2", "criteria": ["C2"], "interfaces": ["IF-B"]}])
+        c["interfaces"][0]["kind"], c["interfaces"][1]["kind"] = "UI_VIEW", "API_OPERATION"
+        return c
+    d = COV.derive_coverage(comp(), ["C1", "C2"])
+    assert d["verdict"] == "COMPLETE" and d["criterion_responsibility_uncovered"] == []
+    assert d == RS.derive_coverage(comp(level="E2E"), ["C1", "C2"]) == COV.derive_coverage(comp(level="E2E"), ["C1", "C2"])
+    assert COV.derive_coverage(comp(tier=1), ["C1", "C2"])["verdict"] == "INCOMPLETE"
+    assert COV.derive_coverage(comp(interfaces=["IF-A"]), ["C1", "C2"])["criterion_responsibility_uncovered"] == ["C1:IF-B"]
+
+
+@pytest.mark.parametrize("level", ["SYSTEM", "integration-ish", "PROTOCOL_CONFORMANCE", "END-TO-END", "UNIT", "", None])
+def test_rv13_j06_a_other_levels_are_still_not_joint(level):
+    """RV13-J06-a: nothing but the K5 spelling was added; every other level is INCOMPLETE as in the reference."""
+    RS, _ = _ref()
+    c = _j06([{"id": "TO-1", "criteria": ["C1"], "interfaces": ["IF-A", "IF-B"], "level": level},
+              {"id": "TO-2", "criteria": ["C2"], "interfaces": ["IF-B"]}])
+    d = COV.derive_coverage(c, ["C1", "C2"])
+    assert d["criterion_responsibility_uncovered"] == ["C1:IF-A", "C1:IF-B"] and d == RS.derive_coverage(c, ["C1", "C2"])
+
+
+def test_single_interface_end_to_end_obligation_is_as_in_the_reference():
+    RS, _ = _ref()
+    c = _j06([{"id": "TO-1", "criteria": ["C1"], "interfaces": [i], "level": "END_TO_END"} for i in ("IF-A",)]
+             + [{"id": "TO-2", "criteria": ["C1", "C2"], "interfaces": ["IF-B"], "level": "END_TO_END"}])
+    d = COV.derive_coverage(c, ["C1", "C2"])
+    assert d["verdict"] == "COMPLETE" and d == RS.derive_coverage(c, ["C1", "C2"])
+
+
 def test_coverage_report_is_k5_valid_bound_and_detects_seeded_gaps():
     n = Notes()
     comp = n.compile().compilation

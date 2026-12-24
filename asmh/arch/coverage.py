@@ -25,7 +25,9 @@ K5_LISTS = ("criteria_without_interface", "criteria_without_test_obligation", "i
             "dataflow_unknown", "dataflow_unknown_without_contract_test", "obligations_without_executable_contract")
 RELATIONAL_LISTS = ("criterion_test_interface_mismatch", "criterion_responsibility_uncovered", "dangling_references",
                     "duplicate_ids", "interfaces_missing_from_order")
-INTEGRATION_LEVELS = ("CONTRACT", "INTEGRATION", "E2E")
+# owner decision 5 of 2026-12-24: END_TO_END is the K5 spelling of the reference kernel's E2E (a divergence of form: one
+# level name). E2E stays as an alias so reference replays agree; no other level is admitted.
+INTEGRATION_LEVELS = ("CONTRACT", "INTEGRATION", "END_TO_END", "E2E")
 
 
 def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
