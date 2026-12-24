@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -53,6 +54,7 @@ PRODUCT_USER = "10001:10001"
 LIMITS = ("--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--pids-limit", "256")
 HARDENING = ("--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "none",
              "--user", PRODUCT_USER)
+_IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")           # a locally built image named by its content id is pinned too
 MAX_OUTPUT = 1024 * 1024
 EXCERPT = 4000
 DEFAULT_TIMEOUT_MS = 10_000
@@ -123,6 +125,7 @@ class CliSandbox:
     session: str = field(default_factory=lambda: "cli-" + uuid.uuid4().hex[:12])
     log: list = field(default_factory=list)
     artifact: str | None = None
+    mutant: object = None            # level 3 (asmh.verify.native_verify): the controller's one mutated file
     _work: Path | None = None
     _src_digests: dict | None = None
     _installed: bool = False
@@ -142,7 +145,7 @@ class CliSandbox:
         if r.returncode != 0 or not (self._work / "tool" / "runner").exists():
             raise ExecutorUnavailable(f"measuring runner did not compile: {r.stderr.decode(errors='replace')[-300:]}")
         # owner decision 8 (FR-VR-14): every container sees the candidate read-only; a build writes only into /out
-        _src, self._src_digests = candidate_view(self.snapshot, self._work / "src")
+        _src, self._src_digests = candidate_view(self.snapshot, self._work / "src", mutant=self.mutant)
         for d in ("out", "prefix", "io"):
             os.chmod(self._work / d, 0o777)
         return self
@@ -175,16 +178,26 @@ class CliSandbox:
         self.log.append({"action": dict(action), "observation": {k: v for k, v in obs.items() if k != "lines"}})
         return obs
 
+    def output(self, name: str) -> Path:
+        """A path in the build's output folder, as the controller sees it."""
+        return self._work / "out" / name
+
+    def run_on_source(self, cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess:
+        """Run a command of the product on its READ-ONLY source (owner decision 8), writing only into ``$ASMH_BUILD_OUT``; the
+        controller re-checks the tree and the frozen candidate afterwards."""
+        r = self._run(list(cmd), [("src", "/src", True), ("out", "/out", False)], timeout=timeout, workdir="/src",
+                      env={"HOME": "/tmp", "ASMH_BUILD_OUT": "/out"})
+        why = tree_view_problems(self._work / "src", self._src_digests) + snapshot_problems(self.snapshot)
+        if why:
+            raise ValidationError(why[0])
+        return r
+
     def _build(self, _a) -> dict:
         b = self.manifest.get("build") if isinstance(self.manifest.get("build"), Mapping) else {}
         cmd = b.get("command")
         if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
             return {"status": "FAIL", "error": "build.command must be an argument list"}
-        r = self._run(list(cmd), [("src", "/src", True), ("out", "/out", False)], timeout=BUILD_TIMEOUT_S, workdir="/src",
-                      env={"HOME": "/tmp", "ASMH_BUILD_OUT": "/out"})
-        why = tree_view_problems(self._work / "src", self._src_digests) + snapshot_problems(self.snapshot)
-        if why:
-            raise ValidationError(why[0])
+        r = self.run_on_source(list(cmd), timeout=BUILD_TIMEOUT_S)
         out = {"status": "PASS" if r.returncode == 0 else "FAIL", "exit_code": r.returncode,
                "tail": (r.stdout + r.stderr).decode(errors="replace")[-EXCERPT:]}
         if r.returncode != 0:
@@ -341,7 +354,7 @@ def cli_isolated(sep: Mapping) -> list[str]:
         p.append("CLI product keeps privileges")
     if sep.get("docker_socket") or sep.get("agent_workspace_mounted"):
         p.append("CLI product can reach the Docker socket or an agent workspace")
-    if "@sha256:" not in str(sep.get("image")):
+    if "@sha256:" not in str(sep.get("image")) and not _IMAGE_ID.match(str(sep.get("image"))):
         p.append("CLI product image is not pinned by digest")
     return p
 

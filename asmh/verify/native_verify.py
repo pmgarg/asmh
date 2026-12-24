@@ -1,0 +1,177 @@
+"""Native (C and C++) products in the verifier: levels 1 to 3 in the pinned C++ toolchain image (S2.7.4; FR-EV-17, FR-VR-05,
+FR-VR-14, FR-VR-15). Phase 2 only; the Python path of :class:`asmh.verify.service.VerifierService` is unchanged.
+
+A product is native when the trusted product configuration (``product_of``, never the candidate) has ``native``::
+
+    {"artifact": "dist/lib.tar.gz", "install_script": "install.sh", "test_command": ["sh", "run-tests.sh"]}
+
+* build: the clean rebuild (``build_command``) of the read-only candidate into ``$ASMH_BUILD_OUT``, then the committed install
+  script into an empty prefix, both without network (:class:`asmh.verify.cli_runtime.CliSandbox`);
+* level 1: ``test_command`` runs the repository's own suite in the same way and must write a JUnit report to
+  ``$ASMH_BUILD_OUT/junit.xml`` (``ctest --output-junit``). The report is the candidate's word, as at level 1 for Python. Anything
+  but a complete, all-passed report is no pass: a failed case FAILS, a skipped case, an empty or unreadable report, a report left
+  by the build, or a passing report of a failing command is UNVERIFIABLE. A product without a test command is UNVERIFIABLE;
+* level 2: the protected test host tests (:mod:`asmh.verify.testhost_tests`) against the installed library;
+* level 3: the same tests against C++ mutants, each rebuilt and installed. A mutant that does not build tells nothing about the
+  suite and is not counted; when none could be evaluated the level is UNVERIFIABLE.
+
+The image is resolved to its content id when a session opens and that id is what runs and what the environment identity binds.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import ValidationError
+from asmh.verify import testhost_tests as TT
+from asmh.verify.capabilities import NATIVE_PHASE
+from asmh.verify.cli_runtime import _docker, _rel
+from asmh.verify.testhost_runtime import TestHostSandbox
+
+NATIVE_IMAGE = os.environ.get("ASMH_CXX_VERIFIER_IMAGE", "asmh-cxx-verifier:dev")   # asmh/verify/images/cxx-verifier/build.sh
+REPORT = "junit.xml"
+_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def native_plan(product: Mapping, phase: int) -> dict | None:
+    """The native part of a verification plan from the trusted product configuration (None: a Python product, or phase 1)."""
+    n = product.get("native")
+    if n is None or phase < NATIVE_PHASE:
+        return None
+    test = n.get("test_command") if isinstance(n, Mapping) else None
+    if not isinstance(n, Mapping) or not _rel(n.get("artifact")) or not _rel(n.get("install_script")) \
+            or not (test is None or (isinstance(test, (list, tuple)) and test and all(isinstance(x, str) for x in test))):
+        raise ValidationError("native product configuration needs a relative artifact and install_script, and test_command as an "
+                              "argument list")
+    return {"build_command": list(product["build_command"]), "artifact": n["artifact"], "install_script": n["install_script"],
+            "test_command": list(test) if test else None}
+
+
+@dataclass(frozen=True)
+class NativeToolchain:
+    """The verifier's C++ toolchain sandbox."""
+    image: str = NATIVE_IMAGE
+    stop: Callable[[], bool] | None = None
+
+    def identity(self) -> dict:
+        from asmh.verify.service import ExecutorUnavailable
+        try:
+            r = _docker("image", "inspect", "-f", "{{.Id}}", self.image, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise ExecutorUnavailable(f"native toolchain image {self.image} unavailable ({type(e).__name__})") from e
+        got = r.stdout.decode(errors="replace").strip()
+        if r.returncode != 0 or not _ID.match(got):
+            raise ExecutorUnavailable(f"native toolchain image {self.image} unavailable (asmh/verify/images/cxx-verifier/build.sh)")
+        return {"native_image": self.image, "native_image_id": got}
+
+    def stoppable(self, stop: Callable[[], bool]) -> "NativeToolchain":
+        return replace(self, stop=stop)
+
+    def open(self, fc: Any, native: Mapping, *, mutant: Any = None, timeout_s: int = 900) -> "NativeSession":
+        return NativeSession(self, fc, native, mutant=mutant, timeout_s=timeout_s)
+
+
+@dataclass(frozen=True)
+class VerifierEnvironment:
+    """The executor whose identity a project's evidence binds: the verifier's, with the C++ toolchain image's content id when the
+    trusted product configuration makes the project a native product."""
+    executor: Any
+    native: NativeToolchain | None
+    project_id: str
+    product_of: Callable[[str], Mapping | None]
+
+    def identity(self) -> dict:
+        ident = dict(self.executor.identity())
+        if self.native is not None and (self.product_of(self.project_id) or {}).get("native") is not None:
+            ident.update(self.native.identity())
+        return ident
+
+
+@dataclass
+class NativeSession:
+    """One candidate (or one mutant of it), built and installed once; every protected call then runs in a fresh container that
+    mounts the installed prefix read-only, so tests share the installation and nothing else."""
+    tool: NativeToolchain
+    fc: Any
+    native: Mapping
+    mutant: Any = None
+    timeout_s: int = 900
+    _sb: Any = field(default=None, repr=False)
+    _library: str | None = None
+
+    def __enter__(self) -> "NativeSession":
+        man = {"build": {"command": list(self.native["build_command"]), "artifact": self.native["artifact"]},
+               "install": {"script": self.native["install_script"]}}
+        self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant)
+        self._sb.__enter__()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._sb.__exit__(*exc)
+
+    def _check(self) -> None:
+        from asmh.verify.service import VerificationStopped
+        if self.tool.stop is not None and self.tool.stop():
+            raise VerificationStopped("verification stopped by the controller")
+
+    def build(self) -> tuple[bool, str, dict]:
+        """(built and installed, failure text, facts)."""
+        for op in ("build", "install"):
+            self._check()
+            o = self._sb.act({"op": op})
+            if o["status"] != "PASS":
+                return False, f"{op}: {o.get('error') or ''} {o.get('tail') or ''}".strip()[-300:], {}
+        return True, "", {"artifact": self._sb.artifact}
+
+    def own_tests(self) -> tuple[str, str | None, str, dict]:
+        """Level 1: (outcome, failure class, detail, facts) of the repository's own suite."""
+        from asmh.verify.service import parse_junit
+        cmd = self.native.get("test_command")
+        if not cmd:
+            return "UNVERIFIABLE", "NOT_RUN", "the product configuration names no command for the repository's own tests", {}
+        self._check()
+        rep = self._sb.output(REPORT)
+        if rep.is_symlink() or rep.is_file():
+            rep.unlink()                                      # a report the build wrote is not a report of this run
+        elif rep.exists():
+            return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"the build left a {REPORT} that is not a file", {}
+        r = self._sb.run_on_source(cmd, timeout=self.timeout_s)
+        tail = (r.stdout + r.stderr).decode(errors="replace")[-300:]
+        if r.returncode == 124:
+            return "FAIL", "TIMEOUT", "time limit reached", {}
+        cases = parse_junit(rep.read_text(errors="replace")) if rep.is_file() and not rep.is_symlink() else None
+        if cases is None:
+            return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"no readable {REPORT}: {tail}", {}
+        by = {s: sorted(c[1] for c in cases if c[2] == s) for s in ("PASS", "FAIL", "ERROR", "SKIPPED")}
+        facts = {"cases": len(cases), "passed": len(by["PASS"]), "failed": by["FAIL"] + by["ERROR"], "skipped": by["SKIPPED"]}
+        if facts["failed"]:
+            return "FAIL", "TEST_FAILED", f"{len(facts['failed'])} of {len(cases)} failed: {facts['failed'][:10]}"[:500], facts
+        if r.returncode != 0:
+            return "UNVERIFIABLE", "RESULT_MISMATCH", f"the test command ended with {r.returncode} but reports no failure: {tail}", facts
+        if not cases or facts["skipped"]:
+            return "UNVERIFIABLE", "NOT_RUN", f"{len(facts['skipped'])} of {len(cases)} tests did not run: " \
+                                              f"{facts['skipped'][:10]}"[:500], facts
+        return "PASS", None, f"{len(cases)} passed", facts
+
+    def protected(self, body: bytes) -> tuple[str, str | None, str]:
+        """Level 2 or 3: one protected test host test against the installed library."""
+        spec, probs = TT.parse(body)
+        if spec is None:
+            return "UNVERIFIABLE", "TEST_REFUSED", "; ".join(probs)[:300]
+        self._check()
+        want = repr(spec["library"])
+        if want != self._library or self._sb.host is None:
+            self._sb.manifest, self._sb.host, self._library = TT.manifest_of(spec, self.native), None, None
+            o = self._sb.act({"op": "start"})
+            if o["status"] != "PASS":
+                # the installed library lacks a header, library or symbol of the approved design's API
+                return "FAIL", "BUILD_ERROR", f"{o.get('error')}: {o.get('tail') or ''}"[:500]
+            self._library = want
+        return TT.judge(spec, self._sb.act)
+
+
+__all__ = ["NATIVE_IMAGE", "NATIVE_PHASE", "NativeSession", "NativeToolchain", "VerifierEnvironment", "native_plan"]

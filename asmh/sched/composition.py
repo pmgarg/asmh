@@ -1040,7 +1040,7 @@ class ControlPlane:
                                                   waits=self.waits)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
-                                                 compiler=self.design_compiler,
+                                                 compiler=self.design_compiler, phase=self.deployed_phase,
                                                  waits=self.waits,   # Fruntime-02: a spent/unrevised stage -> owner
                                                  before=(self.phase2_research.step if self.phase2_research is not None
                                                          else None))
@@ -3388,7 +3388,7 @@ class ControlPlane:
         """D's T12 producer: signed evidence appended to B's store first, then the obligation set recorded by the
         verification controller; B's evidence_current_signed (composed above) decides T12. The controller owns the
         K2 verification.enqueue outbox effect (C13.controller), registered here: one controller per control plane."""
-        vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
+        vc = VerificationController(self.engine, verifier, publisher, self.clock.iso, phase=self.deployed_phase)
         # CR-0026 addendum (FR-VR-09): C02.checkpoints records the start checkpoint a regression against the task's
         # start tree is repaired from (asmh.verify.regression start_history; restored by run.create_or_resume)
         vc.start_checkpoint = self.checkpoints.tag_start
@@ -3652,6 +3652,7 @@ class ControlPlane:
                  # D's capability register at protected_test.submit (runs 40, 41, 43: a BLACK_BOX test was admitted for
                  # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
                  "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
+                 "phase": self.deployed_phase,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  # checkpoint 24 round 3 (FR-VR-17, S1.9.8): rubric_score.submit -> the project's RubricScorer over
@@ -4036,7 +4037,8 @@ class ControlPlane:
                            criteria_texts=self._criteria_texts(project_id),
                            # the values the test must OBSERVE (the Then's); the Given/When values are setup a
                            # black-box test may not be able to name (e.g. a file the installer wrote)
-                           values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol)
+                           values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol,
+                           phase=self.deployed_phase)
         vac = self.vacuity_of(project_id)                  # N2-15: this project's own executor and test port
         if vac is not None:
             self._vacuity_run(store, handle, *vac)

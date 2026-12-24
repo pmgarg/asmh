@@ -1011,9 +1011,43 @@ class TaskContext:
         allowed = assurance_inputs_bundle(str(task.get("assurance_type")), inputs)
         if isinstance(order, Mapping) and task.get("assurance_type") == "TEST_AUTHORING":
             extra.append(self._test_authoring_howto(u, pid, task, order, reqs, record_digest(allowed)))
-        if task.get("assurance_type") == "TEST_AUTHORING":
+        if task.get("assurance_type") == "TEST_AUTHORING" and isinstance(order, Mapping) \
+                and self._library_order(u, pid, order):
+            extra.append(self._test_host_howto())
+        elif task.get("assurance_type") == "TEST_AUTHORING":
             extra += self._test_environment(task)
         return self._requirement_items(reqs) + extra
+
+    def _library_order(self, u, pid: str, order: Mapping[str, Any]) -> bool:
+        """S2.7.4: the ordered obligation names only C or C++ library interfaces, so the controller's test host verifies it (the
+        rule of the route itself; below phase 2 no such obligation reaches an author, P07 refuses the design)."""
+        from asmh.sched.api import compilation_of
+        from asmh.verify.api import native_library
+        rec = u.projections.get("record:design_compilation", str(order.get("design_record")))
+        if rec is None or rec.data.get("project_id") != pid:
+            return False
+        want = set(order.get("interfaces") or ())
+        ifs = [i for i in (compilation_of(rec)[0] or {}).get("interfaces") or () if i.get("id") in want or i.get("name") in want]
+        return bool(ifs) and all(native_library(i) for i in ifs)
+
+    def _test_host_howto(self) -> CandidateItem:
+        from asmh.verify.api import TESTHOST_EXAMPLE, TESTHOST_LANGUAGE
+        lines = [
+            "How the protected test of a library obligation is written and run (it is data, never code):",
+            f"- test.mode is BLACK_BOX and test.body.language is \"{TESTHOST_LANGUAGE}\"; the output file is one JSON object like "
+            f"{json.dumps(TESTHOST_EXAMPLE)}",
+            "- The controller compiles its own host program from `library` against the INSTALLED headers and library and makes every "
+            "call in a fresh process without network. Nothing is kept between calls.",
+            "- `library` declares the public API exactly as the approved design's interface states it; only declared functions can be "
+            "called. Parameter types: double, int64, bool, string, vector<double>, vector<int64>, vector<string>.",
+            "- A check has `id`, `actions` (calls) and one `oracle` over the field `result` or `exception` (the thrown type, null when "
+            "none): EXPECTED_OUTPUT (`expected`) and NUMERICAL (`reference`, `abs_tol`, `rel_tol`) judge one call; PROPERTY "
+            "(`property`: equal, non_decreasing, strictly_increasing or all_distinct, `observations`: every call's index) and "
+            "DIFFERENTIAL (`recording`: one expected value per call) judge several.",
+            "- No time or memory limits. A crash, a timeout and an unexpected exception fail by themselves.",
+            "- State every value of the criterion, and at least two different results, or the test is refused as vacuous (it would pass "
+            "on a library that returns a constant)."]
+        return CandidateItem("CONSTRAINTS", "test-host", "\n".join(lines), "SPEC", pinned=True)
 
     def _test_environment(self, task: Mapping[str, Any]) -> list[CandidateItem]:
         """Real-model run 25 (the mirror of run 24): a black-box test that reaches the service at localhost or a fixed

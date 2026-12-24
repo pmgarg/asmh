@@ -22,7 +22,8 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, thaw
-from asmh.verify.capabilities import route_problem_for_test
+from asmh.verify.capabilities import NATIVE_PHASE, route_problem_for_test
+from asmh.verify.testhost_tests import is_testhost, parse as parse_testhost
 from asmh.verify.jobs import TEST_AUTHOR_FORBIDDEN, profile_for
 from asmh.verify.protected_store import CONTROLLER as STORE_CONTROLLER
 
@@ -87,13 +88,14 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                         judge_job_of: Callable[[Mapping], tuple] | None = None,
                         configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None,
                         compilation_of: Callable[[str], Mapping | None] | None = None,
-                        criteria_texts_of: Callable[[str], Mapping] | None = None
+                        criteria_texts_of: Callable[[str], Mapping] | None = None, phase: int = 1
                         ) -> dict[str, Callable]:
     """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
     so A's pipeline rejects it as having no committer). ``criteria_texts_of(project_id)``: the approved criteria's
     given/when/then (asmh.verify.api.criteria_texts over committed state), which the capability check at submit routes
     with (cold review 4 N4-04); with ``compilation_of`` composed and no texts port, every submit is refused (fail
-    closed)."""
+    closed). ``phase``: the control plane's deployed phase (from 2 on a library obligation is tested by the controller's
+    test host: a body that is data, asmh.verify.testhost_tests)."""
     out: dict[str, Callable] = {}
 
     if all((protected_store_of, obligation_of, approved_criteria_of, critical_of, test_body_of, request_test_review)):
@@ -147,11 +149,19 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                     raise PolicyDenied(f"SR-15: obligation {ob.get('id')} is not in the current design compilation: "
                                        "this job is superseded (the controller orders jobs for the current "
                                        "obligations). Do not resubmit; end the run.")
-                why = route_problem_for_test(test, ob, comp, criteria_texts=texts) or (
-                    route_problem_for_test(test, cur, comp, criteria_texts=texts) if thaw(cur) != thaw(ob) else None)
+                why = route_problem_for_test(test, ob, comp, criteria_texts=texts, phase=phase) or (
+                    route_problem_for_test(test, cur, comp, criteria_texts=texts, phase=phase) if thaw(cur) != thaw(ob) else None)
                 if why:
                     raise PolicyDenied(why)
-            if test.get("mode") == "BLACK_BOX":
+            if is_testhost(test):
+                # the route check needs the design: without that port nothing says the test host may verify this obligation
+                if comp is None or phase < NATIVE_PHASE:
+                    raise PolicyDenied("a test host test is admitted only from phase 2, for a library obligation of the "
+                                       "current design")
+                bad = parse_testhost(bytes(content))[1]
+                if bad:
+                    raise PolicyDenied("test host test refused: " + "; ".join(bad)[:1500])
+            elif test.get("mode") == "BLACK_BOX":
                 missing = blackbox_target_problem(bytes(content))
                 if missing:
                     raise PolicyDenied(missing)

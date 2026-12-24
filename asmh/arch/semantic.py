@@ -330,6 +330,9 @@ def _sig_equivalent(osig: Mapping[str, Any] | None, nsig: Mapping[str, Any] | No
     return True
 
 
+_SCOPED = re.compile(r"[A-Za-z_]\w*(?:\s*::\s*~?[A-Za-z_]\w*)+")     # a C++ or Rust scoped name (S2.7.4)
+
+
 def normalise_signature(sig: Any) -> Any:
     """The lossy form used ONLY by the duplicate guard: names dropped, values case-folded and sorted, routes
     generalised. Never used for change or reuse decisions."""
@@ -338,6 +341,8 @@ def normalise_signature(sig: Any) -> Any:
             return tuple(sorted((k, n(x)) for k, x in v.items() if k not in ("description", "title", "name")))
         if isinstance(v, list):
             return tuple(sorted(map(str, (n(x) for x in v))))
+        if isinstance(v, str) and _SCOPED.fullmatch(v.strip()):
+            return "".join(v.split())               # numlib::mean is a symbol, not a route with the parameter ":mean"
         return canon_route(v)
     return n(sig)
 

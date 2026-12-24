@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import bytes_digest
+from asmh.verify.testhost_tests import analyse_checks, is_testhost, null_library_runs
 
 ANALYSIS_VERSION = "cr0024-test-analysis/4"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})
@@ -352,6 +353,17 @@ def _negative(tree: ast.Module) -> bool:
 _NUM = re.compile(r"-?\d+(?:[.,_]\d+)*")
 
 
+def numbers_in(text: str) -> list[float]:
+    """The numbers written in a criterion value ("10,000" is 10000)."""
+    out = []
+    for n in _NUM.findall(text):
+        try:
+            out.append(float(n.replace(",", "").replace("_", "")))
+        except ValueError:                       # a version ("1.2.3") or a date is no number
+            return []
+    return out
+
+
 def _value_present(v: str, raw: str, tree: ast.Module) -> bool:
     """An explicit criterion value is in the test if its text is (case-insensitive, without surrounding quotes), or
     every number in it is a numeric literal of the test (``10_000`` and ``10000.0`` carry "10,000" and "10000")."""
@@ -374,12 +386,16 @@ def _value_present(v: str, raw: str, tree: ast.Module) -> bool:
 
 
 def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapping | None = None, *,
-            criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None) -> dict:
+            criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None,
+            phase: int = 1) -> dict:
     """The deterministic CR-0024 checks of one protected test (results only). ``ok`` is True only when every applicable
     check passed; a check that cannot be applied says why and is never counted as passed. ``criteria_texts`` (required,
     cold review 4 N4-04): the approved criteria's given/when/then, routed with as at every other gate."""
-    from asmh.verify.capabilities import route_problem_for_test
     checks: dict[str, dict] = {}
+    if is_testhost(record):                     # S2.7.4: the body is data, judged by its own reader
+        checks = analyse_checks(body, obligation, compilation, values=values,
+                                negative=polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES)
+        return _with_route(checks, record, obligation, compilation, criteria_texts, phase)
     try:
         tree = ast.parse(body.decode("utf-8"))
     except (SyntaxError, UnicodeDecodeError, ValueError) as e:
@@ -415,7 +431,13 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                                    f"criterion polarity {polarity}: no assertion of an error or refusal"}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
-    why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts)
+    return _with_route(checks, record, obligation, compilation, criteria_texts, phase)
+
+
+def _with_route(checks: dict[str, dict], record: Mapping, obligation: Mapping, compilation: Mapping | None,
+                criteria_texts: Mapping, phase: int) -> dict:
+    from asmh.verify.capabilities import route_problem_for_test
+    why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts, phase=phase)
     checks["route"] = {"ok": why is None, "detail": why or ""}
     applicable = [c["ok"] for c in checks.values() if c["ok"] is not None]
     return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks}
@@ -482,6 +504,8 @@ def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: in
     from asmh.verify.service import (ExecutorUnavailable, _canary_outcome, _suite_outcome, canary_source,
                                      declared_tests, expected_test_ids)
     import secrets
+    if is_testhost(record):
+        return null_library_runs(body)
     black = record.get("mode") == "BLACK_BOX"
     mods = [] if black else candidate_modules(body)
     if not black and not mods:

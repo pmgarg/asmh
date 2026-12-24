@@ -27,7 +27,7 @@ from asmh.sched import phase2_compat, phase2_product
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
+from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_versions)
 
@@ -137,10 +137,13 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
-    env = EnvironmentCurrency(cp.engine, project_id, executor, lockfile=dependency_lockfile,
+    phase = getattr(cp, "deployed_phase", RUNTIME_PHASE) if phase is None else phase
+    native = NativeToolchain() if phase >= NATIVE_PHASE else None        # S2.7.4: C and C++ products
+    env = EnvironmentCurrency(cp.engine, project_id, VerifierEnvironment(executor, native, project_id, product_of),
+                              lockfile=dependency_lockfile,
                               config_of=verification_config_of, harness_version=harness_version, clock=cp.clock.iso,
                               **({"ttl_s": environment_ttl_s} if environment_ttl_s is not None else {}))
-    verifier = VerifierService(executor, store, work / "verify",
+    verifier = VerifierService(executor, store, work / "verify", native=native,
                                **({"dependencies": dependencies} if dependencies is not None else {}),
                                semantic_review=semantic, identity_of=env.verification_identity)
     # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
@@ -157,8 +160,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if isinstance(getattr(vc, "environment_problem_of", None), dict):
         vc.environment_problem_of[project_id] = env.problem     # Fverify-07: a changed environment waits, never routes
     build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
-                           run_result_of=run_result_of)
-    system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso)
+                           run_result_of=run_result_of, phase=phase)
+    system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso, phase=phase)
     # CP20-02 residual: K2 P11 (verification.failed) is stated by its source, this plane's system verification, through
     # the control plane's route (C03 drives the project lifecycle): a repairable FAIL of the current system request
     # sends the project back to IMPLEMENTATION with a PLANNING task; the guard re-reads the record (never by hand)
@@ -175,7 +178,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         raise ValidationError("verification plane: the control plane offers no active_profiles reader (fail closed)")
     system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid))
     system.environments_of = lambda: test_plan.runner_environments(executor)
-    system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
+    system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of,
+                             phase=phase)
     policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
@@ -187,9 +191,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                             environment_digest_of=env_of)
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
-                                                        policy_digest_of=policy_digest_of,
+                                                        policy_digest_of=policy_digest_of, phase=phase,
                                                         environment_digest_of=env_of)
-    if (getattr(cp, "deployed_phase", RUNTIME_PHASE) if phase is None else phase) >= 2:      # C08, S2.1.1, S2.1.2
+    if phase >= 2:      # C08, S2.1.1, S2.1.2
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
         plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
                                                    workdir=work / "repository", clock=cp.clock.iso,
@@ -219,7 +223,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                             environment_digest_of=env_of, product_suite_of=pv.product_suite)
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
-                                                        policy_digest_of=policy_digest_of,
+                                                        policy_digest_of=policy_digest_of, phase=phase,
                                                         environment_digest_of=env_of,
                                                         product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,

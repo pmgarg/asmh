@@ -53,6 +53,7 @@ from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
 from asmh.verify.policy import in_domain, policy_threshold
+from asmh.verify.testhost_tests import is_testhost
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 WORST = {"FAIL": 3, "ERROR": 2, "UNVERIFIABLE": 1, "PASS": 0}
@@ -733,6 +734,9 @@ class VerificationPlan:
     # checkpoint 19 section 11 (S1.9.6): the project the task belongs to, which the level 4 human semantic review is
     # bound to (None: level 4 cannot be reviewed and stays UNVERIFIABLE HUMAN_REVIEW)
     project_id: str | None = None
+    # S2.7.4 (phase 2): a C or C++ product {build_command, artifact, install_script, test_command}, from the trusted product
+    # configuration (asmh.verify.native_verify.native_plan); None: a Python product
+    native: Mapping | None = None
 
 
 # ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
@@ -933,6 +937,10 @@ class VerifierService:
     # (asmh.verify.env_currency.EnvironmentCurrency.verification_identity: executor identity with the verifier image
     # digest, dependency lockfile and verification configuration digests, pinned per project); None = the executor's
     identity_of: Any = None
+    # S2.7.4 (phase 2): the C++ toolchain sandbox (asmh.verify.native_verify.NativeToolchain) of native products; None: a plan
+    # with a native product cannot run (ExecutorUnavailable: infrastructure, never a result)
+    native: Any = None
+    _session: Any = field(default=None, repr=False)     # the native candidate this verification built and installed
     _deps: Any = field(default=None, repr=False)
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
@@ -947,11 +955,21 @@ class VerifierService:
         if stop is not None:
             if stop():
                 raise VerificationStopped("verification stopped before it started")
-            return replace(self, executor=_StoppableExecutor(self.executor, stop)).verify(
+            native = self.native.stoppable(stop) if self.native is not None else None
+            return replace(self, executor=_StoppableExecutor(self.executor, stop), native=native).verify(
                 repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                 verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
                 protected_handles=protected_handles, release_scope=release_scope)
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
+        if plan.native is not None and self.native is None:
+            raise ExecutorUnavailable("a native product needs the C++ toolchain sandbox, which this verifier does not compose")
+        if plan.native is not None and self._session is None:       # the whole verification uses one build of the candidate
+            pre = Path(tempfile.mkdtemp(prefix="native-", dir=self.workdir))
+            with self.native.open(freeze(repo, commit, pre / "candidate"), plan.native, timeout_s=plan.timeout_s) as session:
+                return replace(self, _session=session).verify(
+                    repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                    verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                    protected_handles=protected_handles, release_scope=release_scope)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
         fc = freeze(repo, commit, base / "candidate")
@@ -971,6 +989,10 @@ class VerifierService:
         me = replace(self, _deps=deps, executor=_ReadOnlyJobs(self.executor, fc))
         if deps is None:
             build_ok = False
+        elif plan.native is not None:
+            build_ok, why, facts = self._session.build()             # the same clean rebuild, then the committed install
+            results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL", None if build_ok else "BUILD_ERROR", why,
+                                       facts=facts or None))
         else:
             # clean rebuild from source (FR-VR-15) of the read-only candidate into its separate output folder
             out = base / "build-out"
@@ -983,7 +1005,10 @@ class VerifierService:
         all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
                                 release=release_scope)
-        if (1 in levels or release_scope) and build_ok:
+        if plan.native is not None and (1 in levels or release_scope) and build_ok:
+            o, fcls, d, facts = self._session.own_tests()
+            results.append(CheckResult(1, "own-tests", o, fcls, d, facts=facts or None))
+        elif (1 in levels or release_scope) and build_ok:
             for t in reg.tests:
                 src = (fc.root / t).read_text(errors="replace")
                 res = me.executor.pytest(me._ws(fc, base / f"l1-{len(results)}"), [t], list(plan.pythonpath),
@@ -1052,6 +1077,8 @@ class VerifierService:
             return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN",
                                 f"mutation score minimum {plan.min_mutation_score!r} is not a number in [0, 1]")]
         threshold = policy_threshold("verifier_min_mutation_score", plan.min_mutation_score, "higher")
+        if plan.native is not None:
+            return self._level3_native(fc, plan, handles, threshold)
         suites = []
         for crit in plan.criteria:
             files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
@@ -1134,6 +1161,45 @@ class VerifierService:
                             f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of "
                             f"{r.mutants}; {len(suites)} in-process criteria and {len(blackbox)} black-box tests run "
                             "separately)")]
+
+    @staticmethod
+    def _native_test(session, rec: Mapping, body: bytes) -> tuple[str, str | None, str]:
+        """One protected test of a native product: only the controller's test host observes a library, and only a native
+        candidate has one; any other pairing is not run."""
+        if session is None:
+            return "UNVERIFIABLE", "NOT_RUN", "a test host test, but the product configuration declares no native build"
+        if not is_testhost(rec):
+            return "UNVERIFIABLE", "NOT_RUN", "no route runs a Python protected test against a native product"
+        return session.protected(body)
+
+    def _level3_native(self, fc, plan, handles, threshold) -> list[CheckResult]:
+        """Level 3 of a native product: every test host test of the plan's criteria against rebuilt C++ mutants."""
+        tests = {}
+        for crit in plan.criteria:
+            for h, body in self.store.blackbox_subset(CONTROLLER, crit,
+                                                      purpose=f"level 3 mutation run of task {plan.task_id}").items():
+                rec = self.store.record_of(CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")
+                if (not handles or h in handles) and is_testhost(rec):
+                    tests[h] = body
+        if not tests:
+            return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", "no protected suite to mutation-test")]
+        bad = [h for h, body in sorted(tests.items()) if self._session.protected(body)[0] != "PASS"]
+        if bad:
+            return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", f"the protected tests {bad} do not pass on the "
+                                "unmutated candidate; mutation score undefined")]
+        sources = {p: (fc.root / p).read_text(errors="replace") for p in fc.files if MU.cxx_product_source(p)}
+        results, unbuilt = [], 0
+        for m in MU.generate_cxx_mutants(sources, plan.max_mutants):
+            with self.native.open(self._session.fc, plan.native, mutant=m, timeout_s=plan.timeout_s) as s:
+                if not s.build()[0]:
+                    unbuilt += 1                          # does not compile (or fails its own build): says nothing here
+                    continue
+                got = {s.protected(body)[0] for _h, body in sorted(tests.items())}
+            results.append((m, "KILLED" if "FAIL" in got else "UNVERIFIABLE" if got != {"PASS"} else "SURVIVED"))
+        r = MU.mutation_outcome(results, threshold)
+        return [CheckResult(3, "mutation", r.outcome, r.failure_class,
+                            f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of {r.mutants} "
+                            f"built C++ mutants; {unbuilt} did not build; {len(tests)} test host tests)")]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of
@@ -1248,6 +1314,10 @@ class VerifierService:
             if not build_ok:
                 out.append(CheckResult(2, h, "FAIL", "BUILD_ERROR", "candidate did not build",
                                        rec["obligation_id"], crit))
+                continue
+            if is_testhost(rec) or plan.native is not None:
+                o, fcls, d = self._native_test(self._session, rec, body)
+                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_test_host"))
                 continue
             prot = base / f"prot-{h}"
             prot.mkdir()

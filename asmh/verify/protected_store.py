@@ -344,7 +344,7 @@ class ProtectedTestStore:
         return e.notes.get("semantic_review") if e.reviewed_by is not None else None
 
     def analyse_test(self, principal: Mapping, handle: str, *, obligation: Mapping, compilation: Mapping | None,
-                     criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None,
+                     criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None, phase: int = 1,
                      purpose: str = "TEST_REVIEW analysis (CR-0024)") -> dict:
         """CR-0024 deterministic checks of the stored test (asmh/verify/test_analysis.py), recorded with it and returned
         as results only (no body). Controller only; logged."""
@@ -354,7 +354,7 @@ class ProtectedTestStore:
         if obligation.get("id") != e.record.get("obligation_id"):
             raise ValidationError(f"obligation {obligation.get('id')} is not the test's ({e.record.get('obligation_id')})")
         a = dict(analyse(e.record, e.body, obligation, compilation, criteria_texts=criteria_texts, values=values,
-                         polarity=polarity),
+                         polarity=polarity, phase=phase),
                  body_digest=bytes_digest(e.body))
         e.notes["analysis"] = a
         return copy.deepcopy(a)

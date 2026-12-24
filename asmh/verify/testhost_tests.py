@@ -1,0 +1,283 @@
+"""Protected tests of a library, run through the controller's test host (S2.7.4; FR-EV-17, FR-VR-05, FR-VR-36; SR-15).
+
+From phase 2 a tier 1 or 2 obligation on a C or C++ ``LIBRARY_API`` interface is verified by the route TEST_HOST_CHECK
+(:mod:`asmh.verify.capabilities`). Its protected test is a K5 ``BLACK_BOX`` test whose body is DATA, never code (body language
+:data:`LANGUAGE`): the library's public API as the test author read it in the approved design, and checks, each a list of calls
+and one oracle over what the controller's generated host observed::
+
+    {"format": "asmh-testhost-checks/1",
+     "library": {"headers": [..], "link": [..], "std": "c++17",
+                 "functions": [{"name": "mean", "symbol": "numlib::mean", "params": ["vector<double>"]}]},
+     "checks": [{"id": "empty", "actions": [{"op": "call", "fn": "mean", "args": [[]]}],
+                 "oracle": {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"}}]}
+
+Who can write what: the body is written by a TEST_AUTHORING job that saw no candidate, is stored by digest in the protected
+store and reviewed like every other protected test. The candidate only supplies the installed library; it cannot supply the
+declared API, the host, the calls or the expected values. Every string that reaches the generated host passes
+:func:`asmh.verify.testhost_runtime.library_problems`.
+
+Fail closed: a body with a problem, a call the host did not run, and an oracle that cannot decide are UNVERIFIABLE; a crash, a
+timeout, a process that ended itself, and an exception where a result was expected are FAIL, whatever the oracle says (so an
+expected ``null`` never passes on a call that returned nothing because it died). Resource limits and PERFORMANCE oracles are
+refused: the test host's timing is not calibrated (CR-0022).
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.verify import oracles as O
+
+LANGUAGE = "asmh-testhost-checks+json"
+FORMAT = "asmh-testhost-checks/1"
+ORACLES = ("EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL")
+FIELDS = ("result", "exception")
+MAX_CHECKS, MAX_CALLS, MAX_BODY = 64, 256, 512 * 1024
+_CHECK_KEYS = {"id", "actions", "oracle"}
+_CALL_KEYS = {"op", "fn", "args", "timeout_ms"}
+
+EXAMPLE = {"format": FORMAT,
+           "library": {"headers": ["lib/lib.hpp"], "link": ["lib"], "std": "c++17",
+                       "functions": [{"name": "scale", "symbol": "lib::scale", "params": ["double", "double"]}]},
+           "checks": [{"id": "scales", "actions": [{"op": "call", "fn": "scale", "args": [2.0, 3.0]}],
+                       "oracle": {"type": "NUMERICAL", "field": "result", "reference": 6.0, "abs_tol": 1e-12}},
+                      {"id": "refuses-negative", "actions": [{"op": "call", "fn": "scale", "args": [2.0, -1.0]}],
+                       "oracle": {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"}}]}
+
+
+def is_testhost(record: Mapping) -> bool:
+    return (record.get("body") or {}).get("language") == LANGUAGE
+
+
+def _pairs(items):
+    d = dict(items)
+    if len(d) != len(items):
+        raise ValueError("duplicate key")
+    return d
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+def parse(body: bytes) -> tuple[dict | None, list[str]]:
+    """(the test's spec, []) or (None, problems): one strict reader for submission, analysis and every run."""
+    from asmh.verify.testhost_runtime import call_problems, library_problems
+    if len(body) > MAX_BODY:
+        return None, [f"the test body is larger than {MAX_BODY} bytes"]
+    try:
+        spec = json.loads(body.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_no_constant)
+    except (ValueError, RecursionError) as e:
+        return None, [f"the test body is not one JSON object ({type(e).__name__}: {str(e)[:120]})"]
+    if not isinstance(spec, dict) or set(spec) != {"format", "library", "checks"} or spec.get("format") != FORMAT:
+        return None, [f"the test body must have exactly the keys format ({FORMAT!r}), library and checks"]
+    man = {"interfaces": {"library": spec["library"]}}
+    probs = library_problems(man) if isinstance(spec["library"], dict) else ["library must be an object"]
+    checks = spec["checks"]
+    if not isinstance(checks, list) or not 0 < len(checks) <= MAX_CHECKS:
+        return None, probs + [f"checks must be a list of 1 to {MAX_CHECKS} checks"]
+    if probs:
+        return None, probs
+    ids, calls = [], 0
+    for c in checks:
+        if not isinstance(c, dict) or set(c) != _CHECK_KEYS or not isinstance(c.get("id"), str) or not c["id"]:
+            probs.append(f"a check has exactly the keys {sorted(_CHECK_KEYS)} (resource limits are not calibrated, CR-0022)")
+            continue
+        ids.append(c["id"])
+        where, o, acts = f"check {c['id']}", c["oracle"], c["actions"]
+        if not isinstance(acts, list) or not acts:
+            probs.append(f"{where}: no call")
+            continue
+        calls += len(acts)
+        for a in acts:
+            if not isinstance(a, dict) or a.get("op") != "call" or set(a) - _CALL_KEYS:
+                probs.append(f"{where}: an action is a call with the keys {sorted(_CALL_KEYS)}")
+                continue
+            t = a.get("timeout_ms", 1000)
+            if type(t) is not int or not 0 < t <= 60_000:
+                probs.append(f"{where}: timeout_ms must be an integer from 1 to 60000")
+            why = call_problems(man, a)[2]
+            if why:
+                probs.append(f"{where}: {why}")
+        if not isinstance(o, dict) or o.get("type") not in ORACLES or o.get("field") not in FIELDS:
+            probs.append(f"{where}: the oracle type is one of {list(ORACLES)} over the field {' or '.join(FIELDS)}")
+            continue
+        # the oracle must be able to decide: evaluated on placeholder observations it may answer FAIL, never "malformed"
+        probs += [f"{where}: {p}" for p in _oracle_problems(o, len(acts))]
+    if len(set(ids)) != len(ids):
+        probs.append("check ids must be distinct")
+    if calls > MAX_CALLS:
+        probs.append(f"{calls} calls, at most {MAX_CALLS}")
+    return (None, probs) if probs else (spec, [])
+
+
+def _oracle_problems(o: Mapping, n: int) -> list[str]:
+    t, out = o["type"], []
+    known = {"EXPECTED_OUTPUT": {"expected", "observe", "normalise"}, "NUMERICAL": {"reference", "abs_tol", "rel_tol", "observe"},
+             "PROPERTY": {"property", "observations"}, "DIFFERENTIAL": {"recording", "normalise"}}[t]
+    if extra := set(o) - known - {"type", "field"}:
+        out.append(f"unknown oracle keys {sorted(extra)}")
+    # every call must be judged: an oracle over the last observation only would leave the other calls unchecked
+    if t in ("EXPECTED_OUTPUT", "NUMERICAL") and (n != 1 or o.get("observe", -1) not in (-1, 0)):
+        out.append(f"a {t} oracle judges exactly one call; use one check per call, or DIFFERENTIAL")
+    if t == "PROPERTY" and sorted(o.get("observations") or []) != list(range(n)):
+        out.append("a PROPERTY oracle names every call of its check once")
+    if t == "DIFFERENTIAL" and (not isinstance(o.get("recording"), list) or len(o["recording"]) != n):
+        out.append("a DIFFERENTIAL oracle records one value per call")
+    if out:
+        return out
+    probe = [{"observation": {"result": 1.0, "exception": None}} for _ in range(n)]
+    v, why = O.evaluate(dict(o, field="result"), probe)
+    return [f"the oracle cannot decide: {why}"] if v == "UNVERIFIABLE" else []
+
+
+def manifest_of(spec: Mapping, native: Mapping) -> dict:
+    """The host manifest of one test: the test's own API declaration, with only the trusted product configuration's build and
+    install steps (never a value the candidate wrote)."""
+    return {"build": {"command": list(native["build_command"]), "artifact": native["artifact"]},
+            "install": {"script": native["install_script"]}, "interfaces": {"library": spec["library"]}}
+
+
+def judge(spec: Mapping, act: Callable[[dict], Mapping]) -> tuple[str, str | None, str]:
+    """(outcome, failure class, detail) of every check of ``spec`` with ``act`` performing its calls. All calls are made; the
+    worst check decides (FAIL over UNVERIFIABLE over PASS)."""
+    bad: list[tuple[str, str, str]] = []
+    for c in spec["checks"]:
+        obs = [{"observation": dict(act(dict(a)))} for a in c["actions"]]
+        v, cls, why = _judge_check(c, obs)
+        if v != "PASS":
+            bad.append((v, cls, f"check {c['id']}: {why}"))
+    if not bad:
+        return "PASS", None, f"{len(spec['checks'])} checks passed"
+    v = "FAIL" if any(b[0] == "FAIL" for b in bad) else "UNVERIFIABLE"
+    return v, next(b[1] for b in bad if b[0] == v), "; ".join(b[2] for b in bad)[:500]
+
+
+def _judge_check(c: Mapping, obs: list[dict]) -> tuple[str, str | None, str]:
+    for i, x in enumerate(obs):
+        out = x["observation"].get("outcome")
+        if out in ("CRASH", "TIMEOUT", "EXITED"):
+            return "FAIL", "TIMEOUT" if out == "TIMEOUT" else "CRASH", f"call {i} ended {out}"
+        if out not in ("RETURNED", "EXCEPTION"):
+            return "UNVERIFIABLE", "NOT_RUN", f"call {i} was not observed ({out}: {x['observation'].get('error')})"
+        if out == "EXCEPTION" and c["oracle"]["field"] == "result":
+            return "FAIL", "TEST_FAILED", f"call {i} threw {x['observation'].get('exception')} instead of returning"
+    v, why = O.evaluate(dict(c["oracle"]), obs)
+    return v, {"PASS": None, "FAIL": "TEST_FAILED"}.get(v, "UNPARSEABLE_OUTPUT"), why
+
+
+# ------------------------------------------------------------------ CR-0024: null candidates and deterministic analysis
+def _returns(value: Any) -> Callable[[dict], dict]:
+    return lambda a: {"status": "PASS", "outcome": "RETURNED", "result": value, "exception": None}
+
+
+def _throws(a: Mapping) -> dict:
+    return {"status": "PASS", "outcome": "EXCEPTION", "result": None, "exception": "std::exception"}
+
+
+def _echoes(a: Mapping) -> dict:
+    args = a.get("args") or [None]
+    return _returns(args[0])(a)
+
+
+# what a library that does nothing reports for every call: a constant of each type the host can return, the first argument, a throw
+NULL_LIBRARIES: dict[str, Callable[[dict], dict]] = {
+    "returns_null": _returns(None), "returns_false": _returns(False), "returns_true": _returns(True), "returns_0": _returns(0),
+    "returns_1": _returns(1), "returns_0.0": _returns(0.0), "returns_empty_string": _returns(""), "returns_empty_list": _returns([]),
+    "returns_first_argument": _echoes, "always_throws": _throws}
+
+
+def null_library_runs(body: bytes) -> dict:
+    """The CR-0024 vacuity result of a test host test: its checks judged against every null library. Needs no sandbox: the body is
+    data and the host's report of a constant library is the constant. A test that passes against one is VACUOUS."""
+    from asmh.verify.test_analysis import ANALYSIS_VERSION
+    spec, probs = parse(body)
+    if spec is None:
+        return {"version": ANALYSIS_VERSION, "status": "UNAVAILABLE", "passed_on": [], "runs": {}, "detail": "; ".join(probs)[:500]}
+    runs = {n: judge(spec, act)[0] for n, act in NULL_LIBRARIES.items()}
+    passed = [n for n, v in runs.items() if v == "PASS"]
+    return {"version": ANALYSIS_VERSION, "status": "VACUOUS" if passed else "OK", "passed_on": passed, "runs": runs,
+            "detail": f"the test PASSES against null libraries {passed}: it passes regardless of the candidate's behaviour"
+            if passed else ""}
+
+
+def _leaves(v: Any) -> Iterable[Any]:
+    if isinstance(v, Mapping):
+        for x in v.values():
+            yield from _leaves(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _leaves(x)
+    else:
+        yield v
+
+
+def called_functions(spec: Mapping) -> list[Mapping]:
+    used = {a["fn"] for c in spec["checks"] for a in c["actions"]}
+    return [f for f in spec["library"]["functions"] if f["name"] in used]
+
+
+def names_operation(fn: Mapping, ops: Iterable[str]) -> bool:
+    """Whether the called symbol is one the design's interface names: the symbol itself, its last part, or a namespace or class
+    the interface is named for."""
+    parts = fn["symbol"].split("::")
+    return any(op == fn["symbol"] or op == parts[-1] or op in parts[:-1] or fn["symbol"].startswith(op + "::") for op in ops)
+
+
+def library_operations(obligation: Mapping, compilation: Mapping | None) -> list[str]:
+    """The names the design gives the obligation's LIBRARY_API interfaces (signature operation/function/name/symbol(s), the
+    semantics operation, the interface name's last word)."""
+    want, out = set(obligation.get("interfaces") or ()), []
+    for i in (compilation or {}).get("interfaces") or ():
+        if not isinstance(i, Mapping) or i.get("kind") != "LIBRARY_API" or not (i.get("id") in want or i.get("name") in want):
+            continue
+        sig = i.get("signature") if isinstance(i.get("signature"), Mapping) else {}
+        sem = i.get("semantics") if isinstance(i.get("semantics"), Mapping) else {}
+        out += [sig.get(k) for k in ("operation", "function", "name", "symbol")] + [sem.get("operation")]
+        out += [s for k in ("symbols", "functions") for s in (sig.get(k) if isinstance(sig.get(k), (list, tuple)) else ())]
+        out += str(i.get("name") or "").split()[-1:]
+    return [n for n in dict.fromkeys(s.split("(")[0].strip() for s in out if isinstance(s, str)) if n]
+
+
+def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None, *, values: Iterable[str] | None,
+                   negative: bool | None) -> dict[str, dict]:
+    """The CR-0024 checks of a test host test, but the route check (:func:`asmh.verify.test_analysis.analyse` adds it).
+    ``negative``: the criterion needs an error or refusal case (None: not applicable)."""
+    from asmh.verify.test_analysis import numbers_in
+    spec, probs = parse(body)
+    if spec is None:
+        return {"parse": {"ok": False, "detail": "; ".join(probs)[:500]}}
+    out: dict[str, dict] = {"assertion": {"ok": True, "detail": ""}}        # parse: every call of every check is judged
+    ops = library_operations(obligation, compilation)
+    off = [f["symbol"] for f in called_functions(spec) if not names_operation(f, ops)]
+    out["operation"] = {"ok": bool(ops) and not off, "detail": "" if ops and not off else
+                        f"called functions {off} are not of the obligation's library operations {ops}"}
+    if values is None:
+        out["values"] = {"ok": None, "detail": "no criterion values supplied"}
+    else:
+        leaves = [x for c in spec["checks"] for x in _leaves([[a.get("args") for a in c["actions"]], c["oracle"]])]
+        text = "\n".join(json.dumps(x) if not isinstance(x, str) else x for x in leaves).lower()
+        have = {float(x) for x in leaves if isinstance(x, (int, float)) and not isinstance(x, bool)}
+        miss = []
+        for v in values:
+            t = str(v).strip().strip("'\"")
+            nums = numbers_in(t)
+            if t and t.lower() not in text and not (nums and all(n in have for n in nums)):
+                miss.append(str(v))
+        out["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}" if miss else ""}
+    if negative:
+        neg = any(_is_negative(c["oracle"]) for c in spec["checks"])
+        out["negative_case"] = {"ok": neg, "detail": "" if neg else "no check of an error or refusal (an expected exception, or "
+                                                                    "false)"}
+    else:
+        out["negative_case"] = {"ok": None, "detail": "not applicable"}
+    return out
+
+
+def _is_negative(o: Mapping) -> bool:
+    want = o.get("recording") if o["type"] == "DIFFERENTIAL" else [o.get("expected")]
+    return any(isinstance(x, str) and x for x in want) if o["field"] == "exception" else any(x is False for x in want or ())
+
+
+__all__ = ["EXAMPLE", "FORMAT", "LANGUAGE", "NULL_LIBRARIES", "ORACLES", "analyse_checks", "is_testhost", "judge",
+           "library_operations", "manifest_of", "null_library_runs", "parse"]

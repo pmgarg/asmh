@@ -112,7 +112,7 @@ def committed_system_expected(engine: Any, project_id: str) -> list[str] | None:
 
 
 def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Callable[[str], Mapping | None],
-                protected_store_of: Callable[[str], Any]) -> Callable[[Mapping], dict | None]:
+                protected_store_of: Callable[[str], Any], phase: int = 1) -> Callable[[Mapping], dict | None]:
     """``fn(request) -> SystemVerification.verify kwargs | None`` (None: an input is missing; the request waits)."""
     def job(request: Mapping) -> dict | None:
         pid = request["subject"]["id"]
@@ -129,10 +129,11 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         scope = system_scope(comp, criteria)
         # CP22-05: every expected obligation still has a route under the CURRENT approved criteria
         from asmh.verify.capabilities import unrouted_obligations
+        from asmh.verify.native_verify import native_plan
         from asmh.verify.product_loop import criteria_texts
         with engine.store.read() as u:
             texts = criteria_texts(ReadView(u), pid)
-        unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts)
+        unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts, phase=phase)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",
             criteria=scope["level2"], build_command=tuple(product["build_command"]),
@@ -140,6 +141,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
             service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
+            native=native_plan(product, phase),
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(scope["obligation_criteria"].items())))
         return {"candidate": candidate, "repo": repo, "plan": plan, "requirement_versions": versions,
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}, "criteria": criteria, "tree": tree,
@@ -166,6 +168,7 @@ class SystemVerification:
     # missing is counted per request and escalated to the owner at the bound; once escalated it is not run until the
     # owner releases it (no accidental progress). None = not composed: the wait is reported only (old behaviour)
     waits: Any = None
+    phase: int = 1                # the control plane's deployed phase: which verification routes exist
     # checkpoint 24 (S1.17.6, FR-VR-29): the project's risk-based test plan in force, (view, project id) ->
     # asmh.verify.test_plan.ProjectPlan (risks from B's RiskRegister, NFRs from asmh.req, the active executable domain
     # profile), and the environments the verification runner reports (() -> {name: bool}); composed by the verification
@@ -249,7 +252,7 @@ class SystemVerification:
             # the committed expected set
             from asmh.verify.build_jobs import current_unrouted
             oids = committed if committed is not None else [dict(e).get("id") for e in expected]
-            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id, oids)))
+            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id, oids, phase=self.phase)))
         if tuple(unrouted):
             # CP22-05: an expected obligation with no route under the current approved criteria is never PASS
             problems = list(problems) + [f"obligations without a verification route (CP22-05): {list(unrouted)}"]

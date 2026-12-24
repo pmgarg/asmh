@@ -34,6 +34,12 @@ Routes (the integration code as of CR-0020):
   an obligation that needs controller observation (tier 2), so it routes tier 1 only.
 * ``PRODUCT_JOURNEY`` (product validation MERGE_CANDIDATE session): QA-attested journeys with api, cli, restart,
   expect_listed and expect_stored steps; in phase 1 it is the verifying route only for CLI-only criteria (CR-0018).
+* ``TEST_HOST_CHECK`` (phase 2, S2.7.4; CONTROLLER_OBSERVED, tier 1 or 2): a protected test whose body is data (declared
+  library API, calls and oracles, asmh.verify.testhost_tests), run by the controller's generated test host against the
+  INSTALLED library of a C or C++ ``LIBRARY_API`` interface. Every call runs in a fresh process without network, so it
+  observes results and exceptions, never state kept between calls, side effects or timing. ``phase`` (the control
+  plane's deployed phase) opens it; every router defaults to phase 1, where it does not exist (fail closed). From phase
+  2 a journey also runs a C or C++ command (the native CLI sandbox).
 * ``HUMAN_REVIEW`` (CR-0017): prohibitions and properties a person judges from the source; not a test obligation route.
 """
 from __future__ import annotations
@@ -46,8 +52,10 @@ from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network
 
-BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW = (
-    "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW")
+BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW, TEST_HOST_CHECK = (
+    "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW", "TEST_HOST_CHECK")
+NATIVE_LANGUAGES = frozenset({"c", "cpp"})          # interface binding languages the C++ toolchain sandboxes build
+NATIVE_PHASE = 2                                    # the phase whose control plane composes those sandboxes
 ALL_OPERATORS = frozenset({"EQUALS", "NOT_EQUALS", "CONTAINS", "MATCHES", "LESS_THAN", "GREATER_THAN",
                            "WITHIN_TOLERANCE", "RAISES", "EMITS", "STATE_IS"})
 
@@ -81,6 +89,16 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "operators": frozenset({"EQUALS", "CONTAINS", "STATE_IS"}),
         "launch_settings": False, "restart": True, "stored_files": True, "dependency_services": True,
         "events": False, "concurrency": False, "runtime_languages": frozenset({"python", "shell"}),
+    },
+    TEST_HOST_CHECK: {
+        "channel": "CONTROLLER_OBSERVED", "tiers": (1, 2), "from_phase": NATIVE_PHASE,
+        "interface_kinds": frozenset({"LIBRARY_API"}),
+        "requires_network_interface": False,
+        "trigger_kinds": frozenset({"CALL"}),
+        # what the test body's oracles can state: an exact value, a value within a tolerance, a thrown type
+        "operators": frozenset({"EQUALS", "WITHIN_TOLERANCE", "RAISES"}),
+        "launch_settings": False, "restart": False, "stored_files": False, "dependency_services": False,
+        "events": False, "concurrency": False, "runtime_languages": NATIVE_LANGUAGES,
     },
     HUMAN_REVIEW: {"channel": "HUMAN", "tiers": (), "interface_kinds": frozenset(), "trigger_kinds": frozenset(),
                    "operators": frozenset(), "prohibitions": True},
@@ -479,8 +497,15 @@ def _need_text(obligation: Mapping, criteria_texts: Mapping | None) -> str:
     return " ".join(" ".join(_need_segments(obligation, criteria_texts)).lower().split())
 
 
+def runtime_languages(route: str, phase: int = 1) -> frozenset[str]:
+    """The interface binding languages ``route`` runs on a control plane of ``phase``: the register's, and from phase 2 C and
+    C++ commands behind a product journey (asmh.verify.cli_runtime)."""
+    own = CAPABILITIES[route].get("runtime_languages", frozenset())
+    return own | NATIVE_LANGUAGES if route == PRODUCT_JOURNEY and phase >= NATIVE_PHASE else own
+
+
 def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
-                   criteria_texts: Mapping | None = None) -> str | None:
+                   criteria_texts: Mapping | None = None, phase: int = 1) -> str | None:
     """Why ``route`` cannot honour this obligation under its register entry (None: it can): a timing bound, concurrent
     requests, dependency services, published events, a non-Python interface binding, or a test level no executor runs.
     CP21-02: the needs are read from every step, effect and covered criterion text (``criteria_texts``), as whole
@@ -522,10 +547,12 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                                  "calibrated")
     langs = {str((i.get("binding") or {}).get("language")) for i in _interfaces(obligation, compilation)
              if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")}
-    other = sorted(l for l in langs if l.lower() not in cap.get("runtime_languages", frozenset()))
+    other = sorted(l for l in langs if l.lower() not in runtime_languages(route, phase))
     if other:
         return _r("NEED_LANGUAGE", f"{oid}: interfaces bound to {other} need an executor for that language (phase 1 "
-                                   "runs Python only)")
+                                   "runs Python only)" if phase < NATIVE_PHASE else
+                  f"{oid}: interfaces bound to {other} need an executor for that language; the {route} route runs "
+                  f"{sorted(runtime_languages(route, phase))}")
     return None
 
 
@@ -660,7 +687,8 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
     if kind not in cap.get("trigger_kinds", frozenset()):
         how = {BLACK_BOX_TEST: "calls the candidate over its network interface (CALL)",
                IN_PROCESS_TEST: "calls the candidate's code in its process (CALL)",
-               PRODUCT_JOURNEY: "runs CLI commands (CLI)"}.get(route, "has no trigger")
+               PRODUCT_JOURNEY: "runs CLI commands (CLI)",
+               TEST_HOST_CHECK: "calls the installed library from the controller's test host (CALL)"}.get(route, "has no trigger")
         return _r("NEED_TRIGGER_KIND", f"{oid}: trigger {kind or 'missing'} cannot be performed by the {route} "
                                        f"route, which only {how}; write the trigger as the route performs it, or the "
                                        "obligation needs another verification route")
@@ -701,7 +729,8 @@ def _all_text(value: Any) -> str:
 # observes the CLI's exit status and the files it wrote (CR-0017/CR-0018), never its output text or an error it raises.
 OBSERVES = {BLACK_BOX_TEST: frozenset({"outputs", "state_changes", "side_effects", "errors"}),
             IN_PROCESS_TEST: frozenset({"outputs", "state_changes", "errors"}),
-            PRODUCT_JOURNEY: frozenset({"state_changes", "side_effects"})}
+            PRODUCT_JOURNEY: frozenset({"state_changes", "side_effects"}),
+            TEST_HOST_CHECK: frozenset({"outputs", "errors"})}
 # cold review N2-13: what a journey (named files exist with the expected content) cannot verify, matched as whole words.
 # A removal verb counts only with a file-system object near it ("moves on to step 2" and "clearly" do not count, "moves
 # export.csv to archive/" does); an absence claim (nothing else, unchanged, no new file ...) always counts.
@@ -751,7 +780,8 @@ def _criteria_text(obligation: Mapping, criteria_texts: Mapping) -> str:
     return " ".join(out)
 
 
-def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criteria_texts: Mapping) -> str | None:
+def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criteria_texts: Mapping,
+                phase: int = 1) -> str | None:
     """CP20-03: why ``route`` cannot verify everything this obligation needs (None: it can). Every route is checked
     against every need, whatever chose it: the trigger, each assertion operator, each expected-result kind (outputs,
     state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
@@ -762,7 +792,7 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criter
     interface its ref names (coverage_problem), the needs written in any step, effect or covered criterion text
     (register_limit), and a covered criterion with no approved text when texts are given (its needs are unknown)."""
     _require_texts(criteria_texts)
-    return next((why for _cls, why in _coverage(route, obligation, compilation, criteria_texts) if why), None)
+    return next((why for _cls, why in _coverage(route, obligation, compilation, criteria_texts, phase) if why), None)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1011,7 +1041,7 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> li
 
 
 def _coverage(route: str, obligation: Mapping, compilation: Mapping,
-              criteria_texts: Mapping) -> list[tuple[str, Reason | None]]:
+              criteria_texts: Mapping, phase: int = 1) -> list[tuple[str, Reason | None]]:
     """(need class, problem or None) for every check of every need class, in the order route_needs reports them."""
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
@@ -1032,7 +1062,8 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)} - {None}
     bad_ops = sorted(ops - cap["operators"])
     where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",
-             PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)"}.get(route, "")
+             PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)",
+             TEST_HOST_CHECK: "by the controller's test host (returned value, thrown type)"}.get(route, "")
     out.append(("assertion", _r("NEED_OPERATOR", f"{oid}: assertion operators {bad_ops} cannot be observed {where}")
                 if bad_ops else None))
     expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
@@ -1056,7 +1087,7 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
         out.append(("state", _r("NEED_RESTART", f"{oid}: a criterion it covers needs a restart of the candidate, "
                                 f"which the {route} route cannot request")
                     if restart_need(_criteria_text(obligation, criteria_texts)) else None))
-    lim = register_limit(obligation, compilation, route, criteria_texts=criteria_texts)
+    lim = register_limit(obligation, compilation, route, criteria_texts=criteria_texts, phase=phase)
     out.append(({"NEED_LEVEL": "interface", "NEED_LANGUAGE": "interface", "NEED_CONCURRENCY": "concurrency",
                  "NEED_DEPENDENCY": "dependency", "NEED_EVENTS": "event"}.get(getattr(lim, "code", ""), "timing"),
                 lim))
@@ -1073,18 +1104,23 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
 
 
 def route_coverage(route: str, obligation: Mapping, compilation: Mapping, *,
-                   criteria_texts: Mapping) -> dict[str, list[Reason]]:
+                   criteria_texts: Mapping, phase: int = 1) -> dict[str, list[Reason]]:
     """CP22-05: {need class: the problems found for it} for EVERY class in NEED_CLASSES; a class is covered only when
     its list is empty. route_needs refuses unless every class is covered (it reports the first problem)."""
     _require_texts(criteria_texts)
     out: dict[str, list[Reason]] = {c: [] for c in NEED_CLASSES}
-    for cls, why in _coverage(route, obligation, compilation, criteria_texts):
+    for cls, why in _coverage(route, obligation, compilation, criteria_texts, phase):
         if why:
             out.setdefault(cls, []).append(why)
     return out
 
 
-def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
+def native_library(interface: Mapping) -> bool:
+    binding = interface.get("binding") if isinstance(interface.get("binding"), Mapping) else {}
+    return interface.get("kind") == "LIBRARY_API" and str(binding.get("language")).lower() in NATIVE_LANGUAGES
+
+
+def _choose(obligation: Mapping, compilation: Mapping, phase: int = 1) -> tuple[str | None, str | None]:
     """The route the obligation's interfaces and tier select, before its needs are checked (route_needs)."""
     oid = obligation.get("id")
     tier = obligation.get("tier")
@@ -1093,6 +1129,8 @@ def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str 
     kinds = {i.get("kind") for i in ifs}
     if crit and set(crit) <= cli_only_criteria(compilation.get("interfaces")):
         return PRODUCT_JOURNEY, None                                     # CR-0018
+    if phase >= NATIVE_PHASE and ifs and all(native_library(i) for i in ifs):
+        return TEST_HOST_CHECK, None                                     # S2.7.4; its needs are checked like any route's
     if tier == 1 and side_effects(obligation):
         if not any(served_over_network(i) for i in ifs):
             return None, _r("NEED_NETWORK_INTERFACE", f"{oid}: its side effects are observed only by the controller's "
@@ -1116,31 +1154,34 @@ def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str 
 
 
 def obligation_route(obligation: Mapping, compilation: Mapping, *,
-                     criteria_texts: Mapping) -> tuple[str | None, str | None]:
+                     criteria_texts: Mapping, phase: int = 1) -> tuple[str | None, str | None]:
     """(route, None) for the route that verifies this test obligation of the approved design, or (None, reason) naming
     the capability no phase 1 route has. Tier-2 obligations need a CONTROLLER_OBSERVED route. CP20-03: the chosen route
-    is then checked against every need of the obligation (route_needs); no route returns early."""
+    is then checked against every need of the obligation (route_needs); no route returns early. ``phase``: the control
+    plane's deployed phase (a caller that does not say gets the phase 1 routes)."""
     _require_texts(criteria_texts)
-    route, why = _choose(obligation, compilation)
+    route, why = _choose(obligation, compilation, phase)
     if route is None:
         return None, why
-    why = route_needs(route, obligation, compilation, criteria_texts=criteria_texts)
+    why = route_needs(route, obligation, compilation, criteria_texts=criteria_texts, phase=phase)
     return (None, why) if why else (route, None)
 
 
-def design_routes(compilation: Mapping, *, criteria_texts: Mapping) -> dict[str, tuple[str | None, str | None]]:
+def design_routes(compilation: Mapping, *, criteria_texts: Mapping, phase: int = 1
+                  ) -> dict[str, tuple[str | None, str | None]]:
     """{obligation id: obligation_route(...)} for every test obligation of a design compilation (``criteria_texts``:
     the approved criteria's given/when/then, asmh.verify.api.criteria_texts(view, project))."""
-    return {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts) for o in compilation.get("test_obligations") or ()
-            if isinstance(o, Mapping) and o.get("id")}
+    return {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts, phase=phase)
+            for o in compilation.get("test_obligations") or () if isinstance(o, Mapping) and o.get("id")}
 
 
-def unroutable(compilation: Mapping, *, criteria_texts: Mapping) -> list[str]:
+def unroutable(compilation: Mapping, *, criteria_texts: Mapping, phase: int = 1) -> list[str]:
     """The reasons of every obligation no route can verify (empty: every obligation has a route)."""
-    return [why for _, (r, why) in sorted(design_routes(compilation, criteria_texts=criteria_texts).items()) if r is None and why]
+    return [why for _, (r, why) in sorted(design_routes(compilation, criteria_texts=criteria_texts, phase=phase).items())
+            if r is None and why]
 
 
-def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_texts: Mapping) -> list[str]:
+def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_texts: Mapping, phase: int = 1) -> list[str]:
     """CP22-05: the routing reason of every listed obligation (by id) of the CURRENT compilation that has no route
     (empty: each has one), for the gates that do not admit tests but rely on them (task verification/merge, system
     verification): a route accepted when a test was admitted is re-checked against the current approved criteria,
@@ -1155,17 +1196,17 @@ def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_
         if o is None:
             out.append(f"{oid}: not an obligation of the current design compilation")
             continue
-        route, why = obligation_route(o, compilation, criteria_texts=criteria_texts)
+        route, why = obligation_route(o, compilation, criteria_texts=criteria_texts, phase=phase)
         if route is None:
             out.append(str(why))
     return out
 
 
 def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapping, *,
-                           criteria_texts: Mapping) -> str | None:
+                           criteria_texts: Mapping, phase: int = 1) -> str | None:
     """For protected_test.submit and the TEST_REVIEW binding: why this test cannot be the obligation's verification
     (None: it can). A BLACK_BOX test for an obligation routed elsewhere, or for one no route verifies, is refused."""
-    route, why = obligation_route(obligation, compilation, criteria_texts=criteria_texts)
+    route, why = obligation_route(obligation, compilation, criteria_texts=criteria_texts, phase=phase)
     if route is None and design_defect(why):
         # a design defect (by the reason's CODE, C1-08: never its wording), refused by the design checks; the test is
         # judged by its mode
@@ -1176,7 +1217,13 @@ def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapp
     if route == PRODUCT_JOURNEY:
         return (f"obligation {obligation.get('id')} is verified by the product-validation journey (CR-0018); no "
                 "protected test is admitted for it")
-    if route == BLACK_BOX_TEST and mode != "BLACK_BOX":
+    from asmh.verify.testhost_tests import LANGUAGE, is_testhost
+    if (route == TEST_HOST_CHECK) != is_testhost(test):
+        return (f"obligation {obligation.get('id')} is verified by the controller's test host: its test is a BLACK_BOX "
+                f"test whose body language is {LANGUAGE!r}" if route == TEST_HOST_CHECK else
+                f"obligation {obligation.get('id')} is not a library obligation the test host verifies; a test of body "
+                f"language {LANGUAGE!r} cannot verify it")
+    if route in (BLACK_BOX_TEST, TEST_HOST_CHECK) and mode != "BLACK_BOX":
         return f"obligation {obligation.get('id')} needs a BLACK_BOX test (controller-observed)"
     if route == BLACK_BOX_TEST and side_effects(obligation) and test.get("disk") is None:
         return (f"obligation {obligation.get('id')} expects side effects {side_effects(obligation)[:3]}: its BLACK_BOX "
@@ -1194,4 +1241,5 @@ __all__ = ["CAPABILITY_GAP", "DESIGN_DEFECT", "ROUTE_REASON_KINDS", "ROUTE_UNRES
            "design_vocabulary", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW",
            "IN_PROCESS_TEST", "MISSING_FOR_KIND", "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "coverage_problem", "design_routes", "obligation_route", "register",
            "register_limit", "removal_effect", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
+           "TEST_HOST_CHECK", "native_library", "runtime_languages",
            "criteria_mapping_problem", "unrouted_obligations", "route_problem_for_test", "unroutable"]
