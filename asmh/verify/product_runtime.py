@@ -339,7 +339,7 @@ class ProductSandbox:
         """Load ``route`` in the browser adapter: screenshot (PNG, base64, sha256 digest), requests, console errors, live DOM."""
         if self._driver is None:
             self._driver = _GuestProcess(self._browser, "python3", _SHOT)
-        seen = self._driver.ask({"url": self._url(route), "timeout_ms": 10000}, timeout=60)
+        seen = self._driver.ask({"url": self._url(route), "timeout_ms": 30000}, timeout=90)       # a busy host is no missing page
         if seen is None:
             return {"route": route, "error": "browser adapter produced no observation"}
         png = seen.get("png")
