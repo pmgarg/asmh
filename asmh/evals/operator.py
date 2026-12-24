@@ -167,6 +167,7 @@ class EvaluationOperator:
         self.rule = rule_check.rule
         self.digest = rule_digest(self.rule)
         self.pairs = allowed_pairs(self.rule)
+        self.reviews = tuple(next((d["subjects"] for d in self.rule["decides"] if d["kind"] == "REVIEW"), ()))
         named = next((d["grant_when"] for d in self.rule["decides"] if d["kind"] == "TEST_REVIEW"), ())
         self.tier_check = PHASE2_TIER_CHECK if PHASE2_TIER_CHECK in named else TIER_CHECK
         self.log: list[OperatorDecision] = []
@@ -176,10 +177,7 @@ class EvaluationOperator:
         a = thaw(approval)
         kind, pid = a.get("kind"), a.get("project_id")
         with self.store.read() as u:
-            why = self._not_mine(a, u.projections.get("project", pid))
-            if not why and kind == "REVIEW" and u.projections.get("record:architecture_comparison", str(
-                    (a.get("subject") or {}).get("id"))) is not None:
-                why = "the architecture selection is an architect's REVIEW (SR-25), not an operator decision"
+            why = self._not_mine(u, a, u.projections.get("project", pid))
         if why:
             return self._leave(a, why)
         facts = None
@@ -193,7 +191,7 @@ class EvaluationOperator:
             facts = self.test_facts(pid, str(a["subject"].get("id")), a)
         with self.store.read() as u:
             project = u.projections.get("project", pid)
-            why = self._not_mine(a, project)
+            why = self._not_mine(u, a, project)
             if why:
                 return self._leave(a, why)
             checks = (self._test_review(u, a, thaw(project.data), facts=facts) if kind == "TEST_REVIEW"
@@ -218,7 +216,7 @@ class EvaluationOperator:
         self.log.append(d)
         return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason, acknowledged_assumptions=acks)
 
-    def _not_mine(self, a: Mapping[str, Any], project: Any) -> str:
+    def _not_mine(self, u: Any, a: Mapping[str, Any], project: Any) -> str:
         """Why the operator leaves this approval open without deciding it ("" when it decides it)."""
         kind = a.get("kind")
         ok, why = self.rule_check(None if project is None else project.data)
@@ -226,17 +224,28 @@ class EvaluationOperator:
             return why
         if a.get("record_type", "APPROVAL") != "APPROVAL" or self.pairs.get(kind) != a.get("required_role"):
             return f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)"
-        if kind == "REVIEW" and (a.get("subject") or {}).get("type") != "artifact":
-            # CR-0012 item 3: the operator reviews only research plans and design records. Any other REVIEW (a
-            # CR-0017 judged source review of a prohibition, ...) is a person's: left open, never denied, because
-            # the operator may not decide it either way (B's approver_authorised refuses its grant AND its deny)
-            return (f"a REVIEW of {(a.get('subject') or {}).get('type')} is a human reviewer's, "
-                    "not an operator decision (CR-0012 item 3)")
+        if kind == "REVIEW" and self._reviewed_record(u, a) is None:
+            # CR-0012 item 3: the operator reviews only the record types its rule names (research plans and design records of
+            # this project). Any other REVIEW is a person's: a CR-0017 judged source review, an architecture selection (SR-25),
+            # contested research evidence or a lower research depth (C09.1, FR-RS-11), a constraint review. It is left open,
+            # never denied, because the operator may not decide it either way (B's operator_allowed refuses its grant AND its
+            # deny): a DENY here was refused, and the person was never asked
+            return (f"this REVIEW of {(a.get('subject') or {}).get('type')} {(a.get('subject') or {}).get('id')} is not about a "
+                    f"{' or '.join(self.reviews)} of this project: a person's, not an operator decision (CR-0012 item 3)")
         if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
             return "the operator is the requester or an author (separation of duties)"
         if self.record is None:
             return "no durable decision record composed (fail closed, E01)"
         return ""
+
+    def _reviewed_record(self, u: Any, a: Mapping[str, Any]) -> Any:
+        """The record a REVIEW is about, when it is of a type the rule lets the operator review and of the approval's project."""
+        subj = a.get("subject") or {}
+        for t in self.reviews if subj.get("type") == "artifact" else ():
+            p = u.projections.get(f"record:{t}", str(subj.get("id")))
+            if p is not None and p.data.get("project_id") == a.get("project_id"):
+                return p
+        return None
 
     def _write(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *, key: str,
                prior: Any = None) -> None:
@@ -531,17 +540,11 @@ class EvaluationOperator:
             "vacuity_verified": _vacuity_problem(facts)}
 
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
-        subj = a.get("subject") or {}
-        sid, pid = subj.get("id", ""), project.get("project_id")
-        plan = u.projections.get(f"record:{RESEARCH_PLAN}", sid) if subj.get("type") == "artifact" else None
-        design = u.projections.get(f"record:{DESIGN_RECORD}", sid) if subj.get("type") == "artifact" else None
-        rec = plan or design
-        if rec is None or rec.data.get("project_id") != pid:
-            return {"subject_record_current": "the REVIEW is not about a research plan or design record of this "
-                                              "project (CR-0012 item 3)"}
-        if plan is not None:
+        rec, pid = self._reviewed_record(u, a), project.get("project_id")       # not None: `_not_mine` left any other open
+        sid = rec.entity_id
+        if rec.entity_type == f"record:{RESEARCH_PLAN}":
             errs = sorted(e.message for e in k5().validator("artifacts/research-plan.schema.json")
-                          .iter_errors(thaw(plan.data.get("plan"))))[:3]
+                          .iter_errors(thaw(rec.data.get("plan"))))[:3]
             return {"subject_record_current": "", "research_plan_k5_valid": "; ".join(errs)}
         view = ReadView(u)
         cur = current_design_record(view, pid)
