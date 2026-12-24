@@ -148,3 +148,18 @@ def test_the_script_never_traces_and_never_handles_the_passphrase_itself():
     assert "read -s" not in code and "read -p" not in code and "--key-file" not in code.replace(
         "--key-file*", "")                                 # only in the refusal pattern
     assert "cryptsetup luksFormat --type luks2 --verify-passphrase" in code
+
+
+def test_selftest_needs_a_terminal_and_dry_run_shows_a_throwaway_container_only(tmp_path):
+    """selftest (owner's WSL2 runner: try dm-crypt before the real setup): without a terminal it is refused and
+    changes nothing; its dry run names only a throwaway container in a temp folder, never the real volumes, and the
+    script still never handles a passphrase (cryptsetup asks on the terminal)."""
+    r = _sh("selftest", *_common(tmp_path))
+    assert r.returncode == 2 and "interactive terminal" in r.stderr, r.stderr
+    r = _sh("selftest", *_common(tmp_path, "--dry-run"))
+    assert r.returncode == 0, r.stderr
+    assert "mktemp -d /tmp/asmh-selftest." in r.stdout and "cryptsetup luksFormat --type luks2 --verify-passphrase" \
+        in r.stdout and "cryptsetup close" in r.stdout
+    assert "asmh-data" not in r.stdout and "asmh-custody" not in r.stdout
+    assert not (tmp_path / "base").exists() and not (tmp_path / "containers").exists()
+    assert not (tmp_path / "cfg").exists()

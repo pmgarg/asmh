@@ -8,8 +8,8 @@
  "bad_holds": [],
  "classes": {
   "BLOCKED_ON_OWNER": 1,
-  "CANDIDATE_READY": 92,
-  "INCOMPLETE": 8,
+  "CANDIDATE_READY": 93,
+  "INCOMPLETE": 7,
   "UNVERIFIED": 4
  },
  "evidence_readiness": {
@@ -4769,7 +4769,10 @@
     "asmh/sched/integration/plane.py"
    ],
    "production_path": [
-    "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
+    "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']",
+    "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12"
    ],
    "tests": [
     "tests/dev/test_verify_mutation.py::test_strong_suite_passes_level_3_and_level_4_routes_to_human_review",
@@ -4780,24 +4783,28 @@
     "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed",
     "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates",
     "tests/dev/test_cp19_level1_own_tests.py::test_every_level_1_check_that_does_not_pass_is_a_gap_and_only_fail_or_error_routes_to_repair",
-    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair"
+    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12"
    ],
-   "evidence_scope": null,
-   "ledger_status": "IN_PROGRESS",
+   "evidence_scope": "INTEGRATED",
+   "ledger_status": "CANDIDATE_READY",
    "builder_holds": [],
    "candidate": {
-    "branch": "phase1/ws-d-batch-17"
+    "branch": "phase1/ws-d-batch-17",
+    "commit": "0ae55d65455aa42d72394506cffd8f6e5c4e3de9",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/51508850031"
    },
    "open_integration": [],
    "limitations": null,
-   "class": "INCOMPLETE",
-   "class_reasons": [
-    "ledger status IN_PROGRESS; depends on a phase 4 capability (read the note)"
-   ],
+   "class": "CANDIDATE_READY",
+   "class_reasons": [],
    "evidence_kinds": {
     "COMPONENT": [
      "tests/dev/test_cp19_level1_own_tests.py::test_every_level_1_check_that_does_not_pass_is_a_gap_and_only_fail_or_error_routes_to_repair",
      "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12",
      "tests/dev/test_verify_mutation.py::test_data_can_only_raise_the_mutation_threshold",
      "tests/dev/test_verify_mutation.py::test_every_operator_is_generated_and_each_mutant_changes_one_site",
      "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed",
@@ -4807,7 +4814,10 @@
      "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates"
     ],
     "COMPOSED": [
-     "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
+     "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']",
+     "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12"
     ]
    },
    "evidence_readiness": "COMPOSED_EVIDENCED"

@@ -9231,13 +9231,13 @@
       "tools/build_pi_image.sh"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "subagent part: under owner decision 3 (2026-12-23), CR pending no subagent start request exists in phase 1 (FR-RT-13 row: a runtime that can start one is never selected or started), so 'subagent start requests carry the same policy bundle and rule set' has no case; the qualified Pi runtime declares no subagent and offers only its declared tools. Tool-count part not proven: Pi declares 5 harness tools (view, search, edit, write, shell) but a builder run with proposal kinds offers its model 7 (plus propose, proposal_schema), and no check refuses a default manifest above 6 tools (no negative case)",
+     "verdict_reason": "subagent part: under owner decision 3 (2026-12-23), CR-0038 no subagent start request exists in phase 1 (FR-RT-13 row: a runtime that can start one is never selected or started), so 'subagent start requests carry the same policy bundle and rule set' has no case; the qualified Pi runtime declares no subagent and offers only its declared tools. Tool-count part not proven: Pi declares 5 harness tools (view, search, edit, write, shell) but a builder run with proposal kinds offers its model 7 (plus propose, proposal_schema), and no check refuses a default manifest above 6 tools (no negative case)",
      "independent_verdict": null,
      "limitations": [
       "whether the two proposal tools count toward the 'at most 6' default manifest is a reviewer/owner reading (REVIEW); no refusal exists for a manifest above 6",
       "draft.6 amendments A-P24-2, A-R2-5, A-R3-9, A-R4-8 (viewer window, edit lint guard, language detection) are not claimed by this mapping"
      ],
-     "blocked_on": "CR",
+     "blocked_on": "REVIEW",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
@@ -9336,13 +9336,13 @@
       "asmh/adapters/trial.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "under owner decision 3 (2026-12-23), CR pending (helper agents stay off in phase 1) the phase 1 proof is 'no subagent can start', and it is shown on the composed ControlPlane: a runtime whose K1 declaration can start a subagent is refused at selection (T03/R01) and at the adapter manager's start whatever its probe records say; a task asking for subagent_inheritance is never leased and the refusal naming decision 3 is the task's record:runtime_rejection; a subagent-free runtime runs the task, and the qualified Pi runtime declares and offers no subagent. Against the frozen pass condition (conformance probes confirming inheritance and limits) nothing is claimed: no runtime has subagents. Becomes PROVES only when the decision 3 CR text is merged and the reviewer accepts it for this mandatory row",
+     "verdict_reason": "under owner decision 3 (2026-12-23), CR-0038 (helper agents stay off in phase 1) the phase 1 proof is 'no subagent can start', and it is shown on the composed ControlPlane: a runtime whose K1 declaration can start a subagent is refused at selection (T03/R01) and at the adapter manager's start whatever its probe records say; a task asking for subagent_inheritance is never leased and the refusal naming decision 3 is the task's record:runtime_rejection; a subagent-free runtime runs the task, and the qualified Pi runtime declares and offers no subagent. Against the frozen pass condition (conformance probes confirming inheritance and limits) nothing is claimed: no runtime has subagents. Becomes PROVES only when the decision 3 CR text is merged and the reviewer accepts it for this mandatory row",
      "independent_verdict": null,
      "limitations": [
       "the decision 3 check trusts the runtime's own capability declaration; a runtime that can start helper agents while declaring subagents.supported false is caught only by the Pi qualification's observed-tools check (PiTrial.qualify), not by the selection check",
       "a process the agent starts with its shell inside its sandbox (e.g. a second agent binary) runs with the run's own sandbox, identity, policy and budget; it is not detected as a subagent"
      ],
-     "blocked_on": "CR",
+     "blocked_on": "REVIEW",
      "review": "docstring and assertions of each mapped function read against the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
@@ -14055,7 +14055,7 @@
       "asmh/verify/system.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "component (required level): a verifier run shows a clean rebuild step and runs the candidate with network none (positives); builder byte-code caches and a pre-built dist/ never enter the frozen candidate, broken committed source fails the rebuild, and a connection attempt from the candidate never opens (negatives); builder hold CODE: re-run after the owner decision 8 change (read-only candidate, separate build output folder; worker D5)",
+     "verdict_reason": "component (required level): a verifier run shows a clean rebuild step and runs the candidate with network none (positives); builder byte-code caches and a pre-built dist/ never enter the frozen candidate, broken committed source fails the rebuild, and a connection attempt from the candidate never opens (negatives); re-run on this candidate after the owner decision 8 change (read-only candidate, separate build output folder; worker D5)",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -17428,10 +17428,10 @@
       "tools/build_pi_image.sh"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "configuration inspection against owner decision 11 (2026-12-23), CR pending (Pi, Anthropic, GitHub, Web/SaaS; deployment target chosen in phase 4): one coding runtime adapter (Pi; its sandbox base class is never composed alone), one provider protocol (Anthropic Messages, pinned), one executable project profile (web-saas) (positives); no deployment target: every deploy/release side effect is refused on the composed ControlPlane until phase 4 (negative). Not met in phase 1: the repository host for product code is a Git repository on the controller's host (asmh.sched.integration.githost); a GitHub API host is phase 4 work by that module's design, so 'GitHub for code' holds only for corpus sources",
+     "verdict_reason": "configuration inspection against owner decision 11 (2026-12-23), CR-0046 (Pi, Anthropic, GitHub, Web/SaaS; deployment target chosen in phase 4): one coding runtime adapter (Pi; its sandbox base class is never composed alone), one provider protocol (Anthropic Messages, pinned), one executable project profile (web-saas) (positives); no deployment target: every deploy/release side effect is refused on the composed ControlPlane until phase 4 (negative). Not met in phase 1: the repository host for product code is a Git repository on the controller's host (asmh.sched.integration.githost); a GitHub API host is phase 4 work by that module's design, so 'GitHub for code' holds only for corpus sources",
      "independent_verdict": null,
      "limitations": [
-      "deployment target deferred to phase 4 (owner decision 11 (2026-12-23), CR pending)",
+      "deployment target deferred to phase 4 (owner decision 11 (2026-12-23), CR-0046)",
       "repository host: GitHub API adapter not built in phase 1 (githost.py: 'A remote host (GitHub) ... is phase 4 work'); the decision 11 wording 'GitHub for code' needs the CR text to say whether phase 1's local Git host satisfies it",
       "no single adapter inventory file exists; the classes are read where production code fixes them"
      ],

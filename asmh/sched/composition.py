@@ -4283,6 +4283,17 @@ class ControlPlane:
             rejection = RejectionLimitSuspension(self.engine, self.policy_engine, limit=limit,
                                                  checkpoint=self._checkpoint_run)
             self.rejection = rejection          # the lease reaper's at_expiry uses the same limit
+        # checkpoint 30 (precheck CI 51504193197): bring the decision point's no-retry index and denial counts up to the
+        # durable log NOW, outside any request's 0.25 s decision deadline. Before, a fresh or restarted plane's FIRST
+        # permission request also folded the whole decision log in (3x a warm decision locally), and on a slow host it
+        # missed the deadline: a fail-closed platform DENY for a request that should have been decided. Nothing is
+        # decided or answered here; if the log cannot be read now, the first request folds it in as before.
+        if self.policy_engine is not None and callable(getattr(self.policy_engine, "refresh", None)):
+            try:
+                self.policy_engine.refresh()
+            except Exception as e:  # noqa: BLE001 - a warm-up only: the request path reads the log itself, fail closed
+                logging.getLogger(__name__).warning("run endpoints: decision log warm-up failed (the first request "
+                                                    "reads it): %s", e)
         # CP19-01: every state-changing request runs under the plane's mutation lock (SerializedRunEndpoints)
         return SerializedRunEndpoints(mutations=self.mutations, store=self.store, sink=sink, policy=decider,
                                       clock=self.clock.dt, runs=runs, rejection=rejection)

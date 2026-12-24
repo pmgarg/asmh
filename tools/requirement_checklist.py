@@ -130,6 +130,26 @@ def deferral_check(rid: str, row: dict, frozen_clause: str, mandatory: bool) -> 
     return {k: d[k] for k in ("cr", "clause", "owner_authorization", "milestone")}, None
 
 
+_ITEM_START = re.compile(r"^\s*(?:>\s*)*(?:[0-9]+[a-z]?\.|[a-z]\.|[*-])\s")
+
+
+def _cr_blocks(text: str) -> list[str]:
+    """The CR's paragraphs and list items, each whitespace-normalised (quote markers and emphasis removed): a block
+    ends at a blank line (also a quoted one) and a new block starts at each list item."""
+    blocks, cur = [], []
+    for line in text.splitlines():
+        bare = re.sub(r"^\s*(?:>\s?)*", "", line)
+        if not bare.strip() or _ITEM_START.match(line):
+            if cur:
+                blocks.append(_norm(" ".join(cur)))
+            cur = [bare] if bare.strip() else []
+            continue
+        cur.append(bare)
+    if cur:
+        blocks.append(_norm(" ".join(cur)))
+    return blocks
+
+
 def deferred_parts_check(rid: str, a: dict) -> tuple[list[dict], list[str]]:
     """(the AT's deferred parts each backed by an APPROVED CR that names the requirement and carries the part's clause
     text, owner authorization and milestone; problems). Same CR rules as deferral_check, per part (a draft never
@@ -152,13 +172,21 @@ def deferred_parts_check(rid: str, a: dict) -> tuple[list[dict], list[str]]:
         if not text.strip() or not APPROVED.search("\n".join(text.splitlines()[:15])) or "DRAFT" in first:
             bad.append(f"deferred part via {d['cr']}: the change request is not APPROVED")
             continue
-        if not re.search(rf"(?<![A-Z0-9-]){re.escape(rid)}(?![0-9])", text):
+        rid_re = re.compile(rf"(?<![A-Z0-9-]){re.escape(rid)}(?![0-9])")
+        if not rid_re.search(text):
             bad.append(f"deferred part via {d['cr']} does not name {rid}")
             continue
         body = _norm(text)
         miss = [k for k in ("clause_part", "owner_authorization", "milestone") if _norm(d[k]) not in body]
         if miss:
             bad.append(f"deferred part via {d['cr']}: its {', '.join(miss)} not in the approved text")
+            continue
+        # checkpoint 30 cold review: the CR must defer THIS requirement's part: the requirement id and the part's text
+        # in the same paragraph or list item (a CR that names the requirement in one place, e.g. "does not change
+        # FR-VR-07", and carries the sentence elsewhere never qualifies)
+        if not any(rid_re.search(b) and _norm(d["clause_part"]) in b for b in _cr_blocks(text)):
+            bad.append(f"deferred part via {d['cr']}: no paragraph or list item of the approved text names {rid} "
+                       "together with the part's clause text")
             continue
         ok.append({k: d[k] for k in ("clause_part", "cr", "owner_authorization", "milestone")})
     return ok, bad

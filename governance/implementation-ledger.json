@@ -5923,7 +5923,7 @@
    "cp24_note": "integration item exercised; FR-SM-04 recovery routing proven on the composed plane at cp24 (tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_*). Remaining work is owner-held only: a human labels real recorded failures and the owner sets the FR-VR-08 accuracy threshold."
   },
   "S1.9.6": {
-   "status": "IN_PROGRESS",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-10.md",
     "tests/dev/test_verify_mutation.py",
@@ -5951,11 +5951,16 @@
     "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed",
     "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates",
     "tests/dev/test_cp19_level1_own_tests.py::test_every_level_1_check_that_does_not_pass_is_a_gap_and_only_fail_or_error_routes_to_repair",
-    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair"
+    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-17",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md"
+    "handoff": "governance/handoffs/phase1-ws-d-batch-17.md",
+    "integrated_on": "phase1/ws-exit-integration (checkpoint 30)",
+    "commit": "0ae55d65455aa42d72394506cffd8f6e5c4e3de9",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/51508850031"
    },
    "note": "checkpoint 19 (batch 89): every selected level 3/4/5 result that is not PASS is an unresolved run gap, so T12 refuses it (before, level 3/4 results named no obligation and T12 ignored them); level 3 mutation-tests the black-box protected tests too; level 4 falls back to a human semantic review (HumanJudgedReview, capability calibrated_judge is phase 4) with a durable wait (AWAITING_HUMAN_REVIEW). Builder status only. Batch 91: level 1 too: a failing rebuild or own regression-selected test is a run gap and the failure route repairs it (T13 with a defect report naming the own test), never T12 PASS.",
    "integration_pending": [
@@ -5984,7 +5989,14 @@
      "how": "CP19-07 (A/EXIT, Dec 17): QualifiedTrialRunner(verification_plane_of=) composes verification_plane for the trial project it creates; the plane's verification/system/integration workers are the only verification path (caller stand-ins refused); batch-91 cumulative A patch applied"
     }
    ],
-   "cp24_note": "unchanged: level 4 semantic judge is phase 4 (calibrated_judge); FR-VR-05 held OWNER."
+   "cp24_note": "unchanged: level 4 semantic judge is phase 4 (calibrated_judge); FR-VR-05 held OWNER.",
+   "evidence_scope": "INTEGRATED",
+   "cp30_status_change": "IN_PROGRESS -> CANDIDATE_READY (owner ledger request, checkpoint 30; builder status only, the independent review decides): its one integration item is exercised on the composed plane (CP19-07), and on the composed plane the verification controller's obligation set records levels [1, 2] for a LOW risk task and [1, 2, 3, 4] for a HIGH risk one, and a required level that does not pass refuses T12 (tests/dev/test_cp30_at_d1.py, FR-VR-05 rows). Level 4 is the human semantic review until the calibrated judge of phase 4. The cp24 OWNER hold named no owner dependency (owner decision list, 2026-12-23).",
+   "integrated_tests": [
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12",
+    "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12"
+   ]
   },
   "S1.9.7": {
    "status": "CANDIDATE_READY",

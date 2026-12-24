@@ -8,6 +8,8 @@
 #                                                           directories and the custodian key, write the config file
 #   sudo tools/setup_data_protection.sh open   [options]   after a reboot: unlock and mount both volumes
 #   sudo tools/setup_data_protection.sh close  [options]   unmount and lock both volumes
+#   sudo tools/setup_data_protection.sh selftest [options] try dm-crypt end to end on a THROWAWAY 32M container in a
+#                                                           temp folder (type any throwaway passphrase; deleted after)
 #        tools/setup_data_protection.sh verify [options]   as the runner user: check everything with the repo's own
 #                                                           loader and encryption check (no root, changes nothing)
 #        tools/setup_data_protection.sh print-config [options]   print the config file it would write (no root)
@@ -72,9 +74,9 @@ parse_args() {
   done
   CMD="$1"; shift
   case "$CMD" in
-    setup|open|close|verify|print-config) ;;
+    setup|open|close|selftest|verify|print-config) ;;
     -h|--help|help) usage; exit 0 ;;
-    *) refuse "unknown command '$CMD' (setup, open, close, verify, print-config)" ;;
+    *) refuse "unknown command '$CMD' (setup, open, close, selftest, verify, print-config)" ;;
   esac
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -364,6 +366,41 @@ sys.exit(0 if not problems else 1)
 PY
 }
 
+# ------------------------------------------------------------------------------------------- selftest
+# A throwaway LUKS2 container (32M) in a fresh temp folder: format, unlock, make a file system, mount, write and read
+# back a file, check with the repo's own encryption check that the mount is on dm-crypt, then unmount, lock and delete
+# everything (also on failure or Ctrl-C). cryptsetup asks for a passphrase on the terminal: type any throwaway one; it
+# protects nothing and the container is deleted. Touches neither the real volumes nor the config file.
+selftest() {
+  local dir name file mnt
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] mktemp -d /tmp/asmh-selftest.XXXXXX"
+    echo "[dry-run] fallocate -l 32M DIR/selftest.luks && cryptsetup luksFormat --type luks2 --verify-passphrase DIR/selftest.luks"
+    echo "[dry-run] cryptsetup open --type luks2 DIR/selftest.luks asmh-selftest-PID && mkfs.ext4 -q && mount -o nodev,nosuid"
+    echo "[dry-run] write and read back a file; repo encryption check of the mount; umount; cryptsetup close; delete DIR"
+    return
+  fi
+  dir="$(mktemp -d /tmp/asmh-selftest.XXXXXX)"; name="asmh-selftest-$$"; file="$dir/selftest.luks"; mnt="$dir/mnt"
+  # shellcheck disable=SC2064
+  trap "mountpoint -q '$mnt' && umount '$mnt'; [ -e '/dev/mapper/$name' ] && cryptsetup close '$name'; rm -rf -- '$dir'" EXIT
+  say "selftest: throwaway container $file (type YES, then ANY throwaway passphrase twice, then once more to unlock)"
+  fallocate -l 32M "$file" && chmod 0600 "$file"
+  cryptsetup luksFormat --type luks2 --verify-passphrase "$file" || die "selftest: luksFormat failed"
+  cryptsetup open --type luks2 "$file" "$name" || die "selftest: unlock failed"
+  mkfs.ext4 -q "/dev/mapper/$name" || die "selftest: mkfs failed"
+  install -d -m 0700 "$mnt"
+  mount -o nodev,nosuid "/dev/mapper/$name" "$mnt" || die "selftest: mount failed"
+  head -c 4096 /dev/urandom > "$mnt/probe"
+  cmp -s "$mnt/probe" <(cat "$mnt/probe") || die "selftest: write/read back failed"
+  if [ -n "$PYTHON" ] && PYTHONPATH="$REPO_ROOT" "$PYTHON" -c "import sys
+from asmh.security.data_protection import encryption_status
+e = encryption_status(sys.argv[1]); print(e); sys.exit(0 if e['encrypted'] else 1)" "$mnt"; then
+    say "SELFTEST PASS: dm-crypt works on this kernel ($(uname -r)); the throwaway container is deleted now"
+  else
+    die "SELFTEST FAIL: the repo's encryption check does not see the mount as dm-crypt"
+  fi
+}
+
 # ------------------------------------------------------------------------------------------- commands
 next_steps() {
   cat <<EOF
@@ -404,6 +441,9 @@ main() {
       done
       open_volume "$DATA_NAME" "$CONTAINERS/$DATA_NAME.luks" "$(DATA_MNT)"
       open_volume "$CUSTODY_NAME" "$CONTAINERS/$CUSTODY_NAME.luks" "$(CUSTODY_MNT)" ;;
+    selftest)
+      need_tty; need_root; need_tools; check_dm_crypt
+      selftest ;;
     close)
       need_root
       close_volume "$CUSTODY_NAME" "$(CUSTODY_MNT)"
