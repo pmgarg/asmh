@@ -38,6 +38,12 @@
      "given": "an employee with a complete expense of 80 EUR",
      "when": "the employee sends POST /expenses",
      "then": "the response is HTTP 201 with the id of the new expense"
+    },
+    {
+     "key": "R2.AC2",
+     "given": "an employee with an expense that has no amount",
+     "when": "the employee sends POST /expenses",
+     "then": "the expense is rejected with HTTP 400"
     }
    ],
    "sources": [
@@ -152,44 +158,223 @@
   }
  ],
  "reference": {
-  "domain": [
-   "WEB_SAAS"
-  ],
   "interfaces": {
    "list": {
     "kind": [
      "API_OPERATION"
     ],
     "criteria": [
-     "R1.AC1"
+     "R1.AC1",
+     "N1.AC1",
+     "N2.AC1"
     ],
     "signature": {
-     "operation": "^GET /expenses"
-    }
+     "operation": "^GET /expenses$"
+    },
+    "answers": [
+     {
+      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "holds": [
+       "EXP-1"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ],
+      "list": true
+     },
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       120,
+       "120"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ],
+      "list": true
+     }
+    ],
+    "says": [
+     "(?i)\\b200\\b|each|every|all|stored|amount"
+    ]
    },
    "submit": {
     "kind": [
      "API_OPERATION"
     ],
     "criteria": [
-     "R2.AC1"
+     "R2.AC1",
+     "R2.AC2"
     ],
     "signature": {
-     "operation": "^POST /expenses"
-    }
+     "operation": "^POST /expenses$"
+    },
+    "accepts": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "answers": [
+     {
+      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ],
+      "whole": true
+     }
+    ],
+    "says": [
+     "(?i)\\b201\\b|creat|stor|persist|sav|record|new|kept|keep"
+    ],
+    "errors": [
+     "(?is)^(?=.*\\b400\\b)(?=.*(amount|incomplete|missing|required|invalid|without|absent))"
+    ]
    },
    "record": {
     "kind": [
      "DATA_ENTITY"
     ],
     "criteria": [
+     "R1.AC1",
+     "R2.AC1",
+     "R3.AC1"
+    ],
+    "any_criterion": true,
+    "signature": {
+     "entity": "(?i)expense"
+    },
+    "holds": [
+     {
+      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$",
+      "holds": [
+       "EXP-2"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     },
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)stor|persist|sav|kept|keep|read|same|amount|\\b80\\b"
+    ]
+   },
+   "read": {
+    "kind": [
+     "API_OPERATION",
+     "DATA_ENTITY"
+    ],
+    "criteria": [
      "R3.AC1"
     ],
     "signature": {
-     "entity": "(?i)expense"
-    }
+     "operation": "^GET /expenses/\\S+"
+    },
+    "answers": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ]
    }
   },
+  "flows": [
+   {
+    "between": [
+     "submit",
+     "record"
+    ],
+    "fields": [
+     {
+      "name": "(?i)amount|value|total|sum|price|cents|eur",
+      "holds": [
+       80,
+       "80"
+      ],
+      "refuses": [
+       "x",
+       true,
+       {},
+       []
+      ]
+     }
+    ]
+   }
+  ],
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "EXP-1",
+    "\\b120\\b"
+   ],
+   "R2.AC1": [
+    "\\b201\\b",
+    "\\bid\\b"
+   ],
+   "R2.AC2": [
+    "\\b400\\b"
+   ],
+   "R3.AC1": [
+    "\\b200\\b",
+    "\\b80\\b"
+   ],
+   "N1.AC1": [
+    "same expense"
+   ],
+   "N2.AC1": [
+    "both expenses",
+    "once"
+   ]
+  },
+  "domain": [
+   "WEB_SAAS"
+  ],
   "order": [
    [
     "record",

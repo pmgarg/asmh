@@ -1,0 +1,227 @@
+{
+ "id": "nas-attach",
+ "set": "DEVELOPMENT",
+ "about": "A TCP signalling server: two protocol messages and the state machine they drive.",
+ "profile": "TELECOM_PROTOCOL",
+ "request": "Build a TCP server of the NAS attach procedure, one text message per line. It answers ATTACH 001 with ACCEPT 001. After that it answers DETACH 001 with RELEASED 001. It answers DETACH 002 of an unknown subscriber with ERROR unknown subscriber 002.",
+ "requirements": [
+  {
+   "key": "attach",
+   "title": "Attach",
+   "statement": "The server attaches a subscriber.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "request_parts": [
+    "S1.a",
+    "S2.a"
+   ],
+   "given": "a running server of the NAS attach procedure on TCP",
+   "when": "the client sends ATTACH 001",
+   "then": "the server answers ACCEPT 001"
+  },
+  {
+   "key": "detach",
+   "title": "Detach",
+   "statement": "The server releases an attached subscriber.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "request_parts": [
+    "S3.a"
+   ],
+   "given": "a client attached with ATTACH 001",
+   "when": "the client sends DETACH 001",
+   "then": "the server answers RELEASED 001"
+  },
+  {
+   "key": "unknown",
+   "title": "Unknown subscriber",
+   "statement": "The server refuses to release a subscriber it does not know.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "request_parts": [
+    "S4.a"
+   ],
+   "given": "a running server that knows no subscriber",
+   "when": "the client sends DETACH 002",
+   "then": "the server answers ERROR unknown subscriber 002"
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "IF-ATTACH",
+   "kind": "PROTOCOL_MESSAGE",
+   "name": "attach",
+   "location": "src/attach",
+   "signature": {
+    "message": "ATTACH",
+    "fields": [
+     {
+      "name": "imsi",
+      "type": "string"
+     }
+    ],
+    "encoding": "TEXT",
+    "transport": "TCP"
+   },
+   "consumes": [],
+   "produces": [],
+   "realises": [
+    "attach"
+   ],
+   "requirement_nodes": [
+    "RN-1"
+   ],
+   "reuse": {
+    "decision": "NEW"
+   },
+   "status": "PROPOSED",
+   "semantics": {
+    "operation": "IF-ATTACH",
+    "postconditions": [
+     "the server answers ACCEPT and the imsi it was sent"
+    ],
+    "errors": [],
+    "state_effects": [],
+    "idempotent": true,
+    "version": "1.0",
+    "pure": true
+   }
+  },
+  {
+   "id": "IF-DETACH",
+   "kind": "PROTOCOL_MESSAGE",
+   "name": "detach",
+   "location": "src/detach",
+   "signature": {
+    "message": "DETACH",
+    "fields": [
+     {
+      "name": "imsi",
+      "type": "string"
+     }
+    ],
+    "encoding": "TEXT",
+    "transport": "TCP"
+   },
+   "consumes": [],
+   "produces": [],
+   "realises": [
+    "detach",
+    "unknown"
+   ],
+   "requirement_nodes": [
+    "RN-1"
+   ],
+   "reuse": {
+    "decision": "NEW"
+   },
+   "status": "PROPOSED",
+   "semantics": {
+    "operation": "IF-DETACH",
+    "postconditions": [
+     "the server answers RELEASED and the imsi it was sent"
+    ],
+    "errors": [
+     {
+      "code": "ERROR",
+      "condition": "unknown subscriber: it is not attached on this connection"
+     }
+    ],
+    "state_effects": [],
+    "idempotent": true,
+    "version": "1.0",
+    "pure": true
+   }
+  },
+  {
+   "id": "IF-SUBSCRIBER",
+   "kind": "STATE_MACHINE",
+   "name": "subscriber",
+   "location": "src/subscriber",
+   "signature": {
+    "states": [
+     "DETACHED",
+     "ATTACHED"
+    ],
+    "transitions": [
+     {
+      "from": "DETACHED",
+      "on": "ATTACH",
+      "to": "ATTACHED"
+     },
+     {
+      "from": "ATTACHED",
+      "on": "DETACH",
+      "to": "DETACHED"
+     }
+    ]
+   },
+   "consumes": [],
+   "produces": [],
+   "realises": [
+    "detach"
+   ],
+   "requirement_nodes": [
+    "RN-1"
+   ],
+   "reuse": {
+    "decision": "NEW"
+   },
+   "status": "PROPOSED",
+   "semantics": {
+    "operation": "IF-SUBSCRIBER",
+    "postconditions": [
+     "ATTACH takes a detached subscriber to ATTACHED, DETACH takes it back to DETACHED"
+    ],
+    "errors": [],
+    "state_effects": [],
+    "idempotent": true,
+    "version": "1.0",
+    "pure": true
+   }
+  }
+ ],
+ "product": {
+  "build_command": [
+   "python",
+   "-m",
+   "compileall",
+   "-q",
+   "."
+  ],
+  "service_command": [
+   "python",
+   "-I",
+   "/ws/server.py"
+  ],
+  "service_port": 8080,
+  "timeout_s": 60
+ },
+ "wrong": {
+  "unknown-is-released": {
+   "file": "server.py",
+   "old": "if verb == \"DETACH\" and imsi in known:",
+   "new": "if verb == \"DETACH\":",
+   "breaks": [
+    "unknown"
+   ]
+  },
+  "attach-is-forgotten": {
+   "file": "server.py",
+   "old": "        known.add(imsi)\n",
+   "new": "",
+   "breaks": [
+    "detach"
+   ]
+  },
+  "answer-without-the-subscriber": {
+   "file": "server.py",
+   "old": "return \"ACCEPT \" + imsi",
+   "new": "return \"ACCEPT\"",
+   "breaks": [
+    "attach",
+    "detach"
+   ]
+  }
+ }
+}

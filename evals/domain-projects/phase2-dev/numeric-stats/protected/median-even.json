@@ -1,0 +1,46 @@
+{
+ "format": "asmh-testhost-checks/1",
+ "library": {
+  "headers": [
+   "numlib/numlib.hpp"
+  ],
+  "link": [
+   "numlib"
+  ],
+  "std": "c++17",
+  "functions": [
+   {
+    "name": "median",
+    "symbol": "numlib::median",
+    "params": [
+     "vector<double>"
+    ]
+   }
+  ]
+ },
+ "checks": [
+  {
+   "id": "criterion",
+   "actions": [
+    {
+     "op": "call",
+     "fn": "median",
+     "args": [
+      [
+       4,
+       1,
+       3,
+       2
+      ]
+     ]
+    }
+   ],
+   "oracle": {
+    "type": "NUMERICAL",
+    "field": "result",
+    "reference": 2.5,
+    "abs_tol": 1e-12
+   }
+  }
+ ]
+}

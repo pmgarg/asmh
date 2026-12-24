@@ -17,15 +17,17 @@ from __future__ import annotations
 import copy
 import json
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, InMemoryStateStore, PreconditionFailed, ReadView, new_id, thaw
+from asmh.core.api import InMemoryStateStore, PreconditionFailed, ReadView, new_id, thaw
 from asmh.sched import phase2_design as PD
-from asmh.sched.phase2_gates import static_metrics
-from asmh.sched.phase2_repo import RepositoryUnderstanding
+from asmh.sched.integration.githost import init_bare
+from asmh.sched.phase2_gates import EVALUATION, VERIFIER
+from asmh.sched.phase2_repo import RepositoryUnderstanding, provenance_problem
 from asmh.sched.project import fire_project
 from tests.dev import test_integration_flow as IF
 from tests.dev.repo_fixture import git
@@ -99,7 +101,6 @@ def _repository(p, case, work):
     src = Path(case["folder"]) / "repository"
     if not src.is_dir():
         return
-    import shutil
     from tests.dev.test_phase2_repo import baseline
     repo = work / "repo"
     shutil.copytree(src, repo)
@@ -205,7 +206,7 @@ def run_case(case: Mapping[str, Any], designer: Any, work: Path, registry: Any, 
                                           lambda b: {"compilation": dict(b)}, keys, attempts)
         rec = _design_record(p)
         if rec is not None:
-            _after_design(p, case, designer, seen, ids, keys, attempts)
+            _after_design(p, case, designer, seen, ids, keys, attempts, work)
         with p.store.read() as u:
             approved = set(IF.DS.approved_criteria(ReadView(u), p.prj))
         seen["criteria"] = {k: c for k, c in keys.items() if c in approved}
@@ -215,7 +216,7 @@ def run_case(case: Mapping[str, Any], designer: Any, work: Path, registry: Any, 
         p.store.close()
 
 
-def _after_design(p, case, designer, seen, ids, keys, attempts):
+def _after_design(p, case, designer, seen, ids, keys, attempts, work):
     seen["low_confidence"] = thaw(_design_record(p).data)["content"]["low_confidence_extractions"]
     p.cp.design_stage.step(p.prj)
     asked = _questions(p)
@@ -229,11 +230,7 @@ def _after_design(p, case, designer, seen, ids, keys, attempts):
     with p.store.read() as u:
         view = ReadView(u)
         adrs, specs, problems = gates.rules(view, p.prj)
-        targets = gates.targets(view, p.prj)
     seen["rules"] = {"adrs": adrs, "specs": specs, "problems": problems}
-    good = Path(case["folder"]) / "trees/good"            # the increment whose targets the gate evaluates
-    files = {f.relative_to(good).as_posix(): f.read_text() for f in good.rglob("*") if f.is_file()} if good.is_dir() else {}
-    seen["quality"] = _quality(targets, files)
     IF.protected_tests(p, comp)
     try:
         fire_project(p.eng, p.prj, "P07", actor=IF.SVC, key="p07")
@@ -249,15 +246,29 @@ def _after_design(p, case, designer, seen, ids, keys, attempts):
     _ok, seen["plan_refusals"] = _attempts(p, planner, "task_graph.update", designer.plan, dict, keys, attempts)
     seen["tasks"] = [{"ref": t.entity_id, "criteria": thaw(t.data["acceptance_criteria_refs"]), "depends_on": thaw(t.data.get("depends_on") or [])}
                      for t in p.tasks("IMPLEMENTATION")]
+    if seen["tasks"] and (Path(case["folder"]) / "trees/good").is_dir():
+        seen["quality"] = _quality(p, seen["tasks"][0]["ref"], Path(case["folder"]) / "trees/good", work / "increment")
 
 
-def _quality(targets, files):
-    from asmh.arch.api import quality_gate
-    from asmh.verify.api import MEASURED
-    m = static_metrics(files)
-    got = {t["id"]: {"value": m[n], "by": "asmh-verification-controller", "ref": "trees/good"} for t in targets
-           if (n := str(t["metric"] or "").strip().lower()) in m and t["unit"] == MEASURED[n]}
-    return quality_gate(targets, got)["rows"]
+def _quality(p, task_id, tree, work):
+    """The quality gate's own record of the case's increment: `trees/good` is committed to a Git host as the change of the first build
+    task, the plane's gate checks that tree as it checks a merge tree, and its evaluation is read back from the store. What is played is
+    the merge request (nobody built or tested the tree); the gate measures, judges and stores by itself. None: it stored nothing."""
+    host, gates = init_bare(work / "host.git"), p.cp.phase2.gates
+    shutil.copytree(tree, work / "tree")
+    git(work / "tree", "init", "-q", "-b", "main")
+    git(work / "tree", "add", "-A")
+    git(work / "tree", "commit", "-qm", "increment")
+    git(work / "tree", "push", "-q", str(host.repo), "main:main")
+    commit = host.head("main")
+    mr = SimpleNamespace(id=new_id("art"), task=task_id, requested_commit=commit, integration=SimpleNamespace(record={"tree": host.tree_of(commit)}))
+    gates.attach(p.prj, host=host)
+    gates.check(p.prj, mr, p.cp.phase2.files(host, host.tree_of(commit)), work / "tree")
+    with p.store.read() as u:
+        rows = [r for r in ReadView(u).projections(f"record:{EVALUATION}") if r.data.get("project_id") == p.prj and r.data["merge_request"] == mr.id]
+        if len(rows) != 1 or provenance_problem(ReadView(u), EVALUATION, rows[0].entity_id, VERIFIER):
+            return None
+        return thaw(rows[0].data)
 
 
 # ------------------------------------------------------------------------------------------------ a designer over a model

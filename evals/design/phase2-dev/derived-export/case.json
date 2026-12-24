@@ -60,8 +60,26 @@
      "R1.AC1"
     ],
     "signature": {
-     "operation": "^GET /orders"
-    }
+     "operation": "^GET /orders$"
+    },
+    "answers": [
+     {
+      "name": "(?i)(^|_|expense|order)(id|identifier|number|no|ref|reference|key|code)$|Id$|(?i:order)",
+      "list": true,
+      "holds": [
+       7,
+       "7"
+      ],
+      "refuses": [
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?i)\\b200\\b|each|every|all|both|stored"
+    ]
    },
    "csv": {
     "kind": [
@@ -71,9 +89,38 @@
      "D1.AC1"
     ],
     "signature": {
-     "operation": "^GET /orders"
-    }
+     "operation": "^GET /orders\\.csv$"
+    },
+    "answers": [
+     {
+      "name": "(?i)csv|text|body|content|data|line|row",
+      "whole": true,
+      "holds": [
+       "id\n7\n8\n"
+      ],
+      "refuses": [
+       5,
+       true,
+       {},
+       []
+      ]
+     }
+    ],
+    "says": [
+     "(?is)(line|row|record).*order|order.*(line|row|record)"
+    ]
    }
+  },
+  "assertions": {
+   "R1.AC1": [
+    "\\b200\\b",
+    "both orders",
+    "JSON"
+   ],
+   "D1.AC1": [
+    "\\b200\\b",
+    "one CSV line for each order"
+   ]
   }
  }
 }

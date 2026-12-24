@@ -13,12 +13,11 @@ through the protected store; the candidate supplies only its tree. Needs Docker,
 from __future__ import annotations
 
 import json
-import re
-import shutil
 from pathlib import Path
 
 import pytest
 
+from asmh.arch.domain_projects import load_set, variant
 from asmh.core.api import bytes_digest, thaw
 from asmh.verify.cxx_profile import PROFILE as CXX_PROFILE
 from asmh.verify.api import TEST_HOST_CHECK, TESTHOST_LANGUAGE
@@ -31,18 +30,11 @@ from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtu
 from tests.dev.test_native_verify import CMAKE, NATIVE, RUN_TESTS, needs_native
 from tests.dev.test_verify_protected_store import ptest
 
-LIB = {"text": "Build a C++17 library numlib with the header numlib/numlib.hpp. The function numlib::median returns 2.0 for 3, 1, 2 "
-               "and 2.5 for 4, 1, 3, 2. The function numlib::mean throws std::invalid_argument for an empty list."}
-SPEC = [  # title, request parts, given, when, then, (function, calls, oracle)
-    ("Median of an odd count", ("S1.a", "S2.a"), "the library numlib with the header numlib/numlib.hpp built as C++17",
-     "numlib::median is called with 3, 1, 2", "it returns 2.0",
-     ("median", [[3, 1, 2]], {"type": "NUMERICAL", "field": "result", "reference": 2.0, "abs_tol": 1e-12})),
-    ("Median of an even count", ("S2.b",), "the library numlib", "numlib::median is called with 4, 1, 3, 2", "it returns 2.5",
-     ("median", [[4, 1, 3, 2]], {"type": "NUMERICAL", "field": "result", "reference": 2.5, "abs_tol": 1e-12})),
-    ("Mean of nothing", ("S3.a",), "the library numlib", "numlib::mean is called with an empty list",
-     "it throws std::invalid_argument, an error",
-     ("mean", [[]], {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"})),
-]
+# the library is the C++ project of evals/domain-projects, here as a CLI_OR_LIBRARY product: another profile, the same request and tests
+NUM = load_set(Path(__file__).resolve().parents[2] / "evals" / "domain-projects" / "phase2-dev")["projects"]["numeric-stats"]
+LIB = {"text": NUM["request"]}
+SPEC = [(r["title"], tuple(r["request_parts"]), r["given"], r["when"], r["then"], NUM["protected"][r["key"]][1])      # and its test body
+        for r in NUM["requirements"]]
 PRODUCT = {"build_command": ("sh", "build.sh"), "timeout_s": 300, "native": NATIVE}
 
 
@@ -77,10 +69,7 @@ def _author(p, t, *, spec=None):
     if spec:
         body = json.dumps({"format": "asmh-testhost-checks/1", "command": {"name": "nummedian"}, "checks": row}).encode()
     else:
-        fn, calls, oracle = row
-        body = json.dumps({"format": "asmh-testhost-checks/1", "library": dict(TTH.LIBRARY, functions=[
-            f for f in TTH.LIBRARY["functions"] if f["name"] == fn]), "checks": [
-            {"id": "criterion", "actions": [{"op": "call", "fn": fn, "args": [a]} for a in calls], "oracle": oracle}]}).encode()
+        body = row.encode()
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj, mode="BLACK_BOX", body=body)
     test["body"]["language"] = TESTHOST_LANGUAGE
@@ -130,9 +119,7 @@ def _script(**over):
 
 
 def _manifest(criteria, *, prohibitions=(), interfaces=None):
-    m = TTH.manifest()
-    m["checks"] = [dict(c, criteria=sorted(criteria)) for c in m["checks"] if not c.get("limits")]
-    return m
+    return dict(NUM["manifest"], checks=[dict(c, criteria=sorted(criteria)) for c in NUM["manifest"]["checks"]])
 
 
 def choose_cxx_profile(monkeypatch):
@@ -151,7 +138,7 @@ def library(monkeypatch):
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_a_cpp_library_reaches_a_verified_increment_through_the_test_host(store, evidence, base_registry, tmp_path, library):  # noqa: F811
-    files = {**_files(TTH.SAMPLE), "CMakeLists.txt": CMAKE, "run-tests.sh": RUN_TESTS}
+    files = variant(NUM)
     p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry,
                                   script=_script(IMPLEMENTATION=_builder(lambda p, t: files)))
     assert not rec.errors, rec.errors
@@ -376,7 +363,7 @@ def test_a_pure_command_without_a_protected_test_is_verified_only_by_its_atteste
             assert any("cli_evidence_missing=['session" in a["action"] and "MERGE_CANDIDATE FAIL" in a["action"] for a in rec.actions), rec.actions[-6:]
 
 
-WRONG = TTH.SEEDED["wrong_result"]
+WRONG = tuple(NUM["wrong"]["outside-the-tolerance"][k] for k in ("file", "old", "new"))
 
 
 @needs_native
@@ -385,7 +372,7 @@ WRONG = TTH.SEEDED["wrong_result"]
     (("build.sh", "set -eu\n", "set -eu\necho x > generated.hpp\n"), "level 1 build FAIL"),     # the source is mounted read-only
     (WRONG, "-MEDIAN'")], ids=["writes-into-its-source", "wrong-result"])
 def test_a_bad_library_build_is_refused_and_never_merged(store, evidence, base_registry, tmp_path, library, change, why):  # noqa: F811
-    files = {**_files(TTH.SAMPLE), "CMakeLists.txt": CMAKE, "run-tests.sh": RUN_TESTS}
+    files = variant(NUM)
     f, old, new = change
     assert files[f].count(old) == 1
     files[f] = files[f].replace(old, new)
