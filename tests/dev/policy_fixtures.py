@@ -41,17 +41,21 @@ def trust_for(keys, *, extra=()):
 
 
 def copy_base(dest: Path) -> Path:
+    """The base bundle in force without its owners' signatures (the tests sign with synthetic keys)."""
     from asmh.policy.api import BASE_BUNDLE
-    shutil.copytree(BASE_BUNDLE, dest)
+    shutil.copytree(BASE_BUNDLE, dest, ignore=shutil.ignore_patterns("signatures"))
     return dest
 
 
 PROPOSED = ROOT / "tests/dev/data/proposed"          # drafts for the owner; nothing here is signed or in force
 
 
-def copy_next(dest: Path) -> Path:
-    """The PROPOSED next base bundle (owner decisions 6 and 10), unsigned."""
-    shutil.copytree(PROPOSED / "base-next", dest, ignore=shutil.ignore_patterns("signatures"))
+OLD_BUNDLE = ROOT / "tests/dev/data/bundle-1.0.0-phase1.3"       # the base bundle before CR-0057 and CR-0059 (serial 1), as it was
+
+
+def copy_old(dest: Path) -> Path:
+    """The base bundle that was in force before owner decisions 6 and 10, unsigned."""
+    shutil.copytree(OLD_BUNDLE, dest)
     return dest
 
 

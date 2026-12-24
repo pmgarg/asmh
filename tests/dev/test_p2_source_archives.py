@@ -29,7 +29,7 @@ from asmh.security.source_archives import GITHUB, GithubArchives, SourceArchiveC
 from asmh.verify.native_verify import NativeToolchain, native_plan
 from asmh.verify.service import freeze
 from tests.dev import test_native_verify as NV
-from tests.dev.policy_fixtures import AGENT, PRJ, action_input, admission_v5, copy_next, sign
+from tests.dev.policy_fixtures import AGENT, PRJ, action_input, admission_v5
 from tests.dev.test_approvals import World
 from tests.dev.test_dep_controller import PUBLIC, Registry
 from tests.dev.test_dependency_admission import DOC
@@ -86,17 +86,6 @@ ORG = OrgContext(approved_registries={"other": frozenset({"github.com"})}, regis
                  source_repositories=frozenset({REPO}))
 
 
-@pytest.fixture
-def proposed_registry(policy_trust, policy_keys, tmp_path):
-    """The PROPOSED next base bundle, signed with the tests' synthetic keys."""
-    b = copy_next(tmp_path / "bundle")
-    sign(b, policy_keys)
-    reg = PolicyBundleRegistry(policy_trust)
-    reg.load(b)
-    yield reg
-    reg.close()
-
-
 def _controller(registry, host, tmp_path, org=ORG, doc=None):
     w = World(InMemoryStateStore(), registry=registry)
     pep = PolicyEnforcementPoint(PolicyEngine(registry, w.engine.store, clock=w.clock), approvals=w.svc)
@@ -122,9 +111,9 @@ def _admit(w, ctl, lock, sha):
     return out.admission_id
 
 
-def test_the_owner_admits_the_exact_archive_and_only_the_test_placement_uses_it(proposed_registry, host, tmp_path):
+def test_the_owner_admits_the_exact_archive_and_only_the_test_placement_uses_it(base_registry, host, tmp_path):
     c = host.commit({"a/b.json": "{}", "a.b": "x", "z": "last"})
-    w, ctl = _controller(proposed_registry, host, tmp_path)
+    w, ctl = _controller(base_registry, host, tmp_path)
     lock, sha = host.pin(c)
     out = ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
     assert out.status == "APPROVAL_REQUIRED" and any("UNKNOWN_FACT" in r for r in out.rules)         # unknown licence and facts
@@ -153,25 +142,25 @@ def test_the_owner_admits_the_exact_archive_and_only_the_test_placement_uses_it(
     assert not (tmp_path / "t2").exists()
 
 
-def test_without_the_owners_policy_change_nothing_is_admitted(base_registry, host, tmp_path):
-    _w, ctl = _controller(base_registry, host, tmp_path)
+def test_without_the_owners_policy_change_nothing_is_admitted(old_registry, host, tmp_path):
+    _w, ctl = _controller(old_registry, host, tmp_path)
     lock, sha = host.pin(host.commit({"a": "1"}))
     with pytest.raises(PolicyDenied):
         ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
 
 
-def test_the_admission_policy_must_approve_source_archives(proposed_registry, host, tmp_path):
+def test_the_admission_policy_must_approve_source_archives(base_registry, host, tmp_path):
     v5 = admission_v5()
     for doc in (DOC, {k: v for k, v in v5.items() if k != "source_archives"}, {**v5, "source_archives": {}},
                 {**v5, "source_archives": {**v5["source_archives"], "scope": "product"}}):
         with pytest.raises(PolicyDenied, match="does not approve source archives"):
-            _controller(proposed_registry, host, tmp_path, doc=doc)
+            _controller(base_registry, host, tmp_path, doc=doc)
 
 
-def test_every_pin_is_checked_against_the_content(proposed_registry, host, tmp_path):
+def test_every_pin_is_checked_against_the_content(base_registry, host, tmp_path):
     old = host.commit({"a": "1"})
     new = host.commit({"a": "2"})
-    _w, ctl = _controller(proposed_registry, host, tmp_path)
+    _w, ctl = _controller(base_registry, host, tmp_path)
     lock, sha = host.pin(new)
 
     def refused(lock, sha, err=(PolicyDenied, ValidationError)):
@@ -201,9 +190,9 @@ def test_an_archive_with_anything_but_plain_files_is_refused(name, kind):
         archive_files(buf.getvalue())
 
 
-def test_the_organisation_and_the_source_name_the_same_repositories(proposed_registry, host, tmp_path):
+def test_the_organisation_and_the_source_name_the_same_repositories(base_registry, host, tmp_path):
     with pytest.raises(PolicyDenied):
-        _controller(proposed_registry, host, tmp_path, org=replace(ORG, source_repositories=frozenset()))
+        _controller(base_registry, host, tmp_path, org=replace(ORG, source_repositories=frozenset()))
     for bad in (["a"], ["a/b/c"], ["a/.."], ["a/b", "A/b"]):
         with pytest.raises(ValidationError):
             GithubArchives(bad)
@@ -219,8 +208,8 @@ echo "<testsuite name=\\"s\\"><testcase classname=\\"s\\" name=\\"data\\">$f</te
 
 
 @needs_native
-def test_only_the_test_command_sees_the_archive_read_only(proposed_registry, host, tmp_path):
-    w, ctl = _controller(proposed_registry, host, tmp_path)
+def test_only_the_test_command_sees_the_archive_read_only(base_registry, host, tmp_path):
+    w, ctl = _controller(base_registry, host, tmp_path)
     lock, sha = host.pin(host.commit({"a": "1"}))
     aid = _admit(w, ctl, lock, sha)
     build = "#!/bin/sh\nset -eu\n[ ! -e /test-data ] && [ -z \"${ASMH_TEST_DATA:-}\" ]\n" + (NV.TTH.SAMPLE / "build.sh").read_text()

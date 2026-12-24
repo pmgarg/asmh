@@ -172,23 +172,49 @@ def test_downgrade_replay_and_mandatory_removal_refused_previous_stays_active(re
     with pytest.raises(BundleRefused, match="serial"):
         reg.load(old)
     loose = copy_base(tmp_path / "loose")
-    set_meta(loose, version="1.0.1", serial=2, mandatory=["asmh.merge"])   # drops deploy, creds, ... from mandatory
+    set_meta(loose, version="1.0.1", serial=3, mandatory=["asmh.merge"])   # drops deploy, creds, ... from mandatory
     sign(loose, policy_keys)
     with pytest.raises(BundleRefused, match="mandatory"):
         reg.load(loose)
     assert reg.active()[0] is first and reg.active()[1].alive()           # a refused load changes nothing
     newer = copy_base(tmp_path / "newer")
-    set_meta(newer, version="1.0.2", serial=3)
+    set_meta(newer, version="1.0.2", serial=4)
     sign(newer, policy_keys)
     second = reg.load(newer)
     assert reg.active()[0] is second and second.digest != first.digest
     assert [h["result"] for h in reg.history] == ["ACTIVATED", "REFUSED", "REFUSED", "ACTIVATED"]
 
 
-def test_shipped_base_bundle_is_unsigned_until_the_owner_signs(reg):
-    assert not (BASE_BUNDLE / "signatures").exists()
+def test_the_shipped_base_bundle_loads_with_its_owners_signatures_only(reg, tmp_path):
+    """The two registered people signed the shipped bundle. It loads against their register as shipped; not against another register,
+    not without the signatures or with one of them, and not after any change of its content."""
+    trust = PolicyTrust.from_file(BASE_BUNDLE.parents[3] / "governance/policies/policy-signers.json")
+
+    def load(bundle, trust=trust):
+        r = PolicyBundleRegistry(trust)
+        try:
+            return r.load(bundle)
+        finally:
+            r.close()
+    lb = load(BASE_BUNDLE)
+    assert lb.digest == (BASE_BUNDLE.parent / "base.digest").read_text().strip()
+    with pytest.raises(BundleRefused):
+        reg.load(BASE_BUNDLE)                                                                        # the tests' synthetic register
     with pytest.raises(BundleRefused, match="unsigned"):
-        reg.load(BASE_BUNDLE)
+        load(copy_base(tmp_path / "unsigned"))
+    env = json.loads((BASE_BUNDLE / "signatures/bundle.dsse.json").read_text())
+    for n, signatures in enumerate([env["signatures"][:1], env["signatures"][1:], [env["signatures"][0]] * 2]):
+        b = copy_base(tmp_path / f"part{n}")
+        (b / "signatures").mkdir()
+        (b / "signatures/bundle.dsse.json").write_text(json.dumps({**env, "signatures": signatures}))
+        with pytest.raises(BundleRefused):
+            load(b)
+    b = copy_base(tmp_path / "changed")
+    set_meta(b, serial=9)
+    (b / "signatures").mkdir()
+    (b / "signatures/bundle.dsse.json").write_text(json.dumps(env))
+    with pytest.raises(BundleRefused):
+        load(b)
 
 
 def _register_problems(trust: PolicyTrust) -> list[str]:

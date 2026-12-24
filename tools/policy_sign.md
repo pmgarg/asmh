@@ -56,7 +56,7 @@ sh tools/bundle_digest.sh asmh/policy/bundles/base
 ```
 
 It prints `sha256:<hex>`. That value must equal the digest in the review and the one `policy_sign.py` shows before it
-signs; for bundle 1.0.0-phase1.3 it is `sha256:e0d2f4645ce794b8880c3dd4069ad5ee39208b7b09f786479ce1253892c0f115`.
+signs; for bundle 1.1.0-phase2.1 it is `sha256:23426dace653b4311fa1469be82ede959c900981de1f3157b913d5212a76d11a`.
 The script uses only `sh`, `find`, `sort` and `sha256sum` (or `shasum -a 256` on macOS); its header states the
 canonical form it computes.
 

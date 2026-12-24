@@ -21,7 +21,7 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtures)
 from tests.dev.test_native_verify import CMAKE, NATIVE, RUN_TESTS, needs_native
 from tests.dev.test_p2_native_trial import library  # noqa: F401 (fixture)
-from tests.dev.test_p2_source_archives import ORG, REPO, host, proposed_registry  # noqa: F401 (fixtures)
+from tests.dev.test_p2_source_archives import ORG, REPO, host  # noqa: F401 (fixtures)
 
 DATA = """#include <cstdlib>
 #include <fstream>
@@ -59,7 +59,7 @@ def _trial(store, evidence, registry, host, tmp_path, monkeypatch, rounds, decid
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_an_admitted_archive_reaches_the_test_command_of_the_composed_plane(  # noqa: F811
-        store, evidence, proposed_registry, host, tmp_path, monkeypatch, library):
+        store, evidence, base_registry, host, tmp_path, monkeypatch, library):
     admitted = []
 
     def decide(p, ctl, lock, sha):
@@ -76,7 +76,7 @@ def test_an_admitted_archive_reaches_the_test_command_of_the_composed_plane(  # 
         assert out.status == "ADMITTED", out
         admitted.append(out.admission_id)
         return out.admission_id
-    p, rec, _op, _agents = _trial(store, evidence, proposed_registry, host, tmp_path, monkeypatch, 60, decide)
+    p, rec, _op, _agents = _trial(store, evidence, base_registry, host, tmp_path, monkeypatch, 60, decide)
     assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors, rec.actions[-12:])
     assert len(p.listing("record:dependency_admission")) == 1 and len(admitted) == 1                  # nothing from the refused requests
     recs = [thaw(r.data) for r in p.listing("record:system_verification")]
@@ -87,12 +87,12 @@ def test_an_admitted_archive_reaches_the_test_command_of_the_composed_plane(  # 
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_an_archive_without_the_owners_approval_never_reaches_the_test_command(  # noqa: F811
-        store, evidence, proposed_registry, host, tmp_path, monkeypatch, library):
+        store, evidence, base_registry, host, tmp_path, monkeypatch, library):
     def decide(p, ctl, lock, sha):
         out = ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
         assert out.status == "APPROVAL_REQUIRED" and out.admission_id is None, out
         return out.approval_id                        # all there is: a request nobody decided
-    p, rec, _op, _agents = _trial(store, evidence, proposed_registry, host, tmp_path, monkeypatch, 12, decide)
+    p, rec, _op, _agents = _trial(store, evidence, base_registry, host, tmp_path, monkeypatch, 12, decide)
     refused = [a["action"] for a in rec.actions if a["actor"] == "verification" and a["action"].startswith("T12_REFUSED")]
     assert refused and "level 1" in refused[0], (rec.outcome, rec.actions[-12:])
     assert rec.outcome != "DONE" and not [t for t in p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"]
