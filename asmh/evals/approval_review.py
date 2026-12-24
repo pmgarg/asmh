@@ -34,6 +34,7 @@ from asmh.core.api import AsmhError, PolicyDenied, PreconditionFailed, Validatio
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
+from asmh.security.api import VIEW_RECORD
 
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
@@ -141,7 +142,9 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
             if p.entity_type == "approval":
                 continue
             data = thaw(p.data)
-            if p.entity_id == subj.get("id") and (data.get("project_id") in (None, pid)):
+            named = p.entity_id == subj.get("id") or (           # a dependency view: the approval names its digest
+                p.entity_type == VIEW_RECORD and record_digest(data.get("view") or {}) == subj.get("id"))
+            if named and data.get("project_id") in (None, pid):
                 out[f"{p.entity_type}/{p.entity_id}"] = data
             elif data.get("project_id") == pid and str(approval["id"]) in json.dumps(data, default=str):
                 related[f"{p.entity_type}/{p.entity_id}"] = data

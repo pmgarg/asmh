@@ -380,8 +380,9 @@ class DependencyController:
             return None if gid else "dep.add needs an approval that is not granted"
         return f"dep.add is {d['decision']} under the active policy: {list(d.get('reasons') or [])[:5]}"
 
-    def _admission_approval(self, view_digest: str, decision: Mapping[str, Any], subject) -> tuple[str | None, str]:
-        """(granted id or None, pending/new request id)."""
+    def _admission_approval(self, view_digest: str, decision: Mapping[str, Any], subject,
+                            view: Mapping[str, Any]) -> tuple[str | None, str]:
+        """(granted id or None, pending/new request id). `view` is what `view_digest` names."""
         binds = {"policy_bundle_digest": decision["bundle"]["digest"]}
         from asmh.policy.api import binds_digest
         gid = self.approvals.find_grant(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
@@ -435,7 +436,7 @@ class DependencyController:
         if decision["decision"] == "ASK":
             approvals.append(("policy", str(decision["approval_id"])))
         if worst == "ASK":
-            gid, rid = self._admission_approval(vd, decision, subject)
+            gid, rid = self._admission_approval(vd, decision, subject, view)
             if gid is None:
                 return DependencyOutcome("APPROVAL_REQUIRED", None, rid, "ASK", vd, rules)
             approvals.append(("admission", gid))
