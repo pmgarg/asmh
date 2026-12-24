@@ -39,7 +39,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, ReadView, ValidationError, record_digest, thaw
 from asmh.verify import cxx_profile
 
 LEVELS3 = ("LOW", "MEDIUM", "HIGH")
@@ -264,6 +264,13 @@ def profile_definition_of(profiles: Iterable[str], phase: int = 1) -> Mapping | 
     if len(names) > 1:
         raise ValidationError(f"more than one executable domain profile is active: {names}")
     return thaw(read_bundle(builtin_bundle_path(names[0])).definition)
+
+
+def safety_critical_components(engine: Any, project_id: str, profiles_of: Any, phase: int) -> tuple[str, ...]:
+    """The components the project's active profile marks safety-critical (CR-0062, LLD C08.3), read from its packaged bundle."""
+    with engine.store.read() as u:
+        profiles = profiles_of(ReadView(u), project_id)
+    return tuple((profile_definition_of(profiles, phase) or {}).get("safety_critical_components") or ())
 
 
 def runner_environments(executor: Any, native: Any = None) -> dict[str, bool]:

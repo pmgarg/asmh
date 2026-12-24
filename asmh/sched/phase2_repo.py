@@ -226,23 +226,31 @@ class RepositoryUnderstanding:
                  clock: Callable[[], str], runner: CommandRunner | None = None, command_timeout_s: int = 1800,
                  safety_critical_of: Callable[[str], Any] | None = None,
                  executed_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
-                 trace_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None):
-        """``executed_of(baseline)`` -> {attempt, coverage {own test: definitions executed}} of the verified run of exactly
+                 trace_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+                 marked_of: Callable[[], Iterable[str]] = tuple):
+        """``marked_of()``: the components the project's active profile marks safety-critical (CR-0062). ``executed_of(baseline)`` -> {attempt, coverage {own test: definitions executed}} of the verified run of exactly
         the baseline's tree (asmh.sched.phase2_trace.TraceControl.run_of); None or an empty coverage: no map. ``trace_of(baseline)`` -> {trace,
         unknown, report} (TraceControl.links_of); None: no link is known."""
         self.engine, self.project_id, self.repo_of = engine, project_id, repo_of
         self.workdir, self.clock, self.runner = Path(workdir), clock, runner
         self.command_timeout_s = command_timeout_s
         self.executed_of, self.trace_of = executed_of, trace_of
-        self.safety_critical_of = safety_critical_of or self._critical
+        self.safety_critical_of, self.marked_of = safety_critical_of or self._critical, marked_of
         self._loaded: tuple[str, RepoIndex] | None = None
 
     def _critical(self, project_id: str) -> tuple[str, ...]:
-        """The safety-critical components (C08.3): the K5 profile definition has no mark on a single component, so the owner's risk class of the
-        project decides. HIGH and CRITICAL (and a project without a class) mark every component."""
+        """The safety-critical components (C08.3): the marks of the project's active profile (CR-0062), and every component of a project
+        the owner classed HIGH or CRITICAL or gave no class. A profile only adds marks."""
         with self.engine.store.read() as u:
             p = u.projections.get("project", project_id)
-        return () if p is not None and p.data.get("risk_class") in ("LOW", "MEDIUM") else ("*",)
+        return tuple(self.marked_of()) if p is not None and p.data.get("risk_class") in ("LOW", "MEDIUM") else ("*",)
+
+    def _marks(self, ix: RepoIndex) -> tuple[str, ...]:
+        """The marks for this index. A mark that names no component of it (renamed, misspelt) cannot be placed, so it marks all."""
+        marks = tuple(self.safety_critical_of(self.project_id) or ())
+        known = {component_of(f, ix) for f in ix.files}
+        lost = [m for m in marks if m != "*" and not any(c == m or c.startswith(m + "/") for c in known)]
+        return ("*",) if lost else marks
 
     # ------------------------------------------------------------------------------------------------ the job
     def step(self, project_id: str | None = None) -> list[dict]:
@@ -452,7 +460,7 @@ class RepositoryUnderstanding:
                 report = analyse(ix, change, project_id=self.project_id, produced_by={"principal": dict(INDEXER)},
                                  root=root, coverage=cov, trace=links["trace"], trace_unknown=links["unknown"],
                                  now=datetime.fromisoformat(self.clock().replace("Z", "+00:00")),
-                                 safety_critical=tuple(self.safety_critical_of(self.project_id) or ()))
+                                 safety_critical=self._marks(ix))
                 k5().validate(IMPACT_SCHEMA, report)
                 comps = {f: component_of(f, ix) for f in _git(Path(repo), "-c", "core.quotePath=false", "ls-tree", "-r",
                                                               "--name-only", "-z", candidate).split("\0") if f}

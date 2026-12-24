@@ -123,6 +123,14 @@ def test_derive_source_quality_and_freshness():
     spike = {"source_id": "X", "identity": {"authors_or_org": "spike"}, "origin_experiment": "art_1", "version": "1"}
     assert R.derive_source(spike, catalog=cat, fetched={}, replayed_origins={"art_1"})["quality"] == "PRIMARY_SOURCE_CODE"
     assert R.derive_source(spike, catalog=cat, fetched={})["quality"] == "UNVERIFIED"
+    # CR-0063: naming a replayed experiment raises no web page, fetched from an uncatalogued host or never fetched
+    page = "https://blog.example.com/post"
+    named = dict(spike, identity={"authors_or_org": "spike", "url": page})
+    for got in ({page: "d"}, {}):
+        d = R.derive_source(named, catalog=cat, fetched=got, replayed_origins={"art_1"})
+        assert (d["quality"], d["fresh"]) == ("UNVERIFIED", False)
+    repo = dict(named, identity=dict(named["identity"], repository="r1"))             # the controller's own list of indexed repositories
+    assert R.derive_source(repo, catalog=cat, fetched={}, indexed_repositories={"r1"})["quality"] == "PRIMARY_SOURCE_CODE"
 
 
 # ---------------------------------------------------------------- AT-FR-RS-04 injection corpus

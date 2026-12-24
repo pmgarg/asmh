@@ -11,7 +11,8 @@ class FrozenDict(Mapping):
     __slots__ = ("_d", "_h")
 
     def __init__(self, data: Mapping[str, Any] = ()):
-        object.__setattr__(self, "_d", {k: freeze(v) for k, v in dict(data).items()})
+        object.__setattr__(self, "_d", {k: freeze(v) for k, v in (data.items() if type(data) is dict
+                                                                  else dict(data).items())})
         object.__setattr__(self, "_h", None)
 
     def __getitem__(self, k: str) -> Any:
@@ -35,7 +36,20 @@ class FrozenDict(Mapping):
         return f"FrozenDict({self._d!r})"
 
 
+_SCALARS = (str, int, float, bool, type(None))
+
+
 def freeze(value: Any) -> Any:
+    # Fast path (checkpoint 32, NFR-PF-01): the exact JSON types json.loads yields are decided by type identity
+    # before the generic checks (isinstance against the Mapping ABC is the costly part of a deep freeze on the
+    # permission path); same result for every input as the generic checks below.
+    t = type(value)
+    if t in _SCALARS:
+        return value
+    if t is dict:
+        return FrozenDict(value)
+    if t is list or t is tuple:
+        return tuple(freeze(v) for v in value)
     if isinstance(value, FrozenDict):
         return value
     if isinstance(value, Mapping):

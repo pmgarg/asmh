@@ -327,7 +327,7 @@ CLI_CRITERION_RULE = (
     "command and checks what it produces. Never declare a criterion the service serves over the network as "
     "CLI_COMMAND; it is refused.")
 
-# CR-0053: product validation judges a printing command by what it prints only when the approved design declares it pure.
+# CR-0064: product validation judges a printing command by what it prints only when the approved design declares it pure.
 CLI_OUTPUT_RULE = (
     "\nA CLI_COMMAND that only reads its input and prints or exits states semantics.pure true, state_effects [] and every "
     "exit status in signature.exit_codes; one that writes, installs or packages anything states its state_effects and is "

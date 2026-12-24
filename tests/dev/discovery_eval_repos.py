@@ -74,22 +74,23 @@ def test_simdjsons_discovered_commands_succeed(simdjson, tmp_path, producer, ver
     check(repo, commit_tree(repo), tmp_path / "w", producer, verifier)
 
 
-def test_every_source_file_of_simdjson_is_parsed(simdjson, tmp_path):
-    """RED until the owner decides: 447 of 449. The two left are no valid C++ (the next test proves it with the compiler); the index names
-    each. CR draft simdjson-unparsable-files asks for a named exception; AT-FR-RU-01 says 100 %, so this stays a failure until then."""
+# CR-0060: the two files that are not valid C++, by sha256
+TYPO = "include/simdjson/generic/ondemand/json_path_to_pointer_conversion-inl.h"
+EXAMPLE = "tests/compilation_failure_tests/example_compiletest.cpp"
+NOT_CXX = {TYPO: "3a5154a3fefe2cc5b2660035ad0ef9c74da4deae6272903c55935888b80582b0",
+           EXAMPLE: "7d0d798b465189a36eeceb01ac69b0e06ad2e4ed80a4598d698d9a8f242ce560"}
+
+
+def test_every_source_file_of_simdjson_that_is_cxx_is_parsed(simdjson, tmp_path):
+    """AT-FR-RU-01 with the named exception of CR-0060: exactly the two files of NOT_CXX, at these contents, are not parsed. Any other file, or
+    another content of one of the two, fails. The next test proves with the compiler that neither is valid C++."""
     from asmh.repo.api import build_index
     repo = tmp_path / "repo"
     shutil.copytree(simdjson, repo)
     ix = build_index(repo, commit_tree(repo))
     print("\n" + "\n".join(f"{p}: {ix.unparsed[p]}" for p in ix.coverage()["unparsed"]))
-    covered({"coverage": ix.coverage()})
-
-
-# the two files: (sha256, Git blob, how the pinned compiler judges it)
-TYPO = "include/simdjson/generic/ondemand/json_path_to_pointer_conversion-inl.h"
-EXAMPLE = "tests/compilation_failure_tests/example_compiletest.cpp"
-NOT_CXX = {TYPO: "3a5154a3fefe2cc5b2660035ad0ef9c74da4deae6272903c55935888b80582b0",
-           EXAMPLE: "7d0d798b465189a36eeceb01ac69b0e06ad2e4ed80a4598d698d9a8f242ce560"}
+    assert {p: hashlib.sha256((repo / p).read_bytes()).hexdigest() for p in ix.coverage()["unparsed"]} == NOT_CXX
+    assert ix.coverage()["supported_source_files"] == ix.coverage()["parsed"] + len(NOT_CXX) == 449
 
 
 def compiler(repo: Path, script: str) -> tuple[int, str]:

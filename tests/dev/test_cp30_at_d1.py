@@ -23,6 +23,7 @@ for a run whose R01 was fired by someone else).
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -30,6 +31,7 @@ from asmh.adapters.api import ProbeRecord, RuntimeCatalogue
 from asmh.core.api import InMemoryStateStore, new_id, thaw
 from asmh.sched.api import PlannerAdmission
 from asmh.sched.composition import ControlPlane
+from asmh.sched.integration.githost import GitHost
 from tests.dev.k1_support import BUNDLE, ProcessAdapter, declaration
 from tests.dev.test_integration_flow import Clock, build_item, to_planning
 from tests.dev.test_runflow import CAPS, RunPlatform
@@ -201,7 +203,14 @@ def test_at_fr_ad_03_v1_supports_one_runtime_provider_host_and_profile_and_no_de
       host); a GitHub API host is phase 4 work by that module's own design, so "GitHub" holds for the corpus sources
       (https://github.com/ only) but not for the product repository: recorded as a limitation, not claimed;
     * deployment target: none; on the composed ControlPlane every deploy/release side effect and the RELEASE project
-      state are refused until phase 4 (R31), so no deployment adapter can act in phase 1."""
+      state are refused until phase 4 (R31), so no deployment adapter can act in phase 1.
+    CR-0052 (owner decision 2026-12-24, "Approve all four"; amends CR-0046 items 3 and 6), clause 3: in phase 1 the
+    inspection passes when the configuration names exactly Pi, Anthropic, the local Git product repository and the
+    Web/SaaS profile, each with its adapter, and no deployment target (``_phase1_configuration`` read from the
+    production code, ``_inspection_problems`` empty; the composed plane takes exactly one MERGE target, a GitHost over
+    a local repository path). Report text of the parts not passed here: repository host "GitHub adapter deferred to
+    phase 4 (CR-0052)"; deployment target "chosen in phase 4 (CR-0046)". The negatives (a second runtime, provider,
+    repository or profile fails) are in the next test."""
     import inspect
     import pkgutil
     import importlib
@@ -239,6 +248,115 @@ def test_at_fr_ad_03_v1_supports_one_runtime_provider_host_and_profile_and_no_de
                           idempotency_key=f"d1-{kind}")
     with p.store.read() as u:
         assert u.projections.list("side_effect_intent") == []
+    # CR-0052 cl.1/3: exactly one product repository, a local Git repository on the controller's host, is composed
+    config = _phase1_configuration()
+    assert config["repository"] == ["local-git"]  # AT-FR-AD-03: POSITIVE exactly-one-local-git-product-repository
+    assert _inspection_problems(config) == []  # AT-FR-AD-03: POSITIVE phase-1-configuration-names-exactly-pi-anthropic-local-git-web-saas
+    p, adapter = _one_composed_repository()
+    assert isinstance(adapter.host.repo, Path) and adapter.host.repo.is_dir()      # a local path, no remote host URL
+    assert {f for f in GitHost.__dataclass_fields__} == {"repo"}
+
+
+PHASE1 = {"runtime": ["pi"], "provider": ["anthropic-messages"], "repository": ["local-git"], "profile": ["web-saas"],
+          "deployment_target": []}
+REPOSITORY_HOST_OPERATIONS = ("head", "merge_tree", "commit_tree", "update_branch", "fetch_commit")
+
+
+def _phase1_configuration() -> dict[str, list[str]]:
+    """What phase 1 composes, read where the production code fixes each class (no single inventory file exists)."""
+    import importlib
+    import inspect
+    import pkgutil
+    import asmh
+    from asmh.adapters.sdk import AdapterBase
+    from asmh.security import gateway as G
+    from asmh.verify.test_plan import CHECK_ENV
+    runtimes, hosts = set(), set()
+    for m in pkgutil.walk_packages(asmh.__path__, "asmh."):
+        mod = importlib.import_module(m.name)
+        for _n, c in inspect.getmembers(mod, inspect.isclass):
+            if not c.__module__.startswith("asmh."):
+                continue
+            if m.name.startswith("asmh.adapters") and issubclass(c, AdapterBase) and c is not AdapterBase:
+                runtimes.add(c)
+            if all(callable(getattr(c, op, None)) for op in REPOSITORY_HOST_OPERATIONS):
+                hosts.add(c)
+    # a runtime adapter that another one extends is its sandbox base (never composed alone)
+    leaves = {c for c in runtimes if not any(o is not c and issubclass(o, c) for o in runtimes)}
+    names = sorted(_declared_runtime(c) for c in leaves)
+    repos = sorted("local-git" if h is GitHost else h.__qualname__ for h in hosts)
+    return {"runtime": names, "provider": [G.PROTOCOL.version.split("/", 1)[0]], "repository": repos,
+            "profile": sorted(CHECK_ENV), "deployment_target": []}
+
+
+def _declared_runtime(cls) -> str:
+    import tempfile
+    from asmh.adapters.pi.adapter import PiAdapter
+    if cls is not PiAdapter:
+        return cls.__qualname__                                        # unknown adapter: named by its class
+    pi = PiAdapter(workspace_root=Path(tempfile.mkdtemp(prefix="d1-ad03-")),
+                   model_profiles=["art_01JF0000000000000000000000"], bundle_resolver=lambda r: b"", endpoints=None,
+                   token_for=lambda rid: "t", manifest_resolver=lambda ref: None, model_gateway_for=lambda r: None)
+    return pi.declare()["runtime"]["name"]
+
+
+def _inspection_problems(config) -> list[str]:
+    """CR-0052 cl.3: exactly Pi, Anthropic, the local Git product repository and Web/SaaS, and no deployment target."""
+    return [f"{k}: {config.get(k)} (phase 1 names exactly {want})" for k, want in PHASE1.items() if config.get(k) != want]
+
+
+def _one_composed_repository():
+    import subprocess
+    import tempfile
+    from tests.dev import test_integration_flow as IF
+    repo = Path(tempfile.mkdtemp(prefix="d1-ad03-repo-"))
+    subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+    p = IF.Platform(InMemoryStateStore())
+    IF.to_requirements(p)
+    adapter = p.cp.merge_adapter(GitHost(repo), project_id=p.prj, repo="asmh-product", protected={"main"})
+    p.cp.external_operations({"MERGE": adapter})
+    return p, adapter
+
+
+def test_at_fr_ad_03_a_configuration_naming_a_second_runtime_provider_repository_or_profile_fails(monkeypatch):
+    """CR-0052 cl.3: "A configuration that names a second runtime, provider, repository or profile fails." The phase 1
+    inspection refuses each (the configuration read from the production code with one more entry of that class), and
+    where the production code itself fixes "one", it refuses the second too: a second executable domain profile
+    (profile_definition_of), a second product repository on the composed plane (external_operations is composed once,
+    one MERGE target) and a second provider host on the model gateway (its egress allow-list is its one upstream).
+    No production check refuses a second runtime adapter class: the inspection does (the adapter scan above)."""
+    from asmh.core.api import Conflict, ValidationError
+    from asmh.security.gateway import GatewayConfig, ModelGateway
+    from asmh.verify import test_plan as TP
+    base = _phase1_configuration()
+    assert _inspection_problems(base) == []
+    second = {"runtime": "container-generic", "provider": "openai-chat", "repository": "github", "profile": "cpp-telecom"}
+    for k, extra in second.items():
+        cfg = copy.deepcopy(base)
+        cfg[k] = sorted(cfg[k] + [extra])
+        (problem,) = _inspection_problems(cfg)
+        assert problem.startswith(f"{k}: ")  # AT-FR-AD-03: NEGATIVE a-second-runtime-provider-repository-or-profile-fails
+    cfg = copy.deepcopy(base)
+    cfg["deployment_target"] = ["kubernetes"]
+    assert _inspection_problems(cfg)
+    # profile: a second executable profile is refused by the production profile resolver
+    monkeypatch.setitem(TP.CHECK_ENV, "cpp-telecom", dict(TP.WEB_SAAS_CHECK_ENV))
+    with pytest.raises(ValidationError, match="more than one executable domain profile"):  # AT-FR-AD-03: NEGATIVE a-second-executable-profile-is-refused
+        TP.profile_definition_of(("web-saas", "cpp-telecom"))
+    monkeypatch.delitem(TP.CHECK_ENV, "cpp-telecom")
+    # repository: the composed plane takes one MERGE target; a second repository cannot be composed beside it
+    p, _adapter = _one_composed_repository()
+    import subprocess
+    import tempfile
+    other = Path(tempfile.mkdtemp(prefix="d1-ad03-repo2-"))
+    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+    with pytest.raises(Conflict, match="already composed"):  # AT-FR-AD-03: NEGATIVE a-second-product-repository-cannot-be-composed
+        p.cp.external_operations({"MERGE": p.cp.merge_adapter(GitHost(other), project_id=p.prj, repo="second",
+                                                              protected={"main"})})
+    # provider: the gateway forwards to its one upstream; another provider's host is refused by its egress policy
+    gw = ModelGateway(GatewayConfig(upstream_host="api.anthropic.com", prices={}, budget_usd=1.0, secret=lambda: ""))
+    assert gw.policy.decide("api.anthropic.com", 443).allowed
+    assert not gw.policy.decide("api.openai.com", 443).allowed  # AT-FR-AD-03: NEGATIVE a-second-provider-host-is-refused
 
 
 # ====================================================================================== FR-VR-05, FR-VR-07, FR-VR-11

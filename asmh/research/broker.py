@@ -257,8 +257,8 @@ def derive_source(src: Mapping, *, catalog: SourceCatalog, fetched: Mapping[str,
     """Controller derivation of a source's quality and freshness (reference kernel.derive_source; G15, RV10-H03-a).
     `fetched` = {url: content digest} of THIS task's CURRENT run from the broker's log. Quality is the catalog
     entry's when the publisher (or authors/org) is catalogued for the fetched host and the broker fetched it in this
-    run; PRIMARY_SOURCE_CODE only for a REPLAYED_CONSISTENT spike origin of this task or a controller-indexed
-    repository; otherwise UNVERIFIED. Freshness: the fetched locator carries the catalog's current version."""
+    run; PRIMARY_SOURCE_CODE only for a REPLAYED_CONSISTENT spike origin of this task cited without a URL (CR-0063: naming the
+    experiment raises no web page) or a controller-indexed repository; otherwise UNVERIFIED. Freshness: the fetched locator carries the catalog's current version."""
     src = thaw(src)
     idt = src.get("identity") or {}
     url = idt.get("url") or ""
@@ -271,7 +271,7 @@ def derive_source(src: Mapping, *, catalog: SourceCatalog, fetched: Mapping[str,
         path = urllib.parse.urlsplit(url).path + "/"
         pat = ent.version_pattern.format(v=ent.current_version)
         fresh = ent.current_version is not None and pat in path and str(src.get("version")) == str(ent.current_version)
-    elif src.get("origin_experiment") in set(replayed_origins) or (idt.get("repository") and idt.get("repository") in set(indexed_repositories)):
+    elif (not url and src.get("origin_experiment") in set(replayed_origins)) or (idt.get("repository") and idt.get("repository") in set(indexed_repositories)):
         q, fresh = "PRIMARY_SOURCE_CODE", True
     else:
         q, fresh = "UNVERIFIED", False

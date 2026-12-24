@@ -262,7 +262,7 @@ def test_a_command_that_exits_wrongly_is_refused_by_its_protected_test(store, ev
 
 
 # ------------------------------------------------------------------ a command no protected test can run
-# Owner decision 2 of 2026-12-24 (CR-0053): the test host runs C and C++ commands only (is_tested_command). A pure command of the
+# Owner decision 2 of 2026-12-24 (CR-0064): the test host runs C and C++ commands only (is_tested_command). A pure command of the
 # product written in another language, here Python, has no tier 2 command test: its criterion is CLI-only (CR-0018), and it
 # writes no file for a journey to check. The QA-attested check of what it prints is the only evidence it can get. Trusted: the
 # approved design (which command, declared pure), the QA signature over the manifest and the controller's product session.

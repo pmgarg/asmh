@@ -1,4 +1,4 @@
-"""The time limit of a web service (rest of review finding F4; S2.7.5, FR-DT-07; CR-0022): refused until a QA person's calibration of the
+"""The time limit of a web service (rest of review finding F4; S2.7.5, FR-DT-07; CR-0022, CR-0061): refused until a QA person's calibration of the
 HTTP harness is registered, then judged from what the controller's own driver measured.
 
 TRUST ANCHOR: the QA signature over the complete record against the register in force, plus the controller's write-once
