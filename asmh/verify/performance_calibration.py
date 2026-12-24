@@ -30,7 +30,7 @@ import statistics
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, ClassVar, Mapping, Sequence
 
 from asmh.core.api import Conflict, ReadView, ValidationError, record_digest, thaw
 from asmh.verify.environments import CONTROLLER, environment_record_id
@@ -111,13 +111,26 @@ def calibration_body(*, machine: Mapping, image_id: str, workload: str, baseline
     return body
 
 
+def machine_problem(m: Any) -> str | None:
+    ok = isinstance(m, Mapping) and set(m) == set(_MACHINE) and all(m[k] for k in _MACHINE)
+    return None if ok else f"the machine identity needs {list(_MACHINE)}"
+
+
+def validity_problems(b: Mapping) -> list[str]:
+    try:
+        start, end = (datetime.strptime(b[k], _TIME) for k in ("calibrated_at", "valid_until"))
+    except (TypeError, ValueError):
+        return ["calibrated_at and valid_until must be UTC times"]
+    return [] if start < end <= start + timedelta(days=MAX_VALID_DAYS) else [f"a calibration is valid for at most {MAX_VALID_DAYS} days"]
+
+
 def body_problems(b: Any) -> list[str]:
     """Whether the record is complete and its derived values follow from its own samples (empty: yes)."""
     if not isinstance(b, Mapping) or b.get("format") != FORMAT or set(b) - {"obligation"} != _KEYS:
         return [f"not a {FORMAT} record with exactly the keys {sorted(_KEYS)}"]
-    m, runs, bound = b["machine"], b["runs"], b["bound"]
-    if not isinstance(m, Mapping) or set(m) != set(_MACHINE) or not all(m[k] for k in _MACHINE):
-        return [f"the machine identity needs {list(_MACHINE)}"]
+    runs, bound = b["runs"], b["bound"]
+    if why := machine_problem(b["machine"]):
+        return [why]
     if not all(isinstance(b[k], str) and b[k] for k in ("image_id", "harness", "workload", "baseline_commit")):
         return ["the image, harness, workload and baseline commit must be named"]
     if "obligation" in b and not (isinstance(b["obligation"], str) and b["obligation"].startswith("sha256:")):
@@ -130,12 +143,8 @@ def body_problems(b: Any) -> list[str]:
     if not isinstance(bound, Mapping) or set(bound) != {"ratio_to_baseline", "max_ms"} or not _number(bound["ratio_to_baseline"]) \
             or bound["max_ms"] != round(b["median_ms"] * bound["ratio_to_baseline"], 6):
         return ["the bound does not follow from the baseline median and its ratio"]
-    try:
-        start, end = (datetime.strptime(b[k], _TIME) for k in ("calibrated_at", "valid_until"))
-    except (TypeError, ValueError):
-        return ["calibrated_at and valid_until must be UTC times"]
-    if not start < end <= start + timedelta(days=MAX_VALID_DAYS):
-        return [f"a calibration is valid for at most {MAX_VALID_DAYS} days"]
+    if probs := validity_problems(b):
+        return probs
     if abs(bound["max_ms"] - b["median_ms"]) <= b["spread_ms"]:
         return [f"the bound {bound['max_ms']} ms lies within the spread {b['spread_ms']} ms of the baseline median "
                 f"{b['median_ms']} ms: it cannot be told from noise on this machine"]
@@ -147,14 +156,15 @@ def sign_calibration(body: Mapping, private_key: Path) -> dict:
     return sign_attestation(body, private_key, namespace=NAMESPACE)
 
 
-def envelope_problems(env: Any, register: Any) -> list[str]:
-    """Problems of a signed record (empty: an ACTIVE human QA key signed exactly this complete record)."""
+def envelope_problems(env: Any, register: Any, *, problems: Callable[[Any], list[str]] | None = None, namespace: str = NAMESPACE) -> list[str]:
+    """Problems of a signed record (empty: an ACTIVE human QA key signed exactly this complete record). ``problems`` and ``namespace``:
+    of another kind of calibration (asmh.verify.http_timing)."""
     from asmh.verify.qa_signers import signature_valid
     if register is None:
         return ["no QA signer register composed (fail closed)"]
     if not isinstance(env, Mapping) or set(env) != {"body", "body_digest", "signature"}:
         return ["not a signed calibration ({body, body_digest, signature})"]
-    probs = body_problems(env["body"])
+    probs = (problems or body_problems)(env["body"])
     if probs:
         return probs
     body = thaw(dict(env["body"]))
@@ -163,9 +173,23 @@ def envelope_problems(env: Any, register: Any) -> list[str]:
     if entry is None or qa.get("kind") != "human" or qa.get("role") != "QA" or body["use"] != entry["use"]:
         return ["the signer is not an ACTIVE QA key of the register for this use"]
     d = record_digest(body)
-    if env["body_digest"] != d or not signature_valid(entry["public_key"], d, env["signature"], namespace=NAMESPACE):
+    if env["body_digest"] != d or not signature_valid(entry["public_key"], d, env["signature"], namespace=namespace):
         return ["the QA signature does not verify over this exact record"]
     return []
+
+
+@dataclass(frozen=True)
+class TimingPort:
+    """The routers' ``timing`` port of one project (asmh.verify.capabilities): a call answers for a native library's calibrated call,
+    ``http`` for the answers of a web service. The two never answer for each other."""
+    calibrations: "PerformanceCalibrations"
+
+    def __call__(self, obligation: Mapping, criteria_texts: Mapping) -> str | None:
+        return self.calibrations.timing_problem(obligation, criteria_texts)
+
+    def http(self, obligation: Mapping, criteria_texts: Mapping) -> str | None:
+        own = self.calibrations.http
+        return "no HTTP timing calibrations are composed" if own is None else own.timing_problem(obligation, criteria_texts)
 
 
 @dataclass
@@ -178,18 +202,30 @@ class PerformanceCalibrations:
     image_of: Callable[[], str]
     now: Callable[[], datetime]
     machine_of: Callable[[], Mapping] = machine_identity
+    http: Any = None                    # the project's asmh.verify.http_timing.HttpTimingCalibrations
+    record: ClassVar[str] = RECORD
+
+    @property
+    def port(self) -> TimingPort:
+        return TimingPort(self)
+
+    def _envelope_problems(self, env: Any) -> list[str]:
+        return envelope_problems(env, self.register_of())
+
+    def _harness(self) -> str:
+        return harness_digest()
 
     def _rows(self) -> list[dict]:
         with self.engine.store.read() as u:
             view = ReadView(u)
-            rows = [committed_writes(view, RECORD, p.entity_id, self.project_id)[-1] for p in view.projections(f"record:{RECORD}")
+            rows = [committed_writes(view, self.record, p.entity_id, self.project_id)[-1] for p in view.projections(f"record:{self.record}")
                     if p.data.get("project_id") == self.project_id]
         return sorted(rows, key=lambda r: r["envelope"]["body"]["calibrated_at"])
 
     def register(self, envelope: Mapping) -> str:
         """Record a signed calibration made on THIS machine with the image and harness in force; returns its digest."""
         env = thaw(dict(envelope))
-        probs = envelope_problems(env, self.register_of()) or self._stale(env["body"])
+        probs = self._envelope_problems(env) or self._stale(env["body"])
         if probs:
             raise ValidationError("calibration refused: " + "; ".join(probs))
         body, digest = env["body"], env["body_digest"]
@@ -199,9 +235,11 @@ class PerformanceCalibrations:
                 return digest
             if have["workload"] == body["workload"] and have["calibrated_at"] >= body["calibrated_at"]:
                 raise ValidationError("calibration refused: a calibration of this workload as new or newer is registered")
-        self.engine.put_record(RECORD, environment_record_id(self.project_id, digest), {"envelope": env}, project_id=self.project_id,
-                               actor=dict(CONTROLLER), idempotency_key=f"{RECORD}:{digest}")
+        self._store(environment_record_id(self.project_id, digest), {"envelope": env}, digest)
         return digest
+
+    def _store(self, rid: str, data: Mapping, digest: str) -> None:
+        self.engine.put_record(RECORD, rid, data, project_id=self.project_id, actor=dict(CONTROLLER), idempotency_key=f"{RECORD}:{digest}")
 
     def _stale(self, body: Mapping) -> list[str]:
         """Why the record is not current for this machine, image, harness and time."""
@@ -214,7 +252,7 @@ class PerformanceCalibrations:
             out.append(f"it was made on another machine or configuration than this one ({body['machine']['name']})")
         if body["image_id"] != self.image_of():
             out.append("it was made with another image")
-        if body["harness"] != harness_digest():
+        if body["harness"] != self._harness():
             out.append("it was made with another measuring harness")
         at = self.now().astimezone(timezone.utc).strftime(_TIME)
         if not body["calibrated_at"] <= at < body["valid_until"]:
@@ -229,7 +267,7 @@ class PerformanceCalibrations:
             return None, f"a calibration record was altered: {e}"
         if not rows:
             return None, "no calibration of this call is registered"
-        probs = envelope_problems(rows[-1], self.register_of()) or self._stale(rows[-1]["body"])
+        probs = self._envelope_problems(rows[-1]) or self._stale(rows[-1]["body"])
         return (None, "its newest calibration does not count: " + "; ".join(probs)) if probs else (rows[-1], "")
 
     def problem(self, library: Mapping, action: Mapping) -> str | None:
@@ -316,5 +354,6 @@ class PerformanceCalibrations:
         return ("PASS", None, facts) if got <= limit else ("FAIL", "TEST_FAILED", facts)
 
 
-__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "body_problems", "calibration_body",
-           "envelope_problems", "harness_digest", "machine_identity", "obligation_digest", "sign_calibration", "statistics_of", "workload_digest"]
+__all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "TimingPort", "body_problems", "calibration_body",
+           "envelope_problems", "harness_digest", "machine_identity", "machine_problem", "obligation_digest", "sign_calibration", "statistics_of",
+           "validity_problems", "workload_digest"]

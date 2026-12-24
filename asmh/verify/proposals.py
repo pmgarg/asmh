@@ -151,7 +151,7 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                                        "this job is superseded (the controller orders jobs for the current "
                                        "obligations). Do not resubmit; end the run.")
                 cal = calibrations_of(pid) if calibrations_of is not None else None
-                timing = cal.timing_problem if cal is not None else None
+                timing = cal.port if cal is not None else None
                 why = route_problem_for_test(test, ob, comp, criteria_texts=texts, phase=phase, timing=timing) or (
                     route_problem_for_test(test, cur, comp, criteria_texts=texts, phase=phase, timing=timing) if thaw(cur) != thaw(ob) else None)
                 if why:

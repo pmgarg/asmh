@@ -24,8 +24,9 @@ What a design states, and where (test obligation contract of the design compilat
 * ``sequence`` steps "CONCURRENT 2 POST /seats/{id}/book -> 1x201 1x409": an INTERLEAVING. In every round of so many
   requests to one path that all overlap in time, exactly these answers come back. At least MIN_ROUNDS rounds must be seen. A
   round is one schedule as the machine happened to run it; the schedules are sampled, not enumerated;
-* ``timing.max_ms``: a TIMING_BOUND over the answers of the sequence's last step that have its status. A limit whose message
-  the design does not name is not checked.
+* ``timing.max_ms``: a TIMING_BOUND over the answers of the sequence's last step that have its status, or of the operation that
+  triggers the obligation when the sequence is prose. A limit whose message the design does not name is not checked. The verdict
+  here is raw; the verifier replaces it by the calibrated one (:mod:`asmh.verify.http_timing`), or by UNKNOWN without a calibration.
 
 :func:`judge` gives PASS, FAIL or UNKNOWN for each. UNKNOWN is never evidence of behaviour: no recording (an executor
 without an observer, a driver that was killed, a test that talks neither HTTP nor text lines on the candidate's port), a state or a message that was never seen,
@@ -102,11 +103,15 @@ def _getresponse(self, *a, **k):
     if row is not None:
         row['status'] = r.status
         kind = (r.getheader('Content-Type') or '').split(';')[0].strip().lower()
-        if (kind == 'application/json' or kind.endswith('+json') or not kind and r.length) and m[0] != 'HEAD' and (r.length or 0) <= %(body)d:
+        js = kind == 'application/json' or kind.endswith('+json') or not kind and r.length
+        # an answer that is not read here (a stream, a large one) is measured to its headers only, and says so
+        row['whole'] = r.length == 0
+        if m[0] != 'HEAD' and (js or r.length) and (r.length or 0) <= %(body)d:
             data = r.read()
             row['ms'] = round((_time.monotonic() - m[2]) * 1000, 3)
             r.fp, r.length, r.chunked = _io.BytesIO(data), len(data), False
-            if len(data) <= %(body)d:
+            row['whole'] = True
+            if js and len(data) <= %(body)d:
                 try:
                     row['body'] = _json.loads(data)
                 except ValueError:
@@ -296,6 +301,9 @@ def expectations(contract: Mapping[str, Any] | None) -> dict[str, dict]:
     if isinstance(limit, (int, float)) and not isinstance(limit, bool) and math.isfinite(limit) and limit > 0:
         last = [_STEP.match(str(s)) for s in sequence[-1:]]
         on = {"method": last[0][1], "path": last[0][2]} | ({"status": last[0][3]} if last[0][3] else {}) if last and last[0] else None
+        if on is None and not wire:                      # a sequence in prose: the operation that triggers the obligation
+            t = _STEP.match(str((c.get("trigger") or {}).get("ref") or "")) if isinstance(c.get("trigger"), Mapping) else None
+            on = {"method": t[1], "path": t[2]} | ({"status": t[3]} if t[3] else {}) if t else None
         out["TIMING_BOUND"] = {"max_ms": limit, "on": on}
     return out
 
@@ -532,6 +540,17 @@ def _timing(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> 
         return "UNKNOWN", "an exchange has no measured end"
     r = TB.check_timing(samples, spec["max_ms"], 1)
     return r["verdict"], r["why"]
+
+
+def answers_to(on: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> list[float] | None:
+    """The time of every answer to the message ``on`` that has its status (a success when it states none); None when a request for it
+    has no answer, or such an answer was not measured to its end."""
+    sent = [x for x in exchanges if _matches(on, x)]
+    mine = [x for x in sent if _answered_as(on, x)]
+    if any(x.get("status") is None for x in sent) or not all(
+            x.get("whole") is True and isinstance(x.get("ms"), (int, float)) and math.isfinite(x["ms"]) for x in mine):
+        return None
+    return [x["ms"] for x in mine]
 
 
 def _values(body: Any, name: str, depth: int = 0) -> set[str]:
@@ -801,7 +820,7 @@ def _only_path(edges: Sequence[tuple[str, str]], src: str, dst: str) -> list[str
     return None
 
 
-__all__ = ["KINDS", "concurrent_steps", "flow_steps", "other_steps", "submitted_steps", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge", "latencies",
+__all__ = ["KINDS", "answers_to", "concurrent_steps", "flow_steps", "other_steps", "submitted_steps", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge", "latencies",
            "machine_transitions", "message_steps", "observed_paths", "observing_boot", "read_record", "read_wire", "state_path",
            "stated", "stated_on_wire", "submitted_behaviour",
            "wire_steps"]

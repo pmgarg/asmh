@@ -302,7 +302,9 @@ BEHAVIOUR_RULE = (
 TEST_BEHAVIOUR_RULE = (
     "- The controller records the exchanges. For a contract.sequence step \"FLOW A#x -> B#y\", give A a value of x that is new, "
     "then read B in the same test. For \"CONCURRENT n A -> ...\", send at least 5 rounds of n requests from n threads at once "
-    "(threading.Barrier), each round to one path of its own, and assert the answers of each round." if RUNTIME_PHASE >= 2 else "")
+    "(threading.Barrier), each round to one path of its own, and assert the answers of each round. Where the obligation's contract "
+    "has a timing limit, the controller judges it from the answers: send its request at least 25 times one after the other, read each "
+    "whole, and assert what each answers; assert no time of your own." if RUNTIME_PHASE >= 2 else "")
 BUILDER_PROTOCOL_RULE = (
     "- A PROTOCOL_MESSAGE interface with transport TCP is served as a plain TCP connection on that same port, not as HTTP: "
     "read and answer exactly the framing its contract states.\n- A C or C++ CLI_COMMAND interface is installed by the install script "

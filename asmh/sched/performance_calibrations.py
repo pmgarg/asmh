@@ -1,9 +1,11 @@
-"""The QA person's channel for a signed performance calibration (owner decision 9 of 2026-12-24; CR-0022; FR-VR-36).
+"""The QA person's channel for a signed performance or HTTP timing calibration (owner decision 9 of 2026-12-24; CR-0022; FR-VR-36;
+S2.7.5).
 
 The QA person measures the baseline on the benchmark machine and signs the record with ``tools/calibrate_performance.py measure`` and
 ``sign``; the operator places the signed file in ``<dir>/<project>/performance/``, beside the owner's signed files
 (``ControlPlane.requirement_review_dir``). The ``performance_calibrations`` maintenance job hands each file to the project's
-:class:`~asmh.verify.performance_calibration.PerformanceCalibrations` once: a registered file is moved aside as ingested, a refused one
+:class:`~asmh.verify.performance_calibration.PerformanceCalibrations` once (a record of ``tools/calibrate_http_timing.py``, told by its
+format, to their ``http``: each register accepts its own format, signature namespace and keys only): a registered file is moved aside as ingested, a refused one
 with its reason beside it and in ``refused.txt``.
 
 What is trusted: only the QA signature (an ACTIVE key of the protected QA signer register, role QA, its own signature namespace) and what
@@ -20,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from asmh.core.api import AsmhError, Unavailable, ValidationError
+from asmh.verify.api import HTTP_TIMING_FORMAT
 
 JOB, FOLDER, REFUSED = "performance_calibrations", "performance", "refused.txt"
 MAX_BYTES = 8 << 20                     # every sample of every run, with room to spare
@@ -43,7 +46,10 @@ class PerformanceCalibrationFiles:
             with f.open("rb") as h:
                 raw = h.read(MAX_BYTES + 1)
             try:
-                digest = port.register(self._read(raw))
+                doc = self._read(raw)
+                body = doc.get("body")
+                http = isinstance(body, dict) and body.get("format") == HTTP_TIMING_FORMAT
+                digest = (port.http if http else port).register(doc)
             except Unavailable:
                 raise
             except (AsmhError, ValueError, TypeError, RecursionError) as e:      # what a file can hold; never a host fault

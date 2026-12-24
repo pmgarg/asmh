@@ -56,7 +56,7 @@ import builtins
 import re
 from typing import Any, Callable, Mapping
 
-from asmh.verify.behaviour import concurrent_steps, other_steps
+from asmh.verify.behaviour import concurrent_steps, expectations, other_steps
 from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.reason import Reason
 from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network, is_tested_command
@@ -540,11 +540,64 @@ Timing = Callable[[Mapping, Mapping], "str | None"]
 
 
 def timing_covered(route: str, obligation: Mapping, criteria_texts: Mapping | None, phase: int, timing: Timing | None) -> bool:
-    """Whether the obligation's time bound is judged by the calibrated performance check: only on the test host route from phase 2, for
-    an obligation with a timing contract that a CURRENT calibration names. Everything else keeps the NEED_TIMING refusal."""
+    """Whether the obligation's time bound is judged by a calibrated check, from phase 2 only: on the test host route the performance
+    check of the call a CURRENT calibration names for it; on the black-box route the answers of one HTTP message, with a CURRENT
+    calibration of the HTTP harness (``timing.http``, asmh.verify.http_timing). Neither counts on the other's route. Everything else keeps
+    the NEED_TIMING refusal."""
     contract = obligation.get("contract")
-    return (phase >= NATIVE_PHASE and route == TEST_HOST_CHECK and timing is not None and isinstance(contract, Mapping)
-            and bool(contract.get("timing")) and timing(obligation, criteria_texts or {}) is None)
+    port = {TEST_HOST_CHECK: timing, BLACK_BOX_TEST: getattr(timing, "http", None)}.get(route)
+    return (phase >= NATIVE_PHASE and port is not None and isinstance(contract, Mapping)
+            and bool(contract.get("timing")) and port(obligation, criteria_texts or {}) is None)
+
+
+# the one phrase an HTTP time limit covers: the clause speaks of the answer, and nothing after the limit narrows it ("on average", "for 95 %
+# of the requests", "after the first call" stay needs of their own)
+_WITHIN_RE = re.compile(r"\s*\bwithin\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?)\b"
+                        r"(?:\s+of\s+(?:the|a|an|each|every|its|receiving\s+(?:the|a|an|each|every))\s+(?:request|call))?"
+                        r"(?=\s*(?:$|[.,;)]|and\s))", re.I)
+_ANSWERS_RE = re.compile(r"\b(?:answer\w*|respon[ds]\w*|repl(?:y|ies|ied)|return\w*)\b", re.I)
+
+
+def without_time_limit(text: Any, max_ms: float) -> Any:
+    """``text`` without the "within N ms" of an answer that a limit of ``max_ms`` shows (N is not smaller); other wording stays."""
+    if isinstance(text, Mapping):
+        return {k: without_time_limit(v, max_ms) for k, v in text.items()}
+    if isinstance(text, (list, tuple)):
+        return [without_time_limit(v, max_ms) for v in text]
+    if not isinstance(text, str):
+        return text
+
+    def shown(m: re.Match) -> str:
+        clause = re.split(r"[,;.]\s|\band\b", text[:m.start()])[-1]
+        stated = float(m[1]) * (1 if m[2].lower().startswith("m") else 1000)
+        return "" if stated >= max_ms and _ANSWERS_RE.search(clause) else m[0]
+    return _WITHIN_RE.sub(shown, text)
+
+
+def judged_apart(obligation: Mapping, compilation: Mapping, criteria_texts: Mapping, phase: int, timing: Timing | None
+                 ) -> tuple[Mapping, Mapping]:
+    """(obligation, criteria texts) without the time limit the controller judges itself on the black-box route; both unchanged when it
+    judges none, as when the message the limit is for is no operation of the obligation's own interfaces. Only what states the outcome is read this way: a time in a given, a when, an input or a step stays a need."""
+    if not timing_covered(BLACK_BOX_TEST, obligation, criteria_texts, phase, timing):
+        return obligation, criteria_texts
+    contract = dict(obligation["contract"])
+    path = expectations(contract)["TIMING_BOUND"]["on"]["path"]
+    if not any(path == p or path.startswith(p.rstrip("/") + "/") for i in _interfaces(obligation, compilation) for p in http_paths(i)):
+        return obligation, criteria_texts
+    n = contract.pop("timing")["max_ms"]
+    contract.update({k: without_time_limit(contract[k], n) for k in ("assertions", "expected") if k in contract})
+    out = {**obligation, "contract": contract}
+    if "scenario_step" in out:                                   # the given, when and then in one line; the first two are also read alone
+        out["scenario_step"] = without_time_limit(out["scenario_step"], n)
+    covered, texts = set(map(str, obligation.get("criteria") or ())), dict(criteria_texts)
+    for c in covered & set(texts):
+        t = texts[c]
+        if isinstance(t, Mapping):
+            t = {**t, **{k: without_time_limit(t[k], n) for k in ("then", "text") if k in t}}
+            if isinstance(t.get("requirement"), Mapping) and "statement" in t["requirement"]:
+                t["requirement"] = {**t["requirement"], "statement": without_time_limit(t["requirement"]["statement"], n)}
+            texts[c] = t
+    return out, texts
 
 
 def overlap_stated(route: str, obligation: Mapping, phase: int) -> bool:
@@ -1152,6 +1205,8 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calib
 def _coverage(route: str, obligation: Mapping, compilation: Mapping,
               criteria_texts: Mapping, phase: int = 1, timing: Timing | None = None) -> list[tuple[str, Reason | None]]:
     """(need class, problem or None) for every check of every need class, in the order route_needs reports them."""
+    if route == BLACK_BOX_TEST:
+        obligation, criteria_texts = judged_apart(obligation, compilation, criteria_texts, phase, timing)
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
@@ -1197,7 +1252,7 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
         out.append(("state", _r("NEED_RESTART", f"{oid}: a criterion it covers needs a restart of the candidate, "
                                 f"which the {route} route cannot request")
                     if restart_need(_criteria_text(obligation, criteria_texts)) else None))
-    calibrated = timing_covered(route, obligation, criteria_texts, phase, timing)
+    calibrated = route != BLACK_BOX_TEST and timing_covered(route, obligation, criteria_texts, phase, timing)     # judged_apart above
     lim = register_limit(obligation, compilation, route, criteria_texts=criteria_texts, phase=phase, calibrated=calibrated)
     out.append(({"NEED_LEVEL": "interface", "NEED_LANGUAGE": "interface", "NEED_CONCURRENCY": "concurrency",
                  "NEED_DEPENDENCY": "dependency", "NEED_EVENTS": "event"}.get(getattr(lim, "code", ""), "timing"),

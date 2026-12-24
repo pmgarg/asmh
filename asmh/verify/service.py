@@ -1008,6 +1008,8 @@ class VerifierService:
     _session: Any = field(default=None, repr=False)     # the native candidate this verification built and installed
     # S2.7.5: observe the behaviour a design states from phase 2 (phase 1 runs exactly as before)
     phase: int = 1
+    # the calibrated time limits of a web service (asmh.verify.http_timing.HttpTimingCalibrations); None: none is ever judged (CR-0022)
+    http_timing: Any = None
     _deps: Any = field(default=None, repr=False)
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
@@ -1379,6 +1381,13 @@ class VerifierService:
         # leaves the outcome alone and is never behavioural evidence (the trace validator reads ``seen``)
         exchanges = BEHAVIOUR.read_record(res.exchanges)
         seen = BEHAVIOUR.judge(contract, exchanges, BEHAVIOUR.read_wire(res.exchanges)) if contract is not None else None
+        # CR-0022: a time limit counts only as the calibrated harness judges it; a limit nobody judged is never a PASS
+        if "TIMING_BOUND" in (seen or {}).get("checks", {}):
+            v, why = self.http_timing.judge_answers(contract, exchanges) if self.http_timing is not None else (
+                "UNKNOWN", "the time limit is not judged (CR-0022): no HTTP timing calibrations are composed")
+            seen["checks"]["TIMING_BOUND"] = {"verdict": v, "why": why[:500]}
+            if v == "UNKNOWN" and o == "PASS":
+                o, fcls, d = "UNVERIFIABLE", "NOT_RUN", f"the design's time limit was not shown: {why}"[:500]
         wrong = [f"{k}: {c['why']}" for k, c in (seen or {}).get("checks", {}).items() if c["verdict"] == "FAIL"]
         if wrong and o in ("PASS", "UNVERIFIABLE"):
             o, fcls, d = "FAIL", "TEST_FAILED", ("the observed behaviour is not the design's: " + "; ".join(wrong))[:500]
