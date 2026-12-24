@@ -82,6 +82,36 @@ def test_a_removed_surface_is_not_checked_never_fixed():
     assert replay(sc, p.act, job_inputs(SIM_MANIFEST))["outcome"] == "NOT_CHECKED"
 
 
+def test_a_click_recorded_without_its_page_reads_the_form_of_the_new_build_before_it_judges():
+    """Phase 2 review N9: a phase 1 ticket records only the click with the old field names. The replay opens the page that
+    declares the control and fills the fields this build shows; the correct product is never reported as recurring."""
+    body = {"amount": 5, "who": "x"}
+    sc = {"id": "RT-ses-1", "defect_key": "sha256:" + "a" * 64, "class": "INTERFACE_MISMATCH", "where": "add-expense",
+          "steps": [{"op": "click", "control": "add-expense", "body": body}],
+          "assertion": {"oracle": "DEFECT_ABSENT", "class": "INTERFACE_MISMATCH", "where": "add-expense"}}
+    from asmh.verify.regression_scenarios import _digest
+    sc["digest"] = _digest(sc)
+    s, sent = job_inputs(SIM_MANIFEST), []
+
+    def act(shown):
+        def run(a):
+            sent.append(a)
+            if a["op"] == "page":
+                return {"status": "PASS", "controls": [{"id": "add-expense", "fields": shown}] if shown else []}
+            if a["op"] == "click":
+                bad = "who" in a["body"]
+                return {"status": "FAIL" if bad else "PASS", "code": 400 if bad else 201, "ui": True,
+                        "network": [{"code": 400 if bad else 201}]}
+            return {"status": "PASS"}
+        return run
+    assert replay(sc, act(["amount", "description"]), s)["outcome"] == "NOT_RECURRED"
+    assert set(next(a for a in sent if a["op"] == "click")["body"]) == {"amount", "description"}
+    assert replay(sc, act(["amount", "who"]), s)["outcome"] == "RECURRED"            # the defective build still is
+    sent.clear()
+    assert replay(sc, act(None), s)["outcome"] == "NOT_CHECKED"                      # form unreadable: no verdict
+    assert not [a for a in sent if a["op"] == "click"]
+
+
 def test_a_write_the_new_build_refuses_is_not_checked():
     sc = scenario_from_ticket(sim_ticket("LOST_ON_RESTART"))
     p = sim("BROKEN_OP:create_expense")                         # every write now fails: persistence was never exercised

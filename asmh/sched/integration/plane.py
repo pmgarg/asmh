@@ -31,8 +31,7 @@ from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_config, verification_versions)
-from asmh.verify.behaviour import OBSERVER_DIGEST
-from asmh.verify.own_coverage import COLLECTOR_DIGEST
+from asmh.verify.api import COLLECTOR_DIGEST, OBSERVER_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 

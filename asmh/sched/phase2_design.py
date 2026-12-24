@@ -50,7 +50,7 @@ from asmh.sched import design_stage as DS
 from asmh.sched.phase2_repo import _stable, provenance_problem
 from asmh.schemas.registry import k5
 from asmh.verify.api import open_route
-from asmh.verify.behaviour import stated as behaviour_stated
+from asmh.verify.api import behaviour_stated
 
 CONTROLLER = DS.DESIGN_CONTROLLER
 VERIFICATION_CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}

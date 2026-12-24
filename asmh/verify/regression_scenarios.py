@@ -157,14 +157,17 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
         a = copy.deepcopy(st)
         if a["op"] == "click":
             now = _fields_now(rec, a.get("control"))
-            if now is None:
-                page = next((s.get("page") for s in scenario["steps"] if s["op"] == "page"), None)
+            if now is None:         # open the page that shows the control: the declared surfaces name it, else the recorded one
+                page = next((p for p, ids in sorted((surfaces.get("pages") or {}).items()) if a.get("control") in (ids or ())),
+                            None) or next((s.get("page") for s in scenario["steps"] if s["op"] == "page"), None)
                 if page:
                     rec.act({"op": "page", "page": page}, "replay")
                     now = _fields_now(rec, a.get("control"))
             if now is not None:
                 old = a.get("body") if isinstance(a.get("body"), Mapping) else {}
                 a["body"] = {f: (old[f] if f in old else synth(f)) for f in now} if old else {}
+            elif a.get("body"):     # the form this build shows was not read: the old body says nothing about it (NOT_CHECKED)
+                continue
         obs = rec.act(a, "replay")
         ran.append(len(rec.entries) - 1)
         if a["op"] in ("click", "api"):

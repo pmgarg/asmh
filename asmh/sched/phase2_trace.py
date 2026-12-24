@@ -46,8 +46,7 @@ from asmh.sched.phase2_reviews import review, standing
 from asmh.sched.project import open_planning_task
 from asmh.thread.api import (OBLIGATION_FOR, TraceBaseline, TraceMaintainer, TraceValidator, apply_trace_decisions,
                              observed_obligations, run_principal, trace_builder, trace_req2)
-from asmh.verify.attempts import attempts_of, evidence_tests
-from asmh.verify.behaviour import expectation_digest, expectations
+from asmh.verify.api import attempts_of, evidence_tests, expectation_digest, expectations
 
 # the design's requirement-to-interface mapping, confirmed by a person. A subject of its own: the evaluation operator decides
 # REVIEWs of subject "artifact" (CR-0012) and its grant is no semantic confirmation, so a request on the design record was

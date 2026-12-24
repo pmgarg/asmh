@@ -114,7 +114,7 @@ jobs:
       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
         run: bash asmh/verify/images/browser/build.sh
       - name: C++ and ABI analyzer images for phase 2 CLI and library products (S2.7.4; pinned by digest)
-        run: bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh
+        run: bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh && bash asmh/verify/images/cxx-verifier/build.sh
       - name: ripgrep for the repository index (S2.1.1, C08.1 text search)
         run: command -v rg || (sudo apt-get update -q && sudo apt-get install -y -q ripgrep)
       - name: Developer and acceptance tests, shard ${{ matrix.shard }}/20 (no skips or xfails allowed; grader tests may not skip)

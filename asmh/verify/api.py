@@ -281,3 +281,7 @@ from asmh.verify.testhost_tests import EXAMPLE as TESTHOST_EXAMPLE, LANGUAGE as 
 
 __all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_EXAMPLE", "TESTHOST_LANGUAGE", "TEST_HOST_CHECK", "VerifierEnvironment",
             "native_library", "PROTOCOL_TEST", "protocol_obligation"]
+from asmh.verify.behaviour import OBSERVER_DIGEST, expectation_digest, expectations  # noqa: E402  (S2.7.5)
+from asmh.verify.behaviour import stated as behaviour_stated  # noqa: E402
+from asmh.verify.own_coverage import COLLECTOR_DIGEST  # noqa: E402  (S2.5.1)
+__all__ += ["COLLECTOR_DIGEST", "OBSERVER_DIGEST", "behaviour_stated", "expectation_digest", "expectations"]

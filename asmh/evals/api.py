@@ -30,3 +30,5 @@ __all__ = ["ReplayGateError", "require_paid_composition", "RequirementReviewChan
            "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister", "Preregistration", "ResolvedBatch",
            "execution_body", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
            "verify_preregistration"]
+from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic  # noqa: E402  (signed owner decisions)
+__all__ += ["move_aside", "refuse_aside", "write_json_atomic"]
