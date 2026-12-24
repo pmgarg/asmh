@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -120,6 +121,23 @@ SUCCESS_STATUS = {"heartbeat": 200, "events": 204, "permission": 200, "proposals
 REQUIRED_SPAN_ATTRIBUTES = ("asmh.project_id", "asmh.task_id", "asmh.run_id")
 
 
+# Checkpoint 32 (NFR-PF-01, K1 s2 on the composed plane): the longest a thread that is ready to run waits for the
+# interpreter lock while another thread of the plane computes (CPython's switch interval; its default is 5 ms). A
+# permission answer hands the lock over dozens of times (store reads, the decision pool, the final check); behind a
+# busy thread of the same process (the conductor's round, a verification report) each hand-over waited up to the
+# default 5 ms, and on the KVM runner the first answers of a builder run passed the server's 220 ms budget while the
+# request's own work was 6-12 ms of CPU (runs 51613916750, 51637861713: fail closed, unconfirmed_release). The
+# endpoints lower it to this bound when the process's is higher, never raise it; nothing about the decision changes.
+PERMISSION_SWITCH_INTERVAL_S = 0.0005
+
+
+def bound_switch_interval(limit: float = PERMISSION_SWITCH_INTERVAL_S) -> float:
+    """Lower the process's interpreter switch interval to `limit` when it is higher; returns the interval in force."""
+    if sys.getswitchinterval() > limit:
+        sys.setswitchinterval(limit)
+    return sys.getswitchinterval()
+
+
 class RunEndpoints:
     def __init__(self, *, store: StateStore, runs: RunDirectory, sink: RunSink, policy: PermissionDecider,
                  clock: Callable[[], datetime] = utcnow, permission_timeout_s: float = PERMISSION_DECISION_WINDOW_S,
@@ -139,6 +157,7 @@ class RunEndpoints:
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="asmh-pdp")
         self._key_locks: dict[tuple[str, str], list] = {}   # (scope, key) -> [lock, holders]
         self._key_guard = threading.Lock()
+        bound_switch_interval()
         warm_validators()
 
     def close(self) -> None:
