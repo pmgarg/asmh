@@ -21,6 +21,8 @@ from tests.dev.repo_fixture import git
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "evals/corpus"
 PYTHON_IMAGE = "asmh-repo-python:dev"
+# start states with a seeded defect the project's own suite reports: the test command works and ends with a failure that names it
+SEEDED_RED = {"tenacity-backoff-incident": "test_exponential_skips_power_after_reaching_max"}
 ICTL = {"id": "asmh-integration-controller", "kind": "service"}
 
 

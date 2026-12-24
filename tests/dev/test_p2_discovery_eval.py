@@ -83,8 +83,8 @@ def test_the_test_finds_what_the_install_made_and_the_source_stays_as_it_was(tmp
     make_repo(root, {**PKG, "Makefile": "test:\n\tpytest -q\nbuild:\n\techo x > src/p/__init__.py\n"})
     _d, got = run(root)
     by = {tuple(c.argv): o for c, o in got}
-    assert by[("python", "-m", "pip", "install", "--no-build-isolation", "-e", ".")].exit_code == 0, got
-    assert by[("python", "-m", "build", "--no-isolation", ".")].exit_code == 0, got
+    assert by[("python", "-m", "pip", "install", "-e", ".")].exit_code == 0, got
+    assert by[("python", "-m", "build", ".")].exit_code == 0, got
     assert by[("make", "-C", ".", "build")].exit_code == 0            # it writes into its scratch copy
     assert (root / "src/p/__init__.py").read_text() == '"""d"""\nV = 1\n'
     assert by[("python", "-m", "pytest", "-q")].exit_code != 0        # and breaks what is tested after it: reported

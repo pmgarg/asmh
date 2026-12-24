@@ -16,8 +16,10 @@ What is proposed is what can run in a sandbox without network, from a clean chec
   build in a directory of its own and is not listed again;
 * CI: only plain commands of jobs that run on Linux, whose program is a known build or test tool. `cd` and
   `working-directory` are followed (`env -C DIR`);
-* Python: installs and builds use the installed back ends (`--no-build-isolation`, `--no-isolation`); a repository with
-  test files but no configured test command gets `python -m pytest -q`;
+* Python: installs and builds are isolated, each with the back end version the repository asks for; a repository with test
+  files but no configured test command gets `python -m pytest -q`;
+* Make: a target whose recipe starts a program in a home folder (`~/.virtualenvs/p/bin/python`) runs on its author's machine
+  only and is listed under `skipped`;
 * a manifest in an auxiliary directory (examples, scripts, docs, ...) is not the repository's build: with a root manifest it
   is listed under `skipped` with its reason, never silently dropped.
 
@@ -150,13 +152,13 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                     run = ["uv", "run", *cwd, "--frozen"]
                 else:
                     run = ["python", "-m"]
-                    _add(out, "INSTALL", ["python", "-m", "pip", "install", "--no-build-isolation", "-e", d], p)
+                    _add(out, "INSTALL", ["python", "-m", "pip", "install", "-e", d], p)
                 if "pytest" in tool or any("pytest" in json.dumps(v) for v in
                                            (t.get("project", {}).get("optional-dependencies", {}),
                                             t.get("dependency-groups", {}))):
                     _add(out, "TEST", [*run, "pytest", "-q"] if run[0] == "uv" else ["python", "-m", "pytest", "-q"], p)
                 if "build-system" in t:
-                    _add(out, "BUILD", ["uv", "build", *cwd] if run[0] == "uv" else ["python", "-m", "build", "--no-isolation", d], p)
+                    _add(out, "BUILD", ["uv", "build", *cwd] if run[0] == "uv" else ["python", "-m", "build", d], p)
                 if "importlinter" in tool:
                     _add(out, "LINT", [*run, "lint-imports"], p)
             elif name in ("pytest.ini", "tox.ini", "setup.cfg") and "[pytest]" in text(p) or \
@@ -188,7 +190,10 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                 targets = _targets(text(p))
                 for tgt, kind in (("all", "BUILD"), ("build", "BUILD"), ("test", "TEST"),
                                   ("check", _check_kind(targets)), ("lint", "LINT")):
-                    if tgt in targets:
+                    if tgt in targets and (prog := _home_program(text(p), tgt)):
+                        skipped.append({"source": p, "reason": f"make {tgt}: its recipe starts {prog[:120]}, a program in the home "
+                                                               "folder of the machine it was written on"})
+                    elif tgt in targets:
                         _add(out, kind, ["make", "-C", d, tgt], p)
             elif is_ci(p) and name.endswith((".yml", ".yaml")):
                 for where, script, cwd in _ci_scripts(p, text(p), skipped):
@@ -204,6 +209,20 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
 
 def _targets(makefile: str) -> set[str]:
     return set(re.findall(r"^([A-Za-z][\w.-]*)\s*:(?!=)", makefile, re.M))
+
+
+def _home_program(makefile: str, target: str) -> str | None:
+    """The program in a home folder that a line of the target's own recipe starts, its variables replaced by the values the
+    Makefile gives them; None when there is none."""
+    given = dict(re.findall(r"^([\w.-]+)[ \t]*:{0,2}[?]?=[ \t]*(.*?)[ \t]*$", makefile, re.M))
+    m = re.search(rf"^{re.escape(target)}[ \t]*::?(?!=)[^\n]*\n((?:\t[^\n]*(?:\n|\Z)|[ \t]*\n)*)", makefile, re.M)
+    for line in (m[1] if m else "").splitlines():
+        for _ in range(8):                      # variables of variables; one that names itself stays as it is
+            line = re.sub(r"\$[({]([\w.-]+)[)}]", lambda v: given.get(v[1], v[0]), line)
+        prog = next(iter(line.strip().lstrip("@-+").split()), "")
+        if re.match(r"(~[\w.-]*|\$[({]HOME[)}]|\$\$\{?HOME\}?|/home/[^/]+|/Users/[^/]+|/root)/", prog):
+            return prog
+    return None
 
 
 def _check_kind(targets: set[str]) -> str:

@@ -1,6 +1,6 @@
 # Test dependencies the evaluation repositories declare themselves (pytest 8: a repository written for an older pytest still
 # collects, which pytest 9 refuses for hooks with the removed `path` argument), then the build front end and the common
-# PEP 517 back ends, so `python -m build --no-isolation` and `pip install --no-build-isolation -e` work without network.
+# PEP 517 back ends: isolated builds take them from the image's wheel folder, without network.
 pytest<9
 freezegun==1.5.5
 tornado==6.6.2
@@ -16,3 +16,4 @@ flit-core<4
 flit-scm
 poetry-core
 pdm-backend
+uv

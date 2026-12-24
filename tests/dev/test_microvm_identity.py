@@ -96,3 +96,20 @@ def test_an_altered_artefact_refuses_the_next_boot_and_discards_a_finished_one(h
     with pytest.raises(ExecutorUnavailable):
         with ex._lock:
             ex._check_booted()                                  # the post-exit check discards a finished step
+
+
+def test_a_builds_output_folder_comes_back_as_the_container_executor_writes_it(tmp_path):
+    """The files of /out/build land in the caller's folder itself (first KVM run of S2.1.1: they landed one folder deeper, so every
+    discovered command had "no exit code")."""
+    seed = tmp_path / "seed"
+    made = seed / ".asmh/out/io/build"
+    (made / "session/res").mkdir(parents=True)
+    (made / "session/res/0.exit").write_text("0\n")
+    (made / "app.bin").write_bytes(b"\0x")
+    M.make_drive(tmp_path / "job.ext4", seed)
+    M.collect_build(tmp_path / "job.ext4", tmp_path / "out", tmp_path / "scratch")
+    assert sorted(p.relative_to(tmp_path / "out").as_posix() for p in (tmp_path / "out").rglob("*") if p.is_file()) == \
+        ["app.bin", "session/res/0.exit"]
+    M.make_drive(tmp_path / "none.ext4", None)                       # a VM that made no folder: nothing, no error
+    M.collect_build(tmp_path / "none.ext4", tmp_path / "out2", tmp_path / "scratch2")
+    assert list((tmp_path / "out2").iterdir()) == []

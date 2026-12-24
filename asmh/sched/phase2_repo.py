@@ -122,6 +122,10 @@ _PYTHON_ENV = (
     'mv "$o/image.pth" "$("$o/venv/bin/python" -c "import sysconfig; print(sysconfig.get_path(\\"purelib\\"))")/image.pth"',
     'printf \'#!/bin/sh\\nexec python -m pytest "$@"\\n\' > "$o/venv/bin/pytest"; chmod +x "$o/venv/bin/pytest"',
     'export PATH="$o/venv/bin:$PATH" VIRTUAL_ENV="$o/venv"',
+    # isolated builds and uv take their packages from the image: its wheel folder, and a uv cache of links (uv writes beside them)
+    'if [ -d /opt/wheels ]; then export PIP_FIND_LINKS=/opt/wheels UV_FIND_LINKS=/opt/wheels; fi',
+    'if [ -d /opt/uv-cache ]; then cp -rs /opt/uv-cache "$o/uv-cache"; export UV_CACHE_DIR="$o/uv-cache"; fi',
+    'export UV_OFFLINE=1 UV_NO_INDEX=1 UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=symlink',
 )
 
 
