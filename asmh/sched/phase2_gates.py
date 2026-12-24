@@ -62,7 +62,8 @@ def tree_counts(files: Mapping[str, str]) -> tuple[dict[str, int], dict[str, str
     """({metric: count}, {metric: why it is not counted}) of a tree's source. Modules' lines are counted in every known source language;
     functions, imports and syntax are read in Python only, so with source of another language those metrics have no value here (the ones
     that name Python have). A file that may be source and is not known to be blocks every count: what it holds is in none of them. The
-    language comes from the file's name and first line (asmh.repo.sources), so a candidate can only add to what is counted or stop the count."""
+    language comes from the file's name, then its content (asmh.repo.sources), both the candidate's: what is not trusted to be data stops the
+    count, but code kept under a data file's name (.txt, .json) without a "#!" line is taken for data, as the repository index takes it."""
     other = unread_source(files)
     if unknown := [p for p, lang in other.items() if lang == UNKNOWN_LANGUAGE]:
         return {}, dict.fromkeys(MEASURED, f"{len(unknown)} files of the tree are of no known kind and may hold source: {unknown[:10]}")
@@ -265,6 +266,7 @@ class GateControl:
         out = []
         if not {"ARC-1", "ARC-3"} <= have:
             checks, gaps = compile_adr_checks(adrs, specs)
+            files = {**files, **{f"{p}/(elsewhere)": "not in this tree" for p in outside(self.composed[project_id]["host"], tree, files)}}
             comp, (metrics, why), runner = self.cp._compilation(project_id), tree_counts(files), self._runner(project_id, root)
             results = [run_adr_check(c, files=files, compilation=comp, runner=runner, metrics=metrics, unmeasured=why) for c in checks]
             items = adr_check_items(results, sorted({*problems, *gaps, *adr_suite_problems(adrs, checks)}))

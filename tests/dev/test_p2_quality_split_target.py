@@ -352,6 +352,7 @@ OK = {"service/a.py": "import core.b\n", "core/b.py": "x = 1\n"}
     ({}, "PASS"), ({"web/app.js": "import '../service/a'\n"}, "PASS"), ({"core/README.md": "text\n"}, "PASS"),       # outside the rule, or no source
     ({"core/b.js": "import '../service/a'\n"}, "UNVERIFIABLE"), ({"core/tool": "import service.a\n"}, "UNVERIFIABLE"),
     ({"core/_fast.c": "int x;\n"}, "UNVERIFIABLE"), ({"core.go": "package core\n"}, "UNVERIFIABLE"),
+    ({"core/lib/(elsewhere)": "not in this tree"}, "UNVERIFIABLE"),
     ({"core/run": "#!/usr/bin/env python3\nimport service.a\n"}, "FAIL"), ({"core/b.js": "x\n", "core/c.py": "import service.a\n"}, "FAIL")])
 def test_a_layering_rule_never_passes_over_a_language_it_does_not_read(extra, verdict):
     got = check_layering(RULE, {**OK, **extra})
