@@ -859,19 +859,16 @@ def _probe_cxx_profile_check():
 
         def run(cmd, _mounts, timeout):
             return NS(returncode=code, stdout=text.encode() if cmd[-1] == X._UNITS else bare)
-        files = [NS(is_file=lambda: True, is_symlink=lambda: False, name=r, read_text=lambda errors=None, r=r: r) for r in reports]
+        files = [NS(name=r) for r in reports]
         ses = NS(build=lambda: (built, "why", None), own_tests=lambda: (own, None, "", {}), protected=lambda _b: (protected, None, ""),
                  _sb=NS(_run=run, log=[{"observation": {}}], _work=NS(__truediv__=None)))
-        ses._sb._work = type("Work", (), {"__truediv__": lambda _s, _n: NS(iterdir=lambda: _Sorted(files))})()
+        ses._sb._work = type("Work", (), {"__truediv__": lambda _s, _n: NS(iterdir=lambda: list(files))})()
 
         @contextmanager
         def opened(*_a, **_k):
             yield ses
         return X.run_check(check, NS(open=opened), NS(files={"a.cpp": b""}), NS(native={}, timeout_s=1), {"t_1": b""})["outcome"]
 
-    class _Sorted(list):
-        def __iter__(self):
-            return iter(self[:])
     assert outcome() == "PASS"
     cases = {"not built": {"built": False}, "own suite failed": {"own": "FAIL"}, "own suite without a result": {"own": None},
              "protected failed": {"protected": "FAIL"}, "protected without a result": {"protected": "UNVERIFIABLE"}, "a report": {"reports": ("r.1",)},

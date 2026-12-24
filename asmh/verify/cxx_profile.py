@@ -114,8 +114,14 @@ def _units(session: Any) -> list[tuple[str, str]]:
 
 
 def _reports(session: Any) -> list[str]:
-    d = session._sb._work / "san"
-    return [p.read_text(errors="replace")[:600] if p.is_file() and not p.is_symlink() else p.name for p in sorted(d.iterdir())]
+    """The sanitizer reports of the session. Each file counts by its name alone; its text, written by the container's user with that
+    user's mode, is read in a container of the same user."""
+    names = sorted(p.name for p in (session._sb._work / "san").iterdir())
+    out = []
+    for n in names:
+        r = session._sb._run(["head", "-c", "600", "--", f"/san/{n}"], [("san", "/san", True)], timeout=60)
+        out.append(r.stdout.decode(errors="replace") or n if r.returncode == 0 else n)
+    return out
 
 
 def _result(outcome: str, cls: str | None, detail: str, **facts) -> dict:
