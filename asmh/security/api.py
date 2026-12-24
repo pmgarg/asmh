@@ -146,3 +146,6 @@ __all__ += ["SECRET_LOCATIONS", "secret_locations"]
 from asmh.security.sandbox_scan import container_pids, scan_container, scan_microvm  # noqa: F401,E402
 
 __all__ += ["scan_container", "container_pids", "scan_microvm"]
+from asmh.security.research_route import (EXPERIMENT_PROFILE as RESEARCH_EXPERIMENT_PROFILE,  # noqa: F401,E402
+                                          ResearchEgress, experiment_plan_check, run_profile_of)
+__all__ += ["RESEARCH_EXPERIMENT_PROFILE", "ResearchEgress", "experiment_plan_check", "run_profile_of"]

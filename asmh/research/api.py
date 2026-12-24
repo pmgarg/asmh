@@ -1,6 +1,42 @@
-"""Public interface of C09 (LLD-C09).
+"""Public interface of C09 (LLD-C09): risk-based research, phase 2 scope (S2.3.1, S2.3.2, S2.6.1, S2.6.2, S2.7.3,
+S2.7.10).
 
-Layout only (S0.1.1): no operation of this component is implemented yet. Implementation status is tracked per
-story in governance/implementation-ledger.json; nothing in this file counts toward any acceptance criterion.
+Implemented: the deterministic research semantics (SR-09 plan rules, ready frontier and derived outcome; SR-12 claim
+derivation with H03 eligibility; SR-13 synthesis audit; SR-16 spike replay; J05 question-bound answers; the C09.14
+resolution table), the C09.1 depth selector with the task-level rule 1, the research broker (FR-RS-04: web only
+through the broker, snapshots by digest, content handed to models as data), the independent claim checker, the
+store-backed research controller and the research_experiment profile check.
+
+Phase 5 parts of C09 (DuMate fan-out, two-level recursion, dynamic rubrics, the six replanning triggers, level 3
+paper-to-code) are not in this module yet; before phase 5 a level 2 or 3 selection ends at EXPERT_REVIEW_REQUIRED
+through the expert route that asmh.sched composes. Other modules may import only this file (LLD-0.1).
+Implementation status is tracked per story in governance/implementation-ledger.json.
 """
-__all__: list[str] = []
+from asmh.research.semantics import (ELIGIBLE_QUALITY, OUTCOMES, QUALITY_PRIMARY, accepted_subtasks,  # noqa: F401
+                                     advance_history, answered_unknowns, claim_answers, derive_claim, derive_outcome,
+                                     derive_report_audit, derive_spike, plan_check, plan_history_problems,
+                                     ready_frontier, report_version_digest, resolution, sr09_research_plan,
+                                     sr12_claims, sr13_report, sr16_spike, subtask_spec_digest)
+from asmh.research.semantics import AUTOMATED_LEVEL2_FROM_PHASE  # noqa: F401
+from asmh.research.depth import DepthDecision, DepthSignals, apply_override, select_depth  # noqa: F401
+from asmh.research.broker import (CatalogEntry, FetchedSource, ResearchBroker, SourceCatalog,  # noqa: F401
+                                  as_model_input, derive_source, fetch_log, snapshot_text)
+from asmh.research.checker import ClaimChecker, Judge, quote_in_snapshot  # noqa: F401
+from asmh.research.controller import (CONTROLLER, EXPERIMENT_PROFILE, ResearchController,  # noqa: F401
+                                      plan_record_digest, subtask_subject)
+from asmh.research.proposals import (KINDS as PROPOSAL_KINDS, proposal_committers,  # noqa: F401
+                                     research_dependency, research_resolved, research_task_ids)
+from asmh.research.experiment import (ExperimentPlan, check_experiment_plan,  # noqa: F401
+                                      experiment_dependency_scope_ok, iso_problems, required_profile)
+
+__all__ = ["ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accepted_subtasks", "advance_history",
+           "answered_unknowns", "claim_answers", "derive_claim", "derive_outcome", "derive_report_audit", "derive_spike",
+           "plan_check", "plan_history_problems", "ready_frontier", "report_version_digest", "resolution",
+           "sr09_research_plan", "sr12_claims", "sr13_report", "sr16_spike", "subtask_spec_digest",
+           "DepthDecision", "DepthSignals", "apply_override", "select_depth",
+           "CatalogEntry", "FetchedSource", "ResearchBroker", "SourceCatalog", "as_model_input", "derive_source",
+           "fetch_log", "snapshot_text", "ClaimChecker", "Judge", "quote_in_snapshot",
+           "CONTROLLER", "EXPERIMENT_PROFILE", "ResearchController", "plan_record_digest", "subtask_subject",
+           "ExperimentPlan", "check_experiment_plan", "experiment_dependency_scope_ok", "iso_problems",
+           "required_profile", "PROPOSAL_KINDS", "proposal_committers", "research_dependency", "research_resolved",
+           "research_task_ids", "AUTOMATED_LEVEL2_FROM_PHASE"]

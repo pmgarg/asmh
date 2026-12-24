@@ -1,0 +1,216 @@
+"""Test world for the C09 research controller (phase 2 w3): a real store and transition engine, the research broker
+over a dictionary transport (the network port), a dictionary approval store (the approval port A composes with
+asmh.sched.design_stage.granted_on) and a scripted judge. None of these doubles is used by production code."""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from asmh.core.api import InMemoryStateStore, bytes_digest, new_id
+from asmh.core.transitions import TransitionEngine
+from asmh.research import api as R
+
+NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+PG_ORG = "PostgreSQL Global Development Group"
+PG_DOC = "https://www.postgresql.org/docs/16/transaction-iso.html"
+PG_TEXT = ("Transaction Isolation\nThe Serializable isolation level provides the strictest transaction isolation.\n"
+           "Serializable isolation prevents lost updates and write skew.\nMeasured p95 commit latency was 31 ms on the reference setup.\n")
+CATALOG = {PG_ORG: {"quality": "PRIMARY_OFFICIAL", "current_version": "16", "domains": ["postgresql.org"], "version_pattern": "/docs/{v}/"}}
+AGENT = {"id": "research:run-research-1", "kind": "agent_role"}
+QA = {"id": "quinn", "kind": "human"}
+
+
+class DictTransport:
+    def __init__(self, pages):
+        self.pages, self.calls = dict(pages), []
+
+    def __call__(self, url):
+        self.calls.append(url)
+        if url not in self.pages:
+            raise ConnectionError("unreachable")
+        v = self.pages[url]
+        return v if isinstance(v, tuple) else (200, "text/html; charset=utf-8", v.encode("utf-8"))
+
+
+class Approvals:
+    def __init__(self):
+        self.rows = {}
+
+    def grant(self, kind, subject, digest):
+        aid = new_id("apr")
+        self.rows[(kind, subject, digest)] = aid
+        return aid
+
+    def granted(self, project_id, kinds, subject_id, digest):
+        return next((v for (k, s, d), v in self.rows.items() if k in kinds and s == subject_id and d == digest), None)
+
+
+class ScriptedJudge:
+    config = {"provider": "scripted", "model": "judge", "model_version": "1", "prompt_digest": "sha256:" + "0" * 64}
+
+    def __init__(self, entail=None, relevance=None):
+        self.entail = entail or {}
+        self.rel = relevance or {}
+
+    def entailment(self, statement, passage):
+        """entail: {(statement, quote fragment): verdict}; default SUPPORTS."""
+        return next((v for (st, frag), v in self.entail.items() if st == statement and frag in passage), "SUPPORTS")
+
+    def applicability(self, statement, context, passage):
+        return "MATCH"
+
+    def relevance(self, statement, question, unknowns):
+        return self.rel.get((statement, question), ("ANSWERS", None))
+
+
+@dataclass
+class World:
+    pages: dict = field(default_factory=lambda: {PG_DOC: PG_TEXT})
+    judge_route: str = "HUMAN_REVIEW"
+    phase: int = 5                       # the automated level 2 route; phase-gating is tested separately
+
+    def __post_init__(self):
+        self.store = InMemoryStateStore()
+        self.engine = TransitionEngine(self.store, guards={}, effects={})
+        self.prj = new_id("prj")
+        self.task = new_id("tsk")
+        self.run = new_id("run")
+        self.transport = DictTransport(self.pages)
+        self.catalog = R.SourceCatalog.from_mapping(CATALOG)
+        self.broker = R.ResearchBroker(self.engine, self.transport, self.catalog, clock=lambda: NOW)
+        self.approvals = Approvals()
+        self.ctl = R.ResearchController(self.engine, catalog=self.catalog, approvals=self.approvals,
+                                        judge_route=lambda fam, judge: self.judge_route,
+                                        human_roles=lambda pid: ("qa",) if pid == "quinn" else (), clock=lambda: NOW,
+                                        phase=self.phase)
+        self.n = 0
+
+    def key(self):
+        self.n += 1
+        return f"k{self.n}"
+
+    # ------------------------------------------------------------------ records
+    def plan(self, subtasks, unknowns=("U1",), **kw):
+        p = {"artifact_type": "ResearchPlan", "schema_version": "1.0.0-draft.3", "project_id": self.prj, "version": 1,
+             "created_at": "2026-12-14T12:00:00.000Z", "produced_by": {"principal": AGENT}, "question": "Which storage engine?",
+             "level": 2, "unknowns": list(unknowns), "iteration": 0,
+             "limits": {"budget": {"cost_usd": 1, "tokens": 1000, "wall_seconds": 60}, "inner_rounds": 1, "reflection_rounds": 2, "t_max": 5},
+             "persistent_rubric": [{"id": f"R{i}", "name": "n", "guidance": "g", "kind": "PERSISTENT", "mandatory": True} for i in (1, 2, 3)],
+             "ephemeral_rubric": [{"id": "E1", "name": "done", "guidance": "stop", "kind": "EPHEMERAL", "mandatory": True, "gap_type": "NONE"}],
+             "subtasks": [dict({"executed": False, "status": "PENDING", "depends_on": []}, **s) for s in subtasks],
+             "reflections": [{"iteration": 1, "action_ids": [s["id"] for s in subtasks], "verdict": "ACCEPT", "reason": "r",
+                              "outcomes": [{"action_id": s["id"], "result": "ACCEPTED"} for s in subtasks]}],
+             "executions": [], "replans": [], "outcome": "IN_PROGRESS"}
+        p.update(kw)
+        return p
+
+    def std_plan(self):
+        return self.plan([{"id": "ST-1", "question": "Does serializable isolation prevent lost updates?", "depth": 0, "type": "SEARCH", "addresses": ["U1"]},
+                          {"id": "ST-2", "question": "Is p95 below 50 ms?", "depth": 1, "type": "SPIKE", "depends_on": ["ST-1"], "addresses": ["U1"]},
+                          {"id": "ST-3", "question": "synthesis", "depth": 2, "type": "SYNTHESIS", "depends_on": ["ST-2"], "addresses": ["U1"]}])
+
+    def commit(self, plan, run=None):
+        return self.ctl.commit_plan_update(project_id=self.prj, task_id=self.task, run_id=run or self.run, plan=copy.deepcopy(plan),
+                                           actor=AGENT, idempotency_key=self.key())
+
+    @staticmethod
+    def set(plan, executed=None, **status):
+        p = copy.deepcopy(plan)
+        for s in p["subtasks"]:
+            if s["id"] in status:
+                s["status"] = status[s["id"]]
+        if executed:
+            p["executions"].append({"iteration": len(p["executions"]) + 1, "action_ids": list(executed)})
+        return p
+
+    def passage(self, src, quote, lines=None):
+        p = {"source_id": src, "locator": {"source_id": src, "kind": "LINE_RANGE" if lines else "URL_FRAGMENT", "value": lines or "#iso"},
+             "quote": quote, "quote_digest": bytes_digest(quote.encode()), "retrieved_at": "2026-12-14T12:00:00.000Z"}
+        return p
+
+    def ledger(self, claims, sources):
+        return {"artifact_type": "ClaimLedger", "schema_version": "1.0.0-draft.3", "project_id": self.prj, "version": 1,
+                "created_at": "2026-12-14T12:00:00.000Z", "produced_by": {"principal": AGENT},
+                "claims": [dict({"supporting": [], "contradicting": [], "status": "PROPOSED", "applicability": {"match": "MATCH"},
+                                 "experimental_strength": {"grade": "MODERATE"}, "materiality": "DECISIVE"}, **c) for c in claims],
+                "sources": [dict({"version": "16", "origin_experiment": "pg-docs", "checked_at": "2026-12-14T12:00:00.000Z",
+                                  "quality": "UNVERIFIED", "fresh": False}, **s) for s in sources]}
+
+    def pg_source(self, sid="SRC-1", **kw):
+        return dict({"source_id": sid, "identity": {"authors_or_org": PG_ORG, "url": PG_DOC}}, **kw)
+
+    def pg_claim(self, cid="CLM-1", subtasks=("ST-1",), statement="Serializable isolation prevents lost updates", **kw):
+        q = "Serializable isolation prevents lost updates and write skew."
+        return dict({"id": cid, "statement": statement, "subtask_ids": list(subtasks), "supporting": [self.passage("SRC-1", q)]}, **kw)
+
+    def add_evidence(self, ledger, run=None):
+        return self.ctl.add_evidence(project_id=self.prj, task_id=self.task, run_id=run or self.run, ledger=ledger,
+                                     actor=AGENT, idempotency_key=self.key())
+
+    def fetch(self, url=PG_DOC, run=None):
+        return self.broker.fetch(project_id=self.prj, task_id=self.task, run_id=run or self.run, url=url)
+
+    def checker(self, judge=None, session="job-cc-1"):
+        return R.ClaimChecker("claim-checker", session, judge if judge is not None else ScriptedJudge(),
+                              snapshot=lambda d: R.snapshot_text(self.engine, d))
+
+    def check(self, judge=None, statements=None, qa=True, session="job-cc-1"):
+        b = self.ctl.claim_check_input(self.prj, self.task)
+        res = self.checker(judge, session).check(b)
+        if statements is not None:
+            res["report_statements"] = statements
+            res["report_digest"] = b["report"]["report_version_digest"] if b["report"] else None
+        cid = self.ctl.submit_claim_check(project_id=self.prj, task_id=self.task, result=res, idempotency_key=self.key())
+        if qa and self.judge_route != "JUDGE":
+            self.ctl.decide_claim_check(project_id=self.prj, check_id=cid, decision="PASS", principal=QA, idempotency_key=self.key())
+        return cid
+
+    def claims(self):
+        led, _ = self.ctl.ledger(self.ctl.control(self.prj, self.task)["ledger_id"])
+        return {c["id"]: c for c in led["claims"]}
+
+    def spike(self, subtask="ST-2", value=31.0, profile="research_experiment", hypothesis="Postgres meets p95 < 50 ms", commands=("bench --pg",)):
+        rep = {"artifact_type": "SpikeReport", "schema_version": "1.0.0-draft.3", "project_id": self.prj, "version": 1,
+               "created_at": "2026-12-14T12:00:00.000Z", "produced_by": {"principal": AGENT}, "subtask_id": subtask,
+               "hypothesis": hypothesis, "options": ["postgres", "sqlite"], "setup": "docker", "environment_digest": "sha256:" + "1" * 64,
+               "commands": list(commands), "seeds": [1], "metrics": [{"name": "p95_ms", "option": "postgres", "value": value, "unit": "ms", "runs": 5}],
+               "conclusion": "meets", "limitations": [], "status": "CLAIMED"}
+        return self.ctl.submit_spike(project_id=self.prj, task_id=self.task, report=rep, profile=profile, actor=AGENT, idempotency_key=self.key())
+
+    def replay(self, spike_id, value=32.5, rel_tol=0.1):
+        return self.ctl.replay_spike(project_id=self.prj, spike_id=spike_id, idempotency_key=self.key(),
+                                     replay={"by": R.CONTROLLER, "rel_tol": rel_tol, "metrics": [{"name": "p95_ms", "option": "postgres", "value": value}]})
+
+    def report(self, recommendation="Use Postgres", cited=("CLM-1",)):
+        rep = {"artifact_type": "ResearchReport", "schema_version": "1.0.0-draft.3", "project_id": self.prj, "version": 1,
+               "created_at": "2026-12-14T12:00:00.000Z", "produced_by": {"principal": AGENT},
+               "plan": {"artifact_id": self.ctl.control(self.prj, self.task)["plan_id"], "digest": "sha256:" + "0" * 64},
+               "claim_ledger": {"artifact_id": self.ctl.control(self.prj, self.task)["ledger_id"], "digest": "sha256:" + "0" * 64},
+               "question": "Which storage engine?", "recommendation": recommendation, "body_digest": "sha256:" + "2" * 64,
+               "cited_claims": list(cited)}
+        return self.ctl.submit_report(project_id=self.prj, task_id=self.task, report=rep, actor=AGENT, idempotency_key=self.key())
+
+    GOOD_STATEMENTS = [{"text": "Serializable isolation prevents lost updates", "material": True, "verdict": "SUPPORTED", "matched_claim": "CLM-1", "kind": "FACT"},
+                       {"text": "Use Postgres", "material": True, "verdict": "SUPPORTED", "matched_claim": "CLM-1", "kind": "RECOMMENDATION"}]
+
+    def happy_path(self):
+        """Drive one research task to SUFFICIENT (the reference scenario.research path on the real store)."""
+        p = self.std_plan()
+        self.commit(p)
+        p = self.set(p, ["ST-1"], **{"ST-1": "SUCCEEDED"})
+        self.fetch()
+        self.add_evidence(self.ledger([self.pg_claim(subtasks=["ST-1", "ST-2"])], [self.pg_source()]))
+        self.check()
+        self.commit(p)
+        p = self.set(p, ["ST-2"], **{"ST-2": "RUNNING"})
+        self.commit(p)
+        sp = self.spike()
+        assert self.replay(sp.entity_id) == "REPLAYED_CONSISTENT"
+        p = self.set(p, None, **{"ST-2": "SUCCEEDED"})
+        self.commit(p)
+        self.report()
+        self.check(statements=self.GOOD_STATEMENTS)
+        p = self.set(p, ["ST-3"], **{"ST-3": "SUCCEEDED"})
+        self.commit(p)
+        return p
