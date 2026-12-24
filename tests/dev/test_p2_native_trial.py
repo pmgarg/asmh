@@ -13,14 +13,12 @@ through the protected store; the candidate supplies only its tree. Needs Docker,
 from __future__ import annotations
 
 import json
-import re
-import shutil
 from pathlib import Path
 
 import pytest
 
 from asmh.arch.domain_projects import load_set, variant
-from asmh.core.api import bytes_digest, thaw
+from asmh.core.api import thaw
 from asmh.verify.api import TEST_HOST_CHECK, TESTHOST_LANGUAGE
 from tests.dev import phase2_trial as P2T
 from tests.dev import test_cli_product as TCP
