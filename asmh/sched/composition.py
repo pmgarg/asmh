@@ -2116,13 +2116,18 @@ class ControlPlane:
         return pid
 
     # ------------------------------------------------------------------------------------------- convergence (A)
-    # the task machine's end states; checkpoint 31: was {"SUCCEEDED", "CANCELLED", "SUPERSEDED", "FAILED"} (no task
-    # states but the first two), so a FAILED_TERMINAL or INVALIDATED task counted as an open defect for ever
-    _DEFECT_CLOSED = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
+    # the task states that resolve a task's delivered defect: success, cancellation (T18) or invalidation (T20/T16, the
+    # work is replanned). Checkpoint 31: was {"SUCCEEDED", "CANCELLED", "SUPERSEDED", "FAILED"} (no task states but the
+    # first two), so an INVALIDATED task counted as an open defect for ever. Checkpoint 31 cold review F17: NOT
+    # FAILED_TERMINAL: K2 T10/T15/T21 end there with an escalation and blocked dependants, and T17 (human.reopen)
+    # takes the task back to READY, so its defect is unresolved and stays open until the task is cancelled, invalidated
+    # or succeeds (else a terminal failure would make open_defects fall and the cycle read STABILISING, C03.6)
+    _DEFECT_CLOSED = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED"})
 
     def _cycle_facts(self, project_id: str) -> dict[str, Any]:
         """FR-TG-08 cycle facts from committed state: the project's cumulative spend (its budget account) and its
-        open defects (tasks of the project with a delivered defect report that have not ended)."""
+        open defects (tasks of the project with a delivered defect report whose defect is not resolved: not SUCCEEDED,
+        CANCELLED or INVALIDATED; a FAILED_TERMINAL task's defect stays open, see _DEFECT_CLOSED)."""
         from asmh.verify.api import DELIVERY_RECORD
         with self.store.read() as u:
             view = ReadView(u)

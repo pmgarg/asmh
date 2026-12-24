@@ -35,19 +35,19 @@
     },
     "FR-AD-03": {
       "blocked_on": "PHASE",
-      "reason": "owner decision 11 (2026-12-23), CR-0046: deployment target chosen in phase 4; CR-0052 (2026-12-24): the GitHub product-repository adapter moves to phase 4 (phase 1 uses a local Git repository on the controller's host)"
+      "reason": "owner decision 11 (2026-12-23), CR-0046: deployment target chosen in phase 4; CR-0052 (2026-12-24): the GitHub product-repository adapter moves to phase 4 (phase 1 uses a local Git repository on the controller's host). Phase 1 inspection (CR-0052 cl.3) in tests/dev/test_cp30_at_d1.py::test_at_fr_ad_03_*: exactly Pi, Anthropic, the local Git product repository and Web/SaaS, no deployment target; a second runtime, provider, repository or profile fails. Reported: \"GitHub adapter deferred to phase 4 (CR-0052)\", deployment target \"chosen in phase 4 (CR-0046)\""
     },
     "FR-VR-14": {
-      "blocked_on": "OWNER",
-      "reason": "writable candidate mounts need an owner decision"
+      "blocked_on": "KVM",
+      "reason": "CR-0043 (APPROVED, owner decision 8, 2026-12-23, \"Approve all ten\"): the candidate is read-only in every verifier role and builds write to a separate output folder; container and composed evidence in tests/dev/test_cp30_vr14_readonly.py (real Docker and the composed plane; map row PROVES at COMPOSED level). The microVM observation is the KVM cell kvm:kvm-verify-executor:own_tests_isolation, which passes only when its guest probe test_read_only_root_and_no_protected_tests passes (asmh/verify/microvm_selftest.py:89: a write to /ws/x is refused, decision 8); that probe was added after the last ingested kvm-verify-executor run (commit 27b772c7), so it waits for a kvm-verify-executor run on the candidate; the independent reviewer must accept CR-0043 (mandatory row)"
     },
     "FR-VR-21": {
-      "blocked_on": "CR",
-      "reason": "K2 T16 change request (known item K2)"
+      "blocked_on": "REVIEW",
+      "reason": "CR-0042 (APPROVED, owner decision 7, 2026-12-23, \"Approve all ten\"; K2 overlay CR-0042.k2-t16-consultation-before-replan.json, runtime copy byte-identical): a requirement-misunderstanding failure opens a recovery consultation and T16 waits for the owner's grant; proven on the composed plane by tests/dev/test_cp30_vr21_consultation.py (map row PROVES at COMPOSED level); the independent reviewer must accept CR-0042"
     },
     "FR-VR-08": {
       "blocked_on": "PHASE",
-      "reason": "CR-0051 (owner decision 2026-12-24, \"Approve all four\"): the accuracy measurement (>= 80% on >= 20 real failures labelled blind, CR-0044) is deferred to phase 2 or later; tooling tools/classifier_accuracy.py ready; the AT's other clauses (diagnosis record on every failed evidence record; low confidence yields UNKNOWN) are not yet mapped at COMPOSED level"
+      "reason": "CR-0051 (owner decision 2026-12-24, \"Approve all four\"): the accuracy measurement (>= 80% on >= 20 real failures labelled blind, CR-0044) is deferred to phase 2 or later, not tested; tooling tools/classifier_accuracy.py ready. The phase 1 part (CR-0051 cl.3: a diagnosis record on every failed evidence record; low confidence yields UNKNOWN) is mapped at COMPOSED level (tests/dev/test_cp32_vr08_diagnosis.py, cold review cp31 F8); the reviewer must accept CR-0051 and that phase 1 proof"
     },
     "FR-VR-19": {
       "blocked_on": "OWNER",
@@ -62,8 +62,8 @@
       "reason": "release-machine part belongs to phase 4; phase 1 part tested (gates stale_mark)"
     },
     "FR-POL-13": {
-      "blocked_on": "CR",
-      "reason": "risk gate item needs an owner CR"
+      "blocked_on": "REVIEW",
+      "reason": "CR-0041 (APPROVED, owner decision 6, 2026-12-23, \"Approve all ten\"; gate-catalogue overlay CR-0041.gate-high-residual-risk.json, runtime copy byte-identical): SECURITY gate item SEC-RSK-1 fails while a HIGH residual risk lacks its owner's current acceptance; proven on the composed gate service by tests/dev/test_cp30_pol13_risk_gate.py (map row PROVES), supplier and SR-25 parts by tests/dev/test_risk_supplier_baseline.py; the independent reviewer must accept CR-0041"
     },
     "FR-RQ-13": {
       "blocked_on": "OWNER",
@@ -78,8 +78,8 @@
       "reason": "S1.17.14: the AT is a static check of the code registers (proven by tests); composed evidence cannot exist, so whether component evidence suffices is the independent reviewer's decision"
     },
     "FR-VR-28": {
-      "blocked_on": "CR",
-      "reason": "S1.17.4: threat-model submit/review through the API needs a K4 CR (no operation in the frozen openapi.yaml); the SECURITY gate part is proven"
+      "blocked_on": "REVIEW",
+      "reason": "S1.17.4, CR-0040 (APPROVED, owner decision 5, 2026-12-23, \"Approve all ten\"; K4 overlay CR-0040.k4-threat-model-operations.json, runtime copy byte-identical): threat-model submit and review through the K4 API, proven on the composed plane by tests/dev/test_cp30_threat_model_ops.py (map row PROVES at COMPOSED level); the SECURITY gate part by tests/dev/test_at_audit_product.py::test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate and SPEC approval by tests/dev/test_threat_model_composed.py; the independent reviewer must accept CR-0040 (mandatory row)"
     },
     "FR-VR-31": {
       "blocked_on": "PHASE",
