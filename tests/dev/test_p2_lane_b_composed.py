@@ -68,7 +68,12 @@ class Flow:
         PS.BODY, PS.ptest = TVI.BB_TEST, lambda *a, **k: ptest(
             *a, **{"body": TVI.BB_TEST, "mode": "BLACK_BOX", **k})                   # the first design's protected test runs against the product too
         try:
+            if environments is None and phase:          # an owner who did not state the environments yet
+                real = p.cp.phase2.trajectory.register_environments
+                p.cp.phase2.trajectory.register_environments = lambda *a, **k: None
             self.rid, self.task = IF.to_implementation(p)
+            if environments is None and phase:
+                p.cp.phase2.trajectory.register_environments = real
         finally:
             IF.to_requirements, PS.BODY, PS.ptest = original, body, ptest
         self.crit = f"{self.rid}.AC1"

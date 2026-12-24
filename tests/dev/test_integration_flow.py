@@ -316,6 +316,8 @@ class Platform:
             return list(u.projections.list(machine))
 
     def tick(self):
+        if self.cp.phase2_research is not None:      # the conductor's order: the design stage selects a research task's
+            self.cp.phase2_research.step(self.prj)   # depth (C09.1) before the scheduler may start it
         return Scheduler(self.eng, self.prj).tick()
 
     def grant(self, rid, who=OWNER):
@@ -2732,10 +2734,16 @@ class ScriptedAgents:
         return out
 
 
-def _research_plan(p):
-    """A research plan that passes the RESEARCH row's submission check (LLD C09.2 plan_check, C's stage table)."""
+def _research_plan(p, task=None):
+    """A research plan that passes the RESEARCH row's submission check (LLD C09.2 plan_check, C's stage table), produced
+    by `task`'s run when given (from phase 2 the research controller takes a plan only from the run that names itself)."""
     from tests.dev.stage_fixtures import research_plan_body
-    return research_plan_body(p.prj, "Which storage keeps the approval audit trail tamper-evident?")
+    body = research_plan_body(p.prj, "Which storage keeps the approval audit trail tamper-evident?")
+    if task is not None:
+        run = thaw(p.proj("task", task.entity_id).data)["current_run_id"]
+        body["plan"]["produced_by"] = {**body["plan"]["produced_by"], "run_id": run, "task_id": task.entity_id,
+                                       "principal": {"id": f"{task.data['role']}:{run}", "kind": "agent_role"}}
+    return body
 
 
 def _planning(p, t):
@@ -2993,13 +3001,28 @@ def _trial_discovery_report(pid):
     return r
 
 
+def _trial_elicitation(p, t):
+    out = [("requirement.draft", "artifact", d) for d in _trial_drafts(p)] \
+        + [("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})]
+    if p.cp.design_compiler is None:
+        return out
+    from tests.dev.phase2_trial import trial_requirements
+    return trial_requirements(out)
+
+
+def _trial_design(p, t):
+    """The trial product is an HTTP service. Phase 2: one interface per operation and per script."""
+    if p.cp.design_compiler is None or REQUEST_TEXT.get(p.prj) != TRIAL_REQUEST["text"]:
+        return [("design_compilation.submit", "artifact", {"compilation": compilation(p, kind="API_OPERATION")})]
+    from tests.dev.phase2_trial import trial_design
+    return trial_design(p, t)
+
+
 TRIAL_SCRIPT = {
     "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", _trial_discovery_report(p.prj))],
-    "ELICITATION": lambda p, t: [("requirement.draft", "artifact", d) for d in _trial_drafts(p)]
-                                + [("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
-    "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
-    "DESIGN": lambda p, t: [("design_compilation.submit", "artifact",       # the trial product is an HTTP service
-                             {"compilation": compilation(p, kind="API_OPERATION")})],
+    "ELICITATION": _trial_elicitation,
+    "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p, t))],
+    "DESIGN": _trial_design,
     "PLANNING": _planning,
     "VERIFICATION_JOB": _protected_test,
     "IMPLEMENTATION": _build,
@@ -3312,6 +3335,14 @@ class TrialSourceReviewer:
 
     def decide(self, a):
         subj = a.get("subject") or {}
+        if a.get("kind") == "TEST_REVIEW" and self.p.cp.design_compiler is not None:
+            # phase 2: the operator's frozen rule (CR-0012) decides tests of tier 2 obligations only; the test of a tier 1
+            # obligation of the design compiler is a human reviewer's
+            facts = self.p.protected_store(a["project_id"]).review_facts(PROTECTED_CONTROLLER, subj["id"],
+                                                                         purpose="scripted trial test review")
+            if facts["obligation_id"].startswith("TO-U-"):
+                from asmh.evals.conductor import HumanDecision
+                return HumanDecision(grant=True, principal=dict(REVIEWER))
         if a.get("kind") != "REVIEW" or subj.get("type") != "judged_review":
             return self.op.decide(a)
         from asmh.verify.api import HumanJudgedReview

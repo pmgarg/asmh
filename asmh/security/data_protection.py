@@ -86,6 +86,14 @@ _EVIDENCE_AUDIT += ("runtime_rejection",)
 # a protected plane, so no research could run there
 _EVIDENCE_AUDIT += ("research_control", "research_proposal", "research_depth", "research_fetch", "claim_check",
                     "experiment_budget", "constraint_check")      # constraint_check: S2.1 consistency check results
+# phase 2 composition: design (C10), repository (C08), constraint, trace, package and product-defect records. Unclassified,
+# each write was refused on every protected plane (found by the Fcold-01 scan once runtime phase 2 ran the suite)
+_SPEC += ("design_catalogue", "design_coverage_report", "design_implementation_state", "source_extraction",
+          "source_extraction_confirmation", "architecture_basis", "architecture_rule_spec", "feasibility_check",
+          "environment_registry", "product_package", "package_change_proposal", "code_symbols", "repository_index")
+_TEST_DATA += ("regression_scenario",)
+_EVIDENCE_AUDIT += ("constraint_evaluation", "constraint_check_request", "impact_analysis", "trace_validation_report",
+                    "defect_route", "library_compat", "analyzer_qualification")
 _SPEC += ("spike_report", "research_report", "research_evidence", "research_source")
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},

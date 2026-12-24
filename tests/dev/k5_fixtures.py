@@ -261,4 +261,8 @@ def admit_synthetic(cp: Any, project_id: str, *, by: Any = None, provenance: str
         by = dict(proj.data["owners"][0])
     cred = trust_synthetic_owner(cp, by["id"])
     packet = cp.data_admission_packet(project_id, provenance=provenance, dataset=SYNTHETIC_DATASET)
-    return cp.admit_project_data(project_id, sign_data_statement(packet, cred, typed_phrase))
+    out = cp.admit_project_data(project_id, sign_data_statement(packet, cred, typed_phrase))
+    if getattr(cp, "phase2", None) is not None:       # phase 2 (S2.7.2): the owner states where production is, or that
+        cp.phase2.trajectory.register_environments(   # there is none; without it no task can leave verification
+            project_id, [{"name": "production", "kind": "PRODUCTION", "production": "NONE"}], actor=by)
+    return out

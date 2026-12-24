@@ -9,6 +9,7 @@ import pytest
 
 from asmh.core.api import NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable, thaw
 from asmh.research import api as R
+from asmh.sched.api import Scheduler
 from asmh.sched.phase2_research import ResearchSettings, depth_id, selected_level
 from tests.dev import test_integration_flow as IF
 from tests.dev.phase2_research_world import EXPERIMENT_BUDGET, PG_DOC, QA, QUESTION, DictTransport, Plane, settings
@@ -65,7 +66,7 @@ def test_phase_1_has_none_of_it_and_phase_2_composes_the_refusing_defaults(plane
 def test_a_research_task_waits_for_the_controllers_depth_and_gets_it_from_committed_facts(plane):
     f = plane()
     res, _ = f.brownfield()
-    f.p.tick()
+    Scheduler(f.p.eng, f.prj).tick()                                                 # without the controller's own turn
     assert f.state(res) == "PENDING" and "not selected the depth" in failed(f, res, "T01")
     f.step()
     d = f.depth(res)
