@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_cli_product as TCLI  # noqa: E402
 from test_apv_seeded_acceptance import NINE, variant_snapshot  # noqa: E402
 from test_product_runtime import SERVICES, needs_grader  # noqa: E402
+from tests.dev.seeded_archive import write_case  # noqa: E402
 
 QUINN = {"kind": "human", "id": "quinn"}
 
@@ -52,6 +53,7 @@ def test_seeded_defects_on_the_composed_plane(tmp_path, service, defect):
     s = service(TPV.real_manifest(), SERVICES)
     stage, classes = NINE[defect] if defect else ("RELEASE_CANDIDATE", set())
     r = s.validate(variant_snapshot(tmp_path / "product", defect), stage, TPV.REQV, environment=TPV.ENV)
+    write_case(defect or "control-correct-product", service=s, session=r, engine=s.phase2.engine, repo=tmp_path / "product" / "repo")
     found = {s.tickets[t].record["class"] for t in r.record["defect_tickets"]}
     if defect is None:
         assert r.verdict == "PASS" and not found, r.record["reasons"]

@@ -26,6 +26,7 @@ from tests.dev.test_verify_test_jobs import compilation
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_merge_tree_regression import repository  # noqa: E402
 from test_product_runtime import SERVICES, git, needs_grader  # noqa: E402
+from tests.dev.seeded_archive import write_case  # noqa: E402
 
 CLOCK = "2026-12-24T08:00:00Z"
 REQ = "req_01J00000000000000000000001"
@@ -74,6 +75,8 @@ def test_the_controller_decides_on_the_running_merge_tree(tmp_path, branch, acti
     s = pv.current_merge_session(TIC.PRJ, tree)
     svc = pv.service(TIC.PRJ)
     assert s.record["comparisons"]["candidate_alone"]["verdict"] == "PASS"                    # the branch passes alone
+    write_case("regression_after_integration" if action == "REFUSED" else "control-clean-merge", service=svc, session=s,
+               engine=w.engine, repo=r["repo"])
     if action == "REFUSED":
         assert a["action"] == "REFUSED" and any("K04" in x and "FAIL" in x for x in a["reasons"]), a
         assert "REGRESSION_AFTER_INTEGRATION" in {svc.tickets[x].record["class"] for x in s.record["defect_tickets"]}
