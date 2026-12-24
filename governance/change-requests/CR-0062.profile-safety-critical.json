@@ -1,0 +1,28 @@
+{
+  "cr": "CR-0062",
+  "status": "APPROVED (direction): owner decision card 2026-12-24 18:12 UTC, option chosen verbatim 'Approve all 4 as recommended'; effective when the owner merges CR-0062.md on the phase 2 branch",
+  "patches": [
+    {
+      "base_schema": "artifacts/profile-definition.schema.json",
+      "base_id": "https://schemas.asmh.local/v1/artifacts/profile-definition.schema.json",
+      "overlay_key": "artifacts/profile-definition.cr-0062.schema.json",
+      "overlay_id": "https://schemas.asmh.local/v1/artifacts/profile-definition.cr-0062.schema.json",
+      "operations": [
+        {
+          "op": "add",
+          "path": "/properties/safety_critical_components",
+          "value": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^(\\*|[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*)$"
+            },
+            "description": "components (the names of the impact report; a name covers what lies below it; \"*\": every component) whose change always runs the full suite (LLD C08.3)"
+          }
+        }
+      ]
+    }
+  ]
+}
