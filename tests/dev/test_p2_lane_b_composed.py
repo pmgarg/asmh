@@ -293,7 +293,7 @@ def test_constraints_gates_trace_and_package_from_request_to_integrated_tree(flo
     assert {"produced_by", "depends_on", "covers", "derives", "verifies", "realises"} <= {x["edge"] for x in links}
     assert {x["validation"]["status"] for x in links if x["edge"] == "realises"} == {"PROPOSED"}
     assert outcomes(f, "REQ-2") == ["FAIL"] and p10(f)
-    (rev,) = [a for a in f.reviews("artifact") if a.data["subject"]["id"] == f.design]
+    (rev,) = [a for a in f.reviews("design_mapping") if a.data["subject"]["id"] == f.design]
     p.grant(rev.entity_id, IF.REVIEWER)
     f.worker("phase2")
     assert {x["validation"]["status"] for x in f.rows("trace_link") if x["edge"] == "realises"} == {"VALIDATED"}
@@ -372,7 +372,7 @@ def test_an_interface_no_symbol_implements_fails_arc2_and_req2_on_the_integrated
     f.verify()
     f.merge()
     f.worker("phase2")
-    (rev,) = [a for a in f.reviews("artifact") if a.data["subject"]["id"] == f.design]
+    (rev,) = [a for a in f.reviews("design_mapping") if a.data["subject"]["id"] == f.design]
     f.p.grant(rev.entity_id, IF.REVIEWER)
     f.worker("phase2")
     assert outcomes(f, "ARC-2")[-1] != "PASS"

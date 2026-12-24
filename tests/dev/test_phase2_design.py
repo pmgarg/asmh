@@ -5,7 +5,6 @@ compilation, the coverage derivation and the architecture comparison. Probed per
 altered, foreign project, and a consistent content written by another identity."""
 from __future__ import annotations
 
-
 import pytest
 
 from asmh.arch.api import current_design_record, design_record_digest

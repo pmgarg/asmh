@@ -19,7 +19,7 @@ from asmh.core.api import ReadView, ValidationError
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
 from asmh.sched.phase2_gates import GateControl
 from asmh.sched.phase2_package import PackageControl
-from asmh.sched.phase2_trace import TraceControl
+from asmh.sched.phase2_trace import MAPPING_SUBJECT, TraceControl
 from asmh.sched.phase2_trajectory import SUBJECT as TRAJECTORY_SUBJECT, TrajectoryControl
 
 OPEN = ("AWAITING_VERIFICATION", "AUTHORISED")
@@ -30,6 +30,7 @@ def subject_binds(cp: Any) -> dict[str, Any]:
     """REVIEW subjects of phase 2 (resolved when called: the controllers exist only once the engine does)."""
     return {SUBJECT: lambda view, i: cp.phase2.constraints.binds(view, i),
             CHECK_SUBJECT: lambda view, i: cp.phase2.constraints.check_binds(view, i),
+            MAPPING_SUBJECT: lambda view, i: cp.subject_binds["artifact"](view, i),
             TRAJECTORY_SUBJECT: lambda view, i: cp.phase2.trajectory.binds(view, i)}
 
 

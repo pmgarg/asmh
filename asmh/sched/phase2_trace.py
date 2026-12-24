@@ -32,6 +32,10 @@ from asmh.sched.phase2_reviews import review, standing
 from asmh.thread.api import (OBLIGATION_FOR, TraceBaseline, TraceMaintainer, TraceValidator, apply_trace_decisions,
                              observed_obligations, trace_builder, trace_req2)
 
+# the design's requirement-to-interface mapping, confirmed by a person. A subject of its own: the evaluation operator decides
+# REVIEWs of subject "artifact" (CR-0012) and its grant is no semantic confirmation, so a request on the design record was
+# granted by it and asked again at every step
+MAPPING_SUBJECT = "design_mapping"
 SYMBOLS, REPORT = "code_symbols", "trace_validation_report"
 DERIVER = trace_builder.DERIVER
 
@@ -198,7 +202,9 @@ class TraceControl:
             comp, _ = compilation_of(rec)
             stored = [thaw(p.data) for p in view.projections("record:trace_link") if p.data.get("project_id") == pid]
             live = [x for x in stored if all(cur(n["type"], n["id"]) == str(n["version"]) for n in (x["from"], x["to"]))]
-            reviewed = standing(self.cp, view, pid, ("artifact", rec.entity_id), "reviewer")[0] if rec is not None else None
+            # a person's review of the design itself, or of its mapping alone (asked below), at the design's current digest
+            reviewed = "GRANTED" if rec is not None and "GRANTED" in {
+                standing(self.cp, view, pid, (t, rec.entity_id), "reviewer")[0] for t in ("artifact", MAPPING_SUBJECT)} else None
             reqs, facts = self.requirements(view, pid), self.baseline_digest(view, pid)
             seen = observed_obligations(view, pid)
         if comp is None:
@@ -208,7 +214,7 @@ class TraceControl:
         confirmed = {triple(x) for x in realises if reviewed == "GRANTED" and x["origin"] == "COMPILER_DERIVED"} | \
             {triple(x) for x in realises if x["validation"]["status"] == "VALIDATED"}           # confirmed before
         if any(triple(x) not in confirmed for x in realises):
-            review(self.cp, pid, ("artifact", rec.entity_id), role="reviewer")
+            review(self.cp, pid, (MAPPING_SUBJECT, rec.entity_id), role="reviewer")
         kinds, obls = behaviour_kinds(comp)
         observations = []
         store = m.store_of(pid)

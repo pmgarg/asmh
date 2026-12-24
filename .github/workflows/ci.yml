@@ -113,6 +113,8 @@ jobs:
         run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
         run: bash asmh/verify/images/browser/build.sh
+      - name: C++ and ABI analyzer images for phase 2 CLI and library products (S2.7.4; pinned by digest)
+        run: bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh
       - name: Developer and acceptance tests, shard ${{ matrix.shard }}/20 (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
         run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/20

@@ -3343,6 +3343,9 @@ class TrialSourceReviewer:
             if facts["obligation_id"].startswith("TO-U-"):
                 from asmh.evals.conductor import HumanDecision
                 return HumanDecision(grant=True, principal=dict(REVIEWER))
+        if a.get("kind") == "REVIEW" and subj.get("type") == "design_mapping":       # phase 2 (S2.5.2): a person confirms it
+            from asmh.evals.conductor import HumanDecision
+            return HumanDecision(grant=True, principal=dict(REVIEWER))
         if a.get("kind") != "REVIEW" or subj.get("type") != "judged_review":
             return self.op.decide(a)
         from asmh.verify.api import HumanJudgedReview

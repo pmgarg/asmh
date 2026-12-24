@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
   clock_gettime(CLOCK_MONOTONIC, &a);
   pid_t p = fork();
   if (p == 0) {
-    int i = open(argv[2], O_RDONLY), o = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600), e = open(argv[4], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int i = open(argv[2], O_RDONLY), o = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0644), e = open(argv[4], O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (i < 0 || o < 0 || e < 0) _exit(126);
     dup2(i, 0); dup2(o, 1); dup2(e, 2); execv(argv[5], argv + 5); _exit(127);
   }
