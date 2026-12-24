@@ -307,10 +307,10 @@ class Executor(Protocol):
     # folder, the build's ASMH_BUILD_OUT; a temporary one when None)
     def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult: ...
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
-               protected: Path | None = None) -> ExecResult: ...
+               protected: Path | None = None, record: bool = False) -> ExecResult: ...
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
                  timeout_s: int, launch_env: Mapping[str, str] | None = None,
-                 disk: Mapping | None = None) -> ExecResult: ...
+                 disk: Mapping | None = None, observe: bool = False) -> ExecResult: ...
     def identity(self) -> dict: ...
 
 
@@ -1244,8 +1244,9 @@ class VerifierService:
         ws = self._ws(fc, to, mutant)
         # the disk rewrite (relative candidate paths -> /ws) first: the dependency bootstrap carries the script path
         svc = DISK.service_command_for(plan.service_command, kw["disk"], ws) if "disk" in kw else list(plan.service_command)
-        contract = dict(plan.obligation_contracts).get(rec.get("obligation_id")) if self.phase >= 2 and mutant is None else None
-        if contract is not None and getattr(self.executor, "observes_exchanges", False):
+        watch = self.phase >= 2 and mutant is None
+        contract = dict(plan.obligation_contracts).get(rec.get("obligation_id")) if watch else None
+        if watch and getattr(self.executor, "observes_exchanges", False):
             kw["observe"] = True
         res = self.executor.blackbox(ws, PD.with_dependencies(svc, self._deps),
                                      port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
@@ -1271,10 +1272,13 @@ class VerifierService:
                 o, fcls, d = "UNVERIFIABLE", "DISK_UNOBSERVED", dwhy
         # S2.7.5: a behaviour the controller saw going wrong is a FAIL whatever the test asserted; one it did not see
         # leaves the outcome alone and is never behavioural evidence (the trace validator reads ``seen``)
-        seen = BEHAVIOUR.judge(contract, BEHAVIOUR.read_record(res.exchanges)) if contract is not None else None
-        wrong = [f"{k}: {c['why']}" for k, c in (seen or {"checks": {}})["checks"].items() if c["verdict"] == "FAIL"]
+        exchanges = BEHAVIOUR.read_record(res.exchanges)
+        seen = BEHAVIOUR.judge(contract, exchanges) if contract is not None else None
+        wrong = [f"{k}: {c['why']}" for k, c in (seen or {}).get("checks", {}).items() if c["verdict"] == "FAIL"]
         if wrong and o in ("PASS", "UNVERIFIABLE"):
             o, fcls, d = "FAIL", "TEST_FAILED", ("the observed behaviour is not the design's: " + "; ".join(wrong))[:500]
+        if exchanges:                      # S2.2.3: the answer times a latency target is measured with
+            seen = {**(seen or {}), "latency_ms": BEHAVIOUR.latencies(exchanges)}
         facts = None
         if fcls == SERVICE_NOT_READY:
             facts = {"service_command": list(plan.service_command), "port": port,

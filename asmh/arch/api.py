@@ -44,7 +44,7 @@ __all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "Cap
 from asmh.arch.adr_checks import (architecture_items as adr_check_items, compile_checks as compile_adr_checks,  # noqa: E402
                                   import_graph, run_check as run_adr_check, spec_problems as rule_spec_problems,
                                   suite_problems as adr_suite_problems)
-from asmh.arch.quality import quality_gate  # noqa: E402
+from asmh.arch.quality import quality_gate, set_before_coding  # noqa: E402
 
-__all__ += ["adr_check_items", "adr_suite_problems", "compile_adr_checks", "import_graph", "quality_gate",
+__all__ += ["adr_check_items", "adr_suite_problems", "compile_adr_checks", "import_graph", "quality_gate", "set_before_coding",
             "rule_spec_problems", "run_adr_check"]

@@ -37,6 +37,7 @@ from asmh.thread.api import trace_behaviour as TB
 
 MAX_EXCHANGES = 2000
 MAX_BODY = 65536
+MAX_LATENCIES = 500
 MAX_RECORD = 8 * 1024 * 1024
 RECORD_FILE = "observed.json"
 KINDS = ("TRANSITION_SEQUENCE", "MESSAGE_SEQUENCE", "TIMING_BOUND")
@@ -257,6 +258,15 @@ def _messages(steps: Sequence[Mapping[str, Any]], exchanges: Sequence[Mapping[st
     return "UNKNOWN", "no test sent the expected messages in this order"
 
 
+def latencies(exchanges: Sequence[Mapping[str, Any]]) -> list[float] | None:
+    """The measured time of every exchange, sorted; None when one has no measured end or there are more than an attempt
+    records (then nothing is measured, rather than a part)."""
+    out = [x.get("ms") for x in exchanges]
+    if len(out) > MAX_LATENCIES or not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in out):
+        return None
+    return sorted(out)
+
+
 def _timing(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
     on = spec.get("on")
     samples = [x.get("ms") for x in exchanges if on is None or _matches(on, x)]
@@ -338,5 +348,5 @@ def _only_path(edges: Sequence[tuple[str, str]], src: str, dst: str) -> list[str
     return None
 
 
-__all__ = ["KINDS", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge",
+__all__ = ["KINDS", "OBSERVER_DIGEST", "RECORDER", "RECORD_FILE", "expectation_digest", "expectations", "judge", "latencies",
            "machine_transitions", "message_steps", "observed_paths", "observing_boot", "read_record", "state_path", "stated"]

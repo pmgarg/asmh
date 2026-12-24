@@ -48,7 +48,7 @@ class Flow:
 
     def __init__(self, producer, verifier, tmp_path, registry, constraints=(), environments=NO_PROD, extra=None,  # noqa: F811
                  signature=None, tool_calls=(), phase=2, bb_test=TVI.BB_TEST, contract=None, interface=None,
-                 message=lambda f: "candidate", before_merge=lambda f: None):
+                 message=lambda f: "candidate", before_merge=lambda f: None, nfrs=(), late_nfrs=()):
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
         store = InMemoryStateStore()
         self.p = p = IF.Platform(store, evidence=self.evidence, policy_engine=IF._policy_engine(registry, store),
@@ -64,6 +64,21 @@ class Flow:
                     self.acks.append(self.propose(elic.entity_id, tok, "constraint.add", body, f"key-con-{i:04d}"))
                 elic = plat.proj("task", elic.entity_id)
             return elic
+        self.nfrs: list[str] = []
+        approve = IF.approved_requirement
+
+        def with_nfrs(plat, elic, criterion=None):                    # targets approved before the design: P07 judges them
+            drafted = [self._target(n, *t) for n, t in enumerate(nfrs)]
+            out = approve(plat, elic, criterion)
+            self.nfrs = self._approve(drafted, reviewed=True)
+            return out
+        item = IF.build_item
+
+        def with_all(rid, budget=IF.BUDGET):                          # CR-0019: the first build carries every criterion
+            i = item(rid, budget)
+            return {**i, "requirement_refs": i["requirement_refs"] + [{"id": r, "version": 1} for r in self.nfrs],
+                    "acceptance_criteria_refs": i["acceptance_criteria_refs"] + [f"{r}.AC1" for r in self.nfrs]}
+        IF.approved_requirement, IF.build_item = with_nfrs, with_all
         IF.to_requirements = with_constraints
         body, ptest = PS.BODY, PS.ptest
         PS.BODY, PS.ptest = TVI.BB_TEST, lambda *a, **k: ptest(
@@ -76,15 +91,19 @@ class Flow:
             if environments is None and phase:
                 p.cp.phase2.trajectory.register_environments = real
         finally:
-            IF.to_requirements, PS.BODY, PS.ptest = original, body, ptest
+            (IF.to_requirements, IF.approved_requirement, IF.build_item, PS.BODY, PS.ptest) = (
+                original, approve, item, body, ptest)
         self.crit = f"{self.rid}.AC1"
         if environments is not None and phase:
             p.cp.phase2.trajectory.register_environments(p.prj, environments, actor=OWNER)
+        self.late_nfrs = self._approve([self._target(100 + n, *t) for n, t in enumerate(late_nfrs)])
         self.message = message(self)
         self.wc = self._candidate(tmp_path, extra or {})
         self.host = init_bare(tmp_path / "host.git")
         git(self.wc, "push", "-q", str(tmp_path / "host.git"), "main:main", "cand:cand")
-        comp = compilation(p.prj, self.rid, [("TO-ADD", 2, [self.crit])])
+        covered = [self.crit, *(f"{r}.AC1" for r in self.nfrs)]
+        comp = compilation(p.prj, self.rid, [("TO-ADD", 2, covered)])
+        comp["requirement_versions"] += [{"id": r, "version": 1} for r in self.nfrs + self.late_nfrs]
         comp["interfaces"] = [dict(i, kind="LIBRARY_API", signature=signature or {
             "symbol": "calc.add", "parameters": {"a": "integer", "b": "integer"}, "returns": "integer"}) | (interface or {})
             for i in comp["interfaces"]]
@@ -95,8 +114,8 @@ class Flow:
         rec = TVS.ptest(self.crit, bb_test, "TO-ADD")
         rec.update(project_id=p.prj, requirement={"id": self.rid, "version": 1}, mode="BLACK_BOX")
         prot.admit({"id": "asmh-verification-controller", "kind": "service"}, rec, bb_test, critical=False,
-                   approved_criteria=[self.crit],
-                   obligation={"id": "TO-ADD", "criteria": [self.crit], "contract": {"polarity": "POSITIVE"}})
+                   approved_criteria=covered,
+                   obligation={"id": "TO-ADD", "criteria": covered, "contract": {"polarity": "POSITIVE"}})
         with p.store.read() as u:
             (old,) = [x for x in u.projections.list("record:design_compilation") if x.data.get("project_id") == p.prj]
         self.design = IF.manual_design(p, comp, rid=old.entity_id, version=old.version, review=False)
@@ -126,6 +145,29 @@ class Flow:
         p.clock.advance(days=30)
         p.cp.dispatcher.drain()
 
+    def _target(self, n, characteristic, target):
+        """A drafted NON_FUNCTIONAL requirement."""
+        elic = self.p.tasks("ELICITATION")[0]
+        return self.p.req.draft({**thaw(elic.data), "id": elic.entity_id}, {
+            "title": f"Target {n}", "statement": f"The service meets target {n}.", "kind": "NON_FUNCTIONAL",
+            "priority": "MANDATORY", "quality_characteristic": characteristic, "target": target,
+            "acceptance_criteria": [{"given": f"a running service {n}", "when": f"two numbers are added {n} times",
+                                     "then": f"the answer {n} equals their sum"}],
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []},
+            idempotency_key=f"nfr-{n}")
+
+    def _approve(self, rids, reviewed=False):
+        p = self.p
+        for rid in rids:                          # after the last draft: a coverage report describes every requirement
+            assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None,
+                                     idempotency_key=f"s-{rid}") == "PROPOSED"
+        if rids and not reviewed:
+            IF.quality_review(p)
+        for rid in rids:
+            p.grant(p.proj("requirement", rid).data["pending_spec_approval"], OWNER)
+            p.fire("requirement", rid, "Q02")
+        return rids
+
     def _candidate(self, tmp_path, extra):
         wc = tmp_path / "cand"
         wc.mkdir()
@@ -144,7 +186,7 @@ class Flow:
         return wc
 
     def _result(self, view, d, run_id):
-        return {"commit": self.sha, "claims": [f"{self.crit}: a manager can approve"]} \
+        return {"commit": self.sha, "claims": [f"{c}: a manager can approve" for c in (self.crit, *(f"{r}.AC1" for r in self.nfrs))]} \
             if run_id == d.get("current_run_id") else None
 
     def propose(self, task, tok, kind, body, key):

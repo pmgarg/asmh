@@ -73,12 +73,12 @@ def test_links_come_from_all_five_sources_and_a_builders_statement_validates_not
     # ---- an altered run record is no source: its coverage is not read again
     trace = f.p.cp.phase2.trace
     base = f.rows("verified_baseline")[-1]
-    assert trace._run_of(f.p.prj, base, f.host)["coverage"]
+    assert trace.run_of(f.p.prj, base, f.host)["coverage"]
     (att,) = [a for a in f.p.listing("record:verification_attempt") if a.data["subject"]["kind"] == "merge_request"]
     f.p.eng.put_record("verification_attempt", att.entity_id, {**thaw(att.data), "coverage": {"tests/test_calc.py::test_x": [
         "calc/__init__.py::spare"]}}, project_id=f.p.prj, actor=IF.SVC, idempotency_key="alter", expected_version=att.version)
     trace._runs.clear()
-    assert trace._run_of(f.p.prj, base, f.host) == {"attempt": None, "coverage": {}, "tests": {}}
+    assert trace.run_of(f.p.prj, base, f.host) == {"attempt": None, "coverage": {}, "tests": {}}
 
 
 @needs_grader

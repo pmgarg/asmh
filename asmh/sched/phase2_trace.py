@@ -137,7 +137,7 @@ class TraceControl:
             return None
         return (p.data.get("symbols" if node_type == "CODE_SYMBOL" else "tests") or {}).get(node_id)
 
-    def _run_of(self, pid: str, base: Mapping[str, Any], host: Any) -> dict:
+    def run_of(self, pid: str, base: Mapping[str, Any], host: Any) -> dict:
         """The merge-tree verification of the integrated tree: {attempt, coverage, tests} from the attempt the verification
         controller recorded for this merge request on exactly this tree; empty when there is none (nothing is inferred)."""
         tree = base["tree"]
@@ -279,7 +279,7 @@ class TraceControl:
         links, symbols, regions, coverage = [lk for lk, _ in base_links], [], [], {}
         if base is not None and host is not None:
             files = self.cp.phase2.files(host, base["tree"])
-            run = self._run_of(pid, base, host)
+            run = self.run_of(pid, base, host)
             symbols = self._symbols(pid, base, files, run)
             coverage = self._coverage(run, symbols)
             with self.cp.store.read() as u:

@@ -73,6 +73,8 @@ class MergeChecks:
     # composed: then only a merge tree that declares no dependency at all (no asmh.deps.json, no package manifest)
     # may merge, since it has nothing to admit; any declaration is refused (fail closed)
     dependencies: Callable[[str, str], list] | None = None
+    # S2.2.3 (FR-AC-03): (task, tree) -> coded Reasons why a target the QUALITY gate measures is not met on the tree
+    quality_targets: Callable[[str, str], list] | None = None
 
     def missing(self) -> list[str]:
         return [n for n in REQUIRED_CHECKS if not callable(getattr(self, n, None))]
@@ -163,6 +165,8 @@ REASON_KINDS: Mapping[str, str] = {
     "PV_NOT_PASS": WAIT, "PV_NO_SESSION": WAIT, "PV_NO_MANIFEST": WAIT, "PV_MANIFEST_NOT_CURRENT": WAIT,
     "PV_ENVIRONMENT_UNAVAILABLE": WAIT,      # checkpoint 23 Fverify-04: an image of the PV environment cannot be inspected
     "PV_NO_TREE": WAIT,
+    "QUALITY_TARGET_MISSED": PLAN,
+    "QUALITY_NOT_MEASURED": WAIT,
     "EVIDENCE_NOT_PASS": PLAN,
     "NO_EVIDENCE": WAIT,
     "INTENTS_UNRECONCILED": WAIT,
@@ -414,6 +418,8 @@ class IntegrationController:
         if cg is not None and cg != "PASS":
             E.append(Reason("CONSTRAINT_GRAPH_FAIL" if cg == "FAIL" else "CONSTRAINT_GRAPH_NOT_PASS",
                             f"P13/FR-RQ-09: constraint graph over the merge tree is {cg}"))
+        if tree and c.quality_targets is not None:
+            E += c.quality_targets(mr.task, tree)
         pv_ok, pv_why, pv_ref = c.product_validation(mr.task, tree) if tree else (False, "no tested tree", None)
         if tree and not pv_ok:
             E.append(Reason(getattr(pv_why, "code", None) or "PV_NOT_PASS", f"FR-VR-37/K04: {pv_why}"))

@@ -46,6 +46,7 @@ from asmh.req.api import accepted_request_text
 from asmh.sched import design_stage as DS
 from asmh.sched.phase2_repo import _stable, provenance_problem
 from asmh.schemas.registry import k5
+from asmh.verify.api import open_route
 from asmh.verify.behaviour import stated as behaviour_stated
 
 CONTROLLER = DS.DESIGN_CONTROLLER
@@ -324,6 +325,7 @@ class DesignCompiler:
         submitted = thaw(submitted)
         if submitted.get("project_id") != project_id:
             raise ValidationError("the design compilation names another project")
+        open_route(self.engine, project_id)               # S2.2.3: this plane's QUALITY gate measures targets
         digest = record_digest(submitted)
         repo = self.repository_of(project_id)
         tracked = repo.baseline_file if repo is not None else (lambda _path: None)

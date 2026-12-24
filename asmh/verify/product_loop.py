@@ -83,6 +83,7 @@ def criteria_texts(view: Any, project_id: str) -> dict[str, dict]:
     CP22-05: the version is the one approved_requirement_versions (P07) compares the design with; Fverify-01: the
     requirement-level fields are routed too (an NFR target or a need written only in the statement)."""
     from asmh.verify.capabilities import criterion_text_entry
+    from asmh.verify.quality_route import measured_by
     out = {}
     for p in view.projections("requirement"):
         d = p.data
@@ -90,7 +91,7 @@ def criteria_texts(view: Any, project_id: str) -> dict[str, dict]:
             continue
         for c in d.get("acceptance_criteria") or []:
             if isinstance(c, Mapping) and isinstance(c.get("id"), str):
-                out[c["id"]] = criterion_text_entry(c, p.entity_id, d.get("version", p.version), d)
+                out[c["id"]] = criterion_text_entry(c, p.entity_id, d.get("version", p.version), d, measured_by(view, project_id, d))
     return out
 
 
