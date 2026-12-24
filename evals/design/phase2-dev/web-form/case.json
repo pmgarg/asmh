@@ -50,6 +50,14 @@
   }
  ],
  "reference": {
+  "words": {
+   "things": [
+    "expense"
+   ],
+   "fields": {
+    "label": "employee|department"
+   }
+  },
   "interfaces": {
    "submit": {
     "kind": [

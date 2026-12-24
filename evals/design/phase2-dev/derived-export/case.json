@@ -51,6 +51,11 @@
   }
  ],
  "reference": {
+  "words": {
+   "things": [
+    "order"
+   ]
+  },
   "interfaces": {
    "orders": {
     "kind": [

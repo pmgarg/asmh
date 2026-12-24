@@ -60,6 +60,11 @@
   }
  ],
  "reference": {
+  "words": {
+   "things": [
+    "expense"
+   ]
+  },
   "interfaces": {
    "approvers": {
     "kind": [
@@ -119,11 +124,13 @@
        ]
       ],
       "defers": "(?i)policy|limit",
-      "limit": 500
+      "limit": 500,
+      "except": "depart\\w*"
      },
      {
       "means": "different",
-      "of": "(?i)depart"
+      "of": "(?i)depart",
+      "instead": "any depart\\w*"
      }
     ],
     "request": "GET /approvers?amount=600",

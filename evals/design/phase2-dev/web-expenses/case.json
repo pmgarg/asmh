@@ -158,6 +158,14 @@
   }
  ],
  "reference": {
+  "words": {
+   "things": [
+    "expense"
+   ],
+   "fields": {
+    "label": "employee|department"
+   }
+  },
   "interfaces": {
    "list": {
     "kind": [

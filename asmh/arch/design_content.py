@@ -24,6 +24,10 @@ A case's reference states (each key optional, at least one per interface):
   run                       [{on, to}]: events, in order, that take the state machine from a state through others and back to it; `to` says whether
                             the state after it is one in which the subject is PRESENT or ABSENT (attached, detached)
 
+The reference as a whole states the `words` of its case: `things`, the names of what it is about ("expense": then expenseno is an identifier, and
+"no expense" speaks of the list), and `fields` {role: expression}, names that have a role only there ({"identifier": "imsi"}). This module and
+design_facts know general words only and name no domain.
+
 TRUST: only the compiled design is read. Nothing here knows whether the design would work, only what it states: values, types, conditions
 and transitions are compared as data, prose by `design_facts`, where a statement that cannot be decided is not shown. What neither can
 see is left to the protected tests."""
@@ -43,12 +47,13 @@ from asmh.arch.design_facts import ABSENT, FACTS, PRESENT, fact_problems, readin
 
 CONTENT_KEYS = ("accepts", "answers", "holds", "says", "errors", "names", "units", "tolerance", "run")
 _WORD = r"(?:^|_|(?<=[a-z0-9])(?=[A-Z]))"                            # where a word of a field name starts: total_amount, totalAmount
-ROLES = {                                                            # what a field is, by the words of its name
-    "identifier": re.compile(r"(?i:(?:^|_|expense|order|subscriber)(?:id|identifier|identity|number|no|ref|reference|key|code|uuid|guid)$)|I[dD]$|(?i:imsi|msin|subscriber$)"),
+_KEY = "(?:id|identifier|identity|number|no|ref|reference|key|code|uuid|guid)$"
+ROLES = {                                                            # what a field is, by the general words of its name (`role_of` adds the case's)
+    "identifier": re.compile(rf"(?i:(?:^|_){_KEY})|I[dD]$"),
     "amount": re.compile(rf"{_WORD}(?i:amount|value|total|sum|price|cents|eur|euros?|cost|fee|charge|money)(?![a-z])"),
     "time": re.compile(rf"{_WORD}(?i:date|time|timestamp|day|month|year|created|updated|deleted|at|until|since|expires|expiry|end|start|duration)s?(?![a-z])"),
-    "count": re.compile(rf"{_WORD}(?i:count|quantity|qty|size|length|version|revision|page|index|position|rank|priority|age|limit|offset|days|years|approvers)(?![a-z])"),
-    "label": re.compile(rf"{_WORD}(?i:name|status|state|type|kind|title|description|note|comment|category|currency|unit|department|email|user|employee|owner|colou?r|error|message)(?![a-z])")}
+    "count": re.compile(rf"{_WORD}(?i:count|quantity|qty|size|length|version|revision|page|index|position|rank|priority|age|limit|offset|days|years)(?![a-z])"),
+    "label": re.compile(rf"{_WORD}(?i:name|status|state|type|kind|title|description|note|comment|category|currency|unit|email|user|owner|colou?r|error|message)(?![a-z])")}
 FACETS = {
     "accepts": (("parameters", "request", "request_schema", "request_body", "requestBody", "body", "payload", "payload_schema", "inputs", "input",
                  "arguments", "query", "path_parameters", "fields_in", "fields"), "event_in"),
@@ -281,7 +286,15 @@ def declared(i: Mapping[str, Any], facet: str, comp: Mapping[str, Any] | None = 
     return out
 
 
-def names_of(role: str, uses: Iterable[tuple[str, Iterable[Mapping[str, Any]], Mapping[str, Any]]]) -> list[str]:
+def role_of(name: str, words: Mapping[str, Any] | None = None) -> set[str]:
+    """The roles of a field's name: by the general words, and by the case's own (`words`, see above)."""
+    said = (words or {}).get("fields") or {}
+    out = {r for r, rx in ROLES.items() if rx.search(name) or r in said and re.search(said[r], name, re.I)}
+    things = "|".join(map(re.escape, (words or {}).get("things") or ()))
+    return out | {"identifier"} if things and re.search(rf"(?:{things}){_KEY}", name, re.I) else out
+
+
+def names_of(role: str, uses: Iterable[tuple[str, Iterable[Mapping[str, Any]], Mapping[str, Any]]], words: Mapping[str, Any] | None = None) -> list[str]:
     """The design's own name for a role when no name in it is one of the role's: the one name of no known role that holds the case's values in
     every place that needs the role, [] when there is none or more than one. `uses`: (interface, its schemas, the wanted field)."""
     own: dict[str, set[str]] = {}
@@ -289,9 +302,9 @@ def names_of(role: str, uses: Iterable[tuple[str, Iterable[Mapping[str, Any]], M
     for place, schemas, want in uses:
         places.add(place)
         for name, sub, needed, in_list in (f for s in schemas for f in fields(s) if f[0]):
-            if ROLES[role].search(name):
+            if role in (known := role_of(name, words)):
                 return []
-            if not any(rx.search(name) for rx in ROLES.values()) and _why_not(sub, needed, in_list, want) is None:
+            if not known and _why_not(sub, needed, in_list, want) is None:
                 own.setdefault(name, set()).add(place)
     everywhere = [n for n, at in own.items() if at == places]
     return everywhere if len(own) == 1 and len(places) > 1 else []
@@ -308,13 +321,15 @@ def _why_not(sub: Mapping[str, Any], needed: bool, in_list: bool, want: Mapping[
     return f"has no usable type (it takes {bad[0]!r} as well)" if bad else None
 
 
-def field_problems(what: str, schemas: Iterable[Mapping[str, Any]], want: Mapping[str, Any], own: Iterable[str] = ()) -> list[str]:
+def field_problems(what: str, schemas: Iterable[Mapping[str, Any]], want: Mapping[str, Any], own: Iterable[str] = (),
+                   words: Mapping[str, Any] | None = None) -> list[str]:
     """[] when one of the schemas has the wanted field: always there, holding the case's value and refusing another kind of value. `own`: the
     design's names for the role of the field (`names_of`)."""
-    rx, near = ROLES[want["role"]] if "role" in want else re.compile(want.get("name") or "(?!)"), []
+    near: list[str] = []
+    meant = (lambda n: want["role"] in role_of(n, words)) if "role" in want else re.compile(want.get("name") or "(?!)").search
     for s in schemas:
         for name, sub, needed, in_list in fields(s):
-            if not (rx.search(name) or name in own if name else want.get("whole")):
+            if not (meant(name) or name in own if name else want.get("whole")):
                 continue
             if (why := _why_not(sub, needed, in_list, want)) is None:
                 return []
@@ -450,19 +465,21 @@ def _error_problems(sem: Mapping[str, Any], want: Mapping[str, Any], case: Mappi
 
 
 def content_problems(i: Mapping[str, Any], want: Mapping[str, Any], comp: Mapping[str, Any] | None = None,
-                     own: Mapping[str, Iterable[str]] | None = None) -> list[str]:
-    """What the interface leaves open of what the case requires of it, and what it says against it. `own`: {role: the design's name for it}."""
+                     own: Mapping[str, Iterable[str]] | None = None, words: Mapping[str, Any] | None = None) -> list[str]:
+    """What the interface leaves open of what the case requires of it, and what it says against it. `own`: {role: the design's name for it};
+    `words`: the case's."""
+    things = (words or {}).get("things") or ()
     sig, sem, out, own = i.get("signature") or {}, i.get("semantics") or {}, [], own or {}
     for facet, what in (("accepts", "the request's fields"), ("answers", "the result's fields"), ("holds", "the record's fields")):
         if want.get(facet):
             got = declared(i, facet, comp)
             for w in want[facet]:
-                out += field_problems(what, got, w, own.get(w.get("role", ""), ()))
+                out += field_problems(what, got, w, own.get(w.get("role", ""), ()), words)
     case, posts = _case_input(want, own), [p for p in sem.get("postconditions") or () if not says_nothing(p, _own(i))]
     for fact, needed in [*((f, True) for f in want.get("says") or ()), *((f, False) for f in want.get("uncontradicted") or ())]:
-        shown, against = told(posts, fact, case)
+        shown, against = told(posts, fact, case, things)
         out += [] if shown or against or not needed else [f"no postcondition says {json.dumps(fact, ensure_ascii=False)}"]
-        out += [f"against the case: {a}" for a in dict.fromkeys([*against, *told(sem.get("state_effects") or (), fact, case)[1]])]
+        out += [f"against the case: {a}" for a in dict.fromkeys([*against, *told(sem.get("state_effects") or (), fact, case, things)[1]])]
         if "stored" in json.dumps(fact) and sem.get("pure") is True:
             out.append("it is declared pure, and has to store something")
     out += _error_problems(sem, want, case)
@@ -474,6 +491,20 @@ def content_problems(i: Mapping[str, Any], want: Mapping[str, Any], comp: Mappin
         out.append(f"tolerance {sig.get('tolerance')!r}, the case allows an absolute {top!r}")
     if want.get("run"):
         out += _run_problems(i, want["run"])
+    return out
+
+
+def words_problems(words: Any) -> list[str]:
+    """What is wrong with the words a case states for itself."""
+    if not isinstance(words, Mapping) or set(words) - {"things", "fields"}:
+        return [f"words {words!r}: only things and fields"]
+    out = [f"thing {t!r}: one word in the singular" for t in words.get("things") or () if not isinstance(t, str) or not re.fullmatch(r"[A-Za-z]+", t)]
+    for r, rx in (words.get("fields") or {}).items():
+        try:
+            bad = r not in ROLES or not rx or re.compile(rx).search("") is not None
+        except (re.error, TypeError):
+            bad = True
+        out += [f"field words {r!r}: a role and an expression for names"] if bad else []
     return out
 
 
@@ -492,4 +523,4 @@ def want_problems(want: Mapping[str, Any]) -> list[str]:
 
 
 __all__ = ["CONTENT_KEYS", "FACETS", "FACTS", "ROLES", "assertion_problems", "content_problems", "declared", "field_problems", "fields", "fits", "names_of",
-           "says_nothing", "schema_of", "serves", "states_nothing", "vacuous", "want_problems"]
+           "role_of", "says_nothing", "schema_of", "serves", "states_nothing", "vacuous", "want_problems", "words_problems"]

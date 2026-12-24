@@ -56,6 +56,14 @@
   }
  ],
  "reference": {
+  "words": {
+   "things": [
+    "subscriber"
+   ],
+   "fields": {
+    "identifier": "imsi|msin|subscriber$"
+   }
+  },
   "interfaces": {
    "attach": {
     "kind": [

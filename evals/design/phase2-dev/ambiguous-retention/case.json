@@ -60,6 +60,12 @@
   }
  ],
  "reference": {
+  "words": {
+   "things": [
+    "invoice",
+    "document"
+   ]
+  },
   "interfaces": {
    "retention": {
     "kind": [
