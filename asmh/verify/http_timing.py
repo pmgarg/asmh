@@ -1,4 +1,4 @@
-"""Calibration of the time the verifier's black-box harness measures for an HTTP answer (draft CR, rest of review finding F4; CR-0022;
+"""Calibration of the time the verifier's black-box harness measures for an HTTP answer (CR-0061, rest of review finding F4; CR-0022;
 FR-DT-07; S2.7.5).
 
 CR-0022 refuses every time limit of a web service, because the test traffic crosses a container network (or a vsock relay) whose own
