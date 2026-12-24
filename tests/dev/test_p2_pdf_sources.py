@@ -381,3 +381,9 @@ def test_a_text_longer_than_its_context_item_says_what_is_not_shown():
     from asmh.context.task_context import _attachment
     got = _attachment("a.pdf", "PDF", Reading("x" * 9000, ("a picture (page 2)",)), 4000)
     assert len(got) <= 4000 and "of 9000 characters are shown here" in got and got.index("a picture (page 2)") < got.index("xxx")
+
+
+def test_a_research_quote_over_bytes_nobody_could_read_quotes_nothing():
+    from asmh.research.checker import quote_in_snapshot
+    text = b"the limit is 5\xff0 EUR for all".decode("utf-8", "replace")            # what the broker stores of a page that is not UTF-8
+    assert quote_in_snapshot(text, "EUR for all", None) and not quote_in_snapshot(text, "the limit is 5\ufffd0 EUR", None)

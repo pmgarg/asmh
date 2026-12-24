@@ -33,7 +33,8 @@ from typing import Any, Iterator, NamedTuple
 from asmh.arch.pdf_file import Bad, Document, Lexer, Limit, Name, Op, Ref, Stream
 from asmh.arch.pdf_fonts import UNKNOWN, Font, read_font
 
-MAX_PAGES, MAX_OPS, MAX_WORK, MAX_FORMS = 5_000, 5_000_000, 20_000_000, 20
+MAX_PAGES, MAX_OPS, MAX_WORK = 5_000, 5_000_000, 20_000_000
+MAX_NESTED, FORM_OPS = 20, 200            # forms inside forms; what painting one form counts for, whatever it holds
 TINY = 3.0                                # points: smaller text is not readable in print
 CONTRAST = 1.5                            # the ratio of luminances (WCAG 2) below which text counts as not visible
 GRID = 32
@@ -510,9 +511,10 @@ class _Page:
         if x.d.get("Subtype") != "Form":
             self._picture()
             return
-        if len(self.forms) >= MAX_FORMS or any(f[0] is x for f in self.forms):
+        if len(self.forms) >= MAX_NESTED or any(f[0] is x for f in self.forms):
             self.doubts.add(MISSING)
             return
+        self.doc.spend_op(FORM_OPS)
         m, box, res = (self.doc.get(x.d.get(k)) for k in ("Matrix", "BBox", "Resources"))
         m, box = [self.doc.get(v) for v in m or _IDENTITY], [self.doc.get(v) for v in box or ()]
         m, box = tuple(_numbers(m, 6)), _numbers(box, 4)
@@ -783,8 +785,8 @@ class _Pages(Document):
         super().__init__(data)
         self.ops, self.work, self.unit, self.fonts = MAX_OPS, MAX_WORK, 1.0, {}
 
-    def spend_op(self) -> None:
-        self.ops -= 1
+    def spend_op(self, n: int = 1) -> None:
+        self.ops -= n
         if self.ops < 0:
             raise Limit("too much content")
 
