@@ -176,7 +176,9 @@ def deferred_parts_check(rid: str, a: dict) -> tuple[list[dict], list[str]]:
         if not rid_re.search(text):
             bad.append(f"deferred part via {d['cr']} does not name {rid}")
             continue
-        body = _norm(text)
+        # checkpoint 30: read the text as _cr_blocks does (quote markers at line starts removed), so a part wrapped
+        # over the lines of a quoted paragraph is found; the block check below still needs it inside one block
+        body = " ".join(_cr_blocks(text))
         miss = [k for k in ("clause_part", "owner_authorization", "milestone") if _norm(d[k]) not in body]
         if miss:
             bad.append(f"deferred part via {d['cr']}: its {', '.join(miss)} not in the approved text")

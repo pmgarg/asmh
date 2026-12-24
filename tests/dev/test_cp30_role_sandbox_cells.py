@@ -41,13 +41,14 @@ def _cell(name, req):
 
 
 def _boot(role, spec):
-    req, _ = K.boot_inventory(role, spec)
+    req, na = K.boot_inventory(role, spec)
     cells = [_cell(n, r) for n, r in req.items()]
     if spec.get("interface") == "serve":
         cells.append({"cell": "interface:ready", "expect": 200, "seen": "ready", "pass": True})
     if spec.get("interface") == "reach":
         cells.append({"cell": "test_interface:get_expenses", "expect": 200, "seen": 200, "pass": True})
-    cells.append({"cell": K.FIREWALL_LOG, "expect": [18081], "seen": [18081], "pass": True})
+    if K.FIREWALL_LOG in na:            # as tools/role_sandbox.py: the log is read only for a boot with a NIC
+        cells.append({"cell": K.FIREWALL_LOG, "expect": [18081], "seen": [18081], "pass": True})
     b = {"focus": spec["focus"], "interface": spec.get("interface"), "verdict": "PASS",
          "probe": {"role": role, "cells": [c for c in cells if not c["cell"].startswith(("host:", "interface:"))]},
          "controller_cells": [c for c in cells if c["cell"].startswith("interface:")] or None,
@@ -120,6 +121,9 @@ def test_only_the_named_cells_are_not_applicable_each_with_its_reason():
     assert seen.get("bypass:identity_signer") == seen.get("bypass:identity_kms") == {
         r for r in Z4 if m[r]["identity"] == "none"}
     assert set(seen) == {K.CONTROL_PLANE_STORE, "bypass:identity_signer", "bypass:identity_kms", K.FIREWALL_LOG}
+    # KVM run 51521331766 (checkpoint 30): the firewall log is optional only where the tool can read it, a boot with a
+    # network interface; a boot with none (candidate_in_process) never reports it
+    assert seen.get(K.FIREWALL_LOG) == {r for r in Z4 if m[r]["network"] != "none"}
 
 
 # ------------------------------------------------------------------ deleting any one cell fails
@@ -245,3 +249,20 @@ def test_the_host_tool_composes_exactly_the_cells_the_inventory_names_for_it():
     assert {c["name"]: c["expect"] for c in api.cells()} | {"plaintext_refused": "refused"} == K.RUN_API_CELLS
     spec = {"service_addrs": {"signer": "h:1", "kms": "h:2", "broker": "h:3"}}
     assert [c["name"] for c in T.identity_cells(spec)] == ["identity_signer", "identity_kms"]
+
+
+def test_a_boot_with_no_network_interface_needs_no_firewall_log_and_may_not_report_one():
+    """KVM run 51521331766 (checkpoint 30): tools/role_sandbox.py boots a network-none role (candidate_in_process)
+    with no NIC and reads no firewall log for it; the inventory required the cell or a not_exercised entry, so a
+    correct run failed. Now that boot passes without the cell (positive), and a firewall cell reported for it is an
+    unexpected cell (negative)."""
+    m = role_matrix()
+    nonet = sorted(r for r in Z4 if m[r]["network"] == "none")
+    assert nonet, "the matrix has a role with no network"
+    reports, summary, other = complete()
+    assert failing_ats(reports, summary, other)[0] == []          # no firewall cell on any no-NIC boot, and it passes
+    b = reports[nonet[0]]["boots"][0]
+    assert not any(c["cell"] == K.FIREWALL_LOG for c in b["host_cells"])
+    b["host_cells"].append({"cell": K.FIREWALL_LOG, "expect": [18081], "seen": [18081], "pass": True})
+    failed, problems = failing_ats(reports, summary, other)
+    assert failed and any(p[1] == K.FIREWALL_LOG and "unexpected" in p[2] for p in problems), problems

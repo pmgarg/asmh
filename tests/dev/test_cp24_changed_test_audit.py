@@ -127,6 +127,8 @@ def test_w3_the_report_never_says_complete_in_any_form():
     # exclude it, exactly as test_requirement_checklist.py::test_the_report_never_says_complete does
     low = text.lower()
     assert not re.search(r"(?<![a-z0-9_])complet", low), re.search(r".{80}(?<![a-z0-9_])complet.{40}", low)
+    # and the prose word "incomplete" is no exemption either: only an identifier (letters, digits or "_" around it)
+    assert not re.search(r"(?<![a-z0-9_])incomplet", low), re.search(r".{80}(?<![a-z0-9_])incomplet.{40}", low)
 
 
 # ------------------------------------------------------------------------------- W4: the lost-key retirement step

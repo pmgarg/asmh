@@ -14285,12 +14285,12 @@
       {
        "node": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review",
        "scenario": "derivation-scope-four-items-pass",
-       "case": null
+       "case": "sqlite"
       },
       {
        "node": "tests/dev/test_cp30_vr17_rubric.py::test_vr17_a_passing_child_is_approved_by_a_human_pass_of_its_review",
        "scenario": "passing-child-approved-after-review",
-       "case": null
+       "case": "sqlite"
       },
       {
        "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
@@ -14317,7 +14317,7 @@
       {
        "node": "tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes",
        "scenario": "human-pass-cannot-override-failed-item",
-       "case": null
+       "case": "sqlite"
       },
       {
        "node": "tests/dev/test_cp30_vr17_rubric.py::test_vr17_a_child_citing_no_parent_criterion_fails_rb_from_parent",

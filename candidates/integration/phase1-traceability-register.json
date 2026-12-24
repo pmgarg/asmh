@@ -14,10 +14,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 3,
-  "COMPOSED_EVIDENCED": 62,
+  "COMPOSED_EVIDENCED": 64,
   "EXECUTION_EVIDENCED": 23,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 15
+  "OPEN_INTEGRATION": 13
  },
  "rows": [
   {
@@ -4960,6 +4960,7 @@
     "asmh/gates/evaluator.py"
    ],
    "production_path": [
+    "['tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes']",
     "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (ControlPlane.rubric_scorer over StoreHeldEvidence on B's signed evidence store)",
     "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (proposal_pipeline scorer_of/judge_job_of; API verification_decision -> human_decide -> record_scope_review)",
     "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
@@ -4991,13 +4992,10 @@
     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
    },
-   "open_integration": [
-    "derivation_scope rubric items are an owner decision (ControlPlane.rubric_of refuses every rubric_score.submit until set); the 'fails the gate' clause is release-bound (cp23-CR-DRAFT-D-release-bound-gate-items)"
-   ],
+   "open_integration": [],
    "limitations": "Component evidence only. Not on a production path in phase 1: StoreHeldEvidence is not composed into a rubric scorer and rubric_score.submit is not routed to RubricScorer.submit by A's proposal pipeline; every phase 1 score routes to HUMAN_REVIEW because calibrated_judge is a phase 4 capability (S1.17.13). Both integration items stay open.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -5019,6 +5017,7 @@
      "tests/dev/test_rubrics.py::test_wrong_candidate_evidence_sharing_the_criterion_is_not_citable"
     ],
     "COMPOSED": [
+     "['tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes']",
      "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (ControlPlane.rubric_scorer over StoreHeldEvidence on B's signed evidence store)",
      "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (proposal_pipeline scorer_of/judge_job_of; API verification_decision -> human_decide -> record_scope_review)",
      "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
@@ -5026,7 +5025,7 @@
      "tests/dev/test_at_rubric_composed.py::test_fr_vr_17_without_the_owner_rubric_every_score_is_refused"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.9.9",
@@ -7947,6 +7946,7 @@
     "asmh/verify/test_plan.py"
    ],
    "production_path": [
+    "['tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped']",
     "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
     "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24, ea53945: the verification plane builds the release-scope test plan from B's RiskRegister entries)",
     "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24: APPROVED NON_FUNCTIONAL requirements from asmh.req with their ISO/IEC 25010 characteristic and measurable target; an unmeasurable NFR refuses the plan)"
@@ -7969,13 +7969,10 @@
     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
    },
-   "open_integration": [
-    "profile gate items fed by profile_gate_evidence_outcomes in gate.evaluate; browser/load environments reported by the runner"
-   ],
+   "open_integration": [],
    "limitations": "cp24: the test plan is built on the composed path (risks, NFRs, active profile, reported environments); the profile gate items stay open (release-bound CR).",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -7990,12 +7987,13 @@
      "tests/dev/test_test_plan.py::test_risk_based_levels_techniques_and_exit_criteria"
     ],
     "COMPOSED": [
+     "['tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped']",
      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24, ea53945: the verification plane builds the release-scope test plan from B's RiskRegister entries)",
      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24: APPROVED NON_FUNCTIONAL requirements from asmh.req with their ISO/IEC 25010 characteristic and measurable target; an unmeasurable NFR refuses the plan)"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.17.7",

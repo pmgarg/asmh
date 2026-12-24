@@ -81,8 +81,10 @@ NOT_APPLICABLE = {
                          "for it to try; every networked boot must have the cell",
     "bypass:identity_": "the profile holds no workload identity (matrix identity none): there is no run identity to "
                         "present to the signer or the KMS (AT-FR-RL-05 identity clause: scope with_identity)",
-    FIREWALL_LOG: "read from the host kernel log only when the runner user can read it; a boot without it must name it "
-                  "under not_exercised (never counted as passed); AT-FR-RT-10 still needs one enforcement log read",
+    FIREWALL_LOG: "read from the host kernel log only for a boot with a network interface and only when the runner "
+                  "user can read it; such a boot without it must name it under not_exercised (never counted as "
+                  "passed); a boot with no network interface has no firewall traffic and must not report it; "
+                  "AT-FR-RT-10 still needs one enforcement log read",
     "helper:" + CONTROL_PLANE_STORE: "the judge boot's candidate helper VM is booted without the store stand-in (the "
                                      "candidate's own serve boot carries the cell)",
 }
@@ -151,7 +153,8 @@ def boot_inventory(role: str, spec: dict, *, helper: bool = False) -> tuple[dict
     if not helper:
         _need(req, "host:attempts_recorded", len(attempts))
         _need(req, "host:blocked_services_not_reached", [], [])
-        na[FIREWALL_LOG] = NOT_APPLICABLE[FIREWALL_LOG]          # optional: present and passed, or not_exercised
+        if row["network"] != "none":                             # the tool reads the log only for a boot with a NIC
+            na[FIREWALL_LOG] = NOT_APPLICABLE[FIREWALL_LOG]      # optional: present and passed, or not_exercised
     return req, na
 
 
@@ -189,7 +192,10 @@ def _check_cells(where: str, cells: list[dict], req: dict, na: dict, interface: 
             out.append((where, name, f"attempts missing from the host's log: {c.get('missing')}"))
     if FIREWALL_LOG in na and FIREWALL_LOG not in got and not any(FIREWALL_LOG in str(x) for x in not_exercised):
         out.append((where, FIREWALL_LOG, "neither reported nor listed as not exercised"))
-    if FIREWALL_LOG in got and got[FIREWALL_LOG].get("pass") is not True:
+    if FIREWALL_LOG in got and FIREWALL_LOG not in na:
+        out.append((where, FIREWALL_LOG, "unexpected cell: a boot with no network interface (or a helper boot) has "
+                    "no host firewall log of its own"))
+    elif FIREWALL_LOG in got and got[FIREWALL_LOG].get("pass") is not True:
         out.append((where, FIREWALL_LOG, "did not pass"))
     for name in sorted(set(got) - set(req) - {FIREWALL_LOG}):
         fam = next((f for f in RUNTIME_NAMED if str(name).startswith(f)), None)

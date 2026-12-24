@@ -30,8 +30,10 @@ jobs:
     if: github.repository == 'pmgarg/asmh'
     # checkpoint 22 FEVALS-04: never on the asmh-paid runner (its provider key, trial-state, seal and reservation
     # registries): `asmh-free` is carried only by the other KVM runner; CR-0034 names that runner, pmgarg, as the
-    # NFR-PF-01 reference host (the tool refuses any other $RUNNER_NAME; ingest-kvm checks GitHub's runner name)
-    runs-on: [self-hosted, linux, kvm, asmh-free]
+    # NFR-PF-01 reference host (the tool refuses any other $RUNNER_NAME; ingest-kvm checks GitHub's runner name).
+    # Checkpoint 30 (owner card 2026-12-24 "Both computers"): more asmh-free runners exist (a second runner on the same
+    # host, a free runner on the second computer), so the job also needs the label pf01-ref, which only pmgarg carries
+    runs-on: [self-hosted, linux, kvm, asmh-free, pf01-ref]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
