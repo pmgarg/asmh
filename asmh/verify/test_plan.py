@@ -255,8 +255,7 @@ def risks_of(engine: Any, project_id: str) -> list[dict]:
 
 def profile_definition_of(profiles: Iterable[str], phase: int = 1) -> Mapping | None:
     """The definition of the active executable domain profile from its packaged, digest-checked bundle (None: no
-    profile active). More than one executable profile is refused; so is one whose bundle is not packaged (the C++ profile until
-    the owner merges its definition)."""
+    profile active). More than one executable profile is refused; so is one whose bundle is not packaged or was altered."""
     from asmh.gates.api import builtin_bundle_path, read_bundle
     executable = PHASE2_CHECK_ENV if phase >= 2 else CHECK_ENV
     names = sorted({str(p).strip().lower() for p in profiles or () if str(p).strip().lower() in executable})
