@@ -51,7 +51,8 @@ register, nor a folder above it, may be writable by another account: a checkout 
 a separate governance account are named with `"register_owners": [uid]` in the file; the plane then only reads them.
 
 `python -m asmh.evals.deployment_start` checks the two files without a real store: it prints the bundle that would be in force and what is
-missing, or why the start is refused.
+missing, or why the start is refused. `deployment.qualified_problems()` names what a qualified trial still needs on the running plane:
+the event log's anchor, data protection and the model inventory.
 
 For each project the plane writes `<directory>/<project>/research/packet.json`. The owner copies it, signs (for example
 `reviewer_cli.py research-catalog --packet packet.json --catalog catalog.yaml --out catalog.json --credential-file KEY`) and puts only the

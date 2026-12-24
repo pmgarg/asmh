@@ -183,6 +183,7 @@ NOT_DECISIONS = {
     "verify.behaviour:_concurrent": "as above",
     "verify.manifest:judges_cli_output": "evaluates an oracle against a silent command, where a pass counts against the check",
     "verify.behaviour:_wire": "as above, for a conversation on a TCP connection",
+    "verify.behaviour:_by_argument": "one conversation, reached only through verify.behaviour:_wire",
     "verify.testhost_tests:_judge_check": "one check of a test, reached only through verify.testhost_tests:judge (registered)",
     "verify.testhost_tests:_judge_command": "one check of a command test, reached only through verify.testhost_tests:judge (registered)",
     "verify.testhost_tests:_prints": "a null command's answer (CR-0024 vacuity): input of judge, where a pass counts against the test",

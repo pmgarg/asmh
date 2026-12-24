@@ -29,9 +29,11 @@ Modes (job["mode"]):
 
 No network interface exists in any mode (pci=off, no virtio-net device).
 """
+import fcntl
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -57,6 +59,13 @@ BUILD_ENV = {"ASMH_BUILD_OUT": "/out/build", "PYTHONPYCACHEPREFIX": "/out/build/
 
 def run(*a, **kw):
     return subprocess.run(list(a), check=True, **kw)
+
+
+def loopback_up():
+    """`ip link set lo up` by its two ioctls: not every pinned toolchain image holds iproute2."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as k:
+        flags, = struct.unpack("16xh", fcntl.ioctl(k, 0x8913, struct.pack("16sh", b"lo", 0))[:18])      # SIOCGIFFLAGS
+        fcntl.ioctl(k, 0x8914, struct.pack("16sh14x", b"lo", flags | 1))                                 # SIOCSIFFLAGS, IFF_UP
 
 
 def write(name, text, mode=0o644):
@@ -290,7 +299,7 @@ def main():
     os.chown(OUT, 0, 0)
     os.chmod(OUT, 0o755)
     os.umask(0o022)
-    run("ip", "link", "set", "lo", "up")
+    loopback_up()
     mounts(job)
     mode = job["mode"]
     if mode == "build":

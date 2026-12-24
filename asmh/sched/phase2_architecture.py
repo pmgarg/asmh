@@ -3,7 +3,8 @@ C10.12, C10.18). No agent, service or weight of its own: the operations are Desi
 record_feasibility, compare); this step decides when they are due.
 
 P07 needs a reviewed selection for a MEDIUM+ project (architecture_selected) and for a design that realises a criterion
-by an ALTERNATIVE (C10.19). While such a project is in DESIGN, every step of the design stage:
+by an ALTERNATIVE (C10.19). While such a project is in DESIGN, or has a design made after P07 that is not accepted yet (FR-AC-08),
+every step of the design stage:
 
 1. freezes the basis over the criteria approved now, before anything is compared: the controller's own constraints (every
    obligation has a verifier route; no call cycle), the owner's constraints and weights kept from the basis in force
@@ -299,8 +300,10 @@ class ArchitectureStage:
                 return []
         rid = _stable(REQUEST, pid, str(gen))
         with self.engine.store.read() as u:
-            asked = ReadView(u).projection(f"record:{REQUEST}", rid) is not None
-        if not asked:
+            view = ReadView(u)
+            asked = view.projection(f"record:{REQUEST}", rid) is not None
+            runs = view.projection("project", pid).state in ("DESIGN", "IMPLEMENTATION")       # where a DESIGN task may run (K2)
+        if not asked and runs:
             tid: list[str] = []
 
             def then(ctx) -> None:

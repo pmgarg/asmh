@@ -114,6 +114,7 @@ def test_the_owners_check_of_the_files_says_what_a_real_start_would(start, tmp_p
     assert main() == 0
     out = capsys.readouterr().out
     assert json.loads((BASE_BUNDLE / "bundle.json").read_text())["version"] in out and "missing: OWNER" in out and "dependency" in out
+    assert all(w in out for w in ("event-log anchor", "data protection is not composed", "no model gateway"))     # FV6: a qualified trial's
     start.signers.chmod(0o666)
     assert main() == 1 and "REFUSED" in capsys.readouterr().out
     monkeypatch.delenv(PLANE_ENV)

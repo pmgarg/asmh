@@ -5,21 +5,36 @@ names, relative ones resolved against the package. ``unread``: each place that c
 computed, a loader given a file, an import function passed on, exec of a computed text). A caller with an ``unread`` place knows only a part of
 the imports: it may report a violation it sees, and never that there is none.
 
-Trusts nothing but the text, which the candidate writes. Seen: importlib, builtins, runpy, imp and pkgutil under any name an import
-statement or a plain read gives them, `__package__` and `__name__` as (part of) a target. Not seen: an import function reached without naming it
-or its module (through ``sys.modules``, ``globals()``, a C extension, another file's object): a file that does that defeats any reading of its text."""
+Trusts nothing but the text, which the candidate writes. Seen: the functions and classes listed below under any name an import statement or a
+plain read gives them, ``sys.modules`` read by a key, the import hooks of ``sys``, a loader run by the names every loader has, `__package__` and
+`__name__` as (part of) a target. Not seen: an import function reached without naming it or its module (through ``globals()``, a C extension,
+another file's object), what data loads (pickle, a logging configuration) and what another process imports: a file that does that defeats any
+reading of its text."""
 from __future__ import annotations
 
 import ast
 from typing import Any
 
-_BY_NAME = {"importlib.import_module", "importlib.__import__", "builtins.__import__", "runpy.run_module", "pkgutil.resolve_name"}
+_RESOURCES = {"importlib.resources." + f for f in ("files", "open_text", "read_text", "open_binary", "read_binary", "path", "contents", "is_resource")}
+_OBJECTS = {"pkgutil.resolve_name", "pydoc.locate", "django.utils.module_loading.import_string", "werkzeug.utils.import_string"}     # "module.object"
+_BY_NAME = {"importlib.import_module", "importlib.__import__", "builtins.__import__", "runpy.run_module", "importlib.util.find_spec", "importlib.find_loader",
+            "pkgutil.find_loader", "pkgutil.get_loader", "pydoc.safeimport"} | _OBJECTS | _RESOURCES
 _OPAQUE = {"importlib.util.spec_from_file_location", "importlib.util.spec_from_loader", "importlib.util.module_from_spec", "runpy.run_path",
            "importlib.machinery.SourceFileLoader", "importlib.machinery.SourcelessFileLoader", "importlib.machinery.ExtensionFileLoader",
-           "imp.load_module", "imp.load_source", "imp.load_compiled", "imp.load_dynamic", "imp.load_package", "zipimport.zipimporter"}
+           "importlib.machinery.PathFinder", "importlib.machinery.FileFinder", "importlib.machinery.BuiltinImporter", "importlib.machinery.FrozenImporter",
+           "importlib.util.LazyLoader", "importlib.metadata.entry_points", "importlib.metadata.EntryPoint", "pkg_resources.iter_entry_points", "pkg_resources.load_entry_point",
+           "pkg_resources.get_entry_map", "pkg_resources.get_entry_info", "pkgutil.walk_packages", "pkgutil.get_importer", "pkgutil.iter_importers",
+           "imp.load_module", "imp.load_source", "imp.load_compiled", "imp.load_dynamic", "imp.load_package", "zipimport.zipimporter",
+           "code.InteractiveInterpreter", "code.InteractiveConsole", "code.interact", "timeit.timeit", "timeit.repeat", "timeit.Timer",
+           "cProfile.run", "cProfile.runctx", "profile.run", "profile.runctx", "pdb.run", "pdb.runeval"}
 _TEXT = {"builtins.exec", "builtins.eval"}
-_FUNCTIONS = _BY_NAME | _OPAQUE | _TEXT
+_HOOKS = {"sys.meta_path", "sys.path_hooks", "sys.path_importer_cache"}
+_LOADED = "sys.modules"
+_FUNCTIONS = _BY_NAME | _OPAQUE | _TEXT | _HOOKS | {_LOADED}
 _MODULES = {f.rpartition(".")[0] for f in _FUNCTIONS}
+_ON_ANY = {"import_module": "importlib.import_module", "__import__": "importlib.__import__", "import_string": "werkzeug.utils.import_string",
+           "find_spec": "importlib.util.find_spec"}              # called on an object this does not know: taken for the real one
+_LOADERS = {"load_module", "exec_module", "module_from_spec"}
 _BARE = {"__import__": "builtins.__import__", "exec": "builtins.exec", "eval": "builtins.eval", "import_module": "importlib.import_module",
          "__builtins__": "builtins"}
 
@@ -51,15 +66,32 @@ class _Reader:
                                    if a.name.split(".")[0] in {m.split(".")[0] for m in _MODULES}})
             elif isinstance(n, ast.ImportFrom):
                 self._from(n)
+        self.bound = {(a.asname or a.name).split(".")[0] for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
         self.stored = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
         called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
         inner = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}
+        keyed = {id(n.value) for n in nodes if isinstance(n, ast.Subscript)} | {id(c) for n in nodes if isinstance(n, ast.Compare)
+                                                                              and all(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops) for c in n.comparators}
+        self.asked = set()                                       # "is it there?": nothing is taken from what find_spec answers
         for n in nodes:
+            tests = [n.left] if isinstance(n, ast.Compare) and all(isinstance(c, ast.Constant) and c.value is None for c in n.comparators) else [n.test] if isinstance(
+                n, (ast.If, ast.IfExp)) else [n.operand] if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not) else n.args if isinstance(
+                n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "bool" else []
+            self.asked |= {id(t) for t in tests}
+        for n in nodes:
+            f = self._full(n) if isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load) else None
             if isinstance(n, ast.Call):
                 self._call(n)
-            elif isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load) and id(n) not in called | inner \
-                    and (f := self._full(n)) in _FUNCTIONS:
+            elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load) and self._full(n.value) == _LOADED:
+                self._loaded(n, n.slice)
+            elif f in _HOOKS or f in _OPAQUE and id(n) in inner:
+                self._hide(n, f"{f} finds or loads modules")
+            elif f == _LOADED and id(n) in keyed:
+                pass                                             # read by a key (above), or only asked whether it holds one
+            elif f in _FUNCTIONS and id(n) not in called | inner:
                 self._hide(n, f"{f} is passed on")
+            if isinstance(n, ast.Attribute) and n.attr == "entry_points" and f is None and isinstance(n.ctx, ast.Load):
+                self._hide(n, "entry points load modules")       # of a distribution
             if isinstance(n, ast.Attribute) and n.attr == "__dict__" and self._full(n.value) in _MODULES:
                 self._hide(n, f"{self._full(n.value)} is read by a name that is not in the text")
         return self.names, sorted(set(self.unread))
@@ -103,19 +135,41 @@ class _Reader:
             return None
         return None if None in parts else "".join(parts)
 
+    def _loaded(self, n: ast.AST, key: Any) -> None:
+        """A module taken from ``sys.modules``: it is used as if it had been imported."""
+        name = self._text(key)
+        if name is None:
+            return self._hide(n, "a module is taken from sys.modules by a name that is not in the text")
+        self.names.add(name)
+        return None
+
     def _call(self, n: ast.Call) -> None:
-        f = self._full(n.func)
-        if f is None and isinstance(n.func, ast.Attribute) and n.func.attr in ("import_module", "__import__"):
-            f = "importlib." + n.func.attr                                     # on an object this does not know: taken for the real one
+        f, attr = self._full(n.func), n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else ""
+        if f not in _FUNCTIONS and attr in _ON_ANY and (isinstance(n.func, ast.Attribute) or attr in self.bound):
+            f = _ON_ANY[attr]
+        if f not in _FUNCTIONS and isinstance(n.func, ast.Attribute) and attr in _LOADERS:
+            return self._hide(n, f"{attr} runs a loader")
+        if f and f.startswith(_LOADED + "."):
+            if attr in ("get", "pop", "setdefault", "__getitem__") and n.args:
+                return self._loaded(n, n.args[0])
+            return None if attr == "keys" else self._hide(n, "the modules of sys.modules are read without a name")
         if isinstance(n.func, ast.Name) and n.func.id in ("getattr", "vars") and n.args and self._full(n.args[0]) in _MODULES:
-            return self._hide(n, f"{self._full(n.args[0])} is read by a name that is not in the text")
+            name = self._text(n.args[1]) if n.func.id == "getattr" and len(n.args) > 1 else None
+            full = f"{self._full(n.args[0])}.{name}"
+            if name is None or name == "__dict__" or full in _FUNCTIONS or full in _MODULES:
+                self._hide(n, f"{self._full(n.args[0])} is read by a name that is not in the text")
+            return None
         if f not in _FUNCTIONS:
+            return None
+        if f in ("importlib.util.find_spec", "importlib.find_loader", "pkgutil.find_loader") and id(n) in self.asked:
             return None
         given = dict(enumerate(n.args)) | {k.arg: k.value for k in n.keywords}
         if f in _OPAQUE:
-            return self._hide(n, f"{f} loads a file")
+            return self._hide(n, f"{f} loads what the text does not name")
         first = given.get(0, given.get("mod_name", given.get("name", given.get("source"))))
         target = None if None in given or any(isinstance(a, ast.Starred) for a in n.args) else self._text(first)
+        if f in _RESOURCES and (not given or isinstance(first, ast.Name) and first.id in self.bound):
+            return None                                                        # its own package, or a module an import statement names
         if target is None:
             return self._hide(n, f"the target of {f} is not in the text")
         if f in _TEXT:
@@ -137,7 +191,7 @@ class _Reader:
                 only = None if None not in more else only
             if name and only is not None and not (isinstance(only, ast.Constant) and not only.value):
                 self._hide(n, f"the names {f} takes from {name} are not in the text")
-        elif f == "pkgutil.resolve_name":
+        elif f in _OBJECTS:
             name = target.partition(":")[0]
         else:
             level, name = len(target) - len(target.lstrip(".")), target

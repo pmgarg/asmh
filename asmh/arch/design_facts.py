@@ -7,7 +7,8 @@ the small part of such text that can be decided by rule and compares it with FAC
   {"means": "stored", "of": rx}            a meaning of MEANINGS (its words and their opposites); `of`: what the sentence must be about; `instead`: more
                                            words for the contrary
   {"word": "ACCEPT", "instead": rx}        the literal answer of a protocol, and what would be another answer
-  {"computes": [[input, value], ...]}      the function the text names is CALCULATED on the inputs and must give the values
+  {"computes": [[input, value], ...]}      the function the text names, in words or as a formula (asmh.arch.design_formula), is CALCULATED on the inputs and
+                                           must give the values; "for odd n" and "for even n" are two parts, which together must cover the inputs
   {"rule": [[x, y], [x, {"not": y}]], "limit": n}   "two approvers above 500 EUR" is evaluated at x; `limit`: the number behind "the limit";
                                            `except`: what is counted beside it ("from two departments")
   {"value": 10, "unit": rx, "except": rx}  a number with its unit; `except`: words of another row of the same table
@@ -38,6 +39,8 @@ import statistics
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from .design_formula import Formula, replace
+
 PRESENT, ABSENT, INVALID = "PRESENT", "ABSENT", "INVALID"
 MAX_TEXT = 2000                                                      # a longer statement is not read; it counts as a contradiction, never as shown
 FACTS = ("status", "means", "word", "computes", "rule", "value", "sequence", "any")
@@ -56,6 +59,7 @@ def _plain(text: Any) -> str:
     t = re.sub(r"[\u2018\u2019]", "'", " ".join(str(text).split()))
     t = re.sub(r"\bcan(?:not|'t)\b", "can not", re.sub(r"\bwon't\b", "will not", t, flags=re.I), flags=re.I)
     t = re.sub(r"(?<=\w)n't\b", " not", t)
+    t = re.sub(r"\bno \w+(?:, (?:no )?\w+)*,? (?:or|and|nor) (?:no )?(\w+)\b", r"no \1", t, flags=re.I)              # "no id, name or order is ever stored"
     t = re.sub(r"\bneither\b", "not", re.sub(r",?\s+nor\b", ", not", t, flags=re.I), flags=re.I)
     return re.sub(r"\bno longer\b|\b(?:anything|everything|all) but\b", "not", t, flags=re.I)
 
@@ -214,7 +218,7 @@ def _scoped(sentence: str, case: Mapping[str, Any] | None, before: str | None = 
 
 # ------------------------------------------------------------------------------------------------ meanings
 _GONE = (r"dropp?\w*|delet\w*|discard\w*|lost|los(?:e|es|s|ing)|remov\w*|forg[eo]t\w*|thrown away|throws? away|ignor\w*|rolled back|temporar\w*|eras\w*|vanish\w*|expir\w*"
-         r"|disappear\w*|reject\w*")
+         r"|disappear\w*|reject\w*|until|(?:for|during) (?:this|the|that|one|a single) \w+ only|only (?:for|during|while|until)|left to (?:the|its|a) \w+|another \w+'s")
 _STORED = (r"stor(?:e|es|ing|age)|stored(?! (?:record|one|item|entr|value|@)\w*)|sav(?:e|es|ed)|persist\w*|recorded|records|creat\w*|kept|keeps?|add(?:s|ed)|insert\w*|retain\w*|surviv\w*|writ(?:es|ten)|committed"
            r"|new \w*\s?(?:record|entry|row)|(?:be|is|are) (?:then |later |still )?(?:read|found|listed|fetched|retrieved)|exists?|remains?|stays?")
 MEANINGS: dict[str, tuple[str, str]] = {                             # name: (words that say it, words that say the contrary); @: the case's things
@@ -224,7 +228,7 @@ MEANINGS: dict[str, tuple[str, str]] = {                             # name: (wo
     "identified": (r"\bunique\w*\b|\b404\b|\bnot found\b", r"\bduplicat\w*|\bshar(?:e|es|ed) (?:an? |one |the )?(?:same )?id\w*"),
     "complete": (r"\b(?:every|all|each|both|complete|entire|whole|full|per|the stored \w+s|(?:contains?|lists?|returns?|shows?|gets?) the \w+s)\b",
                  r"\b(?:only|just|newest|latest|oldest|first|last|empty|some|single|one of|missing|left out|leaves? out|omit\w*|skip\w*|hid(?:es?|den)|except|at most|up to|limited|half|(?:stored|individual|single|submitted) \w+ (?:is|are) not (?:included|listed|shown|returned|part)"
-                 r"|twice|duplicat\w*|none|subset|sample|partial\w*|truncat\w*|without (?:the|their|its) \w+|whose \w+ (?:is|are)|(?:older|newer|younger|larger|smaller) than|(?:above|below|under|over) \d+|every (?:second|other|third)|no (?:stored |other )?(?:@)s?)\b"),
+                 r"|twice|duplicat\w*|none|subset|sample|partial\w*|truncat\w*|without (?:the|their|its) \w+|whose \w+ (?:is|are)|(?:older|newer|younger|larger|smaller) than|(?:above|below|under|over) \d+|every (?:second|other|third)|of the (?:previous|last|past|current|same|first|next) \w+|no (?:stored |other )?(?:@)s?)\b"),
     "line_each": (r"\bas many (?:\w+ )?(?:line|row|record)s as\b|\b(?:one|a|1|own|single|separate) (?:\w+ )?(?:line|row|record)s? (?:of \w+ )?(?:for|per|of|with) (?:each|every|per|any|(?:stored )?(?:@)\b)|\b(?:each|every|per) [^,;]*\b(?:one|own"
                   r"|1|single|a|separate) (?:\w+ )?(?:line|row|record)\b|\bone (?:per|for each|for every) (?:stored )?(?:@)\b|\bone (?:\w+ )?(?:per|on each|on every|in each) (?:line|row)\b|\b(?:line|row|record) (?:for|per) (?:each|every)?",
                   r"\b(?:one|a|1|single) (?:\w+ )?(?:line|row|record) [^,;]*\b(?:all|together|both)\b|\b(?:two|three|several|(?<!as )many|no|[02-9]) (?:\w+ )?(?:line|row|record)s?\b"
@@ -279,35 +283,78 @@ _FUNCTIONS: tuple[tuple[str, Callable[[list[float]], float]], ...] = (          
 _ASIDE = re.compile(r"\b(?:from |between )?(?:the )?(?:smallest|lowest|least|largest|highest|greatest) (?:to|and) (?:the )?(?:largest|highest|greatest|smallest|lowest)\b"
                     r"|\b(?:with|for|if|when) (?:an? )?(?:even|odd)[^,;]*?(?=\b(?:the|it)\b|,|$)|\b(?:if|when) [^,;]*\b(?:even|odd)\b|\b(?:to )?within [^,;]*\btolerance\b[^,;]*", re.I)
 _CHANGES = re.compile(r"\b(?:multipl\w*|times|divided|squared?|root|minus|plus|half|twice|doubled?|negat\w*|absolute|round\w*|truncat\w*|integer part|increased|decreased|reduced"
-                      r"|incremented|trimmed|weighted|added|subtract\w*|scaled|logarithm|except|excluding|ignoring|omitting)\b|(?<=\s)[-+*/](?=\s)", re.I)
+                      r"|incremented|trimmed|weighted|added|subtract\w*|scaled|logarithm|except|excluding|ignoring|omitting|(?:first|last|top|bottom|largest|smallest) (?:\d+|two|three|four|five|six|seven|eight|nine|ten|few|half)\b"
+                      r"|\b(?:distinct|unique|positive|negative|non-?zero) (?:value|number|element|entr)\w*)\b|(?<=\s)[-+*/](?=\s)", re.I)
 
 
-def _computed(clause: str) -> tuple[list[tuple[Any, bool]], bool]:
+def _computed(clause: str, formulas: Sequence[Formula] = ()) -> tuple[list[tuple[Any, bool]], bool]:
     """([(function, negated)], whether something is done to it that cannot be read)."""
-    text, got = re.sub(r"\s*/\s*", " / ", _ASIDE.sub(" ", clause)), []
+    text, got = re.sub(r"\s*/\s*", " / ", _ASIDE.sub(" ", _LENGTH.sub(" ", clause))), []
+    part = bool(re.search(r"\bFORMULA_\d+\s*(?:[*/+%^\[(]|\.\w)|(?:[*/+%^]|\w\()\s*FORMULA_", text))       # of a longer formula that nobody read
+    while m := re.search(r"\bFORMULA_(\d+)\b", text):
+        got.append((formulas[int(m.group(1))][0], len(_NEG.findall(text[:m.start()])) % 2 == 1))
+        text = text[:m.start()] + " " * (m.end() - m.start()) + text[m.end():]
     for rx, f in _FUNCTIONS:
         while m := re.search(rf"\b(?:{rx})", text, re.I):
             got.append((f, len(_NEG.findall(text[:m.start()])) % 2 == 1))
             text = text[:m.start()] + " " * (m.end() - m.start()) + text[m.end():]
-    return got, bool(_CHANGES.search(text))
+    return got, part or bool(_CHANGES.search(text))
 
 
-def _computes(sentence: str, rows: Iterable[tuple[list[float], float]]) -> tuple[bool, list[str]]:
-    shown, against = False, []
-    whole, changed = _computed(sentence)
-    parts = [sentence] if len(whole) == 1 and not whole[0][1] and not changed else re.split(r",\s+(?:and |or |but )?|\s+but\s+|\s+(?:and|or)\s+(?=(?:the|an?)\s)", sentence)
+_LENGTH = re.compile(r"\b(?:ODD|EVEN)_LENGTH\b")
+_PARITY = re.compile(r"(?:\b(?:for|if|when(?:ever)?|with|where|in case|given)\b(?:(?!\b(?:and|but|or|FORMULA_\d+)\b)[^,;:])*?)?(?:\b(?P<not>not )?(?P<word>odd|even)\b(?:[- ](?:numbered|sized|n\b|len\w*|count|size|case"
+                     r"|number of \w+|lists?|inputs?|numbers?|elements?))*|\b(?:n|length|count|size) ?(?:%|mod) ?2 ?(?:==?|is) ?(?P<rest>[01])\b)", re.I)
+_ELSE = re.compile(r"\b(?:otherwise|else)\b", re.I)
+
+
+def _lengths(sentence: str, last: str = "") -> tuple[str, str]:
+    """(the sentence with ODD_LENGTH or EVEN_LENGTH in place of "for an odd number of values", the length it spoke of last); "otherwise" is the other one."""
+    if re.search(r"\b(?:odd|even) (?:or|and) (?:odd|even)\b|\b(?:odd|even)[^,;.]* or not\b", sentence, re.I):
+        return sentence, last
+
+    def one(m: re.Match) -> str:
+        nonlocal last
+        odd = m["rest"] == "1" if m["rest"] else (m["word"].lower() == "odd") is not bool(m["not"])
+        last = "ODD_LENGTH" if odd else "EVEN_LENGTH"
+        return f" {last} "
+    text, at = "", 0
+    for m in re.finditer(f"{_PARITY.pattern}|(?P<other>{_ELSE.pattern})", sentence, re.I):
+        text += sentence[at:m.start()]
+        if not m["other"]:
+            text += one(m)
+        elif last:
+            last = "EVEN_LENGTH" if last == "ODD_LENGTH" else "ODD_LENGTH"
+            text += f" {last} "
+        else:
+            text += m.group()
+        at = m.end()
+    return text + sentence[at:], last
+
+
+def _computes(sentence: str, rows: Sequence[tuple[list[float], float]], formulas: Sequence[Formula] = ()) -> tuple[set[int], list[str]]:
+    """(the rows whose value the sentence gives, what contradicts the fact)."""
+    shown, against, before = set(), [], ""
+    whole, changed = _computed(sentence, formulas)
+    parts = [sentence] if len(whole) == 1 and not whole[0][1] and not changed else re.split(
+        r",\s+(?:and |or |but )?|\s+but\s+|\s+(?:and|or)\s+(?=(?:the|an?)\s|\s*(?:FORMULA_\d+|ODD_LENGTH|EVEN_LENGTH)\b)", sentence)
     for c in parts:
-        got, changed = _computed(c)
+        got, changed = _computed(c, formulas)
+        said = set(_LENGTH.findall(c)) or ({before} if before else set())
+        before = "" if got else next(iter(said), "") if len(said) == 1 else ""           # "for odd n, <the function>"
+        mine = [k for k, (xs, _) in enumerate(rows) if len(said) != 1 or (len(xs) % 2 == 1) is (said == {"ODD_LENGTH"})]
         if changed and not got and shown and not _NEG.search(c):
             against.append(f"{c!r} does something else to it")
         for f, negated in got:
-            right = all(abs(f(list(map(float, xs))) - y) < 1e-9 for xs, y in rows)
+            every = {k for k, (xs, y) in enumerate(rows) if abs(f(list(map(float, xs))) - y) < 1e-9}
+            covers = every & set(mine)
+            right = bool(covers) and set(mine) <= every
             if negated and right:
                 against.append(f"{c!r} denies it")
-            elif not negated and (changed or not right):
-                xs, y = next(((xs, y) for xs, y in rows if abs(f(list(map(float, xs))) - y) >= 1e-9), rows[0])
+            elif not negated and mine and (changed or not right):
+                xs, y = next((rows[k] for k in mine if k not in every), rows[0])
                 against.append(f"{c!r} " + ("does something else to it" if right else f"is {f(list(map(float, xs))):g} of {xs}, not {y:g}"))
-            shown |= right and not negated and not changed and not _HEDGE.search(c)
+            if right and not negated and not changed and not _HEDGE.search(c):
+                shown |= covers
     return shown, against
 
 
@@ -369,11 +416,9 @@ def _rule(sentence: str, fact: Mapping[str, Any], things: tuple[str, ...]) -> tu
 def _one(sentence: str, about: str | None, fact: Mapping[str, Any], things: tuple[str, ...]) -> tuple[bool, list[str]]:
     of = fact.get("of")
     if (want := fact.get("status")) is not None:
-        got = [(int(m.group(1) or m.group(2)), bool(_NEG.search(re.split(r",|\band\b|\bbut\b", sentence[:m.start()])[-1]))) for m in _STATUS.finditer(sentence)]
+        got = [(int(m.group(1) or m.group(2)), bool(_NEG.search(re.split(r",|\band\b|\bbut\b", sentence[:m.start()])[-1]) or _DENIED.match(sentence[m.end():]))) for m in _STATUS.finditer(sentence)]
         return any(s == want and not neg for s, neg in got), [f"{sentence!r} answers {s}, not {want}" if s != want else f"{sentence!r} denies {want}"
                                                              for s, neg in got if (s != want) is not neg]
-    if "computes" in fact:
-        return _computes(sentence, fact["computes"])
     shown, against = False, []
     if "rule" in fact:
         shown, against = _rule(sentence, fact, things)
@@ -414,11 +459,36 @@ def _one(sentence: str, about: str | None, fact: Mapping[str, Any], things: tupl
     return shown, against
 
 
+_DENIED = re.compile(r"(?: or (?:HTTP )?\d{3})* (?:is|are|will be|does|do) (?:never|not)\b", re.I)                        # "201 or 200 is never sent"
+
+
 def _defers(sentence: str, source: str) -> int:
     if _HEDGE.search(sentence):
         return 0
     return next((-1 if _NEG.search(c[:m.start()]) or re.search(r"\b(?:whatever|regardless|ignor\w*|independent\w*|other than|contrary|against|opposite|revers\w*)\b", c, re.I) else 1
                  for c in _clauses(sentence) if (m := re.search(source, c, re.I))), 0)
+
+
+def _function_told(texts: Iterable[Any], fact: Mapping[str, Any], case: Mapping[str, Any] | None) -> tuple[bool, list[str]]:
+    """`told` for a function: the statements together must give its value for every input of the fact."""
+    plain, formulas = replace([_plain(t) for t in texts])
+    rows, shown, against, about, last = fact["computes"], set(), [], "", ""
+
+    def original(s: str) -> str:
+        s = re.sub(r"\bFORMULA_(\d+)\b", lambda m: formulas[int(m.group(1))][1], s)
+        return s.replace("ODD_LENGTH", "for odd n").replace("EVEN_LENGTH", "for even n")
+    for s in sentences(plain):
+        s, last = _lengths(s, last)
+        for p in _parted(s):
+            body, about = _scoped(_ASIDE.sub(" ", p), case, about)
+            if about == "OTHER":
+                if fact.get("otherwise") and 1 in _polar(body, rf"\b(?:{fact['otherwise']})\b", ""):
+                    against.append(f"{original(p)!r} answers another input as if it were the case's")
+                continue
+            yes, no = _computes(body, rows, formulas)
+            shown |= yes if about == "" else set()                   # under a condition nobody can read it is not shown, but may contradict
+            against += map(original, no)
+    return len(shown) == len(rows), against
 
 
 def told(texts: Iterable[Any], fact: Mapping[str, Any], case: Mapping[str, Any] | None = None, things: Sequence[str] = ()) -> tuple[bool, list[str]]:
@@ -429,9 +499,11 @@ def told(texts: Iterable[Any], fact: Mapping[str, Any], case: Mapping[str, Any] 
     if "any" in fact:
         got = [told(texts, {**{k: fact[k] for k in ("otherwise",) if k in fact}, **f}, case, things) for f in fact["any"]]
         return any(s for s, _ in got), list(dict.fromkeys(a for _, x in got for a in x))
+    if "computes" in fact:
+        return _function_told(texts, fact, case)
     shown, against, about = False, [], ""
     for s in [" ; ".join(map(_plain, texts))] if "rule" in fact else [p for s in sentences(texts, "value" not in fact) for p in _parted(s)]:
-        body, about = (s, "") if "rule" in fact else _scoped(_ASIDE.sub(" ", s) if "computes" in fact else s, case, about)
+        body, about = (s, "") if "rule" in fact else _scoped(s, case, about)
         if about == "OTHER":
             if fact.get("otherwise") and 1 in _polar(body, rf"\b(?:{fact['otherwise']})\b", ""):
                 against.append(f"{s!r} answers another input as if it were the case's")

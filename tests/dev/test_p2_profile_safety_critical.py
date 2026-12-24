@@ -55,11 +55,12 @@ def test_a_marked_component_runs_the_full_suite(world, tmp_path, monkeypatch, ma
     assert scope(world, monkeypatch, path) == (want, None)
 
 
-@pytest.mark.parametrize("left", ["pay/README.md", "pay/__init__.py"])
+@pytest.mark.parametrize("left", ["pay/README.md", "pay/__init__.py", "pay/settings.json", "pay/Dockerfile", "pay/py.typed",
+                                  "pay/requirements.txt", "pay/schema.sql", "pay/tests/test_old.py", "pay/test_old.py", "pay/logo.svg"])
 def test_a_renamed_mark_is_not_kept_by_a_file_left_under_the_old_name(world, tmp_path, monkeypatch, left):  # noqa: F811   (review 4, A3)
     repo = world[1]
-    (repo / "pay").mkdir()
-    (repo / left).write_text("" if left.endswith(".py") else "moved to app\n")
+    (repo / left).parent.mkdir(parents=True)
+    (repo / left).write_text("def test_x():\n    assert 1\n" if "test_" in left else "{}\n" if left.endswith("json") else "" if left.endswith((".py", ".typed")) else "moved to app\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "moved")
     assert scope((world[0], repo, git(repo, "rev-parse", "HEAD"), world[3]), monkeypatch, bundle(tmp_path / "bundle", ["pay"])) == ("FULL_SUITE", None)

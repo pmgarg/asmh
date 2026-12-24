@@ -166,7 +166,10 @@ def test_the_changed_lines_are_mutated_first_however_wide_the_impact(generate, s
         assert {m.path for m in ms} == set(files)                                                   # and the affected code after it
         passed = MU.MutationResult(30, 30, 0, 0, 1.0, 0.7, "PASS", None, "", ())
         killed = [(m, "KILLED") for m in ms]
-        assert MU.change_covered(passed, killed, ms, rec) == (passed, {**rec, "mutants_in_change": len(own)})
+        assert MU.change_covered(passed, killed, ms, rec) == (passed, {**rec, "mutants_in_change": len(own), "killed_in_change": len(own)})
+        # none of the change's own mutants is noticed, however many others are
+        r, rec2 = MU.change_covered(passed, [(m, "SURVIVED" if m.in_change else "KILLED") for m in ms], ms, rec)
+        assert (r.outcome, r.failure_class, rec2["killed_in_change"]) == ("FAIL", "MUTATION_SCORE_LOW", 0) and name + suffix in r.detail
         r, rec2 = MU.change_covered(passed, [x for x in killed if not x[0].in_change], ms, rec)      # none of them was built
         assert (r.outcome, r.failure_class, rec2["mutants_in_change"]) == ("UNVERIFIABLE", "NOT_RUN", 0)
         # a wide change does not take the whole budget; another commit's scope names no changed line

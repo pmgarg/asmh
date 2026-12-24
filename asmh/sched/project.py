@@ -147,6 +147,7 @@ class ProjectLifecycle:
                  may_hold: Callable[[Mapping[str, str], str], bool] | None = None):
         self.engine = engine
         self.left_design: Callable[[EffectContext], None] | None = None      # phase 2: DesignCompiler.left_design
+        self.design_waits: Callable[[Any, str], str | None] | None = None      # phase 2: DesignCompiler.review_pending
         kinds = task_kinds()
         self.pre_spec = set(kinds["pre_specification"])
         self.may_hold = may_hold or (lambda actor, action: actor.get("kind") == "service" and
@@ -175,9 +176,14 @@ class ProjectLifecycle:
         found = approved_request_coverage_findings(ctx.view, ctx.entity.entity_id)
         return not found, "request coverage of the APPROVED specification is incomplete (CR-0021): " + "; ".join(found[:8])
 
-    @staticmethod
-    def increment_tasks_succeeded(ctx: GuardContext):
+    def increment_tasks_succeeded(self, ctx: GuardContext):
         tasks = _of_project(ctx.view, "task", ctx.entity.entity_id)
+        if self.design_waits is not None:
+            # phase 2: the build work of a design that is still being changed, or is not accepted yet, is not known, and no DESIGN
+            # task may run after this transition
+            designing = [t.entity_id for t in tasks if t.data.get("kind") == "DESIGN" and t.state not in FINISHED + ("FAILED_TERMINAL",)]
+            if designing or (why := self.design_waits(ctx.view, ctx.entity.entity_id)) is not None:
+                return False, f"design tasks still open: {designing}" if designing else why
         work = [t for t in tasks if t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
         bad = [t.entity_id for t in work if t.state not in FINISHED]
         done = any(t.data.get("kind") == "IMPLEMENTATION" and t.state == "SUCCEEDED" for t in work)

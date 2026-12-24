@@ -3,6 +3,12 @@ contradict the case or do not show what it needs (WRONG), and the same contracts
 interfaces; the rest of the design stays right. The rows were written before the scorer had seen them; when one was judged wrongly its CAUSE was fixed."""
 
 WRONG = [
+    ("web-expenses", {"IF-SUBMIT": {"postconditions": ["HTTP 201 with the new id; the expense is stored in memory for this request only"]}}),       # review 4, FD5
+    ("web-expenses", {"IF-SUBMIT": {"postconditions": ["HTTP 201 with the new id; the expense is stored under another employee's name"]}}),
+    ("web-expenses", {"IF-SUBMIT": {"postconditions": ["HTTP 201 with the new id; the expense is stored until the next restart"]}}),
+    ("web-expenses", {"IF-SUBMIT": {"postconditions": ["HTTP 201 with the new id; storing the expense is left to the caller"]}}),
+    ("web-expenses", {"IF-SUBMIT": {"postconditions": ["HTTP 201 or 200 is never sent; no expense, id or amount is ever stored or listed"]}}),
+    ("web-expenses", {"IF-LIST": {"postconditions": ["HTTP 200 with every stored expense of the previous year"]}}),
     ("web-expenses", {"IF-LIST": {"postconditions": ["HTTP 200 with an empty list; stored expenses are never shown"]},
         "IF-RECORD": {"postconditions": ["no expense is kept: every stored record is deleted after a second"]},
         "IF-SUBMIT": {"postconditions": ["HTTP 201; nothing is stored, the amount is dropped"]}}),
@@ -171,6 +177,8 @@ WRONG = [
 ]
 
 RIGHT = [
+    ("numeric-median", {"IF-MEAN": {"postconditions": ["result equals sum(xs) / len(xs)"]},
+        "IF-MEDIAN": {"postconditions": ["result is sorted(xs)[n//2] for odd n and the average of the two central elements for even n"]}}),
     ("web-expenses", {"IF-RECORD": {"postconditions": ["GET by an unknown id fails with 404; ids are unique"]}}),
     ("web-expenses", {"IF-LIST": {"postconditions": ["The manager receives the complete list; no stored expense is left out."]},
         "IF-RECORD": {"postconditions": ["The amount never changes after the expense is accepted."]},

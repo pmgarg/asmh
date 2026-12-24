@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -275,6 +276,39 @@ def test_a_shading_that_can_draw_a_shape_is_a_doubt_and_a_gradient_is_none(kind,
     assert got.certain == (kind in (2, 3)), got
 
 
+APART = at("approval is", 50) + at("needed", 145)                                                 # 36 points between them
+BETWEEN = {
+    "later": APART + at("not", 122),
+    "before both": at("not", 122) + APART,
+    "after another line": APART + at("directors", 50, 600) + at("not", 122),
+    "one TJ with a wide gap": b"BT /F1 12 Tf 50 700 Td [(approval is) -3000 (needed)] TJ ET " + at("not", 122),
+    "a very wide gap": at("approval is", 50) + at("needed", 500) + at("not", 300),
+    "smaller and a little higher": APART + at("not", 122, 704, 9),
+    "two words": APART + at("not", 116) + at("yet", 134, 700, 6),
+    "in a form": APART + b"/X Do ",
+    "up the page": b"q 0 1 -1 0 800 0 cm " + APART + at("not", 122) + b"Q ",
+}
+
+
+@pytest.mark.parametrize("name", sorted(BETWEEN))
+def test_a_word_between_two_texts_of_a_line_is_a_doubt_at_any_distance(name):                                    # review 4, FD3
+    form = {"resources": b"/XObject<</X 6 0 R>>", "more": {6: stream(at("not", 122), b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]"
+                                                                     b"/Resources<</Font<</F1 5 0 R>>>>")}} if name == "in a form" else {}
+    body = pdf(BETWEEN[name] + at("limit 5", 50, 500), **form)
+    _doubt(body, "another order")
+    assert _x(body, "approval is needed") == 0.5 and _x(body, "approval is") == 0.5 and _x(body, "limit 5") == 1.0    # only that line
+
+
+def test_cells_words_and_footnote_marks_in_their_places_are_no_doubt():
+    """Rows cell by cell, columns one after the other, a line under or over the gap, a justified line, the mark of a footnote."""
+    rows = b"".join(at(t, x, y) for y in (600, 585) for t, x in (("role", 50), ("limit", 200), ("approver", 350)))
+    columns = b"".join(at(t, x, y) for t, x in (("alpha", 50), ("beta", 200), ("gamma", 350)) for y in (500, 485))
+    lines = at("above", 50, 400) + at("above", 200, 400) + at("below", 120, 388) + at("over", 120, 412)
+    marks = at("sum", 50, 300) + at("total", 90, 300) + at("a", 73, 305, 6)
+    got = read_pdf(pdf(APART + rows + columns + lines + marks))
+    assert got.certain, got
+
+
 def test_text_in_the_order_of_the_page_is_certain_however_it_is_cut_up():
     """Words and numbers of a line shown in parts, one after the other; cells apart; a column written after another; a mask put away."""
     line = at("limit", 50) + at("1", 78) + at(".", 84.7) + at("5", 88) + at("EUR", 98)
@@ -535,6 +569,17 @@ message Order { reserved 4, 6 to 9; string id = 1 [deprecated = true]; State sta
   message Line { optional uint32 count = 1; repeated string tags = 2; } }
 message Ask { string id = 1; }
 service Shop { rpc GetOrder(Ask) returns (stream shop.v1.Order); }"""
+
+
+@pytest.mark.parametrize("body", [b'{"openapi": "3.0.0", %s}', b'{"\\u006fpenapi": "3.0.0", %s}', b'{"open\\u0061pi": "3.0.0", %s}', b'{"openap\\u0069": "3.0.0", %s}',
+                                  b'"\\x6fpenapi": 3.0.0\n%s', b'"\\U0000006fpenapi": 3.0.0\n%s'])
+def test_a_specification_is_in_the_reuse_catalogue_however_its_key_is_written(body):
+    """C10.6: a file skipped here would let the design add an interface the repository already has."""
+    json_paths, name = b'"paths": {"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "x"}}}}}', "a.json" if body.startswith(b"{") else "a.yaml"
+    files = {name: body % json_paths, "b.json": b'{"text": "caf\\u00e9"}'}
+    repo = SimpleNamespace(current=lambda: (None, {"commit": "0" * 40}, None), baseline_files=lambda suffixes: sorted(files), baseline_file=files.get)
+    got = PD.read_specs(repo)
+    assert list(got["files"]) == [name] and "/a" in str(got["files"][name]), got
 
 
 def test_a_proto_file_is_read_with_its_nested_messages_enums_and_services():

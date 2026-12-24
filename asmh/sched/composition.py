@@ -1023,6 +1023,9 @@ class ControlPlane:
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
         # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
         self.waits = WaitBounds(self.engine, clock=self.clock.dt)
+        self.budget.tell = lambda pid, task, why: self.waits.escalate(
+            pid, f"budget-suspension:{task}", f"task {task} used up its budget and could not be suspended ({why}); its calls stay refused, and "
+            "it is started again when its lease ends unless its budget or its work changes", details={"task_id": task}, hold=False)
         # cold review 26 (FR-POL-08): an expired lease of a run at its rejection limit fails the task (T10, owner
         # escalation) instead of restarting it with a fresh run whose denial count starts at zero
         self.rejection: RejectionLimitSuspension | None = None
@@ -1046,6 +1049,7 @@ class ControlPlane:
                                                   repository_of=self.repositories.get, trace_versions=self._trace_versions,
                                                   waits=self.waits, timing_of=self.timing_of)
             self.lifecycle.left_design = self.design_compiler.left_design
+            self.lifecycle.design_waits = self.design_compiler.review_pending
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
                                                  compiler=self.design_compiler, phase=self.deployed_phase, timing_of=self.timing_of,

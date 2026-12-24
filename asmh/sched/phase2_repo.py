@@ -54,7 +54,6 @@ IMPACT_RECORD = "impact_analysis"
 INDEXER = {"id": "asmh-repository-indexer", "kind": "service"}
 IMPACT_SCHEMA = "artifacts/impact-analysis-report.schema.json"
 
-_DOCUMENT = re.compile(r"\.(?:md|markdown|rst|txt|adoc)$|(?:^|/)(?:README|LICEN[CS]E|\.git)[^/]*$", re.I)
 
 
 def _stable(kind: str, *parts: str) -> str:
@@ -326,12 +325,14 @@ class RepositoryUnderstanding:
         return tuple(self.marked_of()) if p is not None and p.data.get("risk_class") in ("LOW", "MEDIUM") else ("*",)
 
     def _marks(self, ix: RepoIndex) -> tuple[str, ...]:
-        """The marks for this index. A mark that names no component of it (renamed, misspelt) cannot be placed, so it marks all. A document
-        or a source file that defines nothing is no component: a README or an empty `__init__.py` left under the old name does not keep the
-        mark there."""
+        """The marks for this index. A mark that names no component of it (renamed, misspelt) cannot be placed, so it marks all. Only code that
+        defines something, or that nobody could read, and is no test makes a component here: a README, a settings file, an empty
+        `__init__.py` or an old test left under the old name does not keep the mark there. A component of data alone marks all, too; "." (what stands
+        in no folder) cannot be renamed."""
         marks = tuple(self.safety_critical_of(self.project_id) or ())
         code = {s.file for s in ix.symbols.values()}
-        known = {component_of(p, ix) for p, f in ix.files.items() if p in code or p in ix.unparsed or f["role"] != "source" and not _DOCUMENT.search(p)}
+        known = {"."} | {component_of(p, ix) for p, f in ix.files.items() if not f.get("test") and (
+            f["role"] == "unsupported_source" or f["role"] == "source" and (p in code or p in ix.unparsed))}
         lost = [m for m in marks if m != "*" and not any(c == m or c.startswith(m + "/") for c in known)]
         return ("*",) if lost else marks
 
