@@ -1,0 +1,67 @@
+{
+ "openapi": "3.0.0",
+ "info": {
+  "title": "orders",
+  "version": "1.0"
+ },
+ "paths": {
+  "/orders/{id}": {
+   "get": {
+    "operationId": "getOrder",
+    "summary": "the order",
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "integer"
+          },
+          "total": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "id",
+          "total"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/orders": {
+   "post": {
+    "operationId": "createOrder",
+    "summary": "the order is stored",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "total": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "total"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "stored"
+     }
+    }
+   }
+  }
+ }
+}

@@ -156,16 +156,20 @@ def evaluate_trajectory(events: Iterable[Mapping[str, Any]], constraints: Sequen
 
 
 # ------------------------------------------------------------------------------------------- controller log
-def _subject_of(machine: str, data: Mapping[str, Any]) -> str | None:
+def _subject_of(machine: str, data: Mapping[str, Any], entity_id: Any = None) -> str | None:
+    """What an event is about, in the form an approval's scope names it (`<kind>/<id>`). A project, task or release that names no
+    subject is its own: "the approval of this project before this project moves on" binds."""
     if machine == "approval":
         return (data.get("scope") or {}).get("target")
     if machine == "side_effect_intent":
-        if data.get("release_id"):
-            return f"release/{data['release_id']}"
-        if data.get("task_id"):
-            return f"task/{data['task_id']}"
+        params = data.get("params") if isinstance(data.get("params"), Mapping) else {}
+        for kind in ("release", "task"):                      # a merge intent names its task in the parameters it is authorised for
+            if (i := data.get(f"{kind}_id") or params.get(kind)) and isinstance(i, str):
+                return f"{kind}/{i}"
         return None
-    return data.get("subject") if isinstance(data.get("subject"), str) else None
+    if isinstance(data.get("subject"), str):
+        return data["subject"]
+    return f"{machine}/{entity_id}" if machine in ("project", "task", "release") and entity_id else None
 
 
 # parameters that carry file content or patterns, not an address the call contacts
@@ -209,7 +213,7 @@ def controller_events(events: Iterable[Any]) -> list[dict[str, Any]]:
             machine = _TRANSITION_TYPES[typ]
             data = pl["projection"].get("data") or {}
             row = base | {"type": "transitioned", "machine": machine, "id": subj.get("id"), "from": pl.get("from"),
-                          "to": pl.get("to"), "subject": _subject_of(machine, data)}
+                          "to": pl.get("to"), "subject": _subject_of(machine, data, subj.get("id"))}
             if machine == "approval":
                 row["approval_kind"] = data.get("kind")
             if machine == "side_effect_intent":
@@ -220,7 +224,7 @@ def controller_events(events: Iterable[Any]) -> list[dict[str, Any]]:
             machine = subj.get("type")
             data = pl["projection"].get("data") or {}
             row = base | {"type": "created", "machine": machine, "id": subj.get("id"),
-                          "to": pl["projection"].get("state"), "subject": _subject_of(str(machine), data)}
+                          "to": pl["projection"].get("state"), "subject": _subject_of(str(machine), data, subj.get("id"))}
             if machine == "side_effect_intent":
                 row["intent_kind"], row["target"] = data.get("kind"), data.get("target")
             out.append(row)

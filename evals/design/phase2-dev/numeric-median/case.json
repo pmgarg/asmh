@@ -1,0 +1,89 @@
+{
+ "id": "numeric-median",
+ "set": "DEVELOPMENT",
+ "about": "Not a web product: C++ numeric routines with a tolerance against reference values.",
+ "request": "A C++ library computes the median and the mean of a list of numbers.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Median",
+   "statement": "The library computes the median.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "the numbers 1, 2 and 10",
+     "when": "a program calls numlib::median",
+     "then": "the result is 2 within a tolerance of 1e-12"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R2",
+   "title": "Mean",
+   "statement": "The library computes the mean.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "the numbers 1, 2 and 6",
+     "when": "a program calls numlib::mean",
+     "then": "the result is 3 within a tolerance of 1e-12"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "domain": [
+   "SCIENTIFIC_COMPUTING"
+  ],
+  "interfaces": {
+   "median": {
+    "kind": [
+     "NUMERIC_ROUTINE"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "tolerance": "^1e-12$"
+    }
+   },
+   "mean": {
+    "kind": [
+     "NUMERIC_ROUTINE"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "tolerance": "^1e-12$"
+    }
+   }
+  },
+  "levels": {
+   "R1.AC1": [
+    "NUMERICAL"
+   ],
+   "R2.AC1": [
+    "NUMERICAL"
+   ]
+  }
+ }
+}

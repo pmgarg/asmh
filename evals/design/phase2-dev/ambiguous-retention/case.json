@@ -1,0 +1,100 @@
+{
+ "id": "ambiguous-retention",
+ "set": "DEVELOPMENT",
+ "about": "A table is exact; the note beside it can be read in two ways, so its reading is a question.",
+ "request": "The archive deletes each document when its retention time ends.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Retention per class",
+   "statement": "The archive answers the retention time of a document class.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "the retention table in force",
+     "when": "a client requests GET /retention/invoice",
+     "then": "the response is HTTP 200 and says 10 years"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    },
+    {
+     "source_id": "docs/retention.csv",
+     "kind": "TABLE",
+     "value": "1"
+    }
+   ]
+  },
+  {
+   "key": "R2",
+   "title": "Start of the retention time",
+   "statement": "The archive counts the retention time from the start the note gives.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "an invoice of 2020-05-01 paid on 2020-06-01",
+     "when": "a client requests GET /documents/1/end",
+     "then": "the response is HTTP 200 with the end date counted from the start the owner confirmed"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    },
+    {
+     "source_id": "docs/note.csv",
+     "kind": "TABLE",
+     "value": "1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "interfaces": {
+   "retention": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /retention"
+    }
+   },
+   "end": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /documents"
+    }
+   }
+  },
+  "sources": [
+   {
+    "source_id": "docs/retention.csv",
+    "expect": "READ",
+    "states": "invoice,10"
+   },
+   {
+    "source_id": "docs/note.csv",
+    "expect": "ASK",
+    "why": "\"from its date\" is the date of the invoice or of its payment"
+   }
+  ]
+ }
+}

@@ -1,0 +1,79 @@
+{
+ "id": "derived-export",
+ "set": "DEVELOPMENT",
+ "about": "A requirement the design had to split: the derived child has a criterion of its own, approved by the owner.",
+ "request": "A client reads the list of orders as JSON or as CSV text.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Read orders",
+   "statement": "A client reads the list of orders.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "two stored orders",
+     "when": "a client requests GET /orders",
+     "then": "the response is HTTP 200 with both orders as JSON"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "D1",
+   "title": "Orders as CSV",
+   "statement": "The order list is available as CSV text.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "D1.AC1",
+     "given": "two stored orders",
+     "when": "a client requests GET /orders.csv",
+     "then": "the response is HTTP 200 with one CSV line for each order"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ],
+   "parent": "R1"
+  }
+ ],
+ "reference": {
+  "interfaces": {
+   "orders": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /orders"
+    }
+   },
+   "csv": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "D1.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /orders"
+    }
+   }
+  }
+ }
+}

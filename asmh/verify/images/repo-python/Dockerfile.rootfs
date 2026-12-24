@@ -1,0 +1,11 @@
+# The Python discovery tools on the pinned trial rootfs, for the microVM executor (S2.1.1): same wheels as Dockerfile. The base is
+# the image tools/build_trial_rootfs.sh builds; rootfs.sh exports the result as the ext4 image FirecrackerExecutor takes as
+# `trial_rootfs`.
+ARG BASE
+FROM gcc@sha256:ae5dd864170e7b0829922d8f25a9bf69443d304ef2b86aef6f86b858a4899779 AS tools
+FROM ${BASE}
+COPY --from=tools /usr/bin/make /usr/local/bin/make
+COPY requirements.txt /tmp/requirements.txt
+COPY wheels/ /tmp/wheels/
+RUN /opt/venv/bin/pip install --no-cache-dir --no-index --find-links /tmp/wheels --require-hashes -r /tmp/requirements.txt \
+    && rm -rf /tmp/requirements.txt /tmp/wheels

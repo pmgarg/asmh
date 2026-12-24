@@ -1,0 +1,109 @@
+{
+ "id": "api-spec-orders",
+ "set": "DEVELOPMENT",
+ "about": "Two interfaces already stand in a tracked OpenAPI file: the design takes them from there with their whole signature, whatever the designer writes about them.",
+ "request": "The order service answers the operations of its published API description.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Read one order",
+   "statement": "The service answers one order.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "a stored order 7",
+     "when": "a client calls getOrder with GET /orders/7",
+     "then": "the response is HTTP 200 with the order 7"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R2",
+   "title": "Keep orders",
+   "statement": "The service keeps the orders it received.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "a client with a new order 8",
+     "when": "the client calls createOrder with POST /orders",
+     "then": "the response is HTTP 201 with the order 8"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R3",
+   "title": "Service status",
+   "statement": "The service says that it runs.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R3.AC1",
+     "given": "a running order service",
+     "when": "a client requests GET /status",
+     "then": "the response is HTTP 200 with JSON body {\"status\": \"UP\"}"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "interfaces": {
+   "get": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /orders/\\{id\\}$",
+     "returns": "total"
+    }
+   },
+   "create": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "operation": "^POST /orders$",
+     "parameters": "total"
+    }
+   }
+  },
+  "sources": [
+   {
+    "source_id": "api/orders.json",
+    "expect": "READ",
+    "states": ""
+   }
+  ]
+ }
+}

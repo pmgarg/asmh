@@ -6,10 +6,28 @@ build.gradle(.kts), go.mod, Cargo.toml, CMakeLists.txt, Makefile and GitHub Acti
 argv lists. A command is only DISCOVERED until `validate` runs it: validation needs a `CommandRunner` that reports a
 sandboxed isolation class (C19; the composition root supplies the real sandbox). A runner that reports any other
 isolation is refused, so a host process can never mark a command VALIDATED.
+
+What is proposed is what can run in a sandbox without network, from a clean checkout, in the order given:
+
+* manifests come first, CI files after them; one command is listed once (`make test` is `make -C . test`);
+* CMake: the configure step takes the options (`-D...`) most of the repository's own Linux CI jobs configure with, because
+  a default configure of many projects builds no test; `ctest` gets `--no-tests=error`, so "no tests were found" is a
+  failure and never a pass. A CI `cmake` or `ctest` line of a repository with a root CMakeLists.txt is a variant of that
+  build in a directory of its own and is not listed again;
+* CI: only plain commands of jobs that run on Linux, whose program is a known build or test tool. `cd` and
+  `working-directory` are followed (`env -C DIR`);
+* Python: installs and builds use the installed back ends (`--no-build-isolation`, `--no-isolation`); a repository with
+  test files but no configured test command gets `python -m pytest -q`;
+* a manifest in an auxiliary directory (examples, scripts, docs, ...) is not the repository's build: with a root manifest it
+  is listed under `skipped` with its reason, never silently dropped.
+
+Trust: everything here is the repository's own word. A VALIDATED command says that it ended with 0, not that the code is
+right; the verifier decides that with its own tests.
 """
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import shlex
 import tomllib
@@ -33,6 +51,7 @@ class RunOutcome:
     output_digest: str
     isolation: str                    # the isolation class the runner actually used (reported by C19)
     timed_out: bool = False
+    log_tail: str = ""                # the end of a failed command's output: why it failed
 
 
 class CommandRunner(Protocol):
@@ -56,9 +75,10 @@ class Discovery:
     commit: str
     commands: list[Command]
     problems: list[str]
+    skipped: list[dict[str, str]] = field(default_factory=list)      # manifests and CI lines not proposed, with the reason
 
     def to_record(self) -> dict[str, Any]:
-        return {"commit": self.commit, "problems": self.problems,
+        return {"commit": self.commit, "problems": self.problems, "skipped": self.skipped,
                 "commands": [{"kind": c.kind, "argv": c.argv, "source": c.source, "status": c.status,
                               "evidence": c.evidence} for c in self.commands]}
 
@@ -69,7 +89,18 @@ class Discovery:
         return [c for c in self.commands if c.kind == kind and (status is None or c.status == status)]
 
 
+AUXILIARY = frozenset({"example", "examples", "demo", "demos", "script", "scripts", "doc", "docs", "tools", "benchmark",
+                       "benchmarks", "fuzz", "fuzzing", "third_party", "thirdparty", "extern", "external", "deps",
+                       "dependencies"})
+_MANIFESTS = frozenset({"package.json", "pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg", "pom.xml", "build.gradle",
+                        "build.gradle.kts", "go.mod", "Cargo.toml", "CMakeLists.txt", "Makefile", "makefile", "GNUmakefile"})
+_MAKEFILES = ("Makefile", "makefile", "GNUmakefile")
+_PY_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
+
+
 def _add(out: list[Command], kind: str, argv: Sequence[str], source: str) -> None:
+    if argv[0] == "make" and "-C" not in argv:
+        argv = ["make", "-C", ".", *argv[1:]]
     c = Command(kind, list(argv), source)
     if all(x.key() != c.key() for x in out):
         out.append(c)
@@ -81,14 +112,22 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
     files = set(_git(rootp, "ls-files", "-z").split("\0")) - {""}
     out: list[Command] = []
     problems: list[str] = []
+    skipped: list[dict[str, str]] = []
 
     def text(p: str) -> str:
         return (rootp / p).read_text("utf-8", "replace")
 
-    for p in sorted(files):
+    def is_ci(p: str) -> bool:
+        return p == ".gitlab-ci.yml" or p.startswith(".github/workflows/")
+    rooted = bool(files & _MANIFESTS)
+    for p in sorted(files, key=lambda p: (is_ci(p), p.count("/"), p)):
         name = p.rsplit("/", 1)[-1]
         d = p.rsplit("/", 1)[0] if "/" in p else "."
         if "node_modules/" in p or "/vendor/" in p or p.startswith("vendor/"):
+            continue
+        if rooted and name in _MANIFESTS and d != "." and set(d.lower().split("/")) & AUXILIARY:
+            if name != "CMakeLists.txt":
+                skipped.append({"source": p, "reason": "auxiliary directory; the repository has a manifest at its root"})
             continue
         try:
             if name == "package.json":
@@ -111,13 +150,13 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                     run = ["uv", "run", *cwd, "--frozen"]
                 else:
                     run = ["python", "-m"]
-                    _add(out, "INSTALL", ["python", "-m", "pip", "install", "-e", d], p)
+                    _add(out, "INSTALL", ["python", "-m", "pip", "install", "--no-build-isolation", "-e", d], p)
                 if "pytest" in tool or any("pytest" in json.dumps(v) for v in
                                            (t.get("project", {}).get("optional-dependencies", {}),
                                             t.get("dependency-groups", {}))):
                     _add(out, "TEST", [*run, "pytest", "-q"] if run[0] == "uv" else ["python", "-m", "pytest", "-q"], p)
                 if "build-system" in t:
-                    _add(out, "BUILD", ["uv", "build", *cwd] if run[0] == "uv" else ["python", "-m", "build", d], p)
+                    _add(out, "BUILD", ["uv", "build", *cwd] if run[0] == "uv" else ["python", "-m", "build", "--no-isolation", d], p)
                 if "importlinter" in tool:
                     _add(out, "LINT", [*run, "lint-imports"], p)
             elif name in ("pytest.ini", "tox.ini", "setup.cfg") and "[pytest]" in text(p) or \
@@ -139,81 +178,175 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                     _add(out, "BUILD", ["cargo", "build", "--manifest-path", p], p)
                     _add(out, "TEST", ["cargo", "test", "--manifest-path", p], p)
             elif name == "CMakeLists.txt" and d == ".":
-                _add(out, "BUILD", ["cmake", "-S", ".", "-B", "build"], p)
-                _add(out, "BUILD", ["cmake", "--build", "build"], p)
+                opts, where = _cmake_options(files, text)
+                _add(out, "BUILD", ["cmake", "-S", ".", "-B", "build", *opts], p + (f" with the options of {where}" if opts
+                                                                                    else ""))
+                _add(out, "BUILD", ["cmake", "--build", "build", "--parallel", "2"], p)
                 if re.search(r"\benable_testing\s*\(|\badd_test\s*\(|\bctest\b", text(p), re.I):
-                    _add(out, "TEST", ["ctest", "--test-dir", "build", "--output-on-failure"], p)
-            elif name in ("Makefile", "makefile", "GNUmakefile"):
-                targets = set(re.findall(r"^([A-Za-z][\w.-]*)\s*:(?!=)", text(p), re.M))
-                for tgt, kind in (("all", "BUILD"), ("build", "BUILD"), ("test", "TEST"), ("check", "TEST"),
-                                  ("lint", "LINT")):
+                    _add(out, "TEST", ["ctest", "--test-dir", "build", "--output-on-failure", "--no-tests=error"], p)
+            elif name in _MAKEFILES:
+                targets = _targets(text(p))
+                for tgt, kind in (("all", "BUILD"), ("build", "BUILD"), ("test", "TEST"),
+                                  ("check", _check_kind(targets)), ("lint", "LINT")):
                     if tgt in targets:
                         _add(out, kind, ["make", "-C", d, tgt], p)
-            elif p.startswith(".github/workflows/") and name.endswith((".yml", ".yaml")):
-                wf = yaml.safe_load(text(p)) or {}
-                for job, spec in (wf.get("jobs") or {}).items():
-                    for i, step in enumerate((spec or {}).get("steps") or []):
-                        run = (step or {}).get("run")
-                        if isinstance(run, str):
-                            _ci_commands(out, run, f"{p}#jobs.{job}.steps[{i}]")
-            elif name == ".gitlab-ci.yml":
-                ci = yaml.safe_load(text(p)) or {}
-                for job, spec in ci.items():
-                    if isinstance(spec, dict):
-                        for i, line in enumerate(spec.get("script") or []):
-                            if isinstance(line, str):
-                                _ci_commands(out, line, f"{p}#{job}.script[{i}]")
+            elif is_ci(p) and name.endswith((".yml", ".yaml")):
+                for where, script, cwd in _ci_scripts(p, text(p), skipped):
+                    _ci_commands(out, script, where, cwd, files, text, skipped)
         except (ValueError, yaml.YAMLError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
             problems.append(f"{p}: {type(e).__name__}: {str(e)[:200]}")
+    if not any(c.kind == "TEST" for c in out) and (tests := sorted(p for p in files if _PY_TEST.search(p))):
+        _add(out, "TEST", ["python", "-m", "pytest", "-q"], f"{tests[0]} (test files, no configured test command)")
     if not any(c.kind == "TEST" for c in out):
         problems.append("no test command discovered")
-    return Discovery(full, out, problems)
+    return Discovery(full, out, problems, skipped)
+
+
+def _targets(makefile: str) -> set[str]:
+    return set(re.findall(r"^([A-Za-z][\w.-]*)\s*:(?!=)", makefile, re.M))
+
+
+def _check_kind(targets: set[str]) -> str:
+    """`check` is the GNU name of the test target; beside a `test` target it is the linters."""
+    return "LINT" if "test" in targets else "TEST"
 
 
 _CI_TEST = re.compile(r"\b(pytest|go test|cargo test|npm (run )?test|yarn test|pnpm test|ctest|mvn\b.*\btest\b|"
                       r"gradlew?\b.*\btest\b|make (test|check))\b")
 _CI_BUILD = re.compile(r"\b(go build|cargo build|npm run build|yarn build|pnpm build|cmake --build|mvn\b.*\bpackage\b|"
                        r"make( all| build)?$)")
+_CI_TOOLS = frozenset({"pytest", "python", "python3", "go", "cargo", "npm", "yarn", "pnpm", "ctest", "cmake", "mvn", "./mvnw",
+                       "gradle", "./gradlew", "make", "uv", "poetry", "hatch"})
+_OTHER_OS = re.compile(r"windows|macos|bsd", re.I)
+_SHELL = "|;&><`$"
 
 
-def _ci_commands(out: list[Command], script: str, source: str) -> None:
-    for line in script.splitlines():
+def _ci_scripts(path: str, body: str, skipped: list[dict[str, str]]) -> list[tuple[str, str, str]]:
+    """(source, script, working directory) of every shell step of the CI file's Linux jobs."""
+    doc = yaml.safe_load(body) or {}
+    out = []
+    if path == ".gitlab-ci.yml":
+        for job, spec in doc.items():
+            if isinstance(spec, dict):
+                lines = [x for x in spec.get("script") or [] if isinstance(x, str)]
+                out.append((f"{path}#{job}.script", "\n".join(lines), "."))      # one shell runs them all
+        return out
+    for job, spec in (doc.get("jobs") or {}).items():
+        spec = spec or {}
+        matrix = (spec.get("strategy") or {}).get("matrix")
+        on = f"{spec.get('runs-on')} {json.dumps(matrix, default=str) if '${{' in str(spec.get('runs-on')) else ''}"
+        if _OTHER_OS.search(on) and not re.search("ubuntu|linux", on, re.I):
+            skipped.append({"source": f"{path}#jobs.{job}", "reason": f"runs on {str(spec.get('runs-on'))[:60]}, not Linux"})
+            continue
+        base = ((spec.get("defaults") or {}).get("run") or {}).get("working-directory") or "."
+        for i, step in enumerate(spec.get("steps") or []):
+            if isinstance((step or {}).get("run"), str):
+                out.append((f"{path}#jobs.{job}.steps[{i}]", step["run"], str(step.get("working-directory") or base)))
+    return out
+
+
+def _cmake_options(files: set[str], text: Any) -> tuple[list[str], str]:
+    """The `-D` options more than half of the repository's Linux CI configure lines share. An option whose value the CI file
+    computes (`${{ matrix.x }}`) or a toolchain option (CMAKE_...) belongs to one job, not to the project."""
+    lines: list[tuple[str, set[str]]] = []
+    for p in sorted(files):
+        if not p.startswith(".github/workflows/") and p != ".gitlab-ci.yml" or not p.endswith((".yml", ".yaml")):
+            continue
+        try:
+            scripts = _ci_scripts(p, text(p), [])
+        except (yaml.YAMLError, AttributeError, TypeError):
+            continue
+        for where, script, _cwd in scripts:
+            for line in re.split(r"\n|&&|;", re.sub(r"\\\\?\n", " ", script)):
+                if re.match(r"\s*cmake\s", line) and "--build" not in line and "--install" not in line and "-D" in line:
+                    lines.append((where, set(re.findall(r"-D\s*([A-Za-z_]\w*(?::\w+)?=[\w./+-]+)(?=\s|$)", line))))
+    # the sandbox has no network: a project's own option for downloads is OFF, so configuring uses what the tree carries or fails
+    offline = sorted({f"{o}=OFF" for p in files if p.endswith((".cmake", "CMakeLists.txt")) for o in
+                      re.findall(r"\boption\s*\(\s*(\w*ALLOW_DOWNLOADS?\w*)", text(p))})
+    share = sorted({o for _w, os in lines for o in os if not o.startswith("CMAKE_")
+                    and 2 * sum(o in x for _w2, x in lines) > len(lines)})
+    share = [o for o in share if o.split("=")[0].split(":")[0] not in {x[:-4] for x in offline}]
+    return [f"-D{o}" for o in share + offline], f"{len(lines)} CI configure lines" if share else "the offline sandbox"
+
+
+def _ci_commands(out: list[Command], script: str, source: str, cwd: str, files: set[str], text: Any,
+                 skipped: list[dict[str, str]]) -> None:
+    for line in re.sub(r"\\\n", " ", script).splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or any(ch in line for ch in "|;&><`$"):
-            continue                    # only plain single commands; shell pipelines are not rewritten
+        if not line or line.startswith("#"):
+            continue
+        if m := re.fullmatch(r"cd\s+([\w./-]+)", line):
+            cwd = _join(cwd, m[1])
+            continue
+        if re.search(r"(^|&&|;)\s*cd\s", line):
+            cwd = "?"                       # a `cd` inside a compound line: where the rest of the step runs is not known
+        if any(ch in line for ch in _SHELL):
+            continue                        # only plain single commands; shell pipelines are not rewritten
         try:
             argv = shlex.split(line)
         except ValueError:
             continue
-        if _CI_TEST.search(line):
-            _add(out, "TEST", argv, source)
-        elif _CI_BUILD.search(line):
-            _add(out, "BUILD", argv, source)
+        kind = "TEST" if _CI_TEST.search(line) else "BUILD" if _CI_BUILD.search(line) else None
+        if kind is None:
+            continue
+        why = None
+        if argv[0] not in _CI_TOOLS:
+            why = f"{argv[0]} is not a build or test tool that runs from a checkout"
+        elif argv[0] in ("cmake", "ctest") and "CMakeLists.txt" in files:
+            why = "a variant of the build of the root CMakeLists.txt"
+        elif cwd == "?" or cwd.startswith(("/", "..")):
+            why = "its working directory is not a directory of the checkout"
+        if why:
+            skipped.append({"source": source, "reason": f"{line[:120]}: {why}"})
+            continue
+        if argv[0] == "make" and argv[1:] == ["check"]:
+            mk = next((m for m in _MAKEFILES if _join(cwd, m) in files), None)
+            kind = _check_kind(_targets(text(_join(cwd, mk)))) if mk else kind
+        _add(out, kind, argv if cwd == "." else ["make", "-C", cwd, *argv[1:]] if argv[0] == "make" and "-C" not in argv
+             else ["env", "-C", cwd, *argv], source)
+
+
+def _join(cwd: str, rel: str) -> str:
+    return "?" if cwd == "?" else posixpath.normpath(posixpath.join(cwd, rel))
 
 
 def validate(discovery: Discovery, runner: CommandRunner, root: str | Path, *, timeout_s: int = 1800,
              kinds: Sequence[str] = ("INSTALL", "BUILD", "TEST")) -> Discovery:
-    """Run each discovered command of `kinds` once, in order (installs first), through the sandboxed runner."""
+    """Run each discovered command of `kinds` once, in order (installs first, tests last), through the sandboxed runner. A
+    runner with `run_all` runs them in ONE sandbox on one scratch copy, so a test finds what the install and build made."""
     rootp = Path(root).resolve()
     checkout_state(rootp, discovery.commit)
-    order = {k: i for i, k in enumerate(("INSTALL", "BUILD", "TEST", "LINT"))}
-    for c in sorted(discovery.commands, key=lambda c: order[c.kind]):
-        if c.kind not in kinds:
-            continue
-        declared = getattr(runner, "isolation", None)
-        if declared is not None and declared not in SANDBOX_ISOLATION:      # known beforehand: nothing is executed
-            c.status, c.evidence = "REFUSED", {"isolation": declared,
-                                               "reason": f"isolation {declared!r} is not a sandbox"}
-            continue
-        r = runner.run(c.argv, cwd=str(rootp), commit=discovery.commit, timeout_s=timeout_s)
+    todo = run_order(discovery, kinds)
+    if not todo:
+        return discovery
+    declared = getattr(runner, "isolation_for", lambda _argvs, _root: getattr(runner, "isolation", None))(
+        [c.argv for c in todo], rootp)
+    if declared is not None and declared not in SANDBOX_ISOLATION:          # known beforehand: nothing is executed
+        for c in todo:
+            c.status, c.evidence = "REFUSED", {"isolation": declared, "reason": f"isolation {declared!r} is not a sandbox"}
+        return discovery
+    together = getattr(runner, "run_all", None)
+    if together is not None:
+        got = list(together([c.argv for c in todo], cwd=str(rootp), commit=discovery.commit, timeout_s=timeout_s))
+        if len(got) != len(todo):
+            raise ValidationError(f"the command runner answered {len(got)} of {len(todo)} commands")
+    else:
+        got = (runner.run(c.argv, cwd=str(rootp), commit=discovery.commit, timeout_s=timeout_s) for c in todo)
+    for c, r in zip(todo, got):
         ev = {"exit_code": r.exit_code, "duration_s": r.duration_s, "output_digest": r.output_digest,
-              "isolation": r.isolation, "timed_out": r.timed_out}
+              "isolation": r.isolation, "timed_out": r.timed_out, **({"log_tail": r.log_tail} if r.log_tail else {})}
         if r.isolation not in SANDBOX_ISOLATION:
             c.status, c.evidence = "REFUSED", {**ev, "reason": f"isolation {r.isolation!r} is not a sandbox"}
             continue
         c.status = "VALIDATED" if r.exit_code == 0 and not r.timed_out else "FAILED"
         c.evidence = ev
     return discovery
+
+
+def run_order(discovery: Discovery, kinds: Sequence[str] = ("INSTALL", "BUILD", "TEST")) -> list[Command]:
+    """The commands of `kinds` in the order they have to run: installs, builds, tests, linters; else as discovered."""
+    order = {k: i for i, k in enumerate(("INSTALL", "BUILD", "TEST", "LINT"))}
+    return sorted((c for c in discovery.commands if c.kind in kinds), key=lambda c: order[c.kind])
 
 
 def validated_commands(discovery: Discovery | Mapping[str, Any], kind: str) -> list[list[str]]:
@@ -223,5 +356,5 @@ def validated_commands(discovery: Discovery | Mapping[str, Any], kind: str) -> l
     return [c["argv"] for c in rec["commands"] if c["kind"] == kind and c["status"] == "VALIDATED"]
 
 
-__all__ = ["Command", "CommandRunner", "Discovery", "KINDS", "RunOutcome", "SANDBOX_ISOLATION", "discover", "validate",
+__all__ = ["Command", "CommandRunner", "Discovery", "KINDS", "RunOutcome", "SANDBOX_ISOLATION", "discover", "run_order", "validate",
            "validated_commands"]

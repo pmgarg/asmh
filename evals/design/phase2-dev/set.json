@@ -1,0 +1,17 @@
+{
+ "id": "phase2-design-dev",
+ "version": 1,
+ "purpose": "DEVELOPMENT",
+ "note": "Development cases, written by the implementation. They are no acceptance or held-out set: whoever tunes a design prompt may read them.",
+ "cases": {
+  "ambiguous-retention": "sha256:9ebfd17ba82e29a8a10d2316bfad0986e4432ec9d7f6aa5faaf4f100f3e76432",
+  "api-spec-orders": "sha256:02fe34cb4fbea26144ed726add2f769a15ee4ccbd04688753006cf2346ab7d2c",
+  "conflicting-limits": "sha256:fe2de4e3ac14ec7b86b53de052c3175cfb3ef628140771c86a91a2309017bb6e",
+  "derived-export": "sha256:72bb956cc0eeb42198405d064bd86508b41f5ffbf6945db44721d60624e65806",
+  "numeric-median": "sha256:8e74400e9d54bb8168bb4f240838c7031a5e494ed147be0549491ce5f966d511",
+  "pdf-policy": "sha256:bb15aebd430668e752151bb00639e99e259ef0e292beec55493575ba8fe69e71",
+  "telecom-attach": "sha256:b080d276963ed495d3bb65d90f7bce6f1f3e277d2a9d065cfe5ccc278aa63cfe",
+  "web-expenses": "sha256:64c0f13d624d57fde092c18f0bbd6eba0f6368e7aa253e8eccec693e6d53d895",
+  "web-form": "sha256:d56200fbffd9321a9108921c9c773dd1d3c5b177305b6da2233db1293bd9871b"
+ }
+}

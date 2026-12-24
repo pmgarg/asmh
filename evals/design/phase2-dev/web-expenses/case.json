@@ -1,0 +1,206 @@
+{
+ "id": "web-expenses",
+ "set": "DEVELOPMENT",
+ "about": "A web service with a stored record: the record is built before the operation that writes it. Two quality targets, one missed, and a layering decision.",
+ "request": "An employee sends an expense, the expense is stored, and a manager reads the list of expenses.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "List expenses",
+   "statement": "A manager reads the list of expenses.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "a stored expense EXP-1 of 120 EUR",
+     "when": "a manager requests GET /expenses",
+     "then": "the response is HTTP 200 and lists EXP-1 with amount 120"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R2",
+   "title": "Store expenses",
+   "statement": "The service stores a submitted expense.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "an employee with a complete expense of 80 EUR",
+     "when": "the employee sends POST /expenses",
+     "then": "the response is HTTP 201 with the id of the new expense"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R3",
+   "title": "Keep the record",
+   "statement": "The service keeps the record of each accepted expense.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R3.AC1",
+     "given": "an accepted expense EXP-2 of 80 EUR",
+     "when": "a client requests GET /expenses/EXP-2",
+     "then": "the response is HTTP 200 with amount 80"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "N1",
+   "title": "No import cycles",
+   "statement": "The service has no import cycles.",
+   "kind": "NON_FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "N1.AC1",
+     "given": "a running service with one stored expense",
+     "when": "a manager requests GET /expenses twice",
+     "then": "both answers list the same expense"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ],
+   "target": {
+    "characteristic": "maintainability",
+    "target": "import cycles <= 0 count",
+    "verdict": "PASS"
+   }
+  },
+  {
+   "key": "N2",
+   "title": "Few modules",
+   "statement": "The service is one Python module at most.",
+   "kind": "NON_FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "N2.AC1",
+     "given": "a running service with two stored expenses",
+     "when": "a manager requests GET /expenses",
+     "then": "both expenses are listed once"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ],
+   "target": {
+    "characteristic": "maintainability",
+    "target": "python modules <= 1 count",
+    "verdict": "FAIL"
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "title": "Storage below the service",
+   "checks": [
+    {
+     "kind": "LAYERING",
+     "rule": {
+      "layers": [
+       {
+        "name": "service",
+        "modules": [
+         "server"
+        ]
+       },
+       {
+        "name": "storage",
+        "modules": [
+         "store"
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "domain": [
+   "WEB_SAAS"
+  ],
+  "interfaces": {
+   "list": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /expenses"
+    }
+   },
+   "submit": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "operation": "^POST /expenses"
+    }
+   },
+   "record": {
+    "kind": [
+     "DATA_ENTITY"
+    ],
+    "criteria": [
+     "R3.AC1"
+    ],
+    "signature": {
+     "entity": "(?i)expense"
+    }
+   }
+  },
+  "order": [
+   [
+    "record",
+    "submit"
+   ]
+  ],
+  "levels": {
+   "R1.AC1": [
+    "UNIT",
+    "INTEGRATION"
+   ]
+  }
+ }
+}
