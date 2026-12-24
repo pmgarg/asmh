@@ -143,7 +143,17 @@ def hold_store_lock(store: Any, seconds: float) -> threading.Thread:
 # ------------------------------------------------------------------------------------------------------ the world
 def world(tmp_path, registry) -> tuple[Run, Paced]:
     w = Run(tmp_path, registry)
-    assert w.allow(99).body["decision"] == "ALLOW"          # warm: the run's limit bound, validators, the decision point
+    # warm: the run's limit bound, validators, the decision point. The first decision of a fresh plane also loads them,
+    # and on a slow CI runner it can miss the 0.25 s decision deadline (precheck CI 51504193197 shard 16): that is the
+    # engine's fail-closed platform DENY (CR-0033: not counted, reset by the next decision), never an ALLOW. Up to three
+    # distinct warm-up requests (below the five-platform-DENY run limit); every one that is not ALLOW must be exactly
+    # that fail-closed DENY, and the run must reach an ALLOW before the test itself starts.
+    for i in (99, 98, 97):
+        body = w.allow(i).body
+        if body["decision"] == "ALLOW":
+            break
+        assert body["decision"] == "DENY" and list(body.get("reasons") or [])[:1] == ["fail_closed"], body
+    assert body["decision"] == "ALLOW", body
     eng = w.p.cp.policy_engine
     paced = Paced(eng.store)
     eng.store = paced
@@ -648,3 +658,21 @@ def test_a_decision_without_a_request_key_committed_late_is_superseded_in_the_lo
     assert logged[1]["supersedes"]["decision_id"] == logged[0]["decision_id"]
     assert eng.run_decisions(run) == fresh.run_decisions(run)
     db.close()
+
+
+def test_composing_the_run_endpoints_folds_the_decision_log_before_any_request(tmp_path, base_registry):
+    """Checkpoint 30 (precheck CI 51504193197): the plane folds its durable decision log into the decision point when
+    it composes the run endpoints, so a fresh or restarted plane's first permission request does not also pay for the
+    decisions logged since inside its 0.25 s decision deadline. A second plane on the same store (a restart) whose
+    decision point is behind the log has folded every logged decision once its run endpoints are composed, before it
+    answers anything."""
+    w = Run(tmp_path, base_registry)
+    p2 = _plane(tmp_path / "plane.db", w.clock, base_registry)
+    eng = p2.cp.policy_engine
+    for i in (11, 12, 13):                                  # logged by the first plane after the second one started
+        assert w.allow(i).body["decision"] in ("ALLOW", "DENY")
+    with w.p.store.read() as u:
+        last = max(ev.seq for ev in u.events.since(0) if ev.type == "policy.decided")
+    assert eng._seq < last                                  # the second plane's decision point is behind the log
+    _endpoints(p2)
+    assert eng._seq >= last                                 # folded at composition, before any request
