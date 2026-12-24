@@ -192,6 +192,24 @@ def test_a_tie_goes_to_the_owner_whose_grant_allows_one_more_alternative():
     assert len(alternative_task(p)) == 2                                                   # one more round, by the owner
 
 
+def test_a_changed_basis_ends_the_selection_until_it_is_compared_again():                  # AT-FR-AC-13 (FA-J02-g, -h)
+    """The weights come from the owner's basis alone; a reviewed selection made on an older basis opens nothing."""
+    p, c = designing(risk="MEDIUM")
+    both(p, submission(p, one(c)), submission(p, two(c)))
+    (cmp1,) = comparisons(p)
+    p.grant(asks(p, cmp1.entity_id)[0].entity_id, IF.REVIEWER)
+    clean = p07(p)
+    assert not any("architect" in f and "checks" not in f for f in clean), clean
+    for who in (AGENT, IF.REVIEWER):
+        with pytest.raises(PolicyDenied):
+            p.cp.set_architecture_basis(p.prj, weights={**ZERO, "PERFORMANCE": 1}, actor=who)
+    assert p07(p) == clean
+    p.cp.set_architecture_basis(p.prj, weights={**ZERO, "COST": 1}, actor=IF.OWNER)
+    assert any("basis" in f for f in p07(p)), p07(p)
+    step(p)
+    assert len(comparisons(p)) == 2 and any("not REVIEWED" in f for f in p07(p))           # compared again, and reviewed again
+
+
 def test_an_alternative_task_without_another_design_is_the_owners():
     p, c = designing(risk="MEDIUM")
     commit(p, submission(p, one(c)))
