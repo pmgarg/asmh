@@ -194,7 +194,7 @@ def brownfield_script(change_seq: int, planned: list):
 def changed_body(d: dict) -> dict:
     """The new version's draft body: the approved requirement's whole content (criteria, prohibitions, NFR target,
     dependencies) with the second request added to its statement. KVM 51647524400 picked the requirement carrying the
-    request's prohibitions (requirement ids are time ordered, so the pick varies by run); a body without them left
+    request's prohibitions (requirement ids are time ordered, so the pick varied by run); a body without them left
     S6.a-c uncovered and the spec submit was refused (CR-0021), which is the coverage check working, not a defect."""
     body = {k: d.get(k) for k in ("title", "kind", "priority", "source_refs", "assumption_ids")}
     body["statement"] = d["statement"] + SECOND_REQUEST
@@ -217,8 +217,12 @@ def second_request(p) -> dict:
     # a delivered requirement that no protected test is bound to (its criteria are verified as further criteria of the
     # design's joint obligation): a protected test bound to a superseded version is not re-authored (not covered)
     bound = {str(t.get("criterion") or "").rsplit(".", 1)[0] for t in _protected_tests(p)["tests"]}
-    # the hardest pick first (a requirement carrying prohibitions), so every run exercises the same change
-    old = sorted((r for r in approved if r.entity_id not in bound), key=lambda r: not r.data.get("prohibitions"))[0]
+    # a requirement without prohibitions, so every run makes the same change: a mandatory prohibition is a critical
+    # item of the runtime manifest's JUDGED source review, so changing one leaves the slice template inexact and the
+    # operator leaves the new manifest to a human QA (CR-0012 amendment 3), which a $0 unattended run never has (local
+    # E05 on 9471d1b1 waited 200 rounds on "no ACTIVE runtime manifest bound to the current requirements")
+    free = [r for r in approved if r.entity_id not in bound]
+    old = ([r for r in free if not r.data.get("prohibitions")] or free)[0]
     d = thaw(old.data)
     elic = max(p.tasks("ELICITATION"), key=lambda t: t.last_seq)
     task = {**thaw(elic.data), "id": elic.entity_id}
