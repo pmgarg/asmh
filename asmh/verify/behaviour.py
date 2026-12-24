@@ -698,15 +698,14 @@ def _timing(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> 
     return r["verdict"], r["why"]
 
 
-def answers_to(on: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> list[float] | None:
-    """The time of every answer to the message ``on`` that has its status (a success when it states none); None when a request for it
-    has no answer, or such an answer was not measured to its end."""
+def answers_to(on: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> tuple[list[float], int] | None:
+    """(the time of every answer to the message ``on``, whatever its status; how many of them have the status ``on`` states, or a
+    success when it states none). None when a request for it has no answer, or an answer was not measured to its end."""
     sent = [x for x in exchanges if _matches(on, x)]
-    mine = [x for x in sent if _answered_as(on, x)]
-    if any(x.get("status") is None for x in sent) or not all(
-            x.get("whole") is True and isinstance(x.get("ms"), (int, float)) and math.isfinite(x["ms"]) for x in mine):
+    if not all(x.get("status") is not None and x.get("whole") is True and isinstance(x.get("ms"), (int, float))
+               and math.isfinite(x["ms"]) for x in sent):
         return None
-    return [x["ms"] for x in mine]
+    return [x["ms"] for x in sent], sum(_answered_as(on, x) for x in sent)
 
 
 def _values(body: Any, name: str, depth: int = 0) -> set[str]:
