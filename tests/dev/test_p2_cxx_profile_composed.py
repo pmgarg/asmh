@@ -48,8 +48,12 @@ def test_a_good_library_passes_every_mandatory_check_and_reaches_the_end(store, 
 
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
-def test_a_memory_error_only_the_sanitizer_sees_is_refused(store, evidence, base_registry, tmp_path, library):  # noqa: F811
-    _p, rec, recs = _trial(store, evidence, base_registry, tmp_path, _defect(DEFECTS[C.ASAN]), 26)
+@pytest.mark.parametrize("hidden", [False, True], ids=["plain", "behind-a-spliced-switch"])
+def test_a_memory_error_only_the_sanitizer_sees_is_refused(store, evidence, base_registry, tmp_path, library, hidden):  # noqa: F811
+    files = _defect(DEFECTS[C.ASAN])
+    if hidden:                                                 # review 4, FV2: this trial ended DONE
+        files["src/numlib.cpp"] = files["src/numlib.cpp"].replace("int extra(int n)", '__attribute__((no_san\\\nitize("address"))) int extra(int n)')
+    _p, rec, recs = _trial(store, evidence, base_registry, tmp_path, files, 26)
     got = {c: x["outcome"] for c, x in recs[0]["test_plan"]["checks"].items()}
     assert got[C.ASAN] == "FAIL" and got[C.TSAN] == "PASS", recs[0]["problems"]
     assert {f["obligation_id"] for f in recs[0]["failures"]} <= {f"TP-P-{c}" for c in C.CHECKS}      # every test of the product passed

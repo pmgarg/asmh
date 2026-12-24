@@ -6,7 +6,8 @@ uninstrumented build compiles (``#ifdef __SANITIZE_ADDRESS__``). :func:`switches
 A candidate may not add any. One that already stood in the repository the owner accepted at intake, in the same file and on a line with
 the same text, is allowed and named in the result, so that a person sees it.
 
-The text is read in the compiler's order (:func:`_views`): lines are spliced first, with nothing in between, then a tokenizer finds the
+This is one more reason to refuse beside :mod:`asmh.verify.cxx_compiled`, which decides by what the compiler saw. It also reads what the
+checked build does not compile. The text is read in the compiler's order (:func:`_views`): lines are spliced first, with nothing in between, then a tokenizer finds the
 comments, strings and raw strings. Where the language mode decides the reading (raw strings, digit separators, trigraphs), only what is a
 comment in EVERY reading is left out: what cannot be read for certain counts as code. The same holds for an ``#include`` whose name a macro
 makes (every file of the tree may then be source) and for a word that macro arguments can be pasted to (:func:`_pasted`).
@@ -24,19 +25,20 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping
 
-_PROSE = (".md", ".rst", ".adoc", ".html", ".htm", ".svg", ".json", ".xml", ".yml", ".yaml")
+_PROSE = (".md", ".txt", ".rst", ".adoc", ".html", ".htm", ".svg", ".json", ".xml", ".yml", ".yaml")
 _SOURCE = re.compile(r"\.(?:c|cc|cpp|cxx|c\+\+|cp|h|hh|hpp|hxx|h\+\+|hp|inc|inl|ipp|ixx|tcc|tpp|txx|cppm|def|i|ii)$", re.I)
 _G = r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/)*"                     # what may stand between two tokens
 _SANITIZER = re.compile(
-    r"no_?sanitize|\b_*sanitize_(?:address|thread|undefined|memory|leak|coverage)\b|no_address_safety_analysis|disable_sanitizer|\b__(?:asan|lsan|tsan|ubsan|sanitizer)_\w+|\b__SANITIZE_\w+"
+    r"no_?sanitize|no_address_safety_analysis|disable_sanitizer|\b__(?:asan|lsan|tsan|ubsan|sanitizer)_\w+|\b__SANITIZE_\w+"
     r"|\b(?:address|thread|leak|undefined_behavior|memory|hwaddress)_sanitizer\b|\bAnnotate(?:Ignore|BenignRace)\w*"
     r"|\bANNOTATE_(?:IGNORE|BENIGN)\w*"
     # what only the check's own container shows a running product: its option variables, its libraries, its report folder
     r"|(?:ASAN|LSAN|TSAN|UBSAN)_OPTIONS|\blib(?:asan|lsan|tsan|ubsan)\b|\"/san\b|/proc/[^/\s\"]+/(?:maps|smaps|map_files|environ)\b|-finput-charset")
+_ATTRIBUTE = re.compile(r"\w*(?:no_?sanitize|no_address_safety|disable_sanitizer|optimize|optnone)")       # what is a switch only as an attribute
 _DIAGNOSTIC = re.compile(rf"\bdiagnostic{_G},?{_G}(?:ignored|warning)\b(?P<what>[^\n]*)")
 _HEADER = re.compile(rf"\bGCC{_G}system_header\b|^\s*#\s*(?:line\s+)?\d+\s+\"[^\"\n]*\"(?:\s+[1-4])*\s+3\b|-isystem\b|-idirafter\b|\bC(?:PLUS)?_INCLUDE_PATH\b"
                      r"|include_directories\s*\([^)]*\bSYSTEM\b|SYSTEM_INCLUDE_DIRECTORIES\b|\badd_library\s*\([^)]*\bIMPORTED\b|\bSYSTEM\s+(?:ON|TRUE|YES|1)\b|-finput-charset"
-                     rf"|\bGCC{_G}optimize\b|\b__?optimize__?{_G}\(|\boptimize{_G}\({_G}\"|\boptnone\b", re.M)
+                     rf"|\bGCC{_G}optimize\b|\b__?optimize__?{_G}\(|\boptimize{_G}\({_G}\"|\boptnone\b|\b__OPTIMIZE(?:_SIZE)?__\b|\b__NO_INLINE__\b", re.M)
 _WARNING = re.compile(r"-W([a-z][a-z0-9+-]*)")
 _DEFINE = re.compile(rf"^{_G}#{_G}define{_G}(\w+)(\([^)]*\))?([^\n]*)", re.M)
 _WORD = re.compile(r"[A-Za-z_]\w*")
@@ -165,6 +167,17 @@ def _arguments(t: _Text, named: Callable[[str], bool]) -> Iterator[tuple[str, in
         yield m[1], m.end(), end
 
 
+def _meant(t: _Text, m: re.Match) -> bool:
+    """Whether a word that is a switch only as an attribute stands in one, in a macro or in a build file: a function or variable may be
+    called so too. What the compiler made of it decides in any case (:mod:`asmh.verify.cxx_compiled`)."""
+    if _ATTRIBUTE.match(m[0]) is None or not (_SOURCE.search(t.path) or t.path.lower().endswith(_PROSE) and not t.path.lower().endswith("cmakelists.txt")):
+        return True
+    start = max(t.text.rfind(c, 0, m.start()) for c in ";{}") + 1
+    line = t.text.rfind("\n", 0, m.start()) + 1
+    return re.search(r"attribute|\[\s*\[|<:\s*<:|declspec", t.text[start:m.start()]) is not None or \
+        re.match(rf"{_G}#{_G}(?:define|pragma)\b", t.text[line:]) is not None
+
+
 class _Paste:
     """Which of ``words`` the pieces of one macro use can be pasted to."""
 
@@ -251,7 +264,7 @@ def switches(files: Mapping[str, str], *, static: bool, defects: Iterable[str] =
     """{(path, line text): how often} of every line that can switch the check off: a static analysis (``static``, by the names of its
     ``defects``) or a sanitizer. ``files``: path -> text."""
     read = {p: _read(p, t) for p, t in files.items()}
-    prose = {p for p in read if p.lower().endswith(_PROSE)}
+    prose = {p for p in read if p.lower().endswith(_PROSE) and p.rsplit("/", 1)[-1].lower() != "cmakelists.txt"}
     code = [t for p, views in read.items() if p not in prose for t in views]
     if prose and not any(_MADE_INCLUDE.search(t.text) for t in code):          # else each of them may be source
         names = {n for n in {p.rsplit("/", 1)[-1] for p in prose} if any(n in t.text for t in code)}
@@ -286,12 +299,12 @@ def switches(files: Mapping[str, str], *, static: bool, defects: Iterable[str] =
         for t in views:
             spans = list(pasted.get(id(t), ()))
             if static:
-                spans += [m.span() for m in _HEADER.finditer(t.text)]
+                spans += [m.span() for m in _HEADER.finditer(t.text) if _meant(t, m)]
                 spans += [m.span() for m in _DIAGNOSTIC.finditer(t.text) if _silences(m["what"], defects)]
                 spans += [m.span() for m in _LONE.finditer(t.text)] if made else \
                     [m.span() for x in re.finditer(rf"^{_G}#{_G}(?:pragma|define)[^\n]*|_Pragma[^\n]*", t.text, re.M) for m in _LONE.finditer(t.text, *x.span())]
             else:
-                spans += [m.span() for m in _SANITIZER.finditer(t.text)]
+                spans += [m.span() for m in _SANITIZER.finditer(t.text) if _meant(t, m)]
             rows = {(bisect_right(t.starts, a), bisect_right(t.starts, max(a, b - 1))): t.line(a, b) for a, b in spans}
             if macros:
                 rows |= {(i, i): (t.path, x) for i, x in enumerate(t.rows, 1) if (i, i) not in rows and uses(x)}

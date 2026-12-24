@@ -137,9 +137,11 @@ class CliSandbox:
     artifact: str | None = None
     mutant: object = None            # level 3 (asmh.verify.native_verify): the controller's one mutated file
     # decision 7 (asmh.verify.cxx_profile): {"self_spec": compiler switches, "env": {...}}; every gcc driver of the session then
-    # adds the switches after the command's own ones, and sanitizer reports are written to the session's ``san`` folder
+    # adds the switches after the command's own ones, and sanitizer reports are written to the session's ``san`` folder. With "recorder"
+    # (a script) every compiler program starts through it and it writes to /cc, the session's ``cc`` folder, until ``take_records``
     instrument: Mapping | None = None
     _spec_path: str | None = None
+    _recording: bool = False
     _work: Path | None = None
     _src_digests: dict | None = None
     _installed: bool = False
@@ -179,20 +181,47 @@ class CliSandbox:
         if r.returncode != 0 or not head.startswith("/usr/") or specs.count(mark) != 1:
             raise ExecutorUnavailable("the toolchain image gives no compiler specs to instrument")
         old = specs.split(mark, 1)[1].split("\n", 1)[0]
-        specs = specs.replace(mark + old, mark + f"{old} {self.instrument['self_spec']}".strip(), 1)
+        recorder = self.instrument.get("recorder")
+        if recorder is not None:
+            (self._work / "recorder").write_text(recorder)
+            os.chmod(self._work / "recorder", 0o755)
+            self.folder("cc")
+            old, self._recording = old + " -wrapper /asmh-cc", True
+        specs = re.sub(re.escape(mark) + r"[^\n]*", lambda _m: mark + f"{old} {self.instrument['self_spec']}".strip(), specs, count=1)
         (self._work / "specs").write_text(specs)
         os.chmod(self._work / "specs", 0o644)
         (self._work / "san").mkdir()
         os.chmod(self._work / "san", 0o777)
         self._spec_path = head.rsplit("/", 1)[0] + "/specs"
 
+    def take_records(self, last: bool = False) -> Path:
+        """What the recorder wrote until now, in a folder that no container started from now on can write to. ``last``: nothing more is recorded,
+        and no container sees a folder for it."""
+        done = self._work / f"cc-{uuid.uuid4().hex[:8]}"
+        (self._work / "cc").rename(done)
+        self._recording = not last
+        if not last:
+            self.folder("cc")
+        return done
+
+    def folder(self, name: str) -> Path:
+        """An empty folder of the session that a container may write to."""
+        (self._work / name).mkdir()
+        os.chmod(self._work / name, 0o777)
+        return self._work / name
+
     def _run(self, cmd: list[str], mounts: list[tuple[str, str, bool]], timeout: int = 120, env: Mapping | None = None,
-             workdir: str | None = None) -> subprocess.CompletedProcess:
+             workdir: str | None = None, trees: Mapping[str, Path] | None = None) -> subprocess.CompletedProcess:
+        """``mounts``: (folder of the session, path in the container, read-only). ``trees``: other frozen trees, by their place, read-only."""
         args = ["run", "--rm", "--name", f"asmh-{self.session}-{uuid.uuid4().hex[:6]}", *HARDENING, *LIMITS, "--tmpfs", "/tmp"]
         for sub, dest, ro in mounts:
             args += ["-v", f"{self._work / sub}:{dest}{':ro' if ro else ''}"]
+        for dest, root in sorted((trees or {}).items()):
+            args += ["-v", f"{Path(root).resolve()}:{dest}:ro"]
         if self._spec_path is not None:
             args += ["-v", f"{self._work / 'specs'}:{self._spec_path}:ro", "-v", f"{self._work / 'san'}:/san"]
+            if self.instrument.get("recorder") is not None:
+                args += ["-v", f"{self._work / 'recorder'}:/asmh-cc:ro", *(["-v", f"{self._work / 'cc'}:/cc"] if self._recording else [])]
             env = {**(env or {}), **self.instrument.get("env", {})}
         for k, v in (env or {}).items():
             args += ["-e", f"{k}={v}"]
