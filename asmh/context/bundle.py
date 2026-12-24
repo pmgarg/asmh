@@ -112,6 +112,9 @@ def exclusion_reason(item: CandidateItem, role: str, permitted: frozenset[str],
     return None
 
 
+_MODEL_KEYS = ("provider", "model_id", "model_version")
+
+
 def build_bundle(*, role: str, task_kind: str, model: Mapping[str, str], model_profile: Mapping[str, Any],
                  items: Sequence[CandidateItem], gateway_allows: Callable[[str], bool] = lambda dc: False,
                  canaries: Sequence[str] = (), bundle_id: str | None = None) -> Bundle:
@@ -119,7 +122,8 @@ def build_bundle(*, role: str, task_kind: str, model: Mapping[str, str], model_p
     routed provider (C19.3, workstream B); the default refuses everything, so a caller must supply it."""
     if (model_profile.get("provider"), model_profile.get("model_id"), model_profile.get("model_version")) != \
             (model.get("provider"), model.get("model_id"), model.get("model_version")):
-        raise ValidationError("model profile does not describe the routed model")
+        raise ValidationError(f"model profile {[model_profile.get(k) for k in _MODEL_KEYS]} does not describe the routed model "
+                              f"{[model.get(k) for k in _MODEL_KEYS]}")
     permitted = frozenset(model_profile.get("data_class_permissions") or ())
     kept: list[CandidateItem] = []
     excluded: list[Exclusion] = []

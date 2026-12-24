@@ -194,13 +194,14 @@ def _store():
 
 def test_the_table_must_pin_the_store_s_profiles_by_digest_and_model():
     st, digest = _store()
-    ok = entry(provider=PROFILE_DOC["provider"], model_id=PROFILE_DOC["model_id"],
+    ok = entry(provider=PROFILE_DOC["provider"], model_id=PROFILE_DOC["model_id"], version=PROFILE_DOC["model_version"],
                ref="art_01JF0000000000000000000001", digest=digest)
     RoutedModels(table(entries={"IMPLEMENTATION": ok}, data_class_providers={"SOURCE_CODE": [ok["provider"]]}),
                  data_classes_of=lambda t: ["SOURCE_CODE"], profiles=st)
     for bad, why in ((dict(ok, model_profile={"ref": "art_01JF0000000000000000000009", "digest": digest}),
                       "not in the profile store"),
                      (dict(ok, model_profile={"ref": ok["model_profile"]["ref"], "digest": PDIG}), "another digest"),
+                     (dict(ok, model_version="other-version"), "describes"),      # refused at every bundle otherwise
                      (dict(ok, model_id="other-model"), "describes")):
         with pytest.raises(ValidationError, match=why):
             RoutedModels(table(entries={"IMPLEMENTATION": bad}, data_class_providers={"SOURCE_CODE": [bad["provider"]]}),
