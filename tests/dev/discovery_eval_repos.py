@@ -30,18 +30,31 @@ def covered(d: dict) -> None:
     assert d["coverage"]["ratio"] == 1.0, d["coverage"]
 
 
-def check(repo: Path, commit: str, tmp: Path, producer, verifier) -> dict:  # noqa: F811
+def check(repo: Path, commit: str, tmp: Path, producer, verifier, defect: str | None = None) -> dict:  # noqa: F811
+    """`defect`: the one test that must fail, because the evaluation task planted the incident it finds."""
     d, got = index_and_run(repo, commit, tmp, producer, verifier)
     print("\n" + "\n".join(f"{k} {' '.join(a)} -> {o.exit_code} in {o.duration_s:.0f} s" for k, a, o in got))
     assert {"BUILD", "TEST"} <= {k for k, _a, _o in got}
-    assert [(a, o.exit_code, o.log_tail) for _k, a, o in got if o.exit_code or o.timed_out] == []
+    bad = [(k, a, o.exit_code, o.log_tail) for k, a, o in got if o.exit_code or o.timed_out]
+    if defect:
+        assert [b[0] for b in bad] == ["TEST"] and f"FAILED {defect}" in bad[0][3] and "1 failed" in bad[0][3], bad
+    else:
+        assert bad == []
     return d
+
+
+# the task whose start state is upstream's commit with a defect put in (evals/corpus/<task>/start); its reference solution takes it out
+INCIDENT = {"tenacity-backoff-incident": "tests/test_tenacity.py::TestWaitConditions::test_exponential_skips_power_after_reaching_max"}
 
 
 @pytest.mark.parametrize("task", UPSTREAM)
 def test_an_upstream_projects_discovered_commands_succeed(task, tmp_path, producer, verifier):  # noqa: F811
-    commit = eval_repository(task, tmp_path / "repo", cache=Path(os.environ["ASMH_EVAL_REPO_CACHE"]))
+    cache = Path(os.environ["ASMH_EVAL_REPO_CACHE"])
+    commit = eval_repository(task, tmp_path / "repo", cache=cache, solved=task in INCIDENT)
     covered(check(tmp_path / "repo", commit, tmp_path / "w", producer, verifier))
+    if task in INCIDENT:                                       # as the task starts: the project's own test names the planted defect
+        commit = eval_repository(task, tmp_path / "start", cache=cache)
+        covered(check(tmp_path / "start", commit, tmp_path / "s", producer, verifier, INCIDENT[task]))
 
 
 @pytest.fixture(scope="module")

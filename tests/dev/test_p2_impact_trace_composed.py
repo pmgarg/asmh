@@ -82,7 +82,7 @@ def test_a_deep_chain_and_its_requirement_are_found_through_the_plane(flow, tmp_
     (protected,) = {t for t in links["trace"][f.rid]["verified_by"] if not t.startswith("tests/")}
     assert protected in a["tests"] and {t for t in a["tests"] if t.startswith("tests/test_service.py::")} == {
         f"tests/test_service.py::test_{n}" for n in ("start_runs", "stop_idles", "reset")}
-    rec = [r for r in f.rows("impact_analysis") if r["candidate"] == deep][-1]
+    (rec,) = [r for r in f.rows("impact_analysis") if r["candidate"] == deep and r.get("report") == thaw(rep)]
     assert rec["trace"]["report"] == links["report"] == f.rows("trace_validation_report")[-1]["digest"]
     # ---- a change beside the chain names no requirement and, with every source known, is COMPLETE
     beside = _changed(work, base["commit"], *REPORT_ONLY)

@@ -16,8 +16,14 @@ What is proposed is what can run in a sandbox without network, from a clean chec
   build in a directory of its own and is not listed again;
 * CI: only plain commands of jobs that run on Linux, whose program is a known build or test tool. `cd` and
   `working-directory` are followed (`env -C DIR`);
-* Python: installs and builds use the installed back ends (`--no-build-isolation`, `--no-isolation`); a repository with
-  test files but no configured test command gets `python -m pytest -q`;
+* Python: the editable install uses the installed back ends (`--no-build-isolation`), the package build an isolated environment with
+  the back end versions the project itself asks for (the toolchain's pip takes them from its own wheels, never from the network); a
+  repository with test files but no configured test command gets `python -m pytest -q`;
+* uv: `uv sync --frozen` downloads the lock's files, so a package with a build system of its own is installed, built and tested with the
+  same pip, build and pytest commands as any other, and the uv commands are named under `skipped`. A uv workspace, or a project
+  without a build system, has only the uv commands;
+* Makefile: a target whose recipe starts a program from the developer's home directory (`~/...`, `$(HOME)/...`) cannot run from a
+  clean checkout and is named under `skipped`;
 * a manifest in an auxiliary directory (examples, scripts, docs, ...) is not the repository's build: with a root manifest it
   is listed under `skipped` with its reason, never silently dropped.
 
@@ -145,7 +151,11 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                 t = tomllib.loads(text(p))
                 tool = t.get("tool", {})
                 cwd = [] if d == "." else ["--directory", d]
-                if "uv" in tool or f"{d}/uv.lock".lstrip("./") in files:
+                uv = _uses_uv(files, t, d)
+                if uv and _pip_can(t):
+                    skipped.append({"source": p, "reason": f"uv sync, uv build, uv run: {UV_OFFLINE}"})
+                    uv = False
+                if uv:
                     _add(out, "INSTALL", ["uv", "sync", "--frozen", *cwd], p)
                     run = ["uv", "run", *cwd, "--frozen"]
                 else:
@@ -156,7 +166,7 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                                             t.get("dependency-groups", {}))):
                     _add(out, "TEST", [*run, "pytest", "-q"] if run[0] == "uv" else ["python", "-m", "pytest", "-q"], p)
                 if "build-system" in t:
-                    _add(out, "BUILD", ["uv", "build", *cwd] if run[0] == "uv" else ["python", "-m", "build", "--no-isolation", d], p)
+                    _add(out, "BUILD", ["uv", "build", *cwd] if run[0] == "uv" else ["python", "-m", "build", d], p)
                 if "importlinter" in tool:
                     _add(out, "LINT", [*run, "lint-imports"], p)
             elif name in ("pytest.ini", "tox.ini", "setup.cfg") and "[pytest]" in text(p) or \
@@ -185,10 +195,12 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                 if re.search(r"\benable_testing\s*\(|\badd_test\s*\(|\bctest\b", text(p), re.I):
                     _add(out, "TEST", ["ctest", "--test-dir", "build", "--output-on-failure", "--no-tests=error"], p)
             elif name in _MAKEFILES:
-                targets = _targets(text(p))
+                targets, home = _targets(text(p)), _home_programs(text(p))
                 for tgt, kind in (("all", "BUILD"), ("build", "BUILD"), ("test", "TEST"),
                                   ("check", _check_kind(targets)), ("lint", "LINT")):
-                    if tgt in targets:
+                    if tgt in home:
+                        skipped.append({"source": p, "reason": f"make {tgt}: its recipe starts {home[tgt]}, which no checkout holds"})
+                    elif tgt in targets:
                         _add(out, kind, ["make", "-C", d, tgt], p)
             elif is_ci(p) and name.endswith((".yml", ".yaml")):
                 for where, script, cwd in _ci_scripts(p, text(p), skipped):
@@ -204,6 +216,41 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
 
 def _targets(makefile: str) -> set[str]:
     return set(re.findall(r"^([A-Za-z][\w.-]*)\s*:(?!=)", makefile, re.M))
+
+
+def _home_programs(makefile: str) -> dict[str, str]:
+    """{target: program} of the targets with a recipe line that starts a program under the developer's home directory. Only plain
+    variables with one assignment are expanded: a target this cannot read is proposed, and its run decides."""
+    given: dict[str, set[str]] = {}
+    for name, value in re.findall(r"^([A-Za-z_]\w*)[ ]*[:?]?=[ ]*(.*?)[ ]*$", makefile, re.M):
+        given.setdefault(name, set()).add(value)
+    given = {k: v for k, v in given.items() if len(v) == 1 and k != "HOME"}
+    out: dict[str, str] = {}
+    target = None
+    for line in makefile.splitlines():
+        if m := re.match(r"([A-Za-z][\w.-]*)\s*:(?!=)", line):
+            target = m[1]
+        elif line.startswith("\t") and target:
+            for _ in range(5):
+                line = re.sub(r"\$[({](\w+)[)}]", lambda m: next(iter(given.get(m[1], {m[0]}))), line)
+            if m := re.match(r"\t[@+-]*\s*((?:~|\$\(HOME\)|\$\{HOME\}|\$\$HOME)/\S+)", line):
+                out.setdefault(target, m[1])
+        elif line.strip() and not line.startswith(("\t", "#")):
+            target = None
+    return out
+
+
+UV_OFFLINE = "the sandbox has no network for the lock's files; the project's own build system, build and pytest run instead"
+
+
+def _uses_uv(files: set[str], pyproject: Mapping[str, Any], d: str) -> bool:
+    return "uv" in pyproject.get("tool", {}) or f"{d}/uv.lock".lstrip("./") in files
+
+
+def _pip_can(pyproject: Mapping[str, Any]) -> bool:
+    """A package that builds without uv: a build system, and no dependency only uv can find (workspace members, uv sources)."""
+    uv = pyproject.get("tool", {}).get("uv") or {}
+    return "build-system" in pyproject and not uv.get("workspace") and not uv.get("sources")
 
 
 def _check_kind(targets: set[str]) -> str:
@@ -271,6 +318,10 @@ def _cmake_options(files: set[str], text: Any) -> tuple[list[str], str]:
 
 def _ci_commands(out: list[Command], script: str, source: str, cwd: str, files: set[str], text: Any,
                  skipped: list[dict[str, str]]) -> None:
+    try:
+        root = tomllib.loads(text("pyproject.toml")) if "pyproject.toml" in files else {}
+    except tomllib.TOMLDecodeError:
+        root = {}                           # named by the manifest's own entry
     for line in re.sub(r"\\\n", " ", script).splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
@@ -294,6 +345,8 @@ def _ci_commands(out: list[Command], script: str, source: str, cwd: str, files: 
             why = f"{argv[0]} is not a build or test tool that runs from a checkout"
         elif argv[0] in ("cmake", "ctest") and "CMakeLists.txt" in files:
             why = "a variant of the build of the root CMakeLists.txt"
+        elif argv[0] == "uv" and _uses_uv(files, root, ".") and _pip_can(root):
+            why = UV_OFFLINE
         elif cwd == "?" or cwd.startswith(("/", "..")):
             why = "its working directory is not a directory of the checkout"
         if why:
