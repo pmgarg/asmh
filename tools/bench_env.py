@@ -81,17 +81,27 @@ def fetch(d: Path) -> int:
             tmp.rename(p)
         print(f"ok {name} sha256:{want}")
     member = f"release-{FC_VERSION}-x86_64/firecracker-{FC_VERSION}-x86_64"
-    with tarfile.open(d / "firecracker.tgz") as t:
-        src = t.extractfile(member)
-        if src is None:
-            print(f"FAIL: {member} missing from release", file=sys.stderr)
-            return 1
-        with open(d / "firecracker", "wb") as f:
-            shutil.copyfileobj(src, f)
-    os.chmod(d / "firecracker", 0o755)
-    if _sha(d / "firecracker") != FC_BINARY_SHA256:
-        print("FAIL: firecracker binary does not match the release SHA256SUMS", file=sys.stderr)
-        return 1
+    fc = d / "firecracker"
+    # Several runners of one user share this folder, and another job may be running the binary right now: writing
+    # over a running program fails (ETXTBSY). Keep a binary that already matches the pin; otherwise extract to a
+    # private file, check it, and swap it in with one rename (a running copy keeps its old inode).
+    if not (fc.exists() and _sha(fc) == FC_BINARY_SHA256):
+        fd, tmp_name = tempfile.mkstemp(dir=d, prefix=".firecracker-")
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as f, tarfile.open(d / "firecracker.tgz") as t:
+                src = t.extractfile(member)
+                if src is None:
+                    print(f"FAIL: {member} missing from release", file=sys.stderr)
+                    return 1
+                shutil.copyfileobj(src, f)
+            os.chmod(tmp, 0o755)
+            if _sha(tmp) != FC_BINARY_SHA256:
+                print("FAIL: firecracker binary does not match the release SHA256SUMS", file=sys.stderr)
+                return 1
+            os.replace(tmp, fc)
+        finally:
+            tmp.unlink(missing_ok=True)
     print(f"ok firecracker sha256:{FC_BINARY_SHA256}")
     return 0
 
