@@ -1126,7 +1126,7 @@ class TaskContext:
         return bool(ifs) and all(native_library(i) for i in ifs)
 
     def _test_host_howto(self) -> CandidateItem:
-        from asmh.verify.api import TESTHOST_EXAMPLE, TESTHOST_LANGUAGE
+        from asmh.verify.api import TESTHOST_EXAMPLE, TESTHOST_LANGUAGE, TESTHOST_MEMBER_EXAMPLE
         lines = [
             "How the protected test of a library obligation is written and run (it is data, never code):",
             f"- test.mode is BLACK_BOX and test.body.language is \"{TESTHOST_LANGUAGE}\"; the output file is one JSON object like "
@@ -1135,6 +1135,10 @@ class TaskContext:
             "call in a fresh process without network. Nothing is kept between calls.",
             "- `library` declares the public API exactly as the approved design's interface states it; only declared functions can be "
             "called. Parameter types: double, int64, bool, string, vector<double>, vector<int64>, vector<string>.",
+            "- Classes: `library.objects` lists objects made in order before the call, each constructed (`type`, `params`) or returned by "
+            "a member function (`on`, `member`, `params`; `object:<name>` passes an earlier object). A function with `on` and `member` "
+            "is called on such an object; `enumerators` names the values of an enum result. The call's `objects` gives the data of each "
+            f"object that takes data. Example: {json.dumps(TESTHOST_MEMBER_EXAMPLE)}",
             "- A check has `id`, `actions` (calls) and one `oracle` over the field `result` or `exception` (the thrown type, null when "
             "none): EXPECTED_OUTPUT (`expected`) and NUMERICAL (`reference`, `abs_tol`, `rel_tol`) judge one call; PROPERTY "
             "(`property`: equal, non_decreasing, strictly_increasing or all_distinct, `observations`: every call's index) and "

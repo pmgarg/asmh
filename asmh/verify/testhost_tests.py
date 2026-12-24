@@ -16,6 +16,10 @@ store and reviewed like every other protected test. The candidate only supplies 
 declared API, the host, the calls or the expected values. Every string that reaches the generated host passes
 :func:`asmh.verify.testhost_runtime.library_problems`.
 
+An object of a class is made from declared data in the same process as the call, and the call may be a member function of it or of
+what another member function returned (``library.objects``, :mod:`asmh.verify.testhost_runtime`). An object that cannot be made
+because the library throws is a FAIL, whatever the oracle expects: the call under test never ran.
+
 Fail closed: a body with a problem, a call the host did not run, and an oracle that cannot decide are UNVERIFIABLE; a crash, a
 timeout, a process that ended itself, and an exception where a result was expected are FAIL, whatever the oracle says (so an
 expected ``null`` never passes on a call that returned nothing because it died). Resource limits and PERFORMANCE oracles are
@@ -34,7 +38,7 @@ ORACLES = ("EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL")
 FIELDS = ("result", "exception")
 MAX_CHECKS, MAX_CALLS, MAX_BODY = 64, 256, 512 * 1024
 _CHECK_KEYS = {"id", "actions", "oracle"}
-_CALL_KEYS = {"op", "fn", "args", "timeout_ms"}
+_CALL_KEYS = {"op", "fn", "args", "objects", "timeout_ms"}
 
 EXAMPLE = {"format": FORMAT,
            "library": {"headers": ["lib/lib.hpp"], "link": ["lib"], "std": "c++17",
@@ -43,6 +47,18 @@ EXAMPLE = {"format": FORMAT,
                        "oracle": {"type": "NUMERICAL", "field": "result", "reference": 6.0, "abs_tol": 1e-12}},
                       {"id": "refuses-negative", "actions": [{"op": "call", "fn": "scale", "args": [2.0, -1.0]}],
                        "oracle": {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"}}]}
+MEMBER_EXAMPLE = {"format": FORMAT,
+                  "library": {"headers": ["lib/doc.hpp"], "link": ["lib"], "std": "c++17", "objects": [
+                      {"name": "parser", "type": "lib::Parser", "params": []},
+                      {"name": "text", "type": "lib::Text", "params": ["string"]},
+                      {"name": "doc", "on": "parser", "member": "parse", "params": ["object:text"]}],
+                      "functions": [{"name": "size", "on": "doc", "member": "size", "params": []},
+                                    {"name": "error", "on": "doc", "member": "error", "params": [],
+                                     "enumerators": ["lib::OK", "lib::BAD_TEXT"]}]},
+                  "checks": [{"id": "size", "actions": [{"op": "call", "fn": "size", "args": [], "objects": {"text": ["[1,2]"]}}],
+                              "oracle": {"type": "EXPECTED_OUTPUT", "field": "result", "expected": 2}},
+                             {"id": "refuses", "actions": [{"op": "call", "fn": "error", "args": [], "objects": {"text": ["[1,"]}}],
+                              "oracle": {"type": "EXPECTED_OUTPUT", "field": "result", "expected": "BAD_TEXT"}}]}
 
 
 def is_testhost(record: Mapping) -> bool:
@@ -72,7 +88,7 @@ def parse(body: bytes) -> tuple[dict | None, list[str]]:
     if not isinstance(spec, dict) or set(spec) != {"format", "library", "checks"} or spec.get("format") != FORMAT:
         return None, [f"the test body must have exactly the keys format ({FORMAT!r}), library and checks"]
     man = {"interfaces": {"library": spec["library"]}}
-    probs = library_problems(man) if isinstance(spec["library"], dict) else ["library must be an object"]
+    probs = library_problems(man, members=True) if isinstance(spec["library"], dict) else ["library must be an object"]
     checks = spec["checks"]
     if not isinstance(checks, list) or not 0 < len(checks) <= MAX_CHECKS:
         return None, probs + [f"checks must be a list of 1 to {MAX_CHECKS} checks"]
@@ -158,6 +174,8 @@ def _judge_check(c: Mapping, obs: list[dict]) -> tuple[str, str | None, str]:
         out = x["observation"].get("outcome")
         if out in ("CRASH", "TIMEOUT", "EXITED"):
             return "FAIL", "TIMEOUT" if out == "TIMEOUT" else "CRASH", f"call {i} ended {out}"
+        if out == "SETUP_EXCEPTION":
+            return "FAIL", "TEST_FAILED", f"call {i} was not reached: {x['observation'].get('error')}"
         if out not in ("RETURNED", "EXCEPTION"):
             return "UNVERIFIABLE", "NOT_RUN", f"call {i} was not observed ({out}: {x['observation'].get('error')})"
         if out == "EXCEPTION" and c["oracle"]["field"] == "result":
@@ -176,8 +194,8 @@ def _throws(a: Mapping) -> dict:
 
 
 def _echoes(a: Mapping) -> dict:
-    args = a.get("args") or [None]
-    return _returns(args[0])(a)
+    data = [*(a.get("args") or ()), *(x for given in (a.get("objects") or {}).values() for x in given)]
+    return _returns(data[0] if data else None)(a)
 
 
 # what a library that does nothing reports for every call: a constant of each type the host can return, the first argument, a throw
@@ -224,6 +242,19 @@ def names_operation(fn: Mapping, ops: Iterable[str]) -> bool:
     return any(op == fn["symbol"] or op == parts[-1] or op in parts[:-1] or fn["symbol"].startswith(op + "::") for op in ops)
 
 
+def symbols_of(lib: Mapping, fn: Mapping) -> list[str]:
+    """Every library symbol a call of ``fn`` runs: its own and those that make its objects. The class of an object that a member
+    function returned is not declared, so its members are known by their name alone."""
+    from asmh.verify.testhost_runtime import object_chain
+    types = {o["name"]: o["type"] for o in lib.get("objects") or () if "type" in o}
+
+    def symbol(d: Mapping) -> str:
+        if "on" not in d:
+            return d.get("symbol") or d["type"]
+        return f"{types[d['on']]}::{d['member']}" if d["on"] in types else d["member"]
+    return [symbol(d) for d in [*object_chain(lib, fn), fn]]
+
+
 def library_operations(obligation: Mapping, compilation: Mapping | None) -> list[str]:
     """The names the design gives the obligation's LIBRARY_API and NUMERIC_ROUTINE interfaces (signature operation/function/name/symbol(s), the
     semantics operation, the interface name's last word)."""
@@ -249,13 +280,14 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
         return {"parse": {"ok": False, "detail": "; ".join(probs)[:500]}}
     out: dict[str, dict] = {"assertion": {"ok": True, "detail": ""}}        # parse: every call of every check is judged
     ops = library_operations(obligation, compilation)
-    off = [f["symbol"] for f in called_functions(spec) if not names_operation(f, ops)]
+    ran = [symbols_of(spec["library"], f) for f in called_functions(spec)]
+    off = [syms[-1] for syms in ran if not any(names_operation({"symbol": x}, ops) for x in syms)]
     out["operation"] = {"ok": bool(ops) and not off, "detail": "" if ops and not off else
                         f"called functions {off} are not of the obligation's library operations {ops}"}
     if values is None:
         out["values"] = {"ok": None, "detail": "no criterion values supplied"}
     else:
-        leaves = [x for c in spec["checks"] for x in _leaves([[a.get("args") for a in c["actions"]], c["oracle"]])]
+        leaves = [x for c in spec["checks"] for x in _leaves([[[a.get("args"), a.get("objects")] for a in c["actions"]], c["oracle"]])]
         text = "\n".join(json.dumps(x) if not isinstance(x, str) else x for x in leaves).lower()
         have = {float(x) for x in leaves if isinstance(x, (int, float)) and not isinstance(x, bool)}
         miss = []
@@ -279,5 +311,5 @@ def _is_negative(o: Mapping) -> bool:
     return any(isinstance(x, str) and x for x in want) if o["field"] == "exception" else any(x is False for x in want or ())
 
 
-__all__ = ["EXAMPLE", "FORMAT", "LANGUAGE", "NULL_LIBRARIES", "ORACLES", "analyse_checks", "is_testhost", "judge",
-           "library_operations", "manifest_of", "null_library_runs", "parse"]
+__all__ = ["EXAMPLE", "FORMAT", "LANGUAGE", "MEMBER_EXAMPLE", "NULL_LIBRARIES", "ORACLES", "analyse_checks", "is_testhost", "judge",
+           "library_operations", "manifest_of", "null_library_runs", "parse", "symbols_of"]

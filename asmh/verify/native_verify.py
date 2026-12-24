@@ -107,7 +107,8 @@ class NativeSession:
     def __enter__(self) -> "NativeSession":
         man = {"build": {"command": list(self.native["build_command"]), "artifact": self.native["artifact"]},
                "install": {"script": self.native["install_script"]}}
-        self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant)
+        self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant,
+                                   members=True)
         self._sb.__enter__()
         return self
 
