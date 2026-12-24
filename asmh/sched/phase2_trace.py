@@ -37,11 +37,12 @@ from functools import partial
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest
-from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, record_digest, thaw
 from asmh.repo.api import language_symbols
 from asmh.sched.design_stage import MAX_REWORK, compilation_of
 from asmh.sched.phase2_constraints import VERIFIER, derived
 from asmh.sched.phase2_gates import TRACE_SUITE
+from asmh.sched.phase2_repo import provenance_problem
 from asmh.sched.phase2_reviews import review, standing
 from asmh.sched.project import open_planning_task
 from asmh.sched.trace_nodes import interface_version
@@ -537,20 +538,107 @@ class TraceControl:
         return out + [{**a, "edge": f"{a['gate']} {a['result']}"} for a in gates.evaluate(pid, str(base["merge_request"]))]
 
     # ------------------------------------------------------------------------------------------- P10
-    def p10_problems(self, view: Any, pid: str) -> list[str]:
-        base = self._baseline(view, pid)
+    def _validated_report(self, view: Any, pid: str, base: Mapping[str, Any] | None) -> tuple[dict | None, str | None]:
+        """(the record data of the validator's report of exactly ``base``, None), or (None, why it is no current one)."""
         if base is None:
-            return ["no integrated, verified product tree: its trace cannot be validated"]
+            return None, "no integrated, verified product tree: its trace cannot be validated"
         p = view.projection(f"record:{REPORT}", derived("art", REPORT, pid, base["commit"]))
         if p is None:
-            return [f"no trace validation report of the integrated commit {base['commit']}"]
+            return None, f"no trace validation report of the integrated commit {base['commit']}"
         d = thaw(p.data)
         if (d.get("project_id"), d.get("commit"), d.get("tree")) != (pid, base["commit"], base["tree"]) \
                 or d.get("digest") != record_digest(d.get("report")):
-            return ["the stored trace validation report is not intact"]
+            return None, "the stored trace validation report is not intact"
         if d.get("facts") != self.baseline_digest(view, pid):
-            return ["the trace validation report is for older requirements or an older design"]
-        return trace_req2(d["report"], candidate_commit=base["verified_commit"])
+            return None, "the trace validation report is for older requirements or an older design"
+        return d, None
+
+    def p10_problems(self, view: Any, pid: str) -> list[str]:
+        base = self._baseline(view, pid)
+        d, why = self._validated_report(view, pid, base)
+        return [why] if why else trace_req2(d["report"], candidate_commit=base["verified_commit"])
+
+    # ------------------------------------------------------------------------------------------- C08.3
+    def links_of(self, pid: str, base: Mapping[str, Any]) -> dict[str, Any]:
+        """What the validated trace of the verified baseline ``base`` says to the change-impact analysis (C08.3 "tests linked
+        by trace edges to affected requirements"): {trace: {requirement: {implemented_by: [symbol or file], verified_by:
+        [test]}}, unknown: {symbol, file or "*": why the trace cannot say which requirement it serves}, report: its digest}.
+
+        It trusts the links the independent validator or a person VALIDATED (the last event of the link is theirs and is what
+        the projection holds), both endpoints current, once the validator reported on exactly this baseline's commit and tree
+        with the requirements and the design in force. A PROPOSED link (a builder's word, a mapping nobody confirmed) names no
+        requirement and makes its symbol unknown; a REJECTED, stale, altered or foreign one names nothing. No report
+        (absent, older, altered, another writer's): everything is unknown ("*"). A criterion the baseline's own run tested
+        and no validated symbol implements may be anywhere, so it makes everything unknown too."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            latest = self._baseline(view, pid)
+            if latest is None or (latest["commit"], latest["tree"]) != (base.get("commit"), base.get("tree")):
+                d, why = None, "the baseline is no integrated, verified product tree"
+            else:
+                d, why = self._validated_report(view, pid, latest)
+            why = why or provenance_problem(view, REPORT, derived("art", REPORT, pid, base["commit"]), VERIFIER)
+            if why:
+                return {"trace": {}, "unknown": {"*": why}, "report": None}
+            cur = self.cp._trace_versions(view, pid)
+            version: dict[tuple, str | None] = {}
+            to: dict[tuple[str, str], list[dict]] = {}
+            for p in view.projections("record:trace_link"):
+                if p.data.get("project_id") != pid or p.data["edge"] not in ("implements", "realises", "covers", "tests", "derives") \
+                        or p.data["validation"]["status"] not in ("VALIDATED", "PROPOSED"):
+                    continue
+                x = thaw(p.data)
+                for n in (x["from"], x["to"]):
+                    if (k := (n["type"], n["id"])) not in version:
+                        version[k] = cur(*k)
+                if any(version[(n["type"], n["id"])] != str(n["version"]) for n in (x["from"], x["to"])):
+                    continue
+                valid = x["validation"]["status"] == "VALIDATED" and self._link_intact(view, p)
+                to.setdefault((x["edge"], x["to"]["id"]), []).append({**x["from"], "valid": valid, "link": x["link_id"]})
+            reqs = self.requirements(view, pid)
+
+        def back(edge: str, node: str, valid: bool = True) -> list[dict]:
+            return [n for n in to.get((edge, node), ()) if n["valid"] or not valid]
+        code, unknown = ("CODE_SYMBOL", "CODE_FILE"), {}
+        out = {r: {"implemented_by": set(), "verified_by": set()} for r in reqs}
+        for r, meta in reqs.items():
+            for c in (r, *meta["criteria"]):
+                obligations = [o["id"] for o in back("covers", c)]
+                tests = {t["id"] for o in (c, *obligations) for t in back("tests", o)}
+                impl: set[str] = set()
+                for i in back("realises", c, valid=False):
+                    for s in back("implements", i["id"], valid=False):
+                        if s["type"] not in code:
+                            continue
+                        if i["valid"] and s["valid"]:
+                            impl.add(s["id"])
+                            tests |= {t["id"] for t in back("tests", s["id"])}
+                        else:
+                            unknown[s["id"]] = f"trace link {(i if s['valid'] else s)['link']} to {c} is not validated"
+                if tests and not impl and not any(s["type"] in code for i in back("realises", c, valid=False)
+                                                  for s in back("implements", i["id"], valid=False)):
+                    unknown["*"] = f"no code is linked to {c}, which the baseline's run tested"
+                out[r]["implemented_by"] |= impl
+                out[r]["verified_by"] |= tests
+        for _ in out:                                    # a requirement is affected with the ones derived from it
+            for r in out:
+                for up in back("derives", r):
+                    if up["id"] in out:
+                        for k in ("implemented_by", "verified_by"):
+                            out[up["id"]][k] |= out[r][k]
+        return {"trace": {r: {k: sorted(v) for k, v in e.items()} for r, e in sorted(out.items()) if e["implemented_by"]},
+                "unknown": dict(sorted(unknown.items())), "report": d["digest"]}
+
+    @staticmethod
+    def _link_intact(view: Any, p: Any) -> bool:
+        """The VALIDATED link is what its last event holds, and the validator or a person wrote that event."""
+        try:
+            evs = view.record_provenance("record:trace_link", p.entity_id)
+        except AsmhError:
+            return False
+        actor = thaw(evs[-1].envelope.get("actor")) if evs else {}
+        return bool(evs) and (actor == VERIFIER or actor.get("kind") == "human") and \
+            actor == thaw(p.data["validation"]).get("by") and thaw(evs[-1].payload)["projection"]["data"] == thaw(p.data)
 
 
 def _open_gap(pid: str, kind: str, reason: list[dict], ctx: Any) -> None:

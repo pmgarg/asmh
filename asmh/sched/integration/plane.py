@@ -226,11 +226,14 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                         environment_digest_of=env_of)
     if phase >= 2:      # C08, S2.1.1, S2.1.2
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
+        traced = host is not None and cp.phase2 is not None
         plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
                                                    workdir=work / "repository", clock=cp.clock.iso,
                                                    runner=ExecutorCommandRunner(executor, repository_toolchains),
-                                                   executed_of=lambda base: {} if host is None or cp.phase2 is None else
-                                                   cp.phase2.trace.run_of(project_id, base, host))      # C08.2
+                                                   executed_of=(lambda base: cp.phase2.trace.run_of(
+                                                       project_id, base, host)) if traced else None,      # C08.2
+                                                   trace_of=(lambda base: cp.phase2.trace.links_of(
+                                                       project_id, base)) if traced else None)      # C08.3
         plane.build_job = plane.repository.build_job(build_job)
         plane.system_job = plane.repository.system_job(system_job)
         register = getattr(cp, "register_repository", None)

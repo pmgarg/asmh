@@ -77,6 +77,7 @@ def test_the_verified_run_of_the_baseline_selects_the_tests_of_the_next_candidat
     ru = f.plane.repository
     ru.repo_of = lambda pid: f.host.repo                                       # the integrated product (Flow gives none)
     assert [a["action"] for a in ru.step(f.p.prj)] == ["REPOSITORY_INDEXED"]
+    f.worker("phase2")                                                         # the validator reports on the integrated tree
     base = f.rows("verified_baseline")[-1]
     ix, _meta, why = ru.current()
     assert why is None and ix.commit == base["commit"]

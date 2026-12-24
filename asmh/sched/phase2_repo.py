@@ -20,7 +20,10 @@ What stays full whatever this reports: the merge-tree verification and every rel
 * the coverage map (C08.2) is what each of the project's own tests executed in the full-suite run of the baseline's own merge
   tree (``executed_of``: the verification controller's attempt on exactly that tree). No such run (baseline 0), a test it did
   not see, a file no test executed: MISSING_COVERAGE, and the scope stays EXPANDED. The candidate's process reports it, so a
-  false map can only narrow which own tests its successor's level 1 runs before the merge tree runs them all."""
+  false map can only narrow which own tests its successor's level 1 runs before the merge tree runs them all.
+* the tests linked to an affected requirement (C08.3) come from the VALIDATED trace links of the same baseline (``trace_of``:
+  asmh.sched.phase2_trace.TraceControl.links_of). Links that are missing, proposed or of another tree leave the affected
+  code MISSING_COVERAGE: they widen the scope, never narrow it."""
 from __future__ import annotations
 
 import gzip
@@ -199,18 +202,20 @@ class RepositoryUnderstanding:
     def __init__(self, engine: Any, project_id: str, *, repo_of: Callable[[str], Any], workdir: Path,
                  clock: Callable[[], str], runner: CommandRunner | None = None, command_timeout_s: int = 1800,
                  safety_critical_of: Callable[[str], Any] | None = None,
-                 executed_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None):
+                 executed_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+                 trace_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None):
         """``executed_of(baseline)`` -> {attempt, coverage {own test: definitions executed}} of the verified run of exactly
-        the baseline's tree (asmh.sched.phase2_trace.TraceControl.run_of); None or an empty coverage: no map."""
+        the baseline's tree (asmh.sched.phase2_trace.TraceControl.run_of); None or an empty coverage: no map. ``trace_of(baseline)`` -> {trace,
+        unknown, report} (TraceControl.links_of); None: no link is known."""
         self.engine, self.project_id, self.repo_of = engine, project_id, repo_of
         self.workdir, self.clock, self.runner = Path(workdir), clock, runner
         self.command_timeout_s = command_timeout_s
-        self.executed_of = executed_of
+        self.executed_of, self.trace_of = executed_of, trace_of
         self.safety_critical_of = safety_critical_of or self._critical
         self._loaded: tuple[str, RepoIndex] | None = None
 
     def _critical(self, project_id: str) -> tuple[str, ...]:
-        """The safety-critical components (C08.6): K5 has no mark on a single component, so the owner's risk class of the
+        """The safety-critical components (C08.3): the K5 profile definition has no mark on a single component, so the owner's risk class of the
         project decides. HIGH and CRITICAL (and a project without a class) mark every component."""
         with self.engine.store.read() as u:
             p = u.projections.get("project", project_id)
@@ -364,6 +369,20 @@ class RepositoryUnderstanding:
         cov = CoverageMap.from_executed(run.get("coverage"), ix)
         return cov, (run.get("attempt") if cov is not None else None)
 
+    def trace(self, ix: RepoIndex) -> dict[str, Any]:
+        """The validated trace links of the indexed baseline, its own tests under the ids the index gives them."""
+        base = latest_verified_baseline(self.engine, self.project_id)
+        if self.trace_of is None or base is None or base["commit"] != ix.commit:
+            return {"trace": {}, "unknown": {"*": "no validated trace links of this baseline"}, "report": None}
+        got = dict(self.trace_of(base))
+
+        def named(t: str) -> str:
+            path, _, qual = t.partition("::")
+            tid = f"{path}::{qual.replace('.', '::')}"
+            return tid if tid in ix.tests else t                             # a protected test keeps its handle
+        got["trace"] = {r: {**e, "verified_by": sorted(map(named, e["verified_by"]))} for r, e in got["trace"].items()}
+        return got
+
     # ------------------------------------------------------------------------------------------------ impact
     def impact_of(self, task_id: str, candidate: str, repo: Any) -> tuple[dict | None, dict[str, str], str | None]:
         """(K5 report, {test file: component}, None) of ``candidate``, or (None, {}, why refused)."""
@@ -372,8 +391,10 @@ class RepositoryUnderstanding:
         comps: dict[str, str] = {}
         cov, attempt = self.coverage(ix) if ix is not None else (None, None)
         seen = cov.digest() if cov is not None else None
+        links = self.trace(ix) if ix is not None else None
+        traced = record_digest(links) if links is not None else None
         rid = _stable(IMPACT_RECORD, self.project_id, task_id, candidate, (meta or {}).get("index_digest") or str(why),
-                      *([seen] if seen else []))
+                      str(seen), str(traced))
         with self.engine.store.read() as u:
             prior = u.projections.get(f"record:{IMPACT_RECORD}", rid)
         if ix is not None:
@@ -385,7 +406,8 @@ class RepositoryUnderstanding:
                 if change.head_commit != candidate:
                     raise ValidationError("the candidate is not a full commit id")
                 report = analyse(ix, change, project_id=self.project_id, produced_by={"principal": dict(INDEXER)},
-                                 root=root, coverage=cov, now=datetime.fromisoformat(self.clock().replace("Z", "+00:00")),
+                                 root=root, coverage=cov, trace=links["trace"], trace_unknown=links["unknown"],
+                                 now=datetime.fromisoformat(self.clock().replace("Z", "+00:00")),
                                  safety_critical=tuple(self.safety_critical_of(self.project_id) or ()))
                 k5().validate(IMPACT_SCHEMA, report)
                 comps = {f: component_of(f, ix) for f in _git(Path(repo), "-c", "core.quotePath=false", "ls-tree", "-r",
@@ -396,6 +418,7 @@ class RepositoryUnderstanding:
             self._put(IMPACT_RECORD, rid, {"task": task_id, "candidate": candidate, "index": (meta or {}).get("id"),
                                            "index_digest": (meta or {}).get("index_digest"),
                                            "coverage": {"digest": seen, "attempt": attempt} if seen else None,
+                                           "trace": {"digest": traced, "report": links["report"]} if links else None,
                                            "status": "ANALYSED" if report is not None else "REFUSED",
                                            **({"report": report} if report is not None else {"reason": why})}, 0)
         return report, comps, why
