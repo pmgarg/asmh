@@ -350,14 +350,15 @@ def test_manual_constraint_needs_qa_human(reg):
     assert reg.gate(PRJ, None, "c" * 40) == []
 
 
-def test_scope_widening(reg):
+@pytest.mark.parametrize("ended", ["CANCELLED", "INVALIDATED", "FAILED_TERMINAL"])
+def test_scope_widening(reg, ended):
     scoped = con(checker="file_count", params={"max": 9}, applies_to=[{"id": REQ_A, "version": 1}])
     reg.propose(scoped, actor=AGENT)
     reg.accept(PRJ, f"{scoped['id']}@1", actor=HUMAN, at=AT)
     other = {"id": new_id("tsk"), "requirements": [], "criteria": []}
     assert reg.applicable(PRJ, other)                     # REQ_A is at version 2: superseded scope -> every task
     dead = new_id("tsk")
-    reg.states[dead] = "CANCELLED"
+    reg.states[dead] = ended
     t2 = con(checker="file_count", params={"max": 9}, applies_to=[{"id": dead, "version": 1}])
     reg.propose(t2, actor=AGENT)
     reg.accept(PRJ, f"{t2['id']}@1", actor=HUMAN, at=AT)

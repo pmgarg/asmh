@@ -914,7 +914,7 @@ class ConstraintRegister:
     current version of a requirement / criterion reference; `task_state(task_id) -> str | None` lets a scope that
     names only dead tasks widen to every task (A-R6-3)."""
 
-    DEAD_TASK_STATES = frozenset({"INVALIDATED", "CANCELLED", "FAILED"})
+    DEAD_TASK_STATES = frozenset({"INVALIDATED", "CANCELLED", "FAILED_TERMINAL"})
 
     def __init__(self, engine: Any, *, roles: Callable[[str], Iterable[str]],
                  current: Callable[[str], int | None], task_state: Callable[[str], str | None]):

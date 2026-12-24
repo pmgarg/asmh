@@ -2248,7 +2248,9 @@ class ControlPlane:
         return pid
 
     # ------------------------------------------------------------------------------------------- convergence (A)
-    _DEFECT_CLOSED = frozenset({"SUCCEEDED", "CANCELLED", "SUPERSEDED", "FAILED"})
+    # the task machine's end states; checkpoint 31: was {"SUCCEEDED", "CANCELLED", "SUPERSEDED", "FAILED"} (no task
+    # states but the first two), so a FAILED_TERMINAL or INVALIDATED task counted as an open defect for ever
+    _DEFECT_CLOSED = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
 
     def _cycle_facts(self, project_id: str) -> dict[str, Any]:
         """FR-TG-08 cycle facts from committed state: the project's cumulative spend (its budget account) and its

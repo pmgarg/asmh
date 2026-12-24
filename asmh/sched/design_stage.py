@@ -64,6 +64,10 @@ ARCH_CHECKS = ("no-cycles", "layering")          # C10.8 fitness checks the comp
 DESIGN_CONTROLLER = {"id": "asmh-design-controller", "kind": "service"}
 HIGH_RISK = ("MEDIUM", "HIGH", "CRITICAL")
 
+# the task machine's end states (asmh.schemas entity task State); checkpoint 31: was ("SUCCEEDED", "CANCELLED",
+# "INVALIDATED", "FAILED"), and "FAILED" is no task state, so a FAILED_TERMINAL stage task stayed live forever
+TASK_ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
+
 
 # ------------------------------------------------------------------------------------------------ SR-01 coverage
 # derive_coverage and derive_flow_compat (C10.5, SR-01) come from asmh.arch.api: one copy, owned by C10 (phase 2 w1).
@@ -1097,7 +1101,7 @@ class DesignStageController:
     @staticmethod
     def _live_task(view, project_id: str, kind: str) -> bool:
         return any(t.data.get("project_id") == project_id and t.data.get("kind") == kind
-                   and t.state not in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
+                   and t.state not in TASK_ENDED
                    for t in view.projections("task"))
 
     @staticmethod
@@ -1133,7 +1137,7 @@ class DesignStageController:
                 and t.data.get("kind") == kind
                 and any(isinstance(r, Mapping) and r.get("record") == rid and r.get("digest") == dig
                         for r in (thaw(t.data).get("reason") or ()))]
-        return bool(mine) and all(t.state in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL") for t in mine)
+        return bool(mine) and all(t.state in TASK_ENDED for t in mine)
 
     @staticmethod
     def _decision_checks(view, approval_id: str) -> dict:
