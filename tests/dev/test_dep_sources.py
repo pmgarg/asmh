@@ -234,7 +234,7 @@ def test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester(env, tm
     aid = ctl.request(LOCK, root="asmhdemo", subject=AGENT).admission_id
     seen = []
     real = ctl._policy
-    monkeypatch.setattr(ctl, "_policy", lambda subj, entry: (seen.append(dict(subj)), real(subj, entry))[1])
+    monkeypatch.setattr(ctl, "_policy", lambda subj, entry, scope: (seen.append(dict(subj)), real(subj, entry, scope))[1])
     merged = []
     real_current = ctl._policy_current
     monkeypatch.setattr(ctl, "_policy_current",
@@ -248,6 +248,9 @@ def test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester(env, tm
         assert dict(u.projections.get("record:dependency_admission", aid).data["requester"]) == dict(AGENT)
     import dataclasses
     other = dataclasses.replace(ctl.admissions.load(aid), scope="scratch_experiment")
+    with pytest.raises(InstallRefused, match="other scope"):  # owner decision 10: a decision counts only for its own scope
+        ctl.admissions.record(other)
+    other = dataclasses.replace(ctl.admissions.load(aid), view_digest="sha256:" + "0" * 64)
     bare = ctl.admissions.record(other)                       # an admission recorded without its requester
     with pytest.raises(InstallRefused, match="records no requester"):
         ctl.current(bare, subject=caller)

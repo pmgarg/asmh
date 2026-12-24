@@ -1,0 +1,492 @@
+{
+  "cr": "CR-0054",
+  "status": "PROPOSED. The owner approved the direction on 2026-12-24 (decision card 'Approve all 13 phase 2 decisions as recommended in the linked list?', decisions 12 and 13). Not in force until the owner merges the exact text; the CR number is provisional",
+  "decision": "12. K4 operations for research sources and depth; signed file kept for machines without the API. 13. K4 operations for environments and regression scenario review with the right roles.",
+  "contract": "K4 control-plane API (openapi.yaml)",
+  "base": "asmh/policy/contracts/openapi.yaml",
+  "base_version": "1.0.0-draft.3",
+  "base_sha256": "a701381cf34b639c4b13c6838d8e3f27024ff4b0afeda12f9fe30b57c6fa8ff0",
+  "add_paths": {
+    "/v1/projects/{projectId}/research/sources": {
+      "get": {
+        "summary": "The research sources in force and the state a decision about them replaces (FR-RS-04, C09.15); the ETag header names that state",
+        "tags": [
+          "research"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner"
+          ],
+          "scope": "project",
+          "mutating": false
+        },
+        "responses": {
+          "200": {
+            "description": "{project_id, replaces {version, digest}, etag, in_force}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          }
+        ]
+      },
+      "put": {
+        "summary": "The owner replaces the curated research catalogue (FR-RS-04, C09.15); an empty catalogue closes the web for the project",
+        "tags": [
+          "research"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner"
+          ],
+          "scope": "project",
+          "mutating": true
+        },
+        "responses": {
+          "200": {
+            "description": "The sources now in force, as GET"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "the ETag of the catalogue this decision replaces (GET on this path); another catalogue in force: 412"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/research-sources.cr-0054.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/tasks/{id}:research-depth": {
+      "post": {
+        "summary": "Set the depth of one research task (C09.1). Below the rule result the first call requests a REVIEW and changes nothing; the same decision sent again after the grant applies it. The plane's directory must also give the caller the role owner, architect or expert",
+        "tags": [
+          "research"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner"
+          ],
+          "scope": "project",
+          "mutating": true
+        },
+        "responses": {
+          "202": {
+            "description": "{status: APPLIED | REVIEW_REQUESTED, level}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/research-depth.cr-0054.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/environments": {
+      "put": {
+        "summary": "State the project's environments (FR-RQ-12, SR-26): replaces the registry in force",
+        "tags": [
+          "projects"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner",
+            "security_approver"
+          ],
+          "scope": "project",
+          "mutating": true
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded registry {project_id, environments, recorded_by, digest}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/environments.cr-0054.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/regression-scenarios": {
+      "get": {
+        "summary": "The project's regression scenarios with their defect, review and possible bindings (FR-VR-38)",
+        "tags": [
+          "verification"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner",
+            "reviewer"
+          ],
+          "scope": "project",
+          "mutating": false
+        },
+        "responses": {
+          "200": {
+            "description": "{items: [scenario]}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          }
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/regression-scenarios/{id}:review": {
+      "post": {
+        "summary": "A person's decision on a proposed regression scenario (FR-VR-38); a decided scenario is not decided again",
+        "tags": [
+          "verification"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner",
+            "reviewer"
+          ],
+          "scope": "project",
+          "mutating": true,
+          "separation_of_duties": true
+        },
+        "responses": {
+          "202": {
+            "description": "The scenario with its review"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/regression-scenario-review.cr-0054.schema.json"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "add_request_schemas": {
+    "api/research-sources.cr-0054.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/research-sources.cr-0054.schema.json",
+      "title": "API request: research-sources (CR-0054 overlay)",
+      "type": "object",
+      "properties": {
+        "catalog": {
+          "type": "object",
+          "description": "{organisation: {quality, domains, current_version?, version_pattern?}}; every rule: asmh.sched.research_decisions.catalog_content"
+        },
+        "extra_allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approved_stack": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "experiment_budget": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "catalog"
+      ]
+    },
+    "api/research-depth.cr-0054.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/research-depth.cr-0054.schema.json",
+      "title": "API request: research-depth (CR-0054 overlay)",
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "level"
+      ]
+    },
+    "api/environments.cr-0054.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/environments.cr-0054.schema.json",
+      "title": "API request: environments (CR-0054 overlay)",
+      "type": "object",
+      "properties": {
+        "environments": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          },
+          "description": "every rule: asmh.sched.phase2_trajectory.registry_problems"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "environments"
+      ]
+    },
+    "api/regression-scenario-review.cr-0054.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/regression-scenario-review.cr-0054.schema.json",
+      "title": "API request: regression-scenario-review (CR-0054 overlay)",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "enum": [
+            "ACCEPT",
+            "REJECT",
+            "SPEC_GAP"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "criterion": {
+          "type": "string"
+        },
+        "obligation_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "reason"
+      ]
+    }
+  }
+}

@@ -1,9 +1,9 @@
 """The person's channel for the research settings of a project (S2.3.1; FR-RS-01, FR-RS-04; LLD C09.1 override, C09.15
 curated catalogue): which web sources research may use, the depth of one research task, and the QA decision on a claim check.
 
-The frozen K4 API has no operation for the first two (CR draft: k4-research-operations). Until it has, the owner decides with a
-signed file in the plane's decision directory (`ControlPlane.requirement_review_dir`), as for the requirement review. The third
-has one (verification-jobs/{id}:human-decision); the file serves a plane that runs without its API, as a trial runner does:
+The frozen K4 API has no operation for the first two. The owner decides with a signed file in the plane's decision directory
+(`ControlPlane.requirement_review_dir`), as for the requirement review, or, while the overlay of owner decision 12 is in force, with
+the K4 operations of asmh.sched.phase2_owner_ops. The third has one (verification-jobs/{id}:human-decision); the file serves a plane that runs without its API, as a trial runner does:
 
 * the `research_decisions` maintenance job writes `<dir>/<project>/research/packet.json`: the catalogue in force and the
   selected depth of each open research task, and each claim check that waits for a person with its claims, quotes and
@@ -18,6 +18,10 @@ names its project. An agent has no path here: no proposal kind, no mount and no 
 
 The catalogue in force is read at every use (`owner_catalog`) and its stored signature verified again, so an altered
 record, or one whose key was revoked, leaves the project with NO source (default deny), never with an older catalogue.
+
+A catalogue decided through the K4 operation has no signature: `verify_api_catalog` checks at every use that the record is the
+last write in the hash-chained event log, committed as the logged-in person it names, who is still an owner. Who can write it: code
+of the plane only (no agent, file or proposal reaches `put_record`).
 """
 from __future__ import annotations
 
@@ -25,7 +29,8 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, NotFound, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, NotFound, PolicyDenied, ReadView, ValidationError, record_digest, thaw
+from asmh.policy.api import enforced_openapi
 from asmh.research import api as R
 from asmh.security.api import canonical_host, is_metadata_host
 
@@ -35,6 +40,7 @@ FORMAT = "asmh-research-decision/1"
 OWNER_APPROVER = "OWNER_APPROVER"
 PACKET, REFUSED = "packet.json", "refused.txt"
 ACTOR = {"id": "asmh-research-controller", "kind": "service"}
+SOURCES_PATH = "/v1/projects/{projectId}/research/sources"
 BODY_KEYS = {"project_id", "decision", "replaces", "content", "decided_by", "decided_at"}
 OPTIONAL_KEYS = ("approved_stack", "experiment_budget")
 ENTRY_KEYS = {"quality", "domains", "current_version", "version_pattern"}
@@ -119,19 +125,47 @@ def state_of(p: Any) -> dict[str, Any]:
     return {"version": 0, "digest": None} if p is None else {"version": p.version, "digest": record_digest(thaw(p.data))}
 
 
+def api_operation_in_force(path: str, method: str) -> bool:
+    """The enforced K4 document (frozen contract and approved overlays) has this operation."""
+    return method in (enforced_openapi()["paths"].get(path) or {})
+
+
+def verify_api_catalog(view: Any, p: Any, human_roles: Callable[[str], Any], *, project_id: str) -> dict[str, Any]:
+    """The body of a catalogue decision taken through the K4 operation; raises when anything about it does not hold."""
+    if not api_operation_in_force(SOURCES_PATH, "put"):
+        raise PolicyDenied("research catalogue: the K4 operation that recorded it is not in force")
+    body = thaw(p.data.get("api"))
+    if set(p.data) != {"api", "project_id"} or not isinstance(body, Mapping) or set(body) != BODY_KEYS:
+        raise ValidationError("not a research catalogue decided through the K4 API")
+    events = view.record_provenance(f"record:{CATALOG_RECORD}", p.entity_id)
+    last = events[-1].envelope if events else {}
+    after = thaw(events[-1].payload).get("projection") if events else None
+    if not isinstance(after, Mapping) or after.get("version") != p.version or after.get("data") != thaw(p.data) \
+            or last.get("project_id") != project_id or body["project_id"] != project_id:
+        raise PolicyDenied("research catalogue: the record is not its last committed write for this project")
+    if thaw(last.get("actor")) != {"id": body["decided_by"], "kind": "human"} \
+            or "owner" not in (human_roles(body["decided_by"]) or ()):
+        raise PolicyDenied("research catalogue: it was not committed as an owner of the trusted directory")
+    if not isinstance(body["replaces"], Mapping) or not isinstance(body["content"], Mapping):
+        raise ValidationError("research catalogue: missing content")
+    return dict(body)
+
+
 def owner_catalog(cp: Any, project_id: str, view: Any = None) -> tuple[bool, dict[str, Any] | None]:
     """(the owner has decided a catalogue, its content). (True, None): a decision is recorded but does not verify now
     (altered, revoked key, other project): no source is allowed. (False, None): never decided, deployment policy rules.
     `view`: read inside the caller's transaction."""
-    if view is not None:
-        p = view.projection(f"record:{CATALOG_RECORD}", catalog_id(project_id))
-    else:
+    if view is None:
         with cp.store.read() as u:
-            p = u.projections.get(f"record:{CATALOG_RECORD}", catalog_id(project_id))
+            return owner_catalog(cp, project_id, ReadView(u))
+    p = view.projection(f"record:{CATALOG_RECORD}", catalog_id(project_id))
     if p is None:
         return False, None
     try:
-        body = verify_decision(thaw(p.data.get("signed")), cp.reviewer_trust, cp.directory.human_roles, project_id=project_id)
+        if "api" in p.data:
+            body = verify_api_catalog(view, p, cp.directory.human_roles, project_id=project_id)
+        else:
+            body = verify_decision(thaw(p.data.get("signed")), cp.reviewer_trust, cp.directory.human_roles, project_id=project_id)
         content = catalog_content(body["content"])
         # the signed decision is the one that made THIS version: an older signed file put back in the record is refused
         if body["decision"] != CATALOG or body["replaces"].get("version") != p.version - 1:
@@ -260,5 +294,5 @@ class ResearchDecisions:
         return out
 
 
-__all__ = ["CATALOG", "CATALOG_RECORD", "CLAIM_CHECK", "DEPTH", "FORMAT", "OPTIONAL_KEYS", "ResearchDecisions", "catalog_content", "catalog_id",
-           "decision_body", "owner_catalog", "verify_decision"]
+__all__ = ["CATALOG", "CATALOG_RECORD", "CLAIM_CHECK", "DEPTH", "FORMAT", "OPTIONAL_KEYS", "ResearchDecisions", "SOURCES_PATH", "api_operation_in_force", "catalog_content", "catalog_id",
+           "decision_body", "owner_catalog", "state_of", "verify_api_catalog", "verify_decision"]

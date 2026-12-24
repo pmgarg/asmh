@@ -197,6 +197,7 @@ class PypiRegistry:
 
 
 # ------------------------------------------------------------------------------------------------ the controller
+SCRATCH_ONLY = "scratch_workspace_only"          # deps.rego states it only for a research run's scratch dependency
 @dataclass(frozen=True)
 class DependencyOutcome:
     status: str                      # ADMITTED | APPROVAL_REQUIRED
@@ -217,7 +218,11 @@ class DependencyController:
     def __init__(self, engine: Any, *, project_id: str, pep: Any, approvals: Any, registry: PypiRegistry,
                  org: OrgContext, admission_policy: Mapping[str, Any], wheelhouse: Path,
                  policy_input: Callable[[Mapping[str, Any], str, str, Mapping[str, Any]], Mapping[str, Any]],
-                 environment: Mapping[str, str] | None = None, clock: Callable[[], datetime] | None = None):
+                 environment: Mapping[str, str] | None = None, clock: Callable[[], datetime] | None = None,
+                 run_profile_of: Callable[[Any], str | None] | None = None):
+        """`run_profile_of(run id)`: the profile of the run's ACTIVE sandbox as its manager committed it (run_profile_of of
+        research_route); without it no scratch dependency of a RESEARCH run passes the deny floor."""
+        self.run_profile_of = run_profile_of
         if registry.registry not in org.approved_registries.get(registry.ecosystem, frozenset()):
             raise PolicyDenied(f"{registry.registry} is not an approved {registry.ecosystem} registry")
         approved = (org.registry_sources.get(registry.ecosystem) or {}).get(registry.registry)
@@ -313,16 +318,32 @@ class DependencyController:
         return resolved, admissions, worst, view
 
     # ---- policy
-    def _policy(self, subject, root_entry) -> tuple[Mapping[str, Any] | None, str | None]:
+    def _scratch(self, subject, scope: str) -> tuple[dict[str, str], dict[str, Any]]:
+        """(the policy parameters, the floor's trusted facts) of a scratch admission: the scope of the admission itself and the
+        committed profile of the requesting run. Nothing of it comes from the proposal. A product admission has neither."""
+        if scope != "scratch_experiment":
+            return {}, {}
+        from asmh.policy.api import Confinement
+        run = (subject or {}).get("run_id")
+        profile = self.run_profile_of(run) if self.run_profile_of is not None and isinstance(run, str) else None
+        return {"scope": "SCRATCH", **({"profile": profile} if profile else {})}, {"confinement": Confinement(run_profile=profile)}
+
+    def _policy(self, subject, root_entry, scope: str) -> tuple[Mapping[str, Any] | None, str | None]:
+        scratch, facts = self._scratch(subject, scope)
         params = {"name": root_entry["name"], "version": root_entry["version"], "hash": root_entry["sha256"],
-                  "registry": self.registry.ecosystem}
+                  "registry": self.registry.ecosystem, **scratch}
         inp = self.policy_input(subject, "dep.add", root_entry["name"], params)
         box: list[Mapping[str, Any]] = []
         from asmh.policy.api import ApprovalRequired
         try:
-            self.pep.enforce(inp, lambda a: a, decided=box.append)
+            self.pep.enforce(inp, lambda a: a, decided=box.append, **facts)
         except ApprovalRequired as e:
             return None, e.extensions.get("approval_id")
+        # owner decision 10: the rule for research is in the signed bundle too. One that does not know it (every bundle before
+        # that change) never states this obligation, and its ALLOW authorises nothing here
+        if subject.get("task_kind") == "RESEARCH" and SCRATCH_ONLY not in (box[-1].get("obligations") or ()):
+            raise PolicyDenied("dep.add of a research run: the active policy bundle has no rule for scratch experiment "
+                               "dependencies (fail closed)", decision=dict(box[-1]))
         return box[-1], None
 
     def _admitted(self, subject: Mapping[str, Any], effect: Callable[[], Any], decision: Mapping[str, Any] | None):
@@ -407,7 +428,7 @@ class DependencyController:
         if worst == "DENY":
             raise InstallRefused(f"admission DENY: {list(rules)[:10]}", view_digest=vd)
         root_entry = next(r for r in resolved if r["name"] == _norm(root))
-        decision, pending = self._policy(subject, root_entry)
+        decision, pending = self._policy(subject, root_entry, scope)
         if decision is None:
             return DependencyOutcome("APPROVAL_REQUIRED", None, pending, "ASK", vd, ("policy:dep.add",) + rules)
         approvals: list[tuple[str, str]] = []
@@ -463,7 +484,7 @@ class DependencyController:
             if refusal is not None:
                 raise InstallRefused(f"dep.add is not currently authorised: {refusal}")
             return ca
-        decision, pending = self._policy(requester, root_entry)
+        decision, pending = self._policy(requester, root_entry, ca.scope)
         if decision is None:
             raise InstallRefused(f"dep.add is not currently authorised (approval {pending} pending)")
         return ca

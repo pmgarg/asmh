@@ -93,11 +93,13 @@ class PolicyEnforcementPoint:
         self.admission = admission
 
     def enforce(self, inp: Mapping[str, Any], execute: Callable[[Mapping[str, Any]], T], *,
-                decided: Callable[[Mapping[str, Any]], None] | None = None) -> T:
+                decided: Callable[[Mapping[str, Any]], None] | None = None, confinement: Any = None) -> T:
         """`decided(decision)` (optional) receives the logged decision that authorises the execution, just before
-        `execute` runs (callers that must cite the decision, e.g. the dependency controller, bind its id)."""
+        `execute` runs (callers that must cite the decision, e.g. the dependency controller, bind its id).
+        `confinement` (optional): trusted facts of the run for the deny floor, from the caller's committed records."""
+        facts = {} if confinement is None else {"confinement": confinement}
         self._admit(inp, None)                      # checkpoint 27 (CP26-03): a stopped run is not even decided for
-        d = self.engine.decide(inp)
+        d = self.engine.decide(inp, **facts)
         cite = decided if decided is not None else (lambda _d: None)
         if d["decision"] in ("ALLOW", "MODIFY"):
             execute = _cite(d, cite, execute, lambda dd, effect: self.admitted_effect(inp, effect, dd))
@@ -107,7 +109,7 @@ class PolicyEnforcementPoint:
             m = d["modified_action"]
             if record_digest(m["params"]) != m["params_digest"]:
                 raise PolicyDenied("modified action does not match its params digest", decision=d)
-            self._recheck_modified(inp, m, d)
+            self._recheck_modified(inp, m, d, facts)
             return execute(m)
         if d["decision"] == "ASK":
             return self._ask(inp, d, execute, cite)
@@ -187,14 +189,15 @@ class PolicyEnforcementPoint:
                                         **({"decision": dict(d)} if d is not None else {}), run_id=run_id,
                                         suspend_run=True, reason=why)
 
-    def _recheck_modified(self, inp: Mapping[str, Any], m: Mapping[str, Any], d: Mapping[str, Any]) -> None:
+    def _recheck_modified(self, inp: Mapping[str, Any], m: Mapping[str, Any], d: Mapping[str, Any],
+                          facts: Mapping[str, Any]) -> None:
         """Review P03, immediately before execution: the modified action keeps the original type and target and is
         decided again (floor, input schema, bundle); only ALLOW, or MODIFY to exactly these params, lets it run."""
         a = inp["action"]
         if m.get("type") != a["type"] or m.get("target") != a["target"]:
             raise PolicyDenied("a modified action may not change the action type or target", decision=d)
         again = self.engine.recheck({**inp, "action": {"type": a["type"], "target": a["target"],
-                                                       "params": m["params"], "params_digest": m["params_digest"]}})
+                                                       "params": m["params"], "params_digest": m["params_digest"]}}, **facts)
         if again["decision"] == "ALLOW" or (again["decision"] == "MODIFY"
                                             and again["modified_action"]["params"] == m["params"]):
             return
