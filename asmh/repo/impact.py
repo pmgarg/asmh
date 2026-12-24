@@ -12,6 +12,15 @@ scope     = SELECTED if COMPLETE; EXPANDED (all tests of every affected componen
             safety-critical component
 ```
 
+A changed path the base index does not hold (an added file, the new name of a rename, a submodule) has no node, so no
+edge can show who it reaches: it may shadow a module, be loaded by a test runner, or hold a test nobody selected. It is
+always uncertain (STALE_INDEX kind: the index is partial for it), never dropped. A path `_added_file_scope` can bound
+(a new test module, a new module inside an indexed Python package that no sibling name collides with) expands to its
+component, every file naming it and itself; every other one needs the FULL_SUITE. The same holds for a changed or
+deleted file whose readers the graph cannot see: build, dependency and test-runner configuration (`BUILD_CONTROL`) is
+FULL_SUITE, any other non-source, non-configuration file is uncertain and followed by textual mention. An analysis of
+a change that selects no test of a repository that has tests is never reported as sufficient: the scope is FULL_SUITE.
+
 Precision choices that cannot lose a dependent: a member access depends on every definition of that name; a changed
 line outside any definition makes the whole file a seed (module-level code runs on import), and members are found by
 their callers. One edge kind is not followed upward: `contains`. A file or type is not affected because one of
@@ -30,12 +39,22 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from asmh.core.api import ValidationError
 from asmh.repo.coverage import CoverageMap, changed_since
-from asmh.repo.index import HUB_PREFIXES, RepoIndex
+from asmh.repo.index import HUB_PREFIXES, TEST_FILE, RepoIndex
 
 COST_LIMIT = 200_000            # graph steps (LLD C08.3, TBC)
 SCHEMA = "artifacts/impact-analysis-report.schema.json"
 COMPONENT_ROOTS = ("src", "packages", "apps", "services", "libs", "lib", "cmd", "internal", "modules", "components",
                    "crates", "pkg")
+# Files that decide how everything is built, installed or tested: no edge shows what they reach.
+BUILD_CONTROL = re.compile(
+    r"(^|/)(conftest\.py|pyproject\.toml|setup\.(py|cfg)|tox\.ini|pytest\.ini|\.?coveragerc|MANIFEST\.in|Pipfile(\.lock)?|"
+    r"[^/]*requirements[^/]*\.(txt|in)|constraints[^/]*\.txt|uv\.lock|poetry\.lock|noxfile\.py|environment\.ya?ml|"
+    r"package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-(lock|workspace)\.yaml|\.npmrc|\.yarnrc[^/]*|"
+    r"tsconfig[^/]*\.json|babel\.config\.[^/]*|\.babelrc[^/]*|(jest|vitest|vite|webpack|rollup|playwright|karma)[^/]*\.config\.[^/]*|"
+    r"Cargo\.(toml|lock)|build\.rs|rust-toolchain[^/]*|go\.(mod|sum|work)|pom\.xml|build\.gradle(\.kts)?|"
+    r"settings\.gradle(\.kts)?|gradle\.properties|CMakeLists\.txt|[^/]*\.cmake|CMakePresets\.json|meson\.build|BUILD(\.bazel)?|"
+    r"WORKSPACE|(GNU)?[Mm]akefile|[^/]*\.mk|configure(\.ac)?|Dockerfile[^/]*|docker-compose[^/]*|compose\.ya?ml|"
+    r"\.gitmodules|\.gitattributes|\.python-version|\.nvmrc|\.tool-versions|[^/]*\.pth)$|(^|/)\.github/|(^|/)\.gitlab-ci")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -61,11 +80,15 @@ def diff_change(root: str | Path, base: str, head: str) -> Change:
     b = git("rev-parse", "--verify", f"{base}^{{commit}}").strip()
     h = git("rev-parse", "--verify", f"{head}^{{commit}}").strip()
     ch = Change(b, h)
+    # the names come NUL-separated from git: a quoted or odd path (non-ASCII, a space, " b/") is never lost by parsing
+    names = {n for n in git("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", b, h).split("\0") if n}
     cur: str | None = None
-    for line in git("diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", b, h).splitlines():
+    for line in git("-c", "core.quotePath=false", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff",
+                    "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", b, h).split("\n"):
         if line.startswith("diff --git "):
-            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
-            cur = m.group(1) if m else None
+            rest = line[len("diff --git "):]            # without renames both sides name the same path
+            half = rest[2:(len(rest) - 1) // 2]
+            cur = half if rest == f"a/{half} b/{half}" and half in names else None
             if cur is not None:
                 ch.lines.setdefault(cur, set())
         elif line.startswith("Binary files") and cur is not None:
@@ -78,7 +101,35 @@ def diff_change(root: str | Path, base: str, head: str) -> Change:
     for p, s in list(ch.lines.items()):
         if s is not None and not s:
             ch.lines[p] = None              # mode-only or empty-hunk change: treat the whole file as changed
+    for p in names - set(ch.lines):
+        ch.lines[p] = None                  # its hunks could not be attributed: the whole file changed
     return ch
+
+
+def _module_name(path: str) -> str:
+    """The name other files use for `path`: its stem, or its directory for a package or index file."""
+    parts = path.split("/")
+    stem = parts[-1].split(".", 1)[0]
+    return parts[-2] if stem in ("__init__", "index", "mod", "main") and len(parts) > 1 else stem
+
+
+def _added_file_scope(path: str, index: RepoIndex) -> str:
+    """BOUNDED when the reach of a path the index does not hold can be over-approximated by its component plus every
+    file naming it; else FULL_SUITE. Only two cases are bounded, both Python: a new test module, and a new module in a
+    directory that is already an indexed package (its import name is qualified by the package, so it cannot shadow a
+    top-level or installed module) with no sibling module or package of the same name."""
+    parts = path.split("/")
+    if not path.endswith(".py") or BUILD_CONTROL.search(path) or parts[-1] in ("__init__.py", "__main__.py"):
+        return "FULL_SUITE"
+    if any(f == path or f.startswith(path + "/") for f in index.files):
+        return "FULL_SUITE"
+    d, stem = "/".join(parts[:-1]), parts[-1][:-3]
+    pre = d + "/" if d else ""
+    if any(f.startswith(f"{pre}{stem}/") or f.startswith(f"{pre}{stem}.") for f in index.files):
+        return "FULL_SUITE"                                   # shadows, or is shadowed by, a sibling
+    if TEST_FILE.search(path) and (parts[-1].startswith("test_") or parts[-1].endswith("_test.py")):
+        return "BOUNDED"
+    return "BOUNDED" if d and f"{d}/__init__.py" in index.files and not TEST_FILE.search(path) else "FULL_SUITE"
 
 
 def component_of(path: str, index: RepoIndex | None = None) -> str:
@@ -123,9 +174,27 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
     # ---------------------------------------------------------------- seeds
     seeds: set[str] = set()
     module_level: set[str] = set()
+    full_suite: list[str] = []            # changed paths whose reach nothing here can bound
+    unread: set[str] = set()              # changed paths followed by textual mention of their name
     for path, lines in change.lines.items():
         if path not in index.files:
-            continue                    # a new file has no dependents at the base commit
+            bounded = _added_file_scope(path, index) == "BOUNDED"
+            uncertain("STALE_INDEX", path, "not in the base index: " + (
+                "itself, its component's tests and every file naming it" if bounded else "full regression suite"))
+            if not bounded:
+                full_suite.append(path)
+            seeds.add(f"file:{path}")
+            module_level.add(f"file:{path}")
+            unread.add(path)
+            continue
+        if BUILD_CONTROL.search(path):
+            full_suite.append(path)
+            uncertain("CONFIG_WIRING", path, "build, dependency or test-runner configuration: full regression suite")
+        elif index.files[path]["role"] == "other" or index.files[path]["role"] == "config" and (
+                path in index.unparsed or not any(k["file"] == path for k in index.config_keys.values())):
+            unread.add(path)
+            uncertain("CONFIG_WIRING", path, "readers of this file are not in the index: every file naming it and its "
+                                             "component's tests")
         syms = index.innermost_symbols(path, lines)
         seeds.update(syms)
         defined = [index.symbols[x] for x in index.symbols_at(path, None)]
@@ -221,6 +290,27 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
         if f and f in index.unparsed and index.files.get(f, {}).get("role") in ("source", "unsupported_source"):
             uncertain("UNPARSED_FILE", f, "whole file treated as affected; tests of its component")
     drain()
+    # A changed path with no node or no edges in the index: every file that names it depends on it.
+    for path in sorted(unread):
+        leaf = path.rsplit("/", 1)[-1]
+        wanted = {_module_name(path), leaf} if path.endswith(".py") else {leaf}
+        pat = re.compile(r"(?<![\w-])(" + "|".join(sorted(map(re.escape, wanted))) + r")(?![\w-])")
+        for f in sorted(index.files):
+            if f == path or index.files[f]["role"] == "other":
+                continue
+            try:
+                txt = (Path(rootp) / f).read_text("utf-8", "replace") if rootp is not None else None
+            except OSError:
+                txt = None
+            if txt is None:                                    # cannot be read here: nobody is excluded
+                if path not in full_suite:
+                    full_suite.append(path)
+                break
+            if pat.search(txt):
+                push(f"file:{f}", 1)
+                for x in index.symbols_at(f, None):
+                    push(x, 1)
+    drain()
     # Unparsed source files may reference affected definitions invisibly: a textual mention adds them.
     names = {index.symbols[a].name for a in affected if a in index.symbols and len(index.symbols[a].name) >= 3}
     if names and rootp is not None:
@@ -251,7 +341,7 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
         if not coverage.covered_files() & set(index.files):
             moved = None                # the map names no file of this repository: it is not evidence about it
         for f in sorted(affected_files):
-            if index.files.get(f, {}).get("role") != "source" or index.files[f].get("test"):
+            if f not in index.files or index.files[f]["role"] != "source" or index.files[f].get("test"):
                 continue
             if moved is None or f in moved:
                 uncertain("MISSING_COVERAGE", f, "coverage map stale for this file: tests of its component")
@@ -284,7 +374,10 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
     complete = not uncertainty and fixpoint
     components = sorted({component_of(f, index) for f in affected_files})
     critical = [c for c in components if any(c == s or c.startswith(s.rstrip("/") + "/") for s in safety_critical)]
-    if any(u["kind"] == "STALE_INDEX" for u in uncertainty) or cost_hit or critical:
+    added_tests = {p for p in change.lines if p not in index.files and TEST_FILE.search(p)
+                   and not BUILD_CONTROL.search(p) and p.rsplit("/", 1)[-1] != "__init__.py"}
+    # a test module the change adds is in no index: it is selected by its path (level 1 runs it if the candidate has it)
+    if not fresh or full_suite or cost_hit or critical:
         scope = "FULL_SUITE"
         tests = set(index.tests)
     elif complete:
@@ -292,6 +385,11 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
     else:
         scope = "EXPANDED"
         tests |= _component_tests(index, rev, components, affected)
+    if change.lines and index.tests and not (tests | added_tests):
+        scope, tests, complete = "FULL_SUITE", set(index.tests), False      # nothing selected is not a verification
+        if not uncertainty:
+            uncertain("MISSING_COVERAGE", change.changed_files[0], "no test reaches the change: full regression suite")
+    tests |= added_tests
     report = {
         "artifact_type": "ImpactAnalysisReport", "schema_version": "1.0.0-draft.3", "project_id": project_id,
         "version": version, "created_at": _ts(now), "produced_by": dict(produced_by),
@@ -348,15 +446,12 @@ def _may_reach(site: Mapping[str, Any], kind: str, affected: set[str], index: Re
     return False
 
 
-_REV: dict[int, dict[str, list[tuple[str, str]]]] = {}
-
-
 def _rev_cache(index: RepoIndex) -> dict[str, list[tuple[str, str]]]:
-    key = id(index)
-    if key not in _REV:
-        _REV.clear()
-        _REV[key] = index.reverse()
-    return _REV[key]
+    """The reverse edges of THIS index object, kept on it (a cache keyed by id() could answer for a freed index)."""
+    rev = getattr(index, "_reverse_edges", None)
+    if rev is None:
+        rev = index._reverse_edges = index.reverse()
+    return rev
 
 
 def _component_tests(index: RepoIndex, rev: Mapping[str, list[tuple[str, str]]], components: Sequence[str],
@@ -387,4 +482,4 @@ def _ts(now: datetime | None) -> str:
     return n.strftime("%Y-%m-%dT%H:%M:%S.") + f"{n.microsecond // 1000:03d}Z"
 
 
-__all__ = ["COST_LIMIT", "SCHEMA", "Change", "analyse", "component_of", "diff_change"]
+__all__ = ["BUILD_CONTROL", "COST_LIMIT", "SCHEMA", "Change", "analyse", "component_of", "diff_change"]

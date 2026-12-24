@@ -50,7 +50,7 @@ from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency
 from asmh.core.api import (RUNTIME_PHASE, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
-                           AHEAD_OF_LOG, projection_divergence)
+                           AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
@@ -81,6 +81,8 @@ from asmh.sched.design_stage import (DesignStageController, DesignStagePredicate
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
+from asmh.sched.phase2_design import DesignCompiler
+from asmh.sched.phase2_repo import RepositoryUnderstanding, brownfield_index_verified
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
@@ -828,6 +830,9 @@ class ControlPlane:
     # route are not composed (phase 1 behaviour: expert-review route, fail closed above it).
     research_factory: Callable[[Any], Any] | None = None           # engine -> ResearchController(engine, ...)
     research_run_profile: Callable[[Any], str | None] | None = None
+    # The deployed phase of this plane's phase 2 behaviour (C08 repository index, C10 design compiler: asmh.sched.
+    # phase2_repo, phase2_design); RUNTIME_PHASE unless a composition states another. Below 2 nothing changes.
+    deployed_phase: int = RUNTIME_PHASE
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -904,6 +909,8 @@ class ControlPlane:
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
         self._books: dict[str, DiagnosisBook] = {}
+        self.repositories: dict[str, RepositoryUnderstanding] = {}      # phase 2: project -> its C08 index job
+        self.design_compiler: DesignCompiler | None = None              # phase 2: C10, composed below
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
         scoped = {n: dict(ps) for n, ps in self.approval_guards.machine_scoped().items()}       # B: approval, waiver
@@ -920,13 +927,15 @@ class ControlPlane:
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
-                                         brownfield_verified=self.brownfield_verified,
+                                         brownfield_verified=self.brownfield_verified or (
+                                             brownfield_index_verified if self.deployed_phase >= 2 else None),
                                          system_evidence=self._system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
                                          retirement_evidence=self.retirement_evidence,
                                          system_failure=system_failure).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
-                 ("A", DesignStagePredicates(clock=self.clock.dt,
+                 ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
+                                             compiler=lambda: self.design_compiler,
                                              protected_readiness=self._protected_readiness,
                                              automated_research=(self._research_resolved
                                                                  if self.research_factory is not None else None)).predicates()),
@@ -934,7 +943,7 @@ class ControlPlane:
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", trace_guards(self._trace_versions, **self._phase2_trace_guard())),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None), self._current_versions)),
-                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
+                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister(deployed_phase=self.deployed_phase).guards()), ("C", dict(self.runtime_guards)),
                  ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
         for owner, part in parts:
             for name, fn in part.items():
@@ -1015,8 +1024,13 @@ class ControlPlane:
             self.policy_engine.run_admission = self.run_admission
             self.budget.compose_admission(self.run_admission, stopped=self._suspend_stopped_run)
         self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
+        # phase 2 (C10): the design compiler over the project's repository index (asmh.sched.phase2_design)
+        if self.deployed_phase >= 2:
+            self.design_compiler = DesignCompiler(self.engine, self.approvals, self.clock.dt,
+                                                  repository_of=self.repositories.get, trace_versions=self._trace_versions)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
+                                                 compiler=self.design_compiler,
                                                  waits=self.waits)   # Fruntime-02: a spent/unrevised stage -> owner
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
@@ -3629,7 +3643,8 @@ class ControlPlane:
                                                      runtime_for_of=lambda: self.runtime_for,
                                                      call_reservation_of=lambda: self.call_reservation_for,
                                                      design_first=self._design_first if self.design_first else None)),
-                            ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None)),
+                            ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None,
+                                                    compiler=self.design_compiler)),
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
@@ -4022,6 +4037,11 @@ class ControlPlane:
         if not isinstance(project_id, str) or not project_id or not callable(versions) or not callable(system_evidence):
             raise ValidationError("register_currency: a project id and both readers are required")
         self.currency_ports[project_id] = (versions, system_evidence)
+
+    def register_repository(self, repository: RepositoryUnderstanding) -> None:
+        """Phase 2 (C08): the project's repository index job, composed by its verification plane; the design compiler
+        reads its reuse catalogue (FR-AC-11)."""
+        self.repositories[repository.project_id] = repository
 
     def versions_provider(self, project_id: str) -> Callable[[str, Mapping], Any] | None:
         """The project's current_versions_of: its plane's registered reader, else the free kwarg (None: none)."""

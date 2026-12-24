@@ -267,11 +267,17 @@ def select_regression(report: Mapping | None, all_tests: Iterable[str], componen
     if not report["index_fresh"] or scope == "FULL_SUITE" or report["closure"]["cost_limit_hit"]:
         return sel("FULL_SUITE", everything, f"impact scope {scope}, index fresh {report['index_fresh']}")
     aff = report["affected"]
-    named = set(aff.get("tests") or ()) & set(everything)
+    # C08 names a Python test by its node id (``file::test``); level 1 runs test FILES
+    named = {str(t).split("::", 1)[0] for t in aff.get("tests") or ()} & set(everything)
+    none = "the impact analysis selects none of the candidate's tests"        # an empty selection verifies nothing
     if scope == "SELECTED" and report["completeness"] == "COMPLETE":
+        if everything and not named:
+            return sel("FULL_SUITE", everything, none)
         return sel("SELECTED", sorted(named), "complete impact analysis")
     comps = set(aff.get("components") or ())
     exp = named | {t for t in everything if components.get(t) in comps}
+    if everything and not exp:
+        return sel("FULL_SUITE", everything, none)
     return sel("EXPANDED", sorted(exp), "approximate impact analysis: all tests of affected components")
 
 

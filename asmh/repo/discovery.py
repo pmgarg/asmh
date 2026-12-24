@@ -78,7 +78,7 @@ def _add(out: list[Command], kind: str, argv: Sequence[str], source: str) -> Non
 def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
     rootp = Path(root).resolve()
     full = checkout_state(rootp, commit)
-    files = set(_git(rootp, "ls-files").splitlines())
+    files = set(_git(rootp, "ls-files", "-z").split("\0")) - {""}
     out: list[Command] = []
     problems: list[str] = []
 
@@ -199,6 +199,11 @@ def validate(discovery: Discovery, runner: CommandRunner, root: str | Path, *, t
     order = {k: i for i, k in enumerate(("INSTALL", "BUILD", "TEST", "LINT"))}
     for c in sorted(discovery.commands, key=lambda c: order[c.kind]):
         if c.kind not in kinds:
+            continue
+        declared = getattr(runner, "isolation", None)
+        if declared is not None and declared not in SANDBOX_ISOLATION:      # known beforehand: nothing is executed
+            c.status, c.evidence = "REFUSED", {"isolation": declared,
+                                               "reason": f"isolation {declared!r} is not a sandbox"}
             continue
         r = runner.run(c.argv, cwd=str(rootp), commit=discovery.commit, timeout_s=timeout_s)
         ev = {"exit_code": r.exit_code, "duration_s": r.duration_s, "output_digest": r.output_digest,
