@@ -11,7 +11,8 @@ Run it on the machine the verifier runs on, with nothing else running there, on 
 ``body.json``: the protected test (asmh.verify.testhost_tests) whose check ID has the PERFORMANCE oracle. ``--ratio``: the candidate's
 median must be at most this share of the baseline's; it is an argument, so it is fixed before the first sample. Every run builds and
 installs the baseline anew. The tool refuses a bound that this machine's noise hides. It signs nothing by itself and registers nothing:
-the QA human signs on their own machine (``sign``), the controller registers (PerformanceCalibrations.register)."""
+the QA human signs on their own machine (``sign``); the signed file goes to ``<review directory>/<project>/performance/``, where the control
+plane's ``performance_calibrations`` job checks and registers it once (asmh.sched.performance_calibrations)."""
 from __future__ import annotations
 
 import argparse

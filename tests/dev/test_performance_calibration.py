@@ -212,6 +212,70 @@ def test_the_submit_gate_admits_a_performance_check_only_with_the_calibration(wo
     assert send(lambda pid: p.cp.calibration_ports.get(p.prj))["entity"] == "protected_test"
 
 
+def test_the_qa_person_hands_in_a_record_as_a_signed_file(world, tmp_path, qa):
+    """Composed: the control plane's own ``performance_calibrations`` maintenance job over the files the QA person delivers. The check
+    trusts the QA signature against the register and what the record's own samples show; anyone who can write the directory can only
+    deliver such a record. Probes: absent, empty, altered (with its digest), altered in the store, other machine, other image, older
+    copy, wrong role (the owner's key; a record that names another role), a link, a plane that is not composed and a fault of this host."""
+    cal, sign, _, p = world
+    p.cp.requirement_review_dir = tmp_path / "review"
+    job = p.cp.maintenance(p.prj).jobs["performance_calibrations"].fn
+    d = tmp_path / "review" / p.prj / "performance"
+    assert job() == [] and judge(cal, 1.0)[0] == "UNVERIFIABLE"                                    # absent
+    d.mkdir(parents=True)
+
+    def hand_in(content, name="c.json"):
+        (d / name).write_text(content if isinstance(content, str) else json.dumps(content))
+        out = job()
+        assert not (d / name).exists()                                                              # judged once, then moved aside
+        return out
+    altered = sign()
+    altered["body"]["bound"] = {"ratio_to_baseline": 5.0, "max_ms": round(altered["body"]["median_ms"] * 5.0, 6)}
+    altered["body_digest"] = record_digest(altered["body"])
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "owner")], check=True)
+    for bad, why in (("", "Expecting value"), ("[]", "not a signed calibration"), ("[" * 100_000, "recursion"), (altered, "does not verify"),
+                     (sign(machine={**MACHINE, "machine_id": "sha256:" + "2" * 64}), "another machine"),
+                     (sign(image="sha256:" + "b" * 64), "another image"),
+                     (PC.sign_calibration(sign()["body"], tmp_path / "owner"), "does not verify"),
+                     (sign(edit=lambda b: b["qa"].update(role="OWNER")), "not an ACTIVE QA key"),
+                     (sign(edit=lambda b: b["qa"].update(identity=["x"])), "not an ACTIVE QA key")):
+        (out,) = hand_in(bad)
+        assert out.startswith("refused c.json") and why in out, out
+        assert why in (d / "refused.txt").read_text() and judge(cal, 1.0)[0] == "UNVERIFIABLE"
+    good = sign(now=T0 + timedelta(minutes=30))
+    (tmp_path / "elsewhere.json").write_text(json.dumps(good))
+    (d / "link.json").symlink_to(tmp_path / "elsewhere.json")
+    assert job() == []                                                                              # a link is never followed
+
+    port = p.cp.calibration_ports.pop(p.prj)
+    (d / "good.json").write_text(json.dumps(good))
+    assert job()[0].startswith("waiting good.json") and (d / "good.json").exists()
+    p.cp.calibration_ports[p.prj] = port
+
+    def no_engine():
+        raise RuntimeError("container engine unavailable")
+    was, cal.image_of = cal.image_of, no_engine
+    with pytest.raises(RuntimeError):
+        job()
+    assert (d / "good.json").exists()                                                               # not the record's fault: it waits
+    cal.image_of = was
+    assert job() == [f"registered good.json: {good['body_digest']}"] and job() == []
+    assert judge(cal, 7.9)[0] == "PASS" and judge(cal, 9.0, "slow")[0] == "FAIL"
+    (out,) = hand_in(sign(ratio=3.0))
+    assert "as new or newer" in out and judge(cal, 9.0, "slow2")[0] == "FAIL"                        # an older, looser one
+
+
+def test_phase_1_has_no_calibration_job(tmp_path, producer, verifier):  # noqa: F811
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    p = IF.Platform(SqliteStateStore(tmp_path / "p1.db"), evidence=ev, directory=IF.OPERATOR_DIRECTORY, deployed_phase=1)
+    IF.to_implementation(p)
+    p.cp.requirement_review_dir = tmp_path
+    assert "performance_calibrations" not in p.cp.maintenance(p.prj).jobs
+    p.store.close()
+    ev.close()
+
+
 @needs_native
 def test_the_tool_measures_the_baseline_and_the_verifier_session_uses_the_record(world, tmp_path, qa, monkeypatch, capsys):
     """The tool's own logic on a tiny library, with a named TEST machine; the bound is loose, because this container is no benchmark
