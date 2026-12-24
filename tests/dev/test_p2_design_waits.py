@@ -132,8 +132,20 @@ def breaking():
     return p
 
 
+def proven():
+    """A change of a nearer decision whose compatibility is proven: nothing is undecided, and the reviewer still judges it (FD2)."""
+    p = world()
+    comp = only(p, adder([p.c[1]]))
+    add = next(i for i in comp["interfaces"] if i["id"] == "IF-ADD")
+    add["semantics"]["postconditions"] = [*add["semantics"]["postconditions"], "the amount is stored"]
+    redone(p, change=lambda _d: comp)
+    assert not current(p).data["compiled"]["pending_reviews"]
+    return p
+
+
 CASES = {"selection": (unselected, "SR-25"), "selection of a compatible change": (compatible, "SR-25"), "alternative": (alternative, "SR-25"),
          "extraction": (picture, "owner's answer about sketch.png"), "review": (breaking, "SR-27"),
+         "review of a compatible change": (proven, "GRANTED REVIEW"),
          "capability gap": (unroutable, "capability gap")}
 REACHABLE = ("IMPLEMENTATION", "VERIFICATION")                                         # of AD.SETTLED in phase 2; R31 keeps the others closed
 
@@ -216,6 +228,36 @@ def test_a_reading_the_owner_refuses_goes_back_to_its_author():
     assert "500 EUR" in str(t.data["reason"][0]["findings"]["unresolved_low_confidence"]) and waits(p) is not None
     commit(p, only(p, adder([p.c[1]], state_effects=["s"])), t.entity_id)                # the same decision, without the reading
     assert "SR-27" in waits(p)                                                            # judged against the design P07 accepted, not against the refused one
+
+
+@pytest.mark.parametrize("make", (proven, breaking, compatible))
+def test_a_design_the_reviewer_denied_is_reworked_and_never_planned(make):
+    """FD2. A denial, a denial after the rework, a rework that is spent: nothing is planned on it and somebody can always act."""
+    p = make()
+    for n in range(3):
+        for _ in range(3):
+            p.cp.design_stage.step(p.prj)
+            for a in asked(p):
+                if DS.design_record_digest(current(p).data) in (a.data["binds"].get("artifact_digests") or ()):
+                    p.approvals.deny(a.entity_id, IF.REVIEWER)                            # a comparison is granted, the design is not
+                elif a.data["kind"] == "REVIEW":
+                    p.grant(a.entity_id, IF.REVIEWER)
+        dig = DS.design_record_digest(current(p).data)
+        assert [a for a in asked(p, "DENIED") if dig in (a.data["binds"].get("artifact_digests") or ())]
+        assert waits(p) and refused(p, p.c[1]) and not accepted(p) and actors(p), n
+        end_design_tasks(p)                                                              # a tick, and the author changes nothing
+        assert not [t for t in p.tasks("PLANNING") if t.state in ("READY", "LEASED", "RUNNING")]
+
+
+def test_a_grant_of_another_version_does_not_count():
+    p = proven()
+    p.cp.design_stage.step(p.prj)
+    (a,) = [a for a in asked(p) if a.data["kind"] == "REVIEW"]
+    comp = only(p, adder([p.c[1]], state_effects=["s"]))
+    commit(p, comp, gap_tasks(p)[0].entity_id)
+    assert p.state("approval", a.entity_id) == "STALE"                                    # nobody can grant the version before now
+    p.cp.design_stage.step(p.prj)
+    assert waits(p) and not accepted(p)
 
 
 def test_the_same_change_sent_again_still_needs_its_review():

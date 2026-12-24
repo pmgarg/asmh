@@ -760,8 +760,8 @@ class DesignCompiler:
         """Past the design stage, why nothing may be planned on a current design P07 has not judged: what P07 waits for and a design can
         be stored without. Each of them has its actor in `step` or in the design stage controller's step: the owner answers what a
         source says; a route exists for every obligation, or the owner decides; SR-25 selected exactly this design and an architect
-        reviewed that (FR-AC-08); a REVIEW of this design where the compatibility of an adapted interface is UNKNOWN or BREAKING
-        (SR-27, C10.13 Alg. 2)."""
+        reviewed that (FR-AC-08); and the independent reviewer granted this design: P07 needs the architecture checks, which are
+        registered on that REVIEW alone, and SR-27 needs it where the compatibility of an adapted interface is UNKNOWN or BREAKING."""
         rec, p = current_design_record(view, project_id), view.projection("project", project_id)
         if p is not None and p.state == "DESIGN" and view.projection(f"record:{AD.IN_FORCE}", _stable(AD.IN_FORCE, project_id)) is not None:
             return "the project returned to its design stage (P09): P07 judges the new design before anything is planned on it"
@@ -776,11 +776,11 @@ class DesignCompiler:
         if self.architecture is not None and self.architecture.required(view, project_id, rec) and not DS.DesignStagePredicates(
                 clock=self.clock, compiler=self).alternatives_approved(view, project_id, rec, comp, crit):
             return "the design waits for a reviewed architecture selection of exactly this compilation (SR-25, FR-AC-08)"
-        rows = d["compiled"].get("pending_reviews") or ()
-        if not rows or DS.granted_on(view, project_id, "REVIEW", rec.entity_id, design_record_digest(rec.data), self.clock()) is not None:
+        if DS.granted_on(view, project_id, "REVIEW", rec.entity_id, design_record_digest(rec.data), self.clock()) is not None:
             return None
-        return ("adapted interfaces whose compatibility is not decided wait for a REVIEW of this design (SR-27): "
-                + ", ".join(sorted({f"{r['interface']} adapts {r['adapts']}" for r in rows})))
+        rows = sorted({f"{r['interface']} adapts {r['adapts']}" for r in d["compiled"].get("pending_reviews") or ()})
+        return "the design waits for a GRANTED REVIEW of exactly this version" + (
+            f"; the compatibility of adapted interfaces is not decided (SR-27): {', '.join(rows)}" if rows else "")
 
     def _gaps(self, view: Any, pid: str, comp: Mapping[str, Any]) -> list[str]:
         """Obligations no verifier route can observe; none of a design of other requirement versions (its change replaces it)."""
