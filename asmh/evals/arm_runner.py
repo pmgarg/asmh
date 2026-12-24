@@ -226,7 +226,11 @@ class ArmSessionIdentity:
         def project_part_of(pid: str) -> Mapping[str, Any] | None:
             with cp.store.read() as u:
                 return cp._project_decision_part(ReadView(u), pid)
-        decider = arm_session_permissions(cp.policy_engine, sessions, project_part_of=project_part_of)
+        # checkpoint 30 cold review C1 (finding 1): every tool call re-verifies the project's owner-signed data
+        # admission on the plane (as a K2 run's); a plane without the check refuses every call (fail closed)
+        admitted = getattr(cp, "data_admission", None)
+        decider = arm_session_permissions(cp.policy_engine, sessions, project_part_of=project_part_of,
+                                          data_admission_of=admitted if callable(admitted) else None)
         return cls(sessions, ArmSessionPolicy(sessions, decider, issuer), engine=cp.engine, clock=cp.clock.ts)
 
     def open(self, *, project_id: str, trial_id: str, arm: str, mechanism_digest: str, role: str,

@@ -646,9 +646,12 @@ class VerificationController:
 
     def settled_unfinished(self, project_id: str) -> list[str]:
         """Build tasks of the project still VERIFYING whose current run already has the controller's obligation set
-        (and was not stopped): T12 must be decided for them, then the failure route if refused."""
+        (and was not stopped): T12 must be decided for them, then the failure route if refused. Checkpoint 30 cold
+        review C1 (finding 5): the controller's OWN record (obligation_set_problem, as the T12 guard), not a set whose
+        `by` merely names it."""
         out = []
         with self.engine.store.read() as u:
+            view = ReadView(u)
             for t in u.projections.list("task"):
                 d = t.data
                 if t.state != "VERIFYING" or d.get("project_id") != project_id or d.get("kind") not in BUILD_TASK_KINDS:
@@ -657,7 +660,8 @@ class VerificationController:
                 run_id = d.get("current_run_id")
                 if isinstance(obs, Mapping) and obs.get("by") == CONTROLLER["id"] and obs.get("run_id") == run_id \
                         and not (isinstance(stop, Mapping) and stop.get("run_id") == run_id) \
-                        and not d.get("cancel_requested"):           # checkpoint 30: T19 decides a cancelled task
+                        and not d.get("cancel_requested") \
+                        and obligation_set_problem(view, t.entity_id) is None:   # checkpoint 30: T19 decides a cancel
                     out.append(t.entity_id)
         return sorted(out)
 

@@ -141,11 +141,15 @@ class ArmSessions:
 
 
 def arm_session_permissions(policy_engine: Any, sessions: ArmSessions, *,
-                            project_part_of: Callable[[str], Mapping[str, Any] | None], approvals: Any = None,
+                            project_part_of: Callable[[str], Mapping[str, Any] | None],
+                            data_admission_of: Callable[[str], Any] | None, approvals: Any = None,
                             rejection_limit: int | None = None) -> Any:
     """B's RunPermissionDecider for arm sessions. `project_part_of(project_id)` gives the K6 project, budget and
     context parts from committed state (the control plane's own `_project_decision_part`); role, task kind, data
-    classes and confinement roots come from the session record, never from the request."""
+    classes and confinement roots come from the session record, never from the request. `data_admission_of(project_id)`
+    is the plane's verification of the project's owner-signed data admission (ControlPlane.data_admission: raises
+    PolicyDenied when it is absent, altered, no longer verifies or binds another project state); None (no port
+    composed) refuses every tool call (fail closed)."""
     from asmh.policy.api import run_permission_decider
 
     def context_of(run: Any) -> dict[str, Any]:
@@ -164,12 +168,24 @@ def arm_session_permissions(policy_engine: Any, sessions: ArmSessions, *,
         """Checkpoint 28 cold review D2 (equivalent route): the session's data admission in the runtime phase, the
         same rule as the plane's runs and its model gateway: no usable governance phase profile, or a class of the
         session the phase does not admit, and every tool call of the session is one logged DENY data_admission_refused
-        (an ordinary DENY: counted)."""
+        (an ordinary DENY: counted). Checkpoint 30 cold review C1 (finding 1): and the project's owner-signed data
+        admission verified NOW (as ControlPlane.run_data_admission does for a K2 run): an admission revoked or altered
+        while the session is OPEN refuses its next decision and the answer of one already made
+        (ArmSessionPolicy._answer_refusal -> current_refusal). Was: only the profile and classes were checked."""
         from asmh.core.api import RUNTIME_PHASE, class_refusal, phase_profile_problem
         d = sessions.record(run.run_id)
         if d is None or d.get("status") != "OPEN":
             return None                             # refused by context_of as before (not an open session)
-        return phase_profile_problem() or class_refusal(list(d.get("data_classes") or ()), RUNTIME_PHASE)
+        why = phase_profile_problem() or class_refusal(list(d.get("data_classes") or ()), RUNTIME_PHASE)
+        if why:
+            return why
+        if not callable(data_admission_of):
+            return "no data admission port is composed for arm sessions (CR-0025, fail closed)"
+        try:
+            data_admission_of(str(d["project_id"]))
+        except PolicyDenied as e:
+            return str(e)
+        return None                                 # any other failure propagates: the decider refuses (fail closed)
     kw = {} if rejection_limit is None else {"rejection_limit": rejection_limit}
     return run_permission_decider(policy_engine, context_of=context_of, approvals=approvals,
                                   admission_of=admission_of, **kw)
