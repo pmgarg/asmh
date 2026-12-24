@@ -206,7 +206,7 @@ def test_the_quality_metric_reads_what_the_gate_stored(lose, why, tmp_path, base
     elif lose == "record":
         monkeypatch.setattr(GateControl, "_listing", lambda self, *a: "none")
     else:
-        monkeypatch.setattr("asmh.sched.phase2_gates.static_metrics", lambda files: {})
+        monkeypatch.setattr("asmh.sched.phase2_gates.tree_counts", lambda files: ({}, {}))
     got = failed("web-expenses", run_case(CASES["web-expenses"], Scripted("web-expenses"), tmp_path, base_registry))
     assert set(got) == {"quality_targets"} and why in json.dumps(got), got
 

@@ -261,7 +261,7 @@ def _quality(p, task_id, tree, work):
     git(work / "tree", "commit", "-qm", "increment")
     git(work / "tree", "push", "-q", str(host.repo), "main:main")
     commit = host.head("main")
-    mr = SimpleNamespace(id=new_id("art"), task=task_id, requested_commit=commit, integration=SimpleNamespace(record={"tree": host.tree_of(commit)}))
+    mr = SimpleNamespace(id=new_id("art"), task=task_id, requested_commit=commit, integration=SimpleNamespace(attempt_id=None, record={"tree": host.tree_of(commit)}))
     gates.attach(p.prj, host=host)
     gates.check(p.prj, mr, p.cp.phase2.files(host, host.tree_of(commit)), work / "tree")
     with p.store.read() as u:
