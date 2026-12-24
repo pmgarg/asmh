@@ -255,5 +255,30 @@ class BudgetLedger:
         return done
 
 
-__all__ = ["DIMENSIONS", "BudgetExhausted", "BudgetLedger", "account", "amounts", "headroom", "over",
+def reserve_separate(ctx, project_id: str, grant: Mapping[str, Any]) -> None:
+    """Phase 2 (LLD C09.14 G03): reserve a grant that is NOT a run's product budget (a research experiment's own budget)
+    on the project account, in the caller's transaction. BudgetExhausted when the project has no budget or no room; the
+    run account is never touched, so the experiment and the product budget stay separate."""
+    need = amounts(grant)
+    proj = ctx.view.projection("project", project_id)
+    acc = _open(ctx.view, "project", project_id, _limits(None if proj is None else proj.data.get("budget")), project_id)
+    why = over(acc, need)
+    if why:
+        raise BudgetExhausted("experiment budget refused: " + "; ".join(f"project {x}" for x in why), reasons=why)
+    acc["reserved"] = {d: acc["reserved"][d] + need[d] for d in DIMENSIONS}
+    _put(ctx, "project", project_id, acc)
+
+
+def settle_separate(ctx, project_id: str, grant: Mapping[str, Any]) -> None:
+    """Close a `reserve_separate`: the whole grant counts as spent (nothing meters an experiment's cost, and an unknown
+    cost is never booked as zero)."""
+    need, acc = amounts(grant), account(ctx.view, "project", project_id)
+    if acc is None:
+        raise NotFound(f"no budget account of project {project_id}")
+    acc["reserved"] = {d: max(0, acc["reserved"][d] - need[d]) for d in DIMENSIONS}
+    acc["spent"] = {d: acc["spent"][d] + need[d] for d in DIMENSIONS}
+    _put(ctx, "project", project_id, acc)
+
+
+__all__ = ["reserve_separate", "settle_separate", "DIMENSIONS", "BudgetExhausted", "BudgetLedger", "account", "amounts", "headroom", "over",
            "project_account_id", "run_account_id"]

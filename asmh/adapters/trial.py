@@ -391,7 +391,9 @@ class PiTrial:
                                    verification_environment=verification_environment,   # run 24: how D runs it
                                    test_environment=test_environment,               # run 25: how D runs a test
                                    launch_configuration=launch_configuration,       # CR-0020, once D composes it
-                                   candidate_disk=candidate_disk)                   # CR-0022, once D composes it
+                                   candidate_disk=candidate_disk,                   # CR-0022, once D composes it
+                                   claim_check_items=getattr(getattr(cp, "phase2_research", None),   # phase 2 (C09.5)
+                                                             "claim_check_items", None))
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,

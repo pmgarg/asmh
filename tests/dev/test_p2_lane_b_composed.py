@@ -435,7 +435,7 @@ def test_phase_1_composes_none_of_it(flow):
 
 
 def test_design_first_is_on_from_phase_2(store):  # noqa: F811
-    assert IF.Platform(store, phase=2).cp.design_first is True
+    assert IF.Platform(store, deployed_phase=2).cp.design_first is True
 
 
 @needs_grader

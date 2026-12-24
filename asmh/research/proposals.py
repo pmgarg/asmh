@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
-from asmh.research.controller import (CLAIM_LEDGER, CONTROLLER, EXPERIMENT_PROFILE, REPORT, RESEARCH_PLAN, SPIKE,
+from asmh.research.controller import (CLAIM_LEDGER, CONTROLLER, EXPERIMENT_PROFILE, REPORT, RESEARCH_OF, RESEARCH_PLAN, SPIKE,
                                       ResearchController)
 from asmh.research.semantics import derived_id
 
@@ -80,23 +80,24 @@ def proposal_committers(controller: ResearchController, *,
         return committer
 
     def plan(ctx, art, actor, key):
-        return controller.commit_plan_update(project_id=ctx.run.project_id, task_id=ctx.run.task_id,
+        return controller.commit_plan_update(project_id=ctx.run.project_id, task_id=controller.root(ctx.run.task_id),
                                              run_id=ctx.run.run_id, plan=art, actor=actor, idempotency_key=key)
 
     def evidence(ctx, art, actor, key):
-        return controller.add_evidence(project_id=ctx.run.project_id, task_id=ctx.run.task_id, run_id=ctx.run.run_id,
-                                       ledger=art, actor=actor, idempotency_key=key)
+        return controller.add_evidence(project_id=ctx.run.project_id, task_id=controller.root(ctx.run.task_id), run_id=ctx.run.run_id,
+                                       ledger=art, actor=actor, idempotency_key=key,
+                                       stopping_reason=thaw(ctx.body).get("stopping_reason"))
 
     def spike(ctx, art, actor, key):
         prof = run_profile(ctx.run) if run_profile is not None else None
         if prof != EXPERIMENT_PROFILE:
             raise PolicyDenied(f"spike_report.submit: the run's sandbox profile is {prof!r}, not {EXPERIMENT_PROFILE} "
                                "(no run-profile port composed = refused)")
-        return controller.submit_spike(project_id=ctx.run.project_id, task_id=ctx.run.task_id, report=art,
+        return controller.submit_spike(project_id=ctx.run.project_id, task_id=controller.root(ctx.run.task_id), report=art,
                                        profile=prof, actor=actor, idempotency_key=key)
 
     def report(ctx, art, actor, key):
-        return controller.submit_report(project_id=ctx.run.project_id, task_id=ctx.run.task_id, report=art,
+        return controller.submit_report(project_id=ctx.run.project_id, task_id=controller.root(ctx.run.task_id), report=art,
                                         actor=actor, idempotency_key=key)
 
     return {"research_plan.update": guarded("research_plan.update", "plan", plan, RESEARCH_PLAN),
@@ -109,7 +110,7 @@ def proposal_committers(controller: ResearchController, *,
 def research_task_ids(view: Any, project_id: str) -> list[str]:
     return sorted(p.entity_id for p in view.projections("task")
                   if p.data.get("project_id") == project_id and p.data.get("kind") == "RESEARCH"
-                  and p.state not in INACTIVE_TASK_STATES)
+                  and p.state not in INACTIVE_TASK_STATES and not p.data.get(RESEARCH_OF))
 
 
 def research_resolved(controller: ResearchController, approvals_on_view: Callable[[Any], Any]) -> Callable:

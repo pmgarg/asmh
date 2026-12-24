@@ -22,11 +22,14 @@ from asmh.research.depth import DepthDecision, DepthSignals, apply_override, sel
 from asmh.research.broker import (CatalogEntry, FetchedSource, ResearchBroker, SourceCatalog,  # noqa: F401
                                   as_model_input, derive_source, fetch_log, snapshot_text)
 from asmh.research.checker import ClaimChecker, Judge, quote_in_snapshot  # noqa: F401
-from asmh.research.controller import (CONTROLLER, EXPERIMENT_PROFILE, ResearchController,  # noqa: F401
-                                      plan_record_digest, subtask_subject)
+from asmh.research.controller import (CLAIM_CHECK, CONTROLLER, EXPERIMENT_PROFILE, LEVEL1_NODE, RESEARCH_OF,  # noqa: F401
+                                      SPIKE, ResearchController, plan_record_digest, subtask_subject)
+from asmh.research.depth import NUMERIC_PROFILES, signals_digest  # noqa: F401
+from asmh.research.semantics import derived_id  # noqa: F401
+from asmh.research.semantics import AUTOMATED_LEVEL1_FROM_PHASE, worst_applicability  # noqa: F401
 from asmh.research.proposals import (KINDS as PROPOSAL_KINDS, proposal_committers,  # noqa: F401
                                      research_dependency, research_resolved, research_task_ids)
-from asmh.research.experiment import (ExperimentPlan, check_experiment_plan,  # noqa: F401
+from asmh.research.experiment import (ExperimentPlan, check_experiment_plan, needs_experiment_profile,  # noqa: F401
                                       experiment_dependency_scope_ok, iso_problems, required_profile)
 
 __all__ = ["ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accepted_subtasks", "advance_history",
@@ -39,4 +42,5 @@ __all__ = ["ELIGIBLE_QUALITY", "OUTCOMES", "QUALITY_PRIMARY", "accepted_subtasks
            "CONTROLLER", "EXPERIMENT_PROFILE", "ResearchController", "plan_record_digest", "subtask_subject",
            "ExperimentPlan", "check_experiment_plan", "experiment_dependency_scope_ok", "iso_problems",
            "required_profile", "PROPOSAL_KINDS", "proposal_committers", "research_dependency", "research_resolved",
-           "research_task_ids", "AUTOMATED_LEVEL2_FROM_PHASE"]
+           "research_task_ids", "AUTOMATED_LEVEL2_FROM_PHASE", "AUTOMATED_LEVEL1_FROM_PHASE", "CLAIM_CHECK", "LEVEL1_NODE",
+           "RESEARCH_OF", "SPIKE", "derived_id", "NUMERIC_PROFILES", "signals_digest", "worst_applicability", "needs_experiment_profile"]

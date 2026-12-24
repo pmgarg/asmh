@@ -77,7 +77,7 @@ class TraceControl:
         m = Phase2TraceMaintainer(self.cp.engine, current_of=self.cp._trace_versions,
                                   evidence_store_of=self.cp.evidence_store_of or (lambda _pid: None),
                                   current_versions=self.cp._project_versions, design_of=design_of,
-                                  clock=self.cp.clock.iso, phase=self.cp.phase)
+                                  clock=self.cp.clock.iso, phase=self.cp.deployed_phase)
         m.control = self
         return m
 
@@ -166,7 +166,7 @@ class TraceControl:
         host = self.hosts.get(pid)
         links, symbols, regions = [lk for lk, _ in base_links], [], []
         if base is not None and host is not None:
-            files = self.cp.phase2.files(host, base["tree"])
+            files = self.cp.deployed_phase2.files(host, base["tree"])
             symbols = self._symbols(pid, base, files)
             with self.cp.store.read() as u:
                 view = ReadView(u)
@@ -233,10 +233,10 @@ class TraceControl:
             interfaces={i["id"]: {"version": cur_v(i), "kind": i.get("kind"), "name": i.get("name"),
                                   "signature": i.get("signature") or {}, "in_scope": bool(i.get("realises"))}
                         for i in comp.get("interfaces") or []},
-            protected_paths=self.cp.phase2.protected_paths, behaviour_kinds=kinds, obligations=obls,
+            protected_paths=self.cp.deployed_phase2.protected_paths, behaviour_kinds=kinds, obligations=obls,
             observations=observations, confirmations=confirmed)
         versions = {(n["type"], n["id"]): str(n["version"]) for x in live for n in (x["from"], x["to"])}
-        validator = TraceValidator(b, lambda t, i: versions.get((t, i)), phase=self.cp.phase)
+        validator = TraceValidator(b, lambda t, i: versions.get((t, i)), phase=self.cp.deployed_phase)
         with self.cp.store.read() as u:
             rid = derived("art", REPORT, pid, base["commit"] if base else "none")
             prior = u.projections.get(f"record:{REPORT}", rid)
@@ -263,7 +263,7 @@ class TraceControl:
 
     def _publish(self, pid: str, base: Mapping[str, Any], comp: Mapping[str, Any], res: Mapping[str, Any], rid: str,
                  data: Mapping[str, Any]) -> list[dict]:
-        rep, commit, gates = res["report"], base["verified_commit"], self.cp.phase2.gates
+        rep, commit, gates = res["report"], base["verified_commit"], self.cp.deployed_phase2.gates
         suite = {"suite_id": TRACE_SUITE, "digest": data["facts"]}
         why = trace_req2(rep, candidate_commit=commit)
         text = "; ".join(why) or f"trace {rep['verdict']}: {rep['counts']}"

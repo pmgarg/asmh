@@ -73,6 +73,20 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
         ("k5_body", "id_refs", "derived_fields", "research_plan"), IN_RUN,
         "the REVIEW of the current research plan digest is DENIED", BOUND,
         "REVIEW of the plan (P05 research_resolved)"),
+    # phase 2 (C09): a task whose depth the controller selected as level 1 (K5: a research plan starts at level 2), and the
+    # control plane's experiment task of a plan (asmh.sched.phase2_research)
+    StageObligation(
+        "RESEARCH/LEVEL1", ("research_evidence.add",),
+        "a research_evidence.add of this run is ACCEPTED",
+        ("k5_body", "id_refs", "derived_fields"), IN_RUN,
+        "none in the stage: the independent claim check decides each claim", RUN_BOUND,
+        "the independent CLAIM_CHECK job; the controller derives the outcome (SR-12, C09.10)"),
+    StageObligation(
+        "RESEARCH/EXPERIMENT", ("spike_report.submit", "research_plan.update"),
+        "a spike_report.submit or research_plan.update of this run is ACCEPTED",
+        ("k5_body", "id_refs", "derived_fields", "research_plan"), IN_RUN,
+        "none in the stage: the controller replays each spike", RUN_BOUND,
+        "the controller's spike replay (SR-16) and the expert review of the plan"),
     StageObligation(
         "DESIGN", ("design_compilation.submit",),
         "a design_compilation.submit of this run is ACCEPTED",
@@ -126,6 +140,10 @@ STAGE_OBLIGATIONS: dict[str, StageObligation] = {o.kind: o for o in (
 
 def stage_key(task: Mapping[str, Any]) -> str:
     kind = str(task.get("kind"))
+    if kind == "RESEARCH" and task.get("research_of"):
+        return "RESEARCH/EXPERIMENT"
+    if kind == "RESEARCH" and task.get("research_level") == 1:          # written by the controller only (C09.1)
+        return "RESEARCH/LEVEL1"
     return f"{kind}/{task.get('assurance_type')}" if kind == "VERIFICATION_JOB" else kind
 
 

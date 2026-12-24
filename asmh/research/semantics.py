@@ -10,6 +10,13 @@ Additions over the reference, all in the stricter direction:
 * `plan_check` implements the six structural rules of C09.2 (the reference checks only duplicates and DAG-free rules).
 * `plan_history_problems` is the controller history check of kernel.commit_research_plan_update (ran subtasks are
   immutable, unknowns only grow) as a pure function over the controller's history record.
+* `derive_outcome` (deviation DEV-RS-1): a DECISIVE claim that is not SUPPORTED prevents SUFFICIENT, and a DECISIVE
+  CONTESTED claim ends EXPERT_REVIEW_REQUIRED (FR-RS-06; LLD C09.10). The reference looks only for a supported claim
+  per unknown, so a contested DECISIVE claim beside a supported one was SUFFICIENT there.
+* `worst_applicability` (deviation DEV-RS-2): the applicability of a claim is the worst value over ALL its passages,
+  independent of their order (LLD C09.14 G15 "matching applicability"). The reference takes the first passage's.
+* `ledger_shape_problems`, `verdict_problems` (additions): duplicate ids and passages without exactly one verdict are
+  refused; the reference reads the last duplicate and ignores a missing verdict.
 """
 from __future__ import annotations
 
@@ -25,8 +32,9 @@ from asmh.core.api import record_digest
 # ------------------------------------------------------------------------------------------------ constants
 SUBTASK_TYPES = ("SEARCH", "READ", "INTEGRATE", "VERIFY_CLAIM", "SPIKE", "REPRODUCTION", "SYNTHESIS")
 MAX_PLAN_DEPTH = 3                                     # C09.2 rule 2 (TBC in the baseline; policy value)
-SPIKE_REL_TOL_MAX = 0.1
-AUTOMATED_LEVEL2_FROM_PHASE = 5                        # capability-availability.yaml research_level2 (test-checked)                                # policy spike_rel_tol_max (reference semantic.POLICY)
+SPIKE_REL_TOL_MAX = 0.1                                # policy spike_rel_tol_max (reference semantic.POLICY)
+AUTOMATED_LEVEL2_FROM_PHASE = 5                        # capability-availability.yaml research_level2 (test-checked)
+AUTOMATED_LEVEL1_FROM_PHASE = 2                        # S2.3.1 (FR-RS-02): the level 1 pipeline (backlog phase 2)
 QUALITY_PRIMARY = frozenset({"PRIMARY_PEER_REVIEWED", "PRIMARY_OFFICIAL", "PRIMARY_SOURCE_CODE"})
 ELIGIBLE_QUALITY = QUALITY_PRIMARY | {"PRIMARY_PREPRINT", "SECONDARY"}        # allow-list (RV7-H03-d)
 ACCEPTED_REFLECTIONS = ("ACCEPTED", "REVISED_ACCEPTED")
@@ -225,19 +233,42 @@ def derive_outcome(plan: Mapping, ledger: Mapping | None = None, audit_pass: boo
                     if s_["id"] == st_id and s_.get("status") == "SUCCEEDED" and claim_answers(c, s_):
                         for u in answered_unknowns(c, s_):
                             supported[u] = True
+    decisive = [c.get("status") for c in (ledger or {}).get("claims", []) if c.get("materiality") == "DECISIVE"]
     eph = plan.get("ephemeral_rubric") or []
     eph_none = bool(eph) and all(i.get("gap_type") == "NONE" for i in eph)
     if source_unavailable:
         return "SOURCE_UNAVAILABLE"
     if plan.get("level") == 3:
         return "EXPERT_REVIEW_REQUIRED"
-    if not pending and eph_none and all(supported.get(u) for u in unknowns) and audit_pass:
+    if not pending and "CONTESTED" in decisive:        # FR-RS-06, C09.10 (DEV-RS-1)
+        return "EXPERT_REVIEW_REQUIRED"
+    if not pending and eph_none and unknowns and all(supported.get(u) for u in unknowns) and audit_pass \
+            and all(st == "SUPPORTED" for st in decisive):
         return "SUFFICIENT"
     if budget_exhausted:
         return "BUDGET_EXHAUSTED"
     if pending:
         return "IN_PROGRESS"
     return "INCONCLUSIVE"
+
+
+def derive_level1_outcome(ledger: Mapping | None, node: Mapping | None, *, budget_exhausted: bool = False) -> str:
+    """Level 1 outcome (FR-RS-02; C09.10 read for a task without a plan). SUFFICIENT only when the independent check
+    left no claim PROPOSED, found none CONTESTED or CONTRADICTED, SUPPORTED every DECISIVE one, and at least one
+    SUPPORTED DECISIVE claim answers the task's question as it is now. No ledger, no claim or no question is never
+    SUFFICIENT."""
+    claims = (ledger or {}).get("claims") or []
+    st = [c.get("status") for c in claims]
+    if claims and "PROPOSED" not in st:
+        decisive = [c for c in claims if c.get("materiality") == "DECISIVE"]
+        if any(c.get("status") == "CONTESTED" for c in decisive):
+            return "EXPERT_REVIEW_REQUIRED"
+        if "CONTESTED" not in st and "CONTRADICTED" not in st and all(c.get("status") == "SUPPORTED" for c in decisive) \
+                and any(claim_answers(c, node) for c in decisive):
+            return "SUFFICIENT"
+    if budget_exhausted:
+        return "BUDGET_EXHAUSTED"
+    return "IN_PROGRESS" if not claims or "PROPOSED" in st else "INCONCLUSIVE"
 
 
 def sr09_research_plan(plan: Mapping, ledger: Mapping | None = None, audit_pass: bool | None = None,
@@ -341,6 +372,74 @@ def derive_claim(claim: Mapping, sources: Mapping[str, Mapping]) -> dict:
             if (claim.get("experimental_strength") or {}).get("grade") == "NONE":
                 st = "UNSUPPORTED"
     return {"status": st, "independent_origins": len(groups)}
+
+
+APPLICABILITY_ORDER = ("MATCH", "PARTIAL", "UNKNOWN", "MISMATCH")          # best to worst
+
+
+def worst_applicability(verdicts: Iterable[Mapping]) -> str:
+    """The applicability of one claim from the verdicts of all its passages, in any order: the worst value any passage
+    states; a supporting passage that states none, or an unknown value, counts as UNKNOWN; no passage = UNKNOWN."""
+    vals = [v.get("applicability") for v in verdicts
+            if v.get("applicability") is not None or (v.get("side") == "SUPPORTING" and v.get("valid_quote")
+                                                      and v.get("entailment") == "SUPPORTS")]
+    if not vals:
+        return "UNKNOWN"
+    return max((v if v in APPLICABILITY_ORDER else "UNKNOWN" for v in vals), key=APPLICABILITY_ORDER.index)
+
+
+def ledger_shape_problems(ledger: Mapping) -> list[str]:
+    """Duplicate claim or source ids and passages of unlisted sources: every reader maps ids to one record, so a
+    duplicate would be judged by whichever came last."""
+    E = []
+    for what, key, rows in (("claim", "id", ledger.get("claims")), ("source", "source_id", ledger.get("sources"))):
+        ids = [r.get(key) for r in rows or []]
+        E += [f"SR-12: duplicate {what} id {d}" for d in sorted({str(x) for x in ids if ids.count(x) > 1})]
+    known = {s.get("source_id") for s in ledger.get("sources") or []}
+    E += [f"SR-12: {c.get('id')} cites source {p.get('source_id')}, which the ledger does not list"
+          for c in ledger.get("claims") or [] for side in ("supporting", "contradicting") for p in c.get(side) or []
+          if p.get("source_id") not in known]
+    return E
+
+
+def dropped_contradictions(prior: Mapping | None, ledger: Mapping) -> list[str]:
+    """Contradicting evidence stays recorded (FR-RS-06): a claim the independent check found CONTESTED or CONTRADICTED
+    keeps its id, and every contradicting passage it had, in every later ledger of the task."""
+    now = {c.get("id"): c for c in ledger.get("claims") or []}
+    key = lambda p: (p.get("source_id"), p.get("quote_digest"))
+    E = []
+    for c in (prior or {}).get("claims") or []:
+        if not c.get("contradicting"):
+            continue
+        left = {key(p) for p in (now.get(c["id"]) or {}).get("contradicting") or []}
+        if any(key(p) not in left for p in c["contradicting"]):
+            E.append(f"SR-12: contradicting evidence of claim {c['id']} was dropped; it stays recorded")
+        elif c.get("materiality") == "DECISIVE" and now[c["id"]].get("materiality") != "DECISIVE":
+            E.append(f"SR-12: claim {c['id']} is DECISIVE and has contradicting evidence; its materiality stays")
+    return E
+
+
+def origin_conflicts(verdicts: Iterable[Mapping]) -> list[str]:
+    """One source has one checked origin (H03): two values would let the last one decide independence."""
+    seen: dict[str, set] = {}
+    for v in verdicts:
+        if v.get("checked_origin"):
+            seen.setdefault(v.get("source_id"), set()).add(canon_name(v["checked_origin"]))
+    return [f"SR-12: source {k} has conflicting checked origins" for k, vs in sorted(seen.items()) if len(vs) > 1]
+
+
+def _passages(ledger: Mapping) -> list[tuple[str, str, str]]:
+    return [(c["id"], p["source_id"], side.upper()) for c in ledger.get("claims") or []
+            for side in ("supporting", "contradicting") for p in c.get(side) or []]
+
+
+def verdict_problems(ledger: Mapping, verdicts: Iterable[Mapping]) -> list[str]:
+    """Every passage of the ledger has exactly one verdict and no verdict is about anything else (a contradicting
+    passage without a verdict would silently stop contradicting)."""
+    want = _passages(ledger)
+    got = [(v.get("claim_id"), v.get("source_id"), v.get("side")) for v in verdicts]
+    E = [f"SR-12: {want.count(k)} passage(s) {k} but {got.count(k)} verdict(s)" for k in sorted(set(want)) if got.count(k) != want.count(k)]
+    return E + [f"SR-12: verdict for {k}, which is no passage of the ledger" for k in sorted(set(got) - set(want), key=str)]
 
 
 def sr12_claims(ledger: Mapping) -> list[str]:

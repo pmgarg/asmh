@@ -17,7 +17,7 @@ from asmh.policy.api import binds_digest
 from asmh.research import api as R
 from asmh.sched import design_stage as DS
 from asmh.sched.proposals import ProposalContext
-from tests.dev.k5_fixtures import k5_approval, k5_project, k5_task
+from tests.dev.k5_fixtures import k5_approval
 from tests.dev.research_world import NOW, World
 
 SVC = {"id": "asmh-control-plane", "kind": "service"}
@@ -28,10 +28,6 @@ class Plane(World):
 
     def __post_init__(self):
         super().__post_init__()
-        self.engine.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="p",
-                           data=k5_project(project_id=self.prj, owner="olivia", risk_class="LOW"))
-        self.engine.create("task", self.task, project_id=self.prj, actor=SVC, idempotency_key="t",
-                           data=k5_task(project_id=self.prj, kind="RESEARCH", role="research"))
         self.actor = {"id": f"research:{self.run}", "kind": "agent_role"}
         self.profile = None
         self.cs = R.proposal_committers(self.ctl, run_profile=lambda run: self.profile)
@@ -124,11 +120,11 @@ def test_spike_needs_the_runs_experiment_profile():
 
 
 def test_p05_guard_on_the_view_with_real_approvals():
-    w = Plane()
+    w = Plane(phase=5)
     guard = R.research_resolved(w.ctl, ViewApprovals)
     with w.store.read() as u:
         ok, why = guard(w.guard_ctx(u))
-    assert not ok and "no research plan" in why
+    assert not ok and "no research plan and no evidence" in why
     w.happy_path()
     with w.store.read() as u:
         assert guard(w.guard_ctx(u)) == (True, "")
@@ -136,7 +132,7 @@ def test_p05_guard_on_the_view_with_real_approvals():
 
 
 def test_p05_failed_research_needs_risk_acceptance_on_the_current_digest():
-    w = Plane()
+    w = Plane(phase=5)
     p = w.std_plan()
     w.commit(p)
     p = w.set(p, ["ST-1"], **{"ST-1": "FAILED"})

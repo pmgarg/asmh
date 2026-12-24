@@ -1195,3 +1195,14 @@ def test_the_disk_rule_names_exactly_the_cr0022_fields_and_the_no_files_shape():
     # owner conditions 1 and 2: final state of the working directory only, never "nothing was ever written"
     assert "only the FINAL state of the working directory" in rule and "never an attempted write" in rule
     assert "nothing outside the working directory" in rule and "transient or attempted writes" in rule
+
+
+def test_every_kind_a_phase_2_stage_row_names_has_a_committer_on_the_phase_2_plane():
+    from asmh.context.task_context import PHASE2_DELIVERABLES
+    from tests.dev.test_integration_flow import Platform, ProposalDecider
+    from asmh.core.api import InMemoryStateStore
+    composed = Platform(InMemoryStateStore(), deployed_phase=2).cp.proposal_pipeline(decide=ProposalDecider()).committers
+    assert set(PHASE2_DELIVERABLES) == {"RESEARCH/LEVEL1", "RESEARCH/EXPERIMENT", "VERIFICATION_JOB/CLAIM_CHECK"}
+    for key, text in PHASE2_DELIVERABLES.items():
+        named = set(re.findall(r"`([a-z_]+\.[a-z_]+)`", text)) & CONTRACT_KINDS
+        assert named and named <= set(composed), (key, sorted(named - set(composed)))

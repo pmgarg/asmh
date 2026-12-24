@@ -247,3 +247,7 @@ from asmh.verify.attempts import attempt_regression, attempt_tests, evidence_tes
 __all__ += ["attempt_regression", "attempt_tests", "evidence_tests", "regression_problems"]
 from asmh.verify.attempts import recover_attempts  # noqa: E402  (CR-0030: the integration worker recovers its attempts)
 __all__ += ["recover_attempts"]
+# phase 2 (S2.6.1, FR-RS-06): the independent claim check of a research task as a CLAIM_CHECK VERIFICATION_JOB
+from asmh.verify.claim_jobs import CLAIM_CHECK_ORDER, ClaimCheckJobService  # noqa: E402
+
+__all__ += ["CLAIM_CHECK_ORDER", "ClaimCheckJobService"]

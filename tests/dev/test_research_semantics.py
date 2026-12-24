@@ -289,6 +289,7 @@ def _gen_ledger(rng, plan, digest_fn):
 def test_differential_sr09_and_outcome():
     RS = _ref()
     rng = random.Random(20261214)
+    deviations = 0
     for _ in range(400):
         plan = _gen_plan(rng)
         seed = rng.random()
@@ -299,8 +300,37 @@ def test_differential_sr09_and_outcome():
         assert S.accepted_subtasks(plan, led_mine, spikes) == RS.accepted_subtasks(plan, led_ref, spikes)
         acc = S.accepted_subtasks(plan, led_mine, spikes)
         assert S.ready_frontier(plan, acc) == RS.ready_frontier(plan, acc)
-        assert S.derive_outcome(plan, led_mine, audit) == RS.derive_outcome(plan, led_ref, audit)
-        assert S.sr09_research_plan(plan, led_mine, audit) == RS.sr09_research_plan(plan, led_ref, audit)
+        # DEV-RS-1 is the ONLY difference allowed, and it must occur exactly where it is specified: no pending subtask,
+        # level 2 and a DECISIVE claim that is CONTESTED (expert review) or not SUPPORTED (never SUFFICIENT)
+        ref, want = RS.derive_outcome(plan, led_ref, audit), None
+        decisive = {c["status"] for c in led_ref["claims"] if c["materiality"] == "DECISIVE"}
+        pending = any(s["status"] in ("PENDING", "RUNNING") and s["type"] != "SYNTHESIS" for s in plan["subtasks"])
+        if plan["level"] == 2 and not pending and "CONTESTED" in decisive:
+            want = "EXPERT_REVIEW_REQUIRED"
+        elif ref == "SUFFICIENT" and decisive - {"SUPPORTED"}:
+            want = "INCONCLUSIVE"
+        deviations += want is not None and want != ref
+        got = S.derive_outcome(plan, led_mine, audit)
+        assert got == (want or ref)
+        rest = dict(plan, outcome=None)
+        assert S.sr09_research_plan(rest, led_mine, audit) == RS.sr09_research_plan(rest, led_ref, audit)
+        extra = [f"SR-09: SUFFICIENT but derived {got}"] if plan["outcome"] == "SUFFICIENT" and got != "SUFFICIENT" else []
+        assert S.sr09_research_plan(plan, led_mine, audit) == S.sr09_research_plan(rest, led_mine, audit) + extra
+    assert deviations > 0
+
+
+def test_contested_decisive_claim_beside_a_supported_one_is_never_sufficient():
+    """FR-RS-06 (DEV-RS-1): the reference kernel answers SUFFICIENT here."""
+    node = {"id": "ST-1", "question": "q", "type": "SEARCH", "status": "SUCCEEDED", "depends_on": [], "addresses": ["U1"]}
+    plan = {"level": 2, "unknowns": ["U1"], "ephemeral_rubric": [{"gap_type": "NONE"}], "subtasks": [node]}
+    c1 = {"id": "CLM-1", "status": "SUPPORTED", "materiality": "DECISIVE", "subtask_ids": ["ST-1"],
+          "answers": [{"subtask_id": "ST-1", "subtask_digest": S.subtask_spec_digest(node), "unknowns": ["U1"]}]}
+    assert S.derive_outcome(plan, {"claims": [c1]}, True) == "SUFFICIENT"
+    for st, want in (("CONTESTED", "EXPERT_REVIEW_REQUIRED"), ("UNSUPPORTED", "INCONCLUSIVE"), ("PROPOSED", "INCONCLUSIVE")):
+        for order in (1, -1):
+            cl = [c1, {"id": "CLM-2", "status": st, "materiality": "DECISIVE", "subtask_ids": []}][::order]
+            assert S.derive_outcome(plan, {"claims": cl}, True) == want
+    assert S.derive_outcome(dict(plan, unknowns=[]), {"claims": [c1]}, True) == "INCONCLUSIVE"
 
 
 def test_differential_claims_reports_spikes():
