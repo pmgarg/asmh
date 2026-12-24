@@ -146,6 +146,7 @@ class ProjectLifecycle:
     def __init__(self, engine: TransitionEngine | None = None,
                  may_hold: Callable[[Mapping[str, str], str], bool] | None = None):
         self.engine = engine
+        self.left_design: Callable[[EffectContext], None] | None = None      # phase 2: DesignCompiler.left_design
         kinds = task_kinds()
         self.pre_spec = set(kinds["pre_specification"])
         self.may_hold = may_hold or (lambda actor, action: actor.get("kind") == "service" and
@@ -235,7 +236,11 @@ class ProjectLifecycle:
             sysrec = ((ctx.command.guard_inputs or {}).get("system_record")
                       if ctx.command.transition_id == "P11" else None)
             reason = [{"type": SYSTEM_FAILURE_REASON, "id": sysrec}] if isinstance(sysrec, str) else None
+            if ctx.command.transition_id == "P09":      # the feedback record that asked for the redesign (FR-AC-08)
+                reason = thaw((ctx.command.guard_inputs or {}).get("feedback")) or None
             open_planning_task(ctx, ctx.entity_id, ctx.arg, reason=reason)
+            if ctx.command.transition_id == "P07" and self.left_design is not None:
+                self.left_design(ctx)                   # after its PLANNING task, which an invalidated task then reuses
         else:
             me = ctx.view.projection(ctx.machine, ctx.entity_id)
             pid = (me.data.get("project_id") if me is not None else None) or ctx.command.project_id

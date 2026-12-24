@@ -937,8 +937,8 @@ class ControlPlane:
         # build run's verified candidate from its tree when the run ended between two checkpoint rounds
         self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of or self._run_tree_of_run,
                                        clock=self.clock.ts)
-        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", (SchedulerGuards() if self.phase2_research is None
-                        else self.phase2_research.dependency_guards()).predicates()), ("A", self.lifecycle.predicates()),
+        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", (SchedulerGuards(design_waits=self._design_waits) if self.phase2_research is None
+                        else self.phase2_research.dependency_guards(self._design_waits)).predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
                                          brownfield_verified=self.brownfield_verified or (
@@ -1045,6 +1045,7 @@ class ControlPlane:
             self.design_compiler = DesignCompiler(self.engine, self.approvals, self.clock.dt,
                                                   repository_of=self.repositories.get, trace_versions=self._trace_versions,
                                                   waits=self.waits, timing_of=self.timing_of)
+            self.lifecycle.left_design = self.design_compiler.left_design
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
                                                  compiler=self.design_compiler, phase=self.deployed_phase, timing_of=self.timing_of,
@@ -2091,6 +2092,9 @@ class ControlPlane:
         with self.store.read() as u:
             return self._trajectory(ReadView(u), task_id)
 
+    def _design_waits(self, view: Any, project_id: str) -> str | None:
+        return self.design_compiler.review_pending(view, project_id) if self.design_compiler is not None else None
+
     def _design_first(self, view: Any, project_id: str, task: Mapping[str, Any]) -> list[str]:
         """Planner admission check 10 (S2.2.4, FR-AC-04): w2's planning_refusals over the current design record. The
         coverage check is the controller's own SR-01 derivation of that exact compilation (derive_coverage against
@@ -2099,6 +2103,8 @@ class ControlPlane:
         comp, why = compilation_of(rec)
         if comp is None:
             return [f"no accepted design compilation ({why}): interfaces and test obligations come first"]
+        if (waits := self._design_waits(view, project_id)) is not None:
+            return [waits]
         ref = {"artifact_id": rec.entity_id, "digest": design_record_digest(rec.data)}
         crit = approved_criteria(view, project_id)
         alt_ok = DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,                 # P07's rule

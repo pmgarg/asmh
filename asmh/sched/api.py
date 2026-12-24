@@ -13,6 +13,7 @@ from asmh.sched.admission import (MAX_OBJECTIVES, PLANNING_MEMBERS, PlannerAdmis
                                   kahn_acyclic, split_planning_proposal)
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
+from asmh.sched.phase2_adaptation import kept_criteria, shown as adaptation_shown  # noqa: F401
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project, is_control_plane_task  # noqa: F401
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
 from asmh.sched.recovery import RTO_LIMIT_S, RecoveryManager, RecoveryOutcome

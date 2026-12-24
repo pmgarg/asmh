@@ -30,7 +30,7 @@ import subprocess
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
@@ -100,8 +100,9 @@ def criterion_requirement(criterion) -> str | None:
 class SchedulerGuards:
     """The C03-owned guard predicates used by T01, T02 and T03."""
 
-    def __init__(self, enabled_phase: int = RUNTIME_PHASE):
+    def __init__(self, enabled_phase: int = RUNTIME_PHASE, design_waits: Callable[[Any, str], str | None] | None = None):
         self.enabled_phase = enabled_phase
+        self.design_waits = design_waits        # phase 2 (C10.13): why nothing may be planned on the current design yet
         kinds = task_kinds()
         self.pre_spec = set(kinds["pre_specification"])
         self.spec_bound = set(kinds["specification_bound"])
@@ -127,6 +128,9 @@ class SchedulerGuards:
             p = ctx.view.projection("task", dep)
             if p is None or p.state != "SUCCEEDED":
                 bad.append(f"{dep}={p.state if p else 'missing'}")
+        if not bad and self.design_waits is not None and self._data(ctx).get("kind") == "PLANNING" and (
+                why := self.design_waits(ctx.view, self._data(ctx).get("project_id", ""))):
+            return False, why
         return (not bad), f"dependencies not SUCCEEDED: {bad}"
 
     def task_authorized(self, ctx: GuardContext):
