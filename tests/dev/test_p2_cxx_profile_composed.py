@@ -55,7 +55,8 @@ def test_a_memory_error_only_the_sanitizer_sees_is_refused(store, evidence, base
         files["src/numlib.cpp"] = files["src/numlib.cpp"].replace("int extra(int n)", '__attribute__((no_san\\\nitize("address"))) int extra(int n)')
     _p, rec, recs = _trial(store, evidence, base_registry, tmp_path, files, 26)
     got = {c: x["outcome"] for c, x in recs[0]["test_plan"]["checks"].items()}
-    assert got[C.ASAN] == "FAIL" and got[C.TSAN] == "PASS", recs[0]["problems"]
+    # a switch in the code is no evidence for any sanitizer, whichever it names
+    assert got[C.ASAN] == "FAIL" and got[C.TSAN] == ("FAIL" if hidden else "PASS") and got[C.STATIC] == "PASS", recs[0]["problems"]
     assert {f["obligation_id"] for f in recs[0]["failures"]} <= {f"TP-P-{c}" for c in C.CHECKS}      # every test of the product passed
     assert rec.outcome != "DONE" and all(r["outcome"] == "FAIL" for r in recs)
 
