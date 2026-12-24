@@ -2949,6 +2949,10 @@ TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
                  "service_command": ("python", "-I", "/ws/server.py"), "service_port": 8080, "timeout_s": 60}
 
 
+# the trial project's committed K5 profile_ids; None: the project names no profile. A C++ product needs ["cpp-native"] (phase 2)
+TRIAL_PROFILES: list | None = None
+
+
 def trial_verification_environment() -> dict | None:
     """What C's `verification-environment` context item states, from TRIAL_PRODUCT (what the verifier starts) and
     D's black-box executor (asmh.verify.service: candidate container with network alias `candidate`, /ws mounted
@@ -3739,6 +3743,7 @@ def _new_trial_project(p, proto, runtime):
                        # the trial product starts from an empty repository (one intake commit): GREENFIELD, so the
                        # discovery report needs no brownfield baseline (real-model run 3: refused as brownfield)
                        "kind": "GREENFIELD",
+                       **({"profile_ids": list(TRIAL_PROFILES)} if TRIAL_PROFILES is not None else {}),
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",

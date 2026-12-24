@@ -30,11 +30,15 @@ ENV = {C.ENVIRONMENT: True}
 PASSED = {c: "PASS" for c in C.CHECKS}
 
 
-@pytest.fixture
-def in_force(monkeypatch):
+def merge_profile(monkeypatch):
     """The proposed profile bundle as if the owner had merged it."""
     plain = gates.builtin_bundle_path
     monkeypatch.setattr(gates, "builtin_bundle_path", lambda n: PROPOSED if n == C.PROFILE else plain(n))
+
+
+@pytest.fixture
+def in_force(monkeypatch):
+    merge_profile(monkeypatch)
 
 
 def _outcome(env, results):
