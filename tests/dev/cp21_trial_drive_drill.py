@@ -22,6 +22,15 @@ Environment (set by the parent test):
   stand-ins, so the project waits at REQUIREMENTS for the owner's signed map and review.
 - ASMH_DRILL_ADVANCE_S=s: the plane clock moves s seconds before every conductor round (time passes as in a real
   run, whose polls move the plane clock), so the maintenance jobs fall due.
+- ASMH_DRILL_APPROVALS=1 (phase 2): the paid driver's own human port (asmh.evals.approval_review), so every approval the
+  operator leaves open waits for a signed file; no synthetic reviewer decides anything.
+- ASMH_DRILL_PI=1: the paid driver's own real-model composition (kvm_real_model_trial._real_model: the provider route,
+  B's budgeted gateway on the reservation, the trial's budgets, PiRuntime's real-model branch) on real Pi containers; the
+  provider's end of the connection is C's ScriptedAgent, so nothing leaves the machine and nothing is spent. The replay
+  gate's verdict is the only control replaced (there is no recorded pass to check at $0). Containers, not microVMs.
+- ASMH_DRILL_SLICE=1 (S2.7.6): the generation is one of the research-to-code slice (tests/dev/research_slice.py drive, the
+  harness of the paid slice) with the scripted agents and recorded page of test_research_slice, and no QA stand-in: the
+  claim check waits for the person's signed file. The baseline's sessions run in containers (asmh.evals.arm_isolation).
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
 import json
 import os
@@ -46,6 +55,9 @@ FAIL_BEFORE_MODEL = os.environ.get("ASMH_DRILL_FAIL_BEFORE_MODEL") == "1"
 KILL_AFTER = int(os.environ.get("ASMH_DRILL_KILL_AFTER_COMMITS") or 0)
 REQUIREMENT_REVIEW = os.environ.get("ASMH_DRILL_REQUIREMENT_REVIEW") == "1"
 ADVANCE_S = float(os.environ.get("ASMH_DRILL_ADVANCE_S") or 0.0)
+APPROVALS = os.environ.get("ASMH_DRILL_APPROVALS") == "1"
+PI = os.environ.get("ASMH_DRILL_PI") == "1"
+SLICE = os.environ.get("ASMH_DRILL_SLICE") == "1"
 KILLED = 86
 ROUNDS = 200
 WAIT = {"human_wait_s": 0.0, "durable_limits": True}
@@ -82,6 +94,10 @@ def source_review(report: dict):
     report["source_review"] = {"dir": str(review_dir)}
     if FAIL_BEFORE_MODEL:
         raise OSError("drill: the source review folder is unavailable (a failure before any model call)")
+    if APPROVALS:
+        from asmh.evals.approval_review import ApprovalReviewPort
+        return ApprovalReviewPort(review_dir, ReviewerTrust(ReviewerRegister.load(STATE.parent / "reviewers.json")),
+                                  log=lambda line: None)
     return SourceReviewPort(review_dir, ReviewerTrust(ReviewerRegister.load(STATE.parent / "reviewers.json")),
                             log=lambda line: None)
 
@@ -95,6 +111,14 @@ def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         call = SimpleNamespace(at=time.time(), charged_usd=SPEND, status="SETTLED", input_tokens=0,
                                cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0)
         gateways.append(SimpleNamespace(records=[call], budget=SimpleNamespace(reserved=0.0)))
+    if PI:
+        from asmh.adapters.pi.model_channel import unix_transport
+        from asmh.security.api import ScriptedTransport
+        key = STATE.parent / "synthetic-key"
+        key.write_text("synthetic-test-credential-0003")            # the provider's end is scripted: no real key exists here
+        rm = K._real_model(allowance, LEDGER_RUN, key, gateways, limits_budget=trial_budget)
+        return {"pi": True, "real_model": {**rm, "scripted_upstream": lambda sock: {
+            rm["route"].name: ScriptedTransport(unix_transport(sock))}}}
     return {}
 
 
@@ -119,6 +143,12 @@ def _advance_every_round(monkeypatch, seconds: float) -> None:
 
 
 def carry_of(p, agents):
+    if PI:
+        return K._pi_carry(p, agents)
+    return _scripted_carry(p, agents)
+
+
+def _scripted_carry(p, agents):
     """The scripted double's memory is what a scripted trial carries (the real-model trial carries none)."""
     if agents is None:
         return None
@@ -156,15 +186,35 @@ def _die_after_commits(monkeypatch, k: int) -> None:
     monkeypatch.setattr(SqliteStateStore, "transaction", transaction)
 
 
+def _generation(**kw) -> dict:
+    if not SLICE:
+        return K.drive_trial(**kw)
+    from asmh.adapters.container import compat
+    from asmh.evals.arm_isolation import MicrovmSessionIsolation
+    from tests.dev import research_slice as S
+    from tests.dev import test_research_slice as TS
+
+    def controls(root, _plane):
+        return {**TS.baseline_agent(root), "isolation": MicrovmSessionIsolation(compat, "asmh-eval-runner:dev", root / "iso")}
+    del kw["report_path"]
+    archive, rep = S.drive(**kw, archive_root=STATE.parent / "slices", provenance="SCRIPTED", baseline_controls=controls,
+                           baseline_python="python3", script=TS.SCRIPT,
+                           research=S.settings(transport=TS.DictTransport({S.DOC: TS.PAGE}), claim_check_budget=dict(F.BUDGET)))
+    return {**rep, "slice_archive": str(archive) if archive else None}
+
+
 def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
     if KILL_AFTER:
         _die_after_commits(monkeypatch, KILL_AFTER)
     elif ADVANCE_S:
         _advance_every_round(monkeypatch, ADVANCE_S)
+    if PI:
+        import asmh.evals.replay_gate as RG
+        monkeypatch.setattr(RG, "require_gate_pass", lambda **kw: None)      # $0: no paid dispatch, no recorded pass
     report_path = STATE.parent / f"report-{LEDGER_RUN}.json"
     err = None
     try:
-        report = K.drive_trial(ledger_run=LEDGER_RUN, budget=BUDGET, state=STATE, report_path=report_path,
+        report = _generation(ledger_run=LEDGER_RUN, budget=BUDGET, state=STATE, report_path=report_path,
                                producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
                                monkeypatch=monkeypatch, environment=environment, plane=plane, carry_of=carry_of,
                                source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT,
@@ -182,5 +232,9 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
             "plane_report_error", "store_spend")
     out = {"report": {k: report.get(k) for k in keep}, "error": err,
            "requirement_review": report.get("requirement_review"), "final_state": report.get("final_state"),
-           "source_review": report.get("source_review"), "record": TR.read_record(STATE)}
+           "source_review": report.get("source_review"), "approval_review": report.get("approval_review"),
+           "claim_checks_waiting": report.get("claim_checks_waiting"), "slice_archive": report.get("slice_archive"),
+           "slice": report.get("slice"), "baseline": report.get("baseline"),
+           "plane": {k: report.get(k) for k in ("model_provenance", "isolation", "evidence_class", "tasks", "blockers")},
+           "record": TR.read_record(STATE)}
     (STATE.parent / f"result-{LEDGER_RUN}.json").write_text(json.dumps(out, default=str))

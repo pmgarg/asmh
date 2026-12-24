@@ -1,0 +1,85 @@
+"""S2.7.6: the research-to-code slice with a real model, on the owner's KVM runner only (named kvm_*.py: never collected by the
+suite; dispatched with .github/workflows/real-model-trial.yml, input `test` = this file). It has NOT been run. The harness is
+tests/dev/research_slice.py; the environment is that of kvm_real_model_trial.py plus [ASMH_SLICE_ARCHIVE=~/asmh-slice-archive].
+
+Money: two OPEN reservations of the governance ledger, both checked before anything is spent. The dispatch's own
+(`ledger_run`, purpose naming real-model-trial.yml) carries the full run; `<ledger_run>-baseline` (purpose naming "benchmark",
+workstream A or EXIT, reserved_usd at least the dispatch budget) carries the standalone baseline. Each arm may spend up to the
+dispatch budget, so a slice costs at most twice that. A continuation `<ledger_run>-resume-<N>` uses the same baseline
+reservation: the baseline runs once, after the full run has ended for good.
+
+Baseline sessions run in one Firecracker microVM each, on the same runtime, image and pinned artefacts as the full run's
+builders (asmh.evals.arm_isolation); its spend is in the slice's report (`slice.cost_usd.baseline`) for the ledger.
+
+The person decides with signed files, each named with its command in the job log: stakeholder map and requirement review
+(REQUIREMENT REVIEW lines), claim check (CLAIM CHECK), tier 1 tests, design mapping and other approvals (APPROVAL REVIEW),
+source review; at the end `python tools/reviewer_cli.py slice-review --archive <dir>`."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
+from tests.dev import research_slice as S
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_pi_composed import pi_image  # noqa: F401
+
+
+def baseline_run(ledger_run: str) -> str:
+    """The baseline's own reservation: one per trial, whichever generation finishes it."""
+    return f"{K.TR.continuation_of(ledger_run)[0]}-baseline"
+
+
+def baseline_controls(*, budget: float, ledger_run: str, key: Path, runtime, image: str):
+    """Baseline(controls=...): the provider's route on the baseline's own reservation, and one sandbox per session made by
+    `runtime(recorder)` from `image`."""
+    from asmh.evals import protected_roots
+    from asmh.evals.arm_isolation import MicrovmSessionIsolation
+    from asmh.evals.arm_runner import ModelConfiguration
+    from asmh.security.api import IsolationRecorder, RunRequirements
+
+    def controls(root: Path, cp) -> dict:
+        real = K._real_model(budget, baseline_run(ledger_run), key, [])
+        roots = {"format": "asmh-protected-roots/1", "roots": [{"purpose": p, "path": str(root / "protected" / p)}
+                                                               for p in protected_roots.PURPOSES]}
+        for r in roots["roots"]:
+            Path(r["path"]).mkdir(parents=True)
+        return dict(routes=(real["route"],), ledger=real["ledger"], ledger_run=real["ledger_run"], ledger_path=real["ledger_path"],
+                    transports={}, requirements=RunRequirements(frozenset({"SOURCE_CODE"})),
+                    isolation=MicrovmSessionIsolation(runtime(IsolationRecorder(cp.engine)), image, root / "iso"),
+                    protected_roots=roots, secret_paths=(str(key.parent),),
+                    model=ModelConfiguration(K.MODEL_ID, 32000, "profile:research-slice"))
+    return controls
+
+
+def test_the_research_to_code_slice(producer, verifier, policy_trust, signed_base, monkeypatch, pi_image):  # noqa: F811
+    from asmh.evals.replay_gate import require_gate_pass
+    from asmh.security.api import MicrovmRuntime
+    run = os.environ["ASMH_LEDGER_RUN"]
+    require_gate_pass(repo=K.ROOT, reservation=run)
+    budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
+    assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
+    key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
+    assert key.is_file(), "the model key lives only on the self-hosted runner"
+    artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
+    K._governance_register()
+    vms = tempfile.mkdtemp(prefix="asmh-vms-")                      # short: the VMs' sockets must fit an AF_UNIX path
+    archive, rep = S.drive(
+        ledger_run=run, budget=budget, state=K.run_state(run), provenance="PROVIDER", research=S.settings(),
+        archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or Path.home() / "asmh-slice-archive"),
+        baseline_controls=baseline_controls(budget=budget, ledger_run=run, key=key, image=pi_image,
+                                            runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
+        baseline_python="python3",
+        plane=lambda allowance, trial_budget, gateways: {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
+                                                         "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
+        policy_bundle=(policy_trust, signed_base), monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
+        environment=lambda variant: K._environment(variant, artefacts, rootfs, pi_image), process={"github_run": os.environ.get("GITHUB_RUN_ID")})
+    out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice"),
+           "open": S.SA.slice_problems(archive) if archive else None}
+    print(json.dumps(out, indent=1, default=str))
+    if os.environ.get("ASMH_KVM_REPORT"):
+        Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({**out, "report": rep}, indent=1, default=str))
+    if archive is not None:                                         # an unfinished slice is a pause; a finished one says what it lacks
+        assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]

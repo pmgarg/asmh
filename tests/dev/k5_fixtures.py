@@ -180,20 +180,32 @@ _SYNTHETIC_KEY_DIR: list[Any] = []
 
 def synthetic_owner_key(identity: str) -> tuple[dict, Any]:
     """CR-0029: a SYNTHETIC OWNER_APPROVER SSH-ED25519 key for `identity`, made once per test process by ssh-keygen in
-    a private temporary directory (removed at exit). Never the owner's key: the owner's key is never generated, read or
-    used by any test. Returns (public register entry, loaded credential)."""
+    a private temporary directory (removed at exit), or kept with the trial's other synthetic keys in $ASMH_DEV_KEY_ROOT:
+    the next process of a persistent trial verifies the admission this one signed. Never the owner's key: the owner's key
+    is never generated, read or used by any test. Returns (public register entry, loaded credential)."""
     import atexit
+    import json
+    import os
     import shutil
     import tempfile
     from pathlib import Path
     from asmh.evals.reviewers import OWNER_APPROVER, _provision_ssh, load_credential
     if identity not in _SYNTHETIC_OWNER_KEYS:
+        if not _SYNTHETIC_KEY_DIR and os.environ.get("ASMH_DEV_KEY_ROOT"):
+            d = Path(os.environ["ASMH_DEV_KEY_ROOT"]) / "synthetic-owners"
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _SYNTHETIC_KEY_DIR.append(d)
         if not _SYNTHETIC_KEY_DIR:
             d = Path(tempfile.mkdtemp(prefix="asmh-synthetic-owner-keys-"))     # mode 0700
             atexit.register(shutil.rmtree, d, True)
             _SYNTHETIC_KEY_DIR.append(d)
         path = _SYNTHETIC_KEY_DIR[0] / f"{identity}.json"
-        entry = _provision_ssh(path, identity, OWNER_APPROVER, now=None, passphrase="")
+        public = path.with_suffix(".entry")
+        if public.is_file():
+            entry = json.loads(public.read_text())
+        else:
+            entry = _provision_ssh(path, identity, OWNER_APPROVER, now=None, passphrase="")
+            public.write_text(json.dumps(entry))
         _SYNTHETIC_OWNER_KEYS[identity] = (entry, load_credential(path))
     return _SYNTHETIC_OWNER_KEYS[identity]
 

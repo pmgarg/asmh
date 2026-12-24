@@ -147,6 +147,12 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/evals/approval_review.py::settle": (
+        "AUTHORITY", "phase 2 trial runner: fires T17 as the owner whose signed decision granted the task's ESCALATION; T17's "
+        "own guard approval_current(ESCALATION) compares the grant's binds digest with the task's current binds"),
+    "asmh/evals/approval_review.py::decide": (
+        "NON_AUTHORITY", "phase 2 trial runner: an approval already GRANTED or DENIED is not refused or decided twice; the "
+        "grant itself is B's approvals.grant with the current binds digest"),
     "asmh/req/recovery_consultation.py::unanswered": (
         "AUTHORITY", "checkpoint 30 CR-0042 (owner decision 7): T16's replan of a REQUIREMENT_MISUNDERSTANDING waits "
         "for the owner's GRANT of the task's recovery-consultation ASK; GRANTED counts only for an ASK of that task "

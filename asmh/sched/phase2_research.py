@@ -344,8 +344,31 @@ class ResearchPlane:
     def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
         """The owner's signed research decisions (catalogue, depth), where the plane has a decision directory."""
         if self.cp.requirement_review_dir is not None:
-            dec = ResearchDecisions(self.cp, self.cp.requirement_review_dir)
-            jobs.register("research_decisions", every, lambda: dec.step(project_id))
+            jobs.register("research_decisions", every, lambda: self.decisions_step(project_id))
+
+    def decisions_step(self, project_id: str) -> list[str]:
+        """Apply the owner's signed research decisions that wait and write the packet the next one is signed from (the
+        maintenance job, and a conductor's human turn: a trial that waits only for one must not wait for the job's hour)."""
+        if self.cp.requirement_review_dir is None:
+            return []
+        return ResearchDecisions(self.cp, self.cp.requirement_review_dir).step(project_id)
+
+    def human_needs(self, project_id: str) -> list[dict[str, Any]]:
+        """The claim checks only a person can decide now (SR-12), for a trial that would else end as stalled."""
+        with self.cp.store.read() as u:
+            rows = [p for p in u.projections.list(f"record:{R.CLAIM_CHECK}")
+                    if p.data.get("project_id") == project_id and p.data.get("status") == "AWAITING_HUMAN"]
+        root = self.cp.requirement_review_dir
+        packet = None if root is None else str(ResearchDecisions(self.cp, root).directory(project_id) / "packet.json")
+        out = []
+        for p in sorted(rows, key=lambda p: p.entity_id):
+            job = (p.data.get("checker") or {}).get("job_id")
+            out.append({"kind": "CLAIM_CHECK", "job_id": job, "check_id": p.entity_id, "packet": packet, "action":
+                        f"verification-jobs/{job}:human-decision" if packet is None else
+                        f"copy {packet} to your own machine; there: python tools/reviewer_cli.py claim-check --packet packet.json "
+                        f"--job {job} --verdict PASS|FAIL --rationale TEXT --credential-file <your key> --out claim-check.json; "
+                        f"copy only claim-check.json back beside the packet"})
+        return out
 
     def set_depth(self, task_id: str, level: int, actor: Mapping[str, Any]) -> dict[str, Any]:
         """C09.1 override by an authenticated human. Raising applies at once. Lowering below the rule result needs a

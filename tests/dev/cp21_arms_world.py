@@ -100,7 +100,7 @@ class HiddenGrader:
 
 class World:
     def __init__(self, tmp: Path, policy_trust, policy_keys, plan, *, identities: bool = True,
-                 isolation_root: Path | None = None):
+                 isolation_root: Path | None = None, isolation=None):
         self.tmp = tmp
         self.store = InMemoryStateStore()
         b = copy_base(tmp / "bundle")
@@ -135,7 +135,7 @@ class World:
             routes=(route,), ledger={"entries": [{"run": "res-cp21", "reserved_usd": 1000.0, "usd": None}]},
             ledger_run="res-cp21", transports={"scripted": self.provider},
             requirements=RunRequirements(frozenset({"SOURCE_CODE"})),
-            isolation=NamespaceIsolation(isolation_root or tmp / "iso"), protected_roots=self.inventory,
+            isolation=isolation or NamespaceIsolation(isolation_root or tmp / "iso"), protected_roots=self.inventory,
             secret_paths=(str(self.secret_dir),), model=self.model, grader=self.grader,
             candidates=GitCandidateStore(tmp / "candidates.git"))
         if identities:          # B's arm-session identity composed on the plane, with the K2 tests' run-token keys

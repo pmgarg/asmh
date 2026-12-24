@@ -714,6 +714,8 @@ class Conductor:
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        if getattr(self.cp, "phase2_research", None) is not None:
+            out["claim check"] = self.cp.phase2_research.human_needs        # SR-12: the person's, never an approval
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
@@ -843,6 +845,10 @@ class Conductor:
         # C's store before anyone is asked: the same current ask never needs a second human decision
         settle = getattr(getattr(self.cp, "requirements", None), "reconcile_quality_reviews", None)
         out = list(settle(self.project_id)) if settle is not None else []
+        research = getattr(self.cp, "phase2_research", None)
+        out += research.decisions_step(self.project_id) if research is not None else []
+        own = getattr(self.human, "settle", None)            # what the person's signed decisions still have to do
+        out += list(own(self.project_id)) if own is not None else []
         # C06.7 (checkpoint 23 B2): the human REQUIREMENT_REVIEW of the set is asked first, and a SPEC approval is not
         # put to anyone while that review does not allow it (B's A01 would refuse the grant): it is asked once the
         # review is granted, never answered on the way there

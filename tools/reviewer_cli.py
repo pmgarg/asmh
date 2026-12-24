@@ -54,6 +54,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         and source.tar), never on a runner: --wait only where that folder is synced to your machine.
         Checkpoint 22 FEVALS-01: source.tar must be the packet's archive (sha256) and hash to the packet's git tree
         (every tracked file, byte for byte) before it is unpacked, listed or signed for; otherwise refused.
+  reviewer_cli.py approval-review --packet PACKET.json --out DECISION.json --credential-file PATH
+        [--verdict APPROVE|DENY] [--acknowledge ID ...] [--notes TEXT]
+        your decision of one approval a real-model trial waits for (asmh.evals.approval_review): the packet's approval and
+        the content under review are printed, then the verdict and the confirmation phrase are asked for. Run it on your
+        own machine on a copy of packet.json, then copy only DECISION.json back beside the packet on the runner. An
+        approval of the role owner needs your OWNER_APPROVER key, one of the role reviewer also takes INDEPENDENT_VERIFIER
   reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed source review against its packet and the reviewer register (default
         governance/reviewers/register.json): prints the reviewer and verdicts; non-zero exit when it does not verify
@@ -435,6 +441,21 @@ def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confir
     return sign_decision(body, cred, confirm)
 
 
+def approval_review(cred, packet: dict, *, verdict: str | None, acknowledged: list[str], notes: str, confirm) -> dict:
+    """The person's signed decision of one open approval (see asmh.evals.approval_review)."""
+    from asmh.evals.approval_review import decision_body, sign_decision
+    sys.stderr.write(json.dumps(packet, indent=1, sort_keys=True).replace("\\n", "\n") + "\n")
+    if verdict is None:
+        if not sys.stdin.isatty():
+            raise PolicyDenied("give --verdict, or run on an interactive terminal")
+        sys.stderr.write("Your verdict on this approval (APPROVE or DENY) ")
+        sys.stderr.flush()
+        verdict = input("> ").strip().upper()
+    body = decision_body(packet, verdict, identity=cred.identity, role=cred.role, key_id=cred.key_id, notes=notes,
+                         acknowledged=acknowledged)
+    return sign_decision(body, cred, confirm)
+
+
 def _ask_test_verdict(test: dict) -> str:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict HANDLE=VERDICT for every test, or run on an interactive terminal")
@@ -772,6 +793,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--wait", nargs="?", const=str(Path.home() / "asmh-source-reviews"))
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p = sub.add_parser("approval-review")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--verdict", choices=("APPROVE", "DENY"))
+    p.add_argument("--acknowledge", action="append", default=[])
+    p.add_argument("--notes", default="")
     p = sub.add_parser("test-review-verify")
     p.add_argument("--packet", required=True)
     p.add_argument("--decision", required=True)
@@ -907,6 +935,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)        # a running trial reads only the complete file
             _publish_new(args.out + ".partial", args.out)
             print(f"signed source review written to {args.out}")
+        elif args.cmd == "approval-review":
+            signed = approval_review(load_credential(_cred_path(args)), _read_json(args.packet), verdict=args.verdict,
+                                     acknowledged=args.acknowledge, notes=args.notes, confirm=confirm)
+            if Path(args.out).exists():
+                raise ValidationError(f"{args.out} exists: nothing written")
+            _write_new(args.out + ".partial", signed)
+            _publish_new(args.out + ".partial", args.out)
+            print(f"signed approval decision written to {args.out}")
         elif args.cmd == "test-review-verify":
             from asmh.evals.test_review_packet import verify_decision as verify_tests
             body = verify_tests(json.loads(Path(args.decision).read_text(encoding="utf-8")),
