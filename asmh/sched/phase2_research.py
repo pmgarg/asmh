@@ -177,7 +177,11 @@ class ResearchPlane:
             t = ctx.view.projection("task", ctx.entity_id)
             if t is None or not t.data.get(R.RESEARCH_OF):
                 return
-            run_id, grant = t.data.get("current_run_id"), thaw(t.data.get("experiment_budget"))
+            # the run this lease creates or resumes, by its fencing token (the effect's own patch of the task is written only
+            # after the effect, so current_run_id still names the run before)
+            (run_id,) = [r.entity_id for r in ctx.view.projections("execution_run") if r.data.get("task_id") == t.entity_id
+                         and r.data.get("fencing_token") == t.data.get("lease_token")]
+            grant = thaw(t.data.get("experiment_budget"))
             if not isinstance(grant, dict) or not grant.get("cost_usd"):
                 raise PreconditionFailed(f"task {t.entity_id}: a research experiment needs its own positive budget (G03)")
             if ctx.view.projection(f"record:{EXPERIMENT_BUDGET}", _budget_id(run_id)) is not None:

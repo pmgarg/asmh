@@ -27,6 +27,10 @@ from asmh.core.api import thaw
 # Proposal kinds whose committed K5 record is stricter than the body schema the run is shown (same field paths).
 COMMITTED_SCHEMAS = {"adr.draft": "entities/architecture-decision.schema.json"}
 MAX_LISTED = 40
+# Fields of a REFERENCE class where this kind DEFINES the id instead (phase 2, C09): the claims a research run submits are
+# new rows of its claim ledger. Without this entry the first ledger of a project could never be submitted.
+DEFINED_HERE = {("research_evidence.add", "/claim_ledger/claims/*/id"):
+                "claim ids this ledger defines (`CLM-<n>`; keep the id of a claim you submit again)"}
 
 
 @dataclass(frozen=True)
@@ -182,6 +186,9 @@ def id_findings(view: Any, task: Mapping[str, Any], run_id: str | None, kind: st
             if ordered:                              # run 11: a test-authoring job tests the obligation it was ordered for
                 if v != ordered:
                     out.append(f"{at}: {v!r} must be this job's obligation {ordered}")
+            elif (kind, path) in DEFINED_HERE:
+                if not ok_form:
+                    out.append(f"{at}: {v!r} is not one of the {DEFINED_HERE[(kind, path)]} (pattern {pat})")
             elif cls is not None and cls.allowed is not None:
                 ids = allowed(cls.name, cls.allowed)
                 if v not in ids:
@@ -214,17 +221,20 @@ def id_reference_text(view: Any, task: Mapping[str, Any], run_id: str, kinds: Se
     fixed, lines, refs = _fixed(task, run_id), [], {}
     defs: dict[str, list[str]] = {}
     fixed_fields: set[str] = set()
+    own: list[str] = []
     for kind in kinds:
         for path, pat in sorted(id_paths(kind).items()):
             cls, leaf = _class_of(pat), path.rsplit("/", 1)[-1]
             field = f"{kind} {path.lstrip('/').replace('/*', '[]').replace('/', '.')}"
-            if cls is not None and cls.allowed is not None:
+            if (kind, path) in DEFINED_HERE:
+                own.append(f"- {field}: {DEFINED_HERE[(kind, path)]}, matching {pat}.")
+            elif cls is not None and cls.allowed is not None:
                 refs.setdefault(cls.name, []).append(field)
             elif cls is not None:
                 defs.setdefault(cls.name, []).append(field)
             elif pat == ULID and leaf in FIXED:
                 fixed_fields.add(leaf)
-    if not (refs or defs or fixed_fields):
+    if not (refs or defs or fixed_fields or own):
         return None
     lines.append("Identifier fields (checked when you submit; a wrong id is refused and the refusal names the "
                  "allowed ids):")
@@ -239,6 +249,7 @@ def id_reference_text(view: Any, task: Mapping[str, Any], run_id: str, kinds: Se
     for name, fields in defs.items():
         cls = next(c for c in ID_CLASSES if c.name == name)
         lines.append(f"- {', '.join(fields)}: {cls.what}, matching {cls.pattern}.")
+    lines += own
     if fixed_fields:
         lines.append("- " + ", ".join(f"{f} = {fixed[FIXED[f]]}" for f in sorted(fixed_fields))
                      + " (these exact values wherever the schema has the field).")

@@ -178,7 +178,8 @@ class ProposalPipeline:
                 list(committed_profiles(thaw(pj.data)))
         except PolicyDenied as e:
             return None, [e.detail]
-        if entry.get("profiles") and not set(entry["profiles"]) & set(profiles):
+        # research_experiment (phase 2) is an execution profile: the run's own, written at its creation by the control plane
+        if entry.get("profiles") and not set(entry["profiles"]) & {*profiles, r.data.get("profile")}:
             return None, [f"{kind} needs one of the profiles {entry['profiles']}"]
         # 4. an owner committer
         if kind not in self.committers:
