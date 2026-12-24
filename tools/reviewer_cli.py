@@ -74,6 +74,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         OWNER_APPROVER only (S2.3.1, LLD C09.1): the research depth of one task. A level below the rule result is
         applied only after a reviewer has granted the REVIEW the plane then asks for
 
+  reviewer_cli.py slice-review --archive DIR --verdict ACCEPTED|REJECTED --notes TEXT --minutes N --credential-file PATH
+        OWNER_APPROVER only (S2.7.6, AT-FR-EV-19): the human review of a research-to-code slice, written into the archive
   reviewer_cli.py claim-check --packet PACKET.json --job JOB_ID --verdict PASS|FAIL --rationale TEXT --out d.json --credential-file PATH
         OWNER_APPROVER only (SR-12): the person's decision on a claim check, over the claims, quotes and verdicts shown
   reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
@@ -554,6 +556,16 @@ def research_decision(cred, packet: dict, *, decision: str, content: dict, confi
                        f"{replaces['version']}\n{shown}", f"decide {d[7:19]}", confirm)
 
 
+def slice_review(cred, directory: Path, *, verdict: str, notes: str, minutes: float, confirm) -> dict:
+    """The owner's signed review of a research-to-code slice archive (asmh.evals.slice_archive), bound to its manifest."""
+    from asmh.evals.slice_archive import REVIEW_FORMAT, review_body, slice_problems
+    body = review_body(directory, verdict=verdict, notes=notes, minutes=minutes, identity=cred.identity, at=_now())
+    d = body["manifest_digest"]
+    known = "\n".join(f"  - {x}" for x in slice_problems(directory))
+    return _owner_sign(cred, REVIEW_FORMAT, body, f"Slice run {body['run']}, manifest {d}\nWhat the archive does not show:\n{known}\n"
+                       f"Your verdict: {verdict}", f"{verdict.lower()} {d[7:19]}", confirm)
+
+
 def reconcile(cred, state: Path, *, reason: str, lost_process_charged_usd: float | None, confirm) -> dict:
     """The owner's signed reconciliation of the trial kept in `state` (see asmh.evals.trial_resume, N2-08). The change
     is the one the refused resume recorded, accepted only when it answers the CURRENT identity record. Cold review 3
@@ -784,6 +796,12 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     q = sub.add_parser("research-depth")
     q.add_argument("--task", required=True)
     q.add_argument("--level", required=True, type=int)
+    r = sub.add_parser("slice-review")
+    r.add_argument("--archive", required=True)
+    r.add_argument("--verdict", required=True, choices=("ACCEPTED", "REJECTED"))
+    r.add_argument("--notes", required=True)
+    r.add_argument("--minutes", required=True, type=float)
+    r.add_argument("--credential-file")
     r = sub.add_parser("claim-check")
     r.add_argument("--job", required=True)
     r.add_argument("--verdict", required=True, choices=("PASS", "FAIL"))
@@ -927,6 +945,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)       # the controller reads only the complete file
             _publish_new(args.out + ".partial", args.out)
             print(f"signed {args.cmd} written to {args.out}")
+        elif args.cmd == "slice-review":
+            from asmh.evals.slice_archive import REVIEW
+            out = Path(args.archive) / REVIEW
+            if out.exists():
+                raise ValidationError(f"{out} exists: nothing written")
+            _write_new(str(out), slice_review(load_credential(_cred_path(args)), Path(args.archive), verdict=args.verdict,
+                                              notes=args.notes, minutes=args.minutes, confirm=confirm))
+            print(f"signed slice review written to {out}")
         elif args.cmd == "data-admission-packet":
             dataset = {"description": args.dataset_description,
                        **({"source": args.dataset_source} if args.dataset_source else {}),

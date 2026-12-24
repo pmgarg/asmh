@@ -3411,7 +3411,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
-          log_anchor=None, requirement_review=None, data_protection=None):
+          log_anchor=None, requirement_review=None, data_protection=None, plane_kw=None, extra_workers=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3454,6 +3454,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
+    `plane_kw`: extra ControlPlane ports of the trial (S2.7.6: `research_settings`). `extra_workers`: fn(platform) -> {name:
+    fn(project id)}, the slice's own turns beside the plane's workers.
     `evidence` may be a ProjectEvidencePath (B's deployed signer path: evidence_path_from_client per project).
     `test_review`: fn(p, inner human port) -> asmh.evals.test_review_packet.QualificationTestReview (CP19-05): the
     human TEST_REVIEW qualification path composed as on the production runner (its worker requests the reviews of
@@ -3503,7 +3505,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  **({"log_anchor": log_anchor} if log_anchor is not None else {}),
                  **({"reviewer_trust": requirement_review.trust,
                      "requirement_review_dir": requirement_review.review_dir}
-                    if requirement_review is not None else {}))
+                    if requirement_review is not None else {}), **dict(plane_kw or {}))
+    p.extra_workers = extra_workers
     p.requirement_review = requirement_review
     if data_protection is not None:        # the production root's data protection, before the plane's first write
         p.data_protection = data_protection(p)
@@ -3745,6 +3748,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
                                 pipeline=p.cp.proposal_pipeline(decide=decide, verify_ports=ports))
         agents.append(ScriptedAgents(p, b2, ids, script))
+        if p.cp.phase2_research is not None:           # a research report's body is an output of the run that wrote it
+            p.cp.phase2_research.output_of = lambda run, d: agents[0].outputs.get((run, d))
         if p.cp.run_work_tree_of is None:
             # as PiTrial.bind composes the trial's run_workspace_path: a scripted build run's work tree is its clone
             p.cp.run_work_tree_of = lambda run_id: p.repos.get(run_id)
@@ -3837,6 +3842,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         workers["system"] = sandbox_worker(lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason")
                                                                  if a.get(k))
                                                         for a in system.work(pid, system_job=system_job)])
+    if p.extra_workers is not None:
+        workers.update(p.extra_workers(p))
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None
