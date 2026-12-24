@@ -738,6 +738,38 @@ def _probe_test_plan():
     return bad
 
 
+def _probe_phase2_verdict():
+    from asmh.verify.phase2_product import EXPLORATION_FORMAT, Phase2Product
+    part = Phase2Product(None, lambda: "t")
+    started = {"phases": {"START": "PASS"}}
+    done = {**started, "exploration": {"job": {"format": EXPLORATION_FORMAT}}}
+    cases = {"no exploration": started, "empty exploration": {**started, "exploration": {}},
+             "another format": {**started, "exploration": {"job": {"format": "asmh-phase2-exploration/0"}}},
+             "a replay that did not run": {**done, "replays": {"rs": {"problem": "not run"}}}}
+    bad = [n for n, obs in cases.items() if part.verdict(obs, {"verdict": "PASS", "reasons": []})["verdict"] != "UNVERIFIABLE"]
+    return bad + ([] if part.verdict(done, {"verdict": "FAIL", "reasons": []})["verdict"] == "FAIL" else ["FAIL softened"])
+
+
+def _probe_replay_native():
+    from asmh.verify import regression_scenarios as RS
+    sc = {"id": "rs-1", "form": "NATIVE_REPLAY", "class": "CRASH", "where": "c", "steps": [{"op": "cli", "name": "c", "args": []}]}
+    sc["digest"] = RS._digest(sc)
+    bad = [n for n, obs in {"nothing observed": {}, "refused": {"status": "REFUSED"},
+                            "unknown": {"status": "UNKNOWN", "exit_code": 0}}.items()
+           if not non_positive(lambda: RS.replay_native(sc, lambda a: dict(obs)), lambda v: v["outcome"] == "NOT_RECURRED")]
+    if not non_positive(lambda: RS.replay_native({**sc, "class": "HANG"}, lambda a: {"exit_code": 0}),
+                        lambda v: v["outcome"] == "NOT_RECURRED"):
+        bad.append("altered scenario")
+    return bad
+
+
+def _probe_classify_abidiff():
+    from asmh.verify.abi_analyzer import classify_abidiff
+    cases = {"no debug info": (0, "", False), "tool error": (1, "", True), "killed": (-1, "", True), "unreadable": (4, "", True),
+             "removed": (4, "Functions changes summary: 1 Removed, 0 Changed, 0 Added function\n", True)}
+    return [n for n, a in cases.items() if classify_abidiff(*a)[0] == "COMPATIBLE"]
+
+
 PROBES = {
     "verify.recovery_qualification:accuracy_report": _probe_accuracy_report,
     "verify.test_plan:profile_check_outcomes": _probe_test_plan,
@@ -783,6 +815,9 @@ PROBES = {
     "verify.service:VerifierService._level4": _probe_level4,
     "verify.service:level_gaps": _probe_level_gaps,
     "verify.integration:integration_current": _probe_integration_current,
+    "verify.phase2_product:Phase2Product.verdict": _probe_phase2_verdict,
+    "verify.regression_scenarios:replay_native": _probe_replay_native,
+    "verify.abi_analyzer:classify_abidiff": _probe_classify_abidiff,
     "verify.integration:merge_tree_passes": _probe_merge_tree_passes,
     "verify.system:SystemVerification._judge": _probe_system_judge,
     "verify.recovery:recovery_allows_retry": _probe_recovery_allows_retry,
