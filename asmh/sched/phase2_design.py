@@ -530,6 +530,12 @@ class DesignCompiler:
             self.architecture is not None and "compiled" in rec.data
             and self.architecture.pending(view, project_id, rec))
 
+    def unsettled(self, view: Any, project_id: str, rec: Any) -> str | None:
+        """The same question for the protected-test orders, while the project is in DESIGN."""
+        p = view.projection("project", project_id)
+        return "the design waits for the owner's extraction answers or the architecture selection (SR-25)" \
+            if p is not None and p.state == "DESIGN" and self.awaiting_owner(view, project_id, rec) else None
+
     def awaiting_sources(self, view: Any, project_id: str, rec: Any) -> bool:
         if "compiled" not in rec.data:
             return False

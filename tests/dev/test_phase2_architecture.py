@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import pytest
 
-from asmh.arch.api import current_design_record
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, thaw
+from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, new_id, thaw
 from asmh.sched import design_stage as DS
 from asmh.sched import phase2_architecture as PA
 from asmh.sched import phase2_design as PD
 from tests.dev import test_integration_flow as IF
 from tests.dev.phase2_trial import api, iface, submission
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_phase2_design import AGENT, current, designing, p07, problem
 
 ZERO = {d: 0 for d in ("REQUIREMENT_SATISFACTION", "PERFORMANCE", "SECURITY", "MAINTAINABILITY", "DEPLOYMENT_COMPLEXITY",
@@ -108,6 +108,43 @@ def test_the_control_plane_asks_for_an_alternative_and_derives_the_selection(): 
     assert any("REVIEWED" in f or "not written" in f for f in p07(p))
     step(p)
     assert len(comparisons(p)) == 3
+
+
+def test_a_medium_risk_trial_reaches_a_merge_through_a_comparison_nobody_started(          # AT-FR-AC-08
+        producer, verifier, base_registry, tmp_path):  # noqa: F811
+    """The composed loop at MEDIUM risk with nothing but the planner's submissions and the reviewers' decisions: the
+    control plane opens the second DESIGN task, compares, waits for the architect and goes on."""
+    store, world = InMemoryStateStore(), []
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+
+    def discovery(p, t):
+        prj = p.proj("project", p.prj)
+        p.eng.record_data("project", p.prj, {"risk_class": "MEDIUM"}, expected_version=prj.version, project_id=p.prj,
+                          actor=IF.SVC, note="trial: a medium-risk project")
+        return IF.TRIAL_SCRIPT["DISCOVERY"](p, t)
+
+    def design(p, t):
+        ((kind, target, body),) = IF.TRIAL_SCRIPT["DESIGN"](p, t)
+        if any(r["type"] == PA.REASON for r in t.data.get("reason") or ()):
+            ifs = body["compilation"]["interfaces"]
+            add = next(i for i in ifs if i["id"] == "IF-ADD")
+            body = {"compilation": submission(p, [*ifs, api("IF-PLUS", "GET /plus", add["realises"])])}
+        return [(kind, target, body)]
+    try:
+        p, rec, _op, _agents = IF.trial(store, evidence=ev, rounds=80, work=tmp_path / "w", merges=True,
+                                        policy_registry=base_registry, world=world,
+                                        script={**IF.TRIAL_SCRIPT, "DISCOVERY": discovery, "DESIGN": design})
+        assert not rec.errors, rec.errors
+        (cmp1,) = comparisons(p)
+        body = thaw(cmp1.data)["comparison"]
+        assert body["outcome"] == "SELECTED" and [len(a["feasibility"]) for a in body["alternatives"]] == [2, 2]
+        assert len(alternative_task(p)) == 1
+        assert "IF-PLUS" not in {i["id"] for i in thaw(current(p).data)["content"]["interfaces"]}
+        assert rec.outcome == "DONE", (rec.outcome, rec.blockers)
+    finally:
+        ev.close()
+        store.close()
 
 
 def test_an_infeasible_top_scoring_alternative_is_never_selected():                        # AT-FR-AC-13 (FA-J02)

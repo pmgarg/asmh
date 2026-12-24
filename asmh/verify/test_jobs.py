@@ -227,6 +227,9 @@ class ProtectedTestJobs:
     approvals: Any = None                         # B's ApprovalService (bind_reviews re-requests through it)
     waits: Any = None                             # the plane's WaitBounds: a spent bound's escalation is a bounded wait
     review_role: str = "reviewer"
+    # phase 2: why the current design may still be replaced (an open extraction question, SR-25 not decided); a test
+    # ordered from it now would be authored for a design nobody may build. None: the design stands
+    design_unsettled: Callable[[Any, str, Any], str | None] | None = None
 
     def _read(self, project_id: str):
         with self.engine.store.read() as u:
@@ -256,6 +259,11 @@ class ProtectedTestJobs:
         cli_only = cli_only_criteria(comp.get("interfaces"))          # CR-0018: covered by a product-validation journey
         tier2 = [o for o in comp["test_obligations"]
                  if o.get("tier") in _ordered_tiers(rec) and not cli_only_obligation(o, cli_only)]
+        if self.design_unsettled is not None:
+            with self.engine.store.read() as u:
+                unsettled = self.design_unsettled(ReadView(u), project_id, rec)
+            if unsettled:
+                return self._supersede(project_id, rec, jobs, set()) + [{"action": "WAITING", "reason": unsettled}]
         ddig = design_record_digest(rec.data)
         current = {self._refs_key(o, reqs, ddig)[1] for o in tier2 if o.get("criteria")
                    and not {criterion_requirement(c) for c in o["criteria"]} - set(reqs)}
