@@ -117,6 +117,15 @@ jobs:
         run: bash asmh/verify/images/cxx/pull.sh && bash asmh/verify/images/abi/build.sh && bash asmh/verify/images/cxx-verifier/build.sh
       - name: ripgrep for the repository index (S2.1.1, C08.1 text search)
         run: command -v rg || (sudo apt-get update -q && sudo apt-get install -y -q ripgrep)
+      - name: simdjson at the pinned SLICE-2 commit (owner decision OI-3; the git object id is the check), as test subject only
+        run: |
+          set -eu
+          full=$(sed -n 's/^ *commit: \([0-9a-f]\{40\}\) *# tag v3.9.4 .*/\1/p' asmh/evals/contracts/vertical-slice-protocol.yaml)
+          test ${#full} = 40
+          git init -q --bare "$RUNNER_TEMP/simdjson.git"
+          git -C "$RUNNER_TEMP/simdjson.git" fetch -q --depth 1 https://github.com/simdjson/simdjson "$full"
+          mkdir "$RUNNER_TEMP/simdjson" && git -C "$RUNNER_TEMP/simdjson.git" archive "$full" | tar -x -C "$RUNNER_TEMP/simdjson"
+          { echo "ASMH_SIMDJSON_GIT=$RUNNER_TEMP/simdjson.git"; echo "ASMH_SIMDJSON_TREE=$RUNNER_TEMP/simdjson"; } >> "$GITHUB_ENV"
       - name: Developer and acceptance tests, shard ${{ matrix.shard }}/20 (no skips or xfails allowed; grader tests may not skip)
         env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
         run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/20
