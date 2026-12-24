@@ -7,13 +7,15 @@ foreign project. The whole-loop proof is tests/dev/test_phase2_design.py (the tr
 from __future__ import annotations
 
 import gzip
+import subprocess
 
 import pytest
 
 from asmh.core.api import InMemoryStateStore, ReadView, new_id, thaw
 from asmh.repo.api import RepoIndex
 from asmh.sched.integration.plane import verification_plane
-from asmh.sched.phase2_repo import (IMPACT_RECORD, INDEX_RECORD, brownfield_index_verified)
+from asmh.sched.phase2_repo import (IMPACT_RECORD, INDEX_RECORD, ExecutorCommandRunner, RepositoryUnderstanding,
+                                    brownfield_index_verified)
 from asmh.schemas.registry import k5
 from asmh.verify.service import DockerExecutor
 from tests.dev import test_integration_flow as IF
@@ -106,6 +108,47 @@ def test_the_index_job_binds_the_baseline_and_runs_the_discovered_commands_in_th
         assert not brownfield_index_verified(v, p.prj, {"repo_commit": "0" * 40})
         assert not brownfield_index_verified(v, new_id("prj"), {"repo_commit": c1})                # FOREIGN
         assert not brownfield_index_verified(v, p.prj, {})
+
+
+def test_an_image_moved_under_its_tag_is_a_visible_new_discovery_and_never_a_mix(world):
+    """FR-RU-01: the content id is read when the plane is composed. The tag then names another image: the composed plane goes on with the one it
+    read; the next composition (a restarted plane: a control plane composes one per project) records a new version that says what changed, every outcome under the new id."""
+    p, repo, c1, plane = world
+    tag, first = f"asmh-disc-pin-{new_id('art')[4:].lower()}:t", python_image()
+
+    def docker(*a, **kw):
+        return subprocess.run(["docker", *a], check=True, capture_output=True, text=True, **kw).stdout.strip()
+
+    vm = VM()
+    vm.image = tag
+
+    def record():
+        (rec,) = p.listing(f"record:{INDEX_RECORD}")
+        d = thaw(rec.data)
+        ids = {c["evidence"].get("toolchain") for c in d["discovery"]["commands"]}
+        assert ids == {d["toolchain"]["image_id"]} and d["toolchain"]["image"] == tag
+        return rec.version, d
+    docker("tag", first, tag)
+    try:
+        baseline(p, repo, c1, 1)
+        ru = plane(vm).repository
+        assert [a["action"] for a in ru.step(p.prj)] == ["REPOSITORY_INDEXED"]
+        v, one = record()
+        docker("build", "-q", "-t", tag, "-", input=f"FROM {first}\nLABEL moved=1\n")
+        moved = docker("image", "inspect", "-f", "{{.Id}}", tag)
+        assert moved != one["toolchain"]["image_id"]
+        assert ru.step(p.prj) == [] and record() == (v, one)                             # the composed plane: no second reading of the tag
+        argv = [c["argv"] for c in one["discovery"]["commands"]]
+        assert {o.toolchain for o in ru.runner.run_all(argv, cwd=str(ru._root(c1)), commit=c1, timeout_s=60)} == {one["toolchain"]["image_id"]}
+        ru = RepositoryUnderstanding(p.eng, p.prj, repo_of=ru.repo_of, workdir=ru.workdir, clock=ru.clock,      # as the plane composes it
+                                     runner=ExecutorCommandRunner(vm, {"python": vm}))
+        (act,) = ru.step(p.prj)
+        v2, two = record()
+        assert v2 == v + 1 and two["toolchain"]["image_id"] == moved
+        assert act["rediscovered"] == two["rediscovered"] and one["toolchain"]["image_id"] in act["rediscovered"] and moved in act["rediscovered"]
+        assert ru.step(p.prj) == [] and "rediscovered" not in one
+    finally:
+        docker("image", "rm", "-f", tag)
 
 
 def test_a_container_runs_no_discovered_command(world):

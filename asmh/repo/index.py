@@ -15,7 +15,8 @@ implements (an interface depends on the code that provides it). Name resolution 
 the same file's definitions, else the definitions of imported files, else every definition of that name.
 
 The index records every tracked file in a supported language that it could not parse (``unparsed``) and the sites the
-graph cannot follow (``dynamic``); C08.3 turns both into uncertainty. Lexical retrieval only (no vector index; P26 R8,
+graph cannot follow (``dynamic``), and every C and C++ file that parsed only after a step that may hide an error the compiler
+reports (``repaired``: a macro set aside, asmh.repo.cmacros); C08.3 turns all three into uncertainty. Lexical retrieval only (no vector index; P26 R8,
 R16). Nothing here calls a model.
 """
 from __future__ import annotations
@@ -36,7 +37,7 @@ from asmh.core.api import ValidationError, record_digest
 from asmh.repo import cmacros
 from asmh.repo.langs import EXTENSIONS, UNSUPPORTED_SOURCE, Extract, extract, grammar_versions
 
-INDEX_FORMAT = "asmh-repo-index/1"
+INDEX_FORMAT = "asmh-repo-index/2"          # 2: `repaired`; a stored index of format 1 is not read, it is built again
 EDGE_KINDS = ("references", "imports", "calls", "inherits", "reads_config", "consumes_interface", "generated_from",
               "contains", "implements", "test_covers", "resolves")
 # Hub nodes keep name-based resolution linear in size: a use of an ambiguous name depends on ``name:<n>``, which
@@ -116,6 +117,7 @@ class RepoIndex:
     commit: str
     files: dict[str, dict[str, Any]] = field(default_factory=dict)       # path -> {lang, role, blob}
     unparsed: dict[str, str] = field(default_factory=dict)               # path -> reason
+    repaired: dict[str, str] = field(default_factory=dict)               # path -> the steps it was read by, with their lines
     symbols: dict[str, Symbol] = field(default_factory=dict)
     edges: set[tuple[str, str, str]] = field(default_factory=set)
     config_keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # cfg node -> {file, key, line}
@@ -188,7 +190,7 @@ class RepoIndex:
 
     # ------------------------------------------------------------------ persistence (stored per commit)
     def to_record(self) -> dict[str, Any]:
-        return {"format": INDEX_FORMAT, "commit": self.commit, "files": self.files, "unparsed": self.unparsed,
+        return {"format": INDEX_FORMAT, "commit": self.commit, "files": self.files, "unparsed": self.unparsed, "repaired": self.repaired,
                 "symbols": {k: asdict(v) for k, v in sorted(self.symbols.items())},
                 "edges": sorted([list(e) for e in self.edges]), "config_keys": self.config_keys,
                 "interfaces": self.interfaces, "dynamic": sorted(self.dynamic, key=lambda d: json.dumps(d, sort_keys=True)),
@@ -201,20 +203,21 @@ class RepoIndex:
     def from_record(cls, rec: Mapping[str, Any], root: Path | None = None) -> "RepoIndex":
         if rec.get("format") != INDEX_FORMAT:
             raise ValidationError(f"not a {INDEX_FORMAT} record")
-        ix = cls(rec["commit"], dict(rec["files"]), dict(rec["unparsed"]),
+        ix = cls(rec["commit"], dict(rec["files"]), dict(rec["unparsed"]), dict(rec["repaired"]),
                  {k: Symbol(**v) for k, v in rec["symbols"].items()}, {tuple(e) for e in rec["edges"]},
                  dict(rec["config_keys"]), dict(rec["interfaces"]), list(rec["dynamic"]), dict(rec["tests"]),
                  bool(rec["library"]), dict(rec["tools"]), root)
         return ix
 
     def coverage(self) -> dict[str, Any]:
-        """FR-RU-01 index coverage: tracked source files of supported languages that parsed without error."""
+        """FR-RU-01 index coverage: tracked source files of supported languages that parsed without error; ``repaired`` names those of
+        them that parsed only after a step that may hide one."""
         supported = [p for p, f in self.files.items() if f["role"] == "source"]
         ok = [p for p in supported if p not in self.unparsed]
         unsupported = [p for p, f in self.files.items() if f["role"] == "unsupported_source"]
         return {"supported_source_files": len(supported), "parsed": len(ok),
                 "ratio": (len(ok) / len(supported)) if supported else 1.0,
-                "unparsed": sorted(set(self.unparsed) & set(supported)), "unsupported_source": sorted(unsupported)}
+                "unparsed": sorted(set(self.unparsed) & set(supported)), "repaired": sorted(self.repaired), "unsupported_source": sorted(unsupported)}
 
 
 def sym_id(path: str, qual: str) -> str:
@@ -444,6 +447,11 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
     for p, ex in extracts.items():
         if bad := sorted(ex.outside_macros & wrong):
             ix.unparsed[p] = f"syntax errors: a block follows the call of {', '.join(bad)}, which is no known macro"[:300]
+        elif ex.repaired and p not in ix.unparsed:
+            steps: dict[str, list[int]] = {}
+            for step, line in ex.repaired:
+                steps.setdefault(step, []).append(line)
+            ix.repaired[p] = "; ".join(f"{s} at lines {sorted(set(v))[:3]}" for s, v in sorted(steps.items()))[:300]
     _symbols(ix, extracts)
     _link(ix, extracts, files, gomod)
     return ix

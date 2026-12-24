@@ -26,6 +26,7 @@ What stays full whatever this reports: the merge-tree verification and every rel
   code MISSING_COVERAGE: they widen the scope, never narrow it."""
 from __future__ import annotations
 
+import copy
 import gzip
 import hashlib
 import json
@@ -155,21 +156,59 @@ class ExecutorCommandRunner:
     network-less, exactly as a candidate build, and all commands run in one sandbox on a scratch copy in the build's output
     folder. ``toolchains``: {"cxx" | "python": executor, or the ExecutorUnavailable that says why there is none}; a toolchain it does
     not name is unavailable. None: ``executor`` runs every repository. ``isolation_for`` is the class the executor that would run reports; `validate` runs nothing on a class
-    that is not a microVM. An exit code is what the repository's own command returned; a missing one is a failure."""
+    that is not a microVM. An exit code is what the repository's own command returned; a missing one is a failure.
+
+    An image name is a mutable tag. Its content id is read once, when the runner is composed (at its first use when the image was not
+    there yet), and every later run and check uses that id, never the tag: one record holds the outcomes of one image. A microVM executor
+    boots a private copy of its rootfs. :meth:`content_id` lets the index job see that the record in force is of another one."""
 
     def __init__(self, executor: Any, toolchains: Mapping[str, Any] | None = None):
         self.executor, self.toolchains = executor, dict(toolchains) if toolchains is not None else None
+        self._pinned: dict[str, tuple[Any, dict[str, str]]] = {}             # kind -> (executor of the image id, {image, image_id})
+        self._rootfs: dict[str, str] = {}
+        for kind, ex in (self.toolchains or {}).items():
+            try:
+                self._pin(kind, ex)
+            except (ExecutorUnavailable, OSError, subprocess.SubprocessError):
+                continue                                                     # named by :meth:`toolchain` when it is needed
+
+    def _pin(self, kind: str, ex: Any) -> tuple[Any, dict[str, str]]:
+        if kind in self._pinned:
+            return self._pinned[kind]
+        tag = getattr(ex, "image", None)
+        if tag is None:
+            return ex, {}
+        got = ex.identity().get("image_id")
+        if not got:
+            raise ExecutorUnavailable(f"the image {tag} has no content id")
+        pinned = copy.copy(ex)
+        pinned.image = got
+        self._pinned[kind] = pinned, {"image": tag, "image_id": got}
+        return self._pinned[kind]
+
+    def content_id(self, kind: str) -> str | None:
+        """The content id of the image or rootfs this runner runs ``kind`` with; None: there is none now."""
+        ex = self.executor if self.toolchains is None else self.toolchains.get(kind)
+        if ex is None or isinstance(ex, Exception):
+            return None
+        try:
+            if (rootfs := getattr(ex, "trial_rootfs", None)) is not None:
+                if kind not in self._rootfs:
+                    with Path(rootfs).open("rb") as f:
+                        self._rootfs[kind] = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+                return self._rootfs[kind]
+            return self._pin(kind, ex)[1].get("image_id")
+        except (ExecutorUnavailable, OSError, subprocess.SubprocessError):
+            return None
 
     def executor_for(self, argvs, root) -> Any:
-        if self.toolchains is None:
-            return self.executor
         kind = toolchain_of(argvs, root)
-        got = self.toolchains.get(kind)
+        got = self.executor if self.toolchains is None else self.toolchains.get(kind)
         if got is None:
             raise ExecutorUnavailable(f"this deployment has no {kind} discovery toolchain")
         if isinstance(got, Exception):
             raise got
-        return got
+        return self._pin(kind, got)[0]
 
     def toolchain(self, argvs, root) -> dict[str, Any]:
         """What would run the commands: {kind, and the image or rootfs the executor's identity names}, or {kind, unavailable: why}."""
@@ -178,6 +217,7 @@ class ExecutorCommandRunner:
             got = self.executor_for(argvs, root).identity()
         except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
             return {**out, "unavailable": f"{e}"[:400] or type(e).__name__}
+        got = {**got, **self._pinned.get(out["kind"], (None, {}))[1]}         # the name the deployment gave, beside the id
         return {**out, **{k: str(got[k]) for k in ("image", "image_id", "trial_rootfs", "isolation") if got.get(k)}}
 
     def isolation_for(self, argvs, root) -> str:
@@ -186,7 +226,8 @@ class ExecutorCommandRunner:
     def run_all(self, argvs, *, cwd: str, commit: str, timeout_s: int) -> list[RunOutcome]:
         argvs = [list(a) for a in argvs]
         ex = self.executor_for(argvs, cwd)
-        isolation = str(ex.identity().get("isolation") or "UNDECLARED")
+        ident = ex.identity()
+        isolation, content = str(ident.get("isolation") or "UNDECLARED"), str(ident.get("image_id") or ident.get("trial_rootfs") or "")
         with tempfile.TemporaryDirectory(prefix="asmh-disc-") as tmp:
             ws, out = Path(tmp) / "ws", Path(tmp) / "out"
             shutil.copytree(cwd, ws, symlinks=True, ignore=shutil.ignore_patterns(".git"))
@@ -194,7 +235,7 @@ class ExecutorCommandRunner:
             try:
                 r = ex.build(ws, ["sh", "-c", session_script(
                     argvs, timeout_s, python=toolchain_of(argvs, cwd) == "python")], timeout_s * len(argvs) + 60, out)
-                return [self._outcome(out / "session" / "res", n, r, isolation) for n in range(len(argvs))]
+                return [replace(self._outcome(out / "session" / "res", n, r, isolation), toolchain=content) for n in range(len(argvs))]
             finally:
                 if (release := getattr(ex, "release", None)) is not None and out.exists():
                     release(out)                          # the sandbox identity's files, so the scratch folder can go
@@ -269,7 +310,8 @@ class RepositoryUnderstanding:
     def step(self, project_id: str | None = None) -> list[dict]:
         """Index the current baseline when it has no index record yet. A failure is recorded (FAILED, with its reason)
         and is not a verification result: candidates then get the full suite. A toolchain that was unavailable is named in the
-        record and in the action; the commands are tried again once it is there."""
+        record and in the action; the commands are tried again once it is there. Outcomes of another image or rootfs than the one this
+        deployment runs are discovered anew: a new version of the record, whose ``rediscovered`` and whose action say what changed."""
         pid = self.project_id
         if project_id not in (None, pid):
             return []
@@ -277,15 +319,18 @@ class RepositoryUnderstanding:
         if base is None or self.repo_of(pid) is None:
             return []
         rec = self._record(base["commit"])
+        changed = self._toolchain_changed(thaw(rec.data)) if rec is not None else None
         if rec is not None and rec.data.get("status") == "FAILED" and rec.data.get("baseline") == base["id"]:
             return []                                                     # one attempt per baseline record: visible
         if rec is not None and rec.data.get("status") == "INDEXED" and self._problem(rec, base) is None \
-                and not self._toolchain_is_back(thaw(rec.data)):
+                and not self._toolchain_is_back(thaw(rec.data)) and not changed:
             return []
         try:
             data = self._index(base)
         except (AsmhError, OSError, subprocess.SubprocessError) as e:
             data = {"status": "FAILED", "reason": f"{type(e).__name__}: {e}"[:500]}
+        if changed:
+            data["rediscovered"] = changed
         data = {**data, "commit": base["commit"], "tree": base["tree"], "baseline": base["id"], "at": self.clock()}
         try:
             self._put(INDEX_RECORD, self._index_id(base["commit"]), data, rec.version if rec is not None else 0)
@@ -293,7 +338,15 @@ class RepositoryUnderstanding:
             return []                                                     # another process indexed it first
         return [{"action": f"REPOSITORY_{'INDEXED' if data['status'] == 'INDEXED' else 'INDEX_FAILED'}",
                  "commit": base["commit"], **({"reason": data["reason"]} if data["status"] == "FAILED" else {}),
-                 **({"discovery": why} if (why := (data.get("toolchain") or {}).get("unavailable")) else {})}]
+                 **({"discovery": why} if (why := (data.get("toolchain") or {}).get("unavailable")) else {}),
+                 **({"rediscovered": changed} if changed else {})}]
+
+    def _toolchain_changed(self, d: Mapping[str, Any]) -> str | None:
+        """Why the recorded outcomes are not of the toolchain this deployment runs (None: they are, or nothing ran, or there is none now)."""
+        t = d.get("toolchain") or {}
+        was, probe = t.get("image_id") or t.get("trial_rootfs"), getattr(self.runner, "content_id", None)
+        now = probe(t["kind"]) if was and probe is not None else None
+        return f"the {t['kind']} toolchain is another one: {was} -> {now}" if now and now != was else None
 
     def _toolchain_is_back(self, d: Mapping[str, Any]) -> bool:
         if self.runner is None or not (d.get("toolchain") or {}).get("unavailable"):

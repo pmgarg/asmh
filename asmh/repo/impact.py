@@ -4,7 +4,8 @@
 seeds     = changed files + definitions containing changed lines + keys of changed configuration files
 affected  = reverse closure of seeds over the index edges, to a FIXPOINT (no depth limit)
 uncertain = dynamic sites that may reach affected code, generated code without known inputs, external interfaces,
-            configuration keys with no static reader, unparsed files mentioning affected names, a stale index,
+            configuration keys with no static reader, unparsed files mentioning affected names, affected C and C++ files read
+            only after a macro was set aside (the index's ``repaired``: an error may be hidden there), a stale index,
             missing or stale coverage
 completeness = COMPLETE iff nothing is uncertain and the fixpoint was reached within the cost limit
 scope     = SELECTED if COMPLETE; EXPANDED (all tests of every affected component and of every consumer of an
@@ -425,6 +426,8 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
 
     # ---------------------------------------------------------------- tests
     affected_files = {index.file_of(n) for n in affected} - {None}
+    for f in sorted(affected_files & set(index.repaired)):
+        uncertain("MACRO_OR_TEMPLATE", f, f"parsed only with macros set aside ({index.repaired[f]}): tests of its component"[:400])
     tests: set[str] = set()
     for t, node in index.tests.items():
         tf = index.file_of(node)

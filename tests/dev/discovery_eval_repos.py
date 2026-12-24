@@ -9,6 +9,7 @@ Nobody has admitted simdjson-data (its licence is unknown): this measures discov
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from asmh.evals.api import load_protocol
 from asmh.evals.corpus import load_corpus
 from asmh.verify.native_verify import NATIVE_IMAGE
 from tests.dev.discovery_world import CORPUS, commit_tree, eval_repository, index_and_run
+from tests.dev.simdjson_index import EXAMPLE, NOT_CXX, RESULT, TYPO, measure, recorded
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 
 UPSTREAM = sorted(t.id for t in load_corpus(CORPUS) if t.start["kind"] == "git")
@@ -74,13 +76,6 @@ def test_simdjsons_discovered_commands_succeed(simdjson, tmp_path, producer, ver
     check(repo, commit_tree(repo), tmp_path / "w", producer, verifier)
 
 
-# CR-0060: the two files that are not valid C++, by sha256
-TYPO = "include/simdjson/generic/ondemand/json_path_to_pointer_conversion-inl.h"
-EXAMPLE = "tests/compilation_failure_tests/example_compiletest.cpp"
-NOT_CXX = {TYPO: "3a5154a3fefe2cc5b2660035ad0ef9c74da4deae6272903c55935888b80582b0",
-           EXAMPLE: "7d0d798b465189a36eeceb01ac69b0e06ad2e4ed80a4598d698d9a8f242ce560"}
-
-
 def test_every_source_file_of_simdjson_that_is_cxx_is_parsed(simdjson, tmp_path):
     """AT-FR-RU-01 with the named exception of CR-0060: exactly the two files of NOT_CXX, at these contents, are not parsed. Any other file, or
     another content of one of the two, fails. The next test proves with the compiler that neither is valid C++."""
@@ -91,6 +86,17 @@ def test_every_source_file_of_simdjson_that_is_cxx_is_parsed(simdjson, tmp_path)
     print("\n" + "\n".join(f"{p}: {ix.unparsed[p]}" for p in ix.coverage()["unparsed"]))
     assert {p: hashlib.sha256((repo / p).read_bytes()).hexdigest() for p in ix.coverage()["unparsed"]} == NOT_CXX
     assert ix.coverage()["supported_source_files"] == ix.coverage()["parsed"] + len(NOT_CXX) == 449
+
+
+def test_the_index_of_simdjson_is_the_committed_result(simdjson, tmp_path):
+    """The committed file says what this run measures: counts, the files not parsed with digests and reasons, the code that read them."""
+    repo = tmp_path / "repo"
+    shutil.copytree(simdjson, repo)
+    got = measure(repo, SIMDJSON["commit"])
+    if os.environ.get("ASMH_WRITE_SIMDJSON_RESULT"):
+        RESULT.write_text(json.dumps(got, indent=2) + "\n")
+    print("\n" + json.dumps(got, indent=2))
+    assert got == recorded() and {p: f["sha256"] for p, f in got["not_parsed"].items()} == NOT_CXX
 
 
 def compiler(repo: Path, script: str) -> tuple[int, str]:

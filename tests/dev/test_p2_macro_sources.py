@@ -69,5 +69,6 @@ def test_a_syntax_error_in_any_branch_leaves_the_file_unparsed(tmp_path, bad):
 def test_macro_names_in_strings_and_comments_are_left_alone(tmp_path):
     from asmh.repo import cmacros
     src = b'LIB_INLINE int f() { return g("LIB_INLINE ( x"); } // LIB_INLINE\n'
-    (view,), aside, types, foreign = cmacros.views(src, cmacros.macros([DEFS.encode()]))
+    (view,), aside, types, foreign, repaired = cmacros.views(src, cmacros.macros([DEFS.encode()]))
     assert view == src.replace(b"LIB_INLINE int", b"           int") and aside == [("LIB_INLINE", 1)] and not types and not foreign
+    assert repaired == [("attribute macro LIB_INLINE", 1)]

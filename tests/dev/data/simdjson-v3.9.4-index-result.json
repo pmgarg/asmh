@@ -1,0 +1,40 @@
+{
+  "what": "the repository index on every source file of simdjson v3.9.4; a measurement, not an acceptance",
+  "acceptance": "AT-FR-RU-01 asks for 100 %: 447 of 449. The files not parsed are no valid C++, the named exception of CR-0060.",
+  "repository": "https://github.com/simdjson/simdjson",
+  "commit": "3620e9d151a1a74ee8132af3770f3e28b4b4b66c",
+  "tree_of_git_archive": "b74f23ed4433acff5f352950e71333a50417e430",
+  "command": "tools/discovery_eval_repos.sh CACHE_DIR -s -k \"simdjson and not commands\"",
+  "source_files": 449,
+  "parsed": 447,
+  "parsed_only_with_macros_set_aside": 223,
+  "not_parsed": {
+    "include/simdjson/generic/ondemand/json_path_to_pointer_conversion-inl.h": {
+      "sha256": "3a5154a3fefe2cc5b2660035ad0ef9c74da4deae6272903c55935888b80582b0",
+      "git_blob": "7a9095483efa6228f4d366073068a735e3bea17d",
+      "reason": "syntax errors at lines [15, 16, 65]"
+    },
+    "tests/compilation_failure_tests/example_compiletest.cpp": {
+      "sha256": "7d0d798b465189a36eeceb01ac69b0e06ad2e4ed80a4598d698d9a8f242ce560",
+      "git_blob": "879d3f2ef6e89898f83c8f2b436b46dad64bb1a7",
+      "reason": "syntax errors at lines [13]"
+    }
+  },
+  "reader": {
+    "files": {
+      "asmh/repo/cmacros.py": "sha256:61172cf47a8d9aa02a48a7a045010696b9e8ff2f2e3934a0166e13c69d70f4d8",
+      "asmh/repo/langs.py": "sha256:5b8c69d0b25641a00484e1af64c020a9bdf52c4c241efecbf220ff0d3a691bd6"
+    },
+    "grammars": {
+      "tree-sitter": "0.27.0",
+      "tree-sitter-python": "0.25.0",
+      "tree-sitter-javascript": "0.25.0",
+      "tree-sitter-typescript": "0.23.2",
+      "tree-sitter-go": "0.25.0",
+      "tree-sitter-rust": "0.24.2",
+      "tree-sitter-java": "0.23.5",
+      "tree-sitter-c": "0.24.2",
+      "tree-sitter-cpp": "0.23.4"
+    }
+  }
+}
