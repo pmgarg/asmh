@@ -1004,6 +1004,10 @@ class DesignStageController:
                         else {"verdict": why or "NO_CRITERIA"}
                     findings = {k: v for k, v in cov.items() if v}
                 cands.append((kind, rec.entity_id, dig, rec.version, apr, findings, "REVIEW_DENIED"))
+            if self.compiler is not None and not any(c[0] == "DESIGN" for c in cands) and (
+                    no := self.compiler.refused_sources(view, project_id, design)) is not None:
+                cands.append(("DESIGN", design.entity_id, design_digest, design.version, no[0],
+                              {"unresolved_low_confidence": no[1]}, "REVIEW_DENIED"))
             ddig = thaw(pj.data).get("discovery_report_digest") if pstate == "DISCOVERY" else None
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
             if apr is not None:
@@ -1036,7 +1040,8 @@ class DesignStageController:
                 rework.append((kind, rid, dig, ver, apr, findings, cause, self._attempts(view, project_id, kind, gen),
                                gen))
             gap = None
-            if design is not None and pstate == "DESIGN":
+            if design is not None and (pstate == "DESIGN" or self.compiler is not None
+                                       and self.compiler.unaccepted(view, project_id, design)):
                 # CR-0022 condition 12: obligations of the current design no verifier route can observe are a
                 # capability gap of the VERIFIER, escalated once per design digest; no rework task is opened for them
                 comp_now, _ = compilation_of(design)

@@ -313,7 +313,12 @@ def test_links_that_multiply_are_not_read_without_end(tmp_path):
     "from importlib import import_module as m\nm('service.a')\n", "import importlib as i\ni.import_module(name='service.a')\n", "__import__('service.a')\n",
     "__import__('service', fromlist=['a'])\n", "import builtins\nbuiltins.__import__('service.a')\n", "import runpy\nrunpy.run_module('service.a')\n",
     "exec('import service.a')\n", "from importlib import *\nimport_module('service' + '.a')\n", "import pkgutil\npkgutil.resolve_name('service.a:f')\n",
-    "import importlib\nimportlib.import_module(f'service.{\"a\"}')\n"])
+    "import importlib\nimportlib.import_module(f'service.{\"a\"}')\n",
+    # review 4, FD4: a finder, the table of loaded modules, a resource's package, a name of an object
+    "import importlib.util as u\ns = u.find_spec('service.a')\nm = s.loader.load_module()\n", "from importlib.machinery import PathFinder\nPathFinder.find_spec('service')\n",
+    "import sys\na = sys.modules['service.a']\n", "import sys as s\na = s.modules.get('service' + '.a')\n", "from sys import modules as m\na = m['service.a']\n",
+    "from importlib.resources import files\nfiles('service') / 'x'\n", "import pydoc\npydoc.locate('service.a.f')\n", "import pkgutil\npkgutil.get_loader('service.a')\n",
+    "from django.utils.module_loading import import_string\nimport_string('service.a.f')()\n", "from .tools import import_string\nimport_string('service.a:f')\n"])
 def test_a_dynamic_import_with_a_readable_target_is_an_import(text):
     where = "core/sub/c.py" if "package='core'" in text else "core/c.py"
     files = {"core/__init__.py": "", "service/__init__.py": "", **OK, where: text}
@@ -331,7 +336,14 @@ def test_a_dynamic_import_with_a_readable_target_is_an_import(text):
     "import importlib\nf = importlib.import_module\nf('service.a')\n", "import importlib\ngetattr(importlib, 'import_' + 'module')('service.a')\n",
     "import runpy\nrunpy.run_path('service/a.py')\n", "from importlib.util import spec_from_file_location as s\ns('a', 'service/a.py')\n",
     "exec(open('x').read())\n", "import importlib\nimportlib.import_module('.a', input())\n", "__import__(*['service.a'])\n",
-    "import importlib\nimportlib.__dict__['import_module']('service.a')\n", "__package__ = 'service'\nfrom importlib import import_module\nimport_module('.a', __package__)\n"])
+    "import importlib\nimportlib.__dict__['import_module']('service.a')\n", "__package__ = 'service'\nfrom importlib import import_module\nimport_module('.a', __package__)\n",
+    # review 4, FD4
+    "import importlib.util as u\ns = u.find_spec(input())\ns.loader.exec_module(u)\n", "from importlib.machinery import PathFinder as P\nP().find_spec(input())\n",
+    "from importlib.metadata import entry_points\nfor e in entry_points(group='x'):\n    e.load()\n", "from importlib import metadata\nmetadata.distribution('x').entry_points[0].load()\n",
+    "import pkgutil\nfor f, n, _ in pkgutil.walk_packages():\n    pass\n", "import pkgutil\nfor f, n, _ in pkgutil.iter_modules():\n    f.find_spec(n).loader.load_module(n)\n",
+    "import sys\na = sys.modules[input()]\n", "import sys\nfor m in sys.modules.values():\n    m.f()\n", "import sys\nm = sys.modules\nm['service.a']\n",
+    "import sys\ngetattr(sys, 'mod' + 'ules')['service.a']\n", "import sys\nsys.meta_path.append(object())\n", "import sys\nsys.__dict__['modules']['service.a']\n",
+    "import code\ncode.InteractiveInterpreter().runsource('import service.a')\n", "import timeit\ntimeit.timeit('import service.a')\n"])
 def test_an_import_nobody_can_read_leaves_the_rule_and_the_cycles_without_a_verdict_where_it_stands(text):
     got = check_layering(RULE, {**OK, "core/c.py": text})
     assert got["verdict"] == "UNVERIFIABLE" and "core/c.py" in str(got["evidence"]), got
@@ -343,7 +355,9 @@ def test_an_import_nobody_can_read_leaves_the_rule_and_the_cycles_without_a_verd
 
 def test_plain_uses_of_the_same_names_hide_nothing():
     text = ("import re, importlib.metadata\nfrom importlib import resources\nimportlib.metadata.version('x')\nre.compile('a')\nm.eval()\nself.exec('x')\n"
-            "import importlib.util\nimportlib.util.find_spec('x')\n")
+            "import importlib.util\nimportlib.util.find_spec('x')\nHAS = importlib.util.find_spec('service.a') is not None\n"
+            "import sys\ngetattr(sys, 'frozen', False)\nsys.path.insert(0, 'x')\nold = 'service.a' in sys.modules\nme = sys.modules[__name__]\n"
+            "sys.modules.pop('x', None)\nresources.files(__package__)\nresources.files(re)\nresources.files()\n")
     assert unread_imports({"core/c.py": text}) == {} and check_layering(RULE, {**OK, "core/c.py": text})["verdict"] == "PASS"
 
 

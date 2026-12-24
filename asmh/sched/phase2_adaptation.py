@@ -335,19 +335,17 @@ def root_grant(cp: Any, pid: str, ad: Mapping[str, Any] | None, about: str) -> t
 
 
 def open_design(pid: str, reason: list[dict], ctx: Any) -> None:
-    """The DESIGN task of a feedback record, in the record's transaction. Where a DESIGN task cannot run or would not be reviewed as
-    an architecture (the project is in VERIFICATION, or a selected architecture is opened), the project returns to the design stage
+    """The DESIGN task of a feedback record, in the record's transaction. Where a DESIGN task cannot run (the project is in VERIFICATION)
+    or the design rests on a selected architecture, which has to be selected again (SR-25), the project returns to the design stage
     by its own edge, K2 P09, and P07 judges the result. Only on a fact P09's guard names: an ARCHITECTURE_REDESIGN route (LLD C13.23)
     is the failure class ARCHITECTURAL_LIMIT (LLD C03.5, C13.10); trace validation has found an unimplementable interface when no
-    nearer decision is left to adapt. A trace gap at a nearer decision is neither, so its task opens where the project is."""
+    nearer decision is left to adapt. A trace gap at a nearer decision is neither, so its task opens where the project is, and the design
+    stage's own steps go on there until the new design is accepted (DesignCompiler.step)."""
     p = ctx.view.projection("project", pid)
-    comp = thaw(current_design_record(ctx.view, pid).data).get("content") or {} if current_design_record(ctx.view, pid) else {}
     root = any(d["root"] for r in reason for d in (r.get("adaptation") or {}).get("decisions") or ())
     fact = {"failure_class": "ARCHITECTURAL_LIMIT"} if any(r.get("route") == "ARCHITECTURE_REDESIGN" for r in reason) else \
         {"unimplementable_interface": True} if root else None
-    if fact and p is not None and (p.state == "VERIFICATION" or p.state == "IMPLEMENTATION" and (
-            root and selection_in_force(ctx.view, pid)
-            or any(m.get("mode") == "ALTERNATIVE" for m in comp.get("realisation_modes") or ()))):
+    if fact and p is not None and (p.state == "VERIFICATION" or p.state == "IMPLEMENTATION" and selection_in_force(ctx.view, pid)):
         ctx.transition("project", pid, "P09", guard_inputs={**fact, "feedback": reason})
         return
     open_planning_task(ctx, pid, "DESIGN", reason=reason)
@@ -355,7 +353,8 @@ def open_design(pid: str, reason: list[dict], ctx: Any) -> None:
 
 # ------------------------------------------------------------------------------------------------ the design in force
 def in_force(view: Any, pid: str) -> dict[str, Any] | None:
-    """The compiled design the implementation works from, with its record reference (None: none yet). ValidationError: altered."""
+    """The compiled design the implementation works from, with its record reference (None: none yet), and `base`: the last accepted
+    design, whose contracts a later one is compared with (itself when accepted or when none is known). ValidationError: altered."""
     rid = _stable(IN_FORCE, pid)
     p = view.projection(f"record:{IN_FORCE}", rid)
     if p is None:
@@ -365,7 +364,19 @@ def in_force(view: Any, pid: str) -> dict[str, Any] | None:
     old = design_data(view, pid, p.data["id"], p.data["version"])
     if p.data.get("project_id") != pid or old is None or design_record_digest(old) != p.data["digest"]:
         raise ValidationError("the design in force is not on record")
-    return {**{k: p.data[k] for k in ("id", "version", "digest")}, "content": old["content"], "record_version": p.version}
+    out = {**{k: p.data[k] for k in ("id", "version", "digest")}, "content": old["content"], "record_version": p.version,
+           "accepted": p.data.get("accepted") is True, "base": None}
+    if not out["accepted"] and (ref := p.data.get("base")):
+        was = design_data(view, pid, ref["id"], ref["version"])
+        if was is None or design_record_digest(was) != ref["digest"]:
+            raise ValidationError("the design accepted last is not on record")
+        out["base"] = {**{k: ref[k] for k in ("id", "version", "digest")}, "content": was["content"]}
+    return out
+
+
+def accepted_base(force: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """{id, version, digest, content} of the last accepted design (None: none is known)."""
+    return None if force is None else {k: force[k] for k in ("id", "version", "digest", "content")} if force["accepted"] else force["base"]
 
 
 def changed_contracts(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, bool]:
@@ -411,19 +422,22 @@ def fan_out(ctx: Any, pid: str, old: Mapping[str, Any], new: Mapping[str, Any]) 
     return out
 
 
-def settle(ctx: Any, pid: str, rec: Any, before: Mapping[str, Any] | None) -> None:
+def settle(ctx: Any, pid: str, rec: Any, before: Mapping[str, Any] | None, *, accepted: bool = False) -> None:
     """The design record `rec` becomes the one the implementation works from, in the caller's transaction, with the fan-out of what
-    changed since the last one. `before`: the content it replaced when none was recorded yet."""
+    changed since the last one. `before`: the content it replaced when none was recorded yet. `accepted`: P07 let it pass, or nothing
+    P07 would wait for is open (DesignCompiler.review_pending); until then nothing is planned on it."""
     prior = in_force(ctx.view, pid)
-    if prior is not None and (prior["id"], prior["version"]) == (rec.entity_id, rec.version):
+    same = prior is not None and (prior["id"], prior["version"]) == (rec.entity_id, rec.version)
+    if same and (prior["accepted"] or not accepted):
         return
     old = prior["content"] if prior is not None else before
     ctx.acting_as(DS.DESIGN_CONTROLLER).put_entity(f"record:{IN_FORCE}", _stable(IN_FORCE, pid), "RECORDED", {
-        **_ref(rec), "project_id": pid}, prior["record_version"] if prior is not None else 0)
-    if old is not None:
+        **_ref(rec), "project_id": pid, "accepted": accepted, **({"base": {k: base[k] for k in ("id", "version", "digest")}}
+                                                                 if not accepted and (base := accepted_base(prior)) else {})}, prior["record_version"] if prior is not None else 0)
+    if old is not None and not same:
         fan_out(ctx, pid, old, thaw(rec.data)["content"])
 
 
-__all__ = ["FEEDBACK", "IN_FORCE", "SETTLED", "adapted", "adapted_away", "carry", "changed_contracts", "content_key", "design_data",
+__all__ = ["FEEDBACK", "IN_FORCE", "SETTLED", "accepted_base", "adapted", "adapted_away", "carry", "changed_contracts", "content_key", "design_data",
            "fan_out", "feedback", "in_force", "kept_criteria", "localise", "next_step", "open_design", "root_grant", "scope", "selection_in_force",
            "settle", "shown", "stored", "targets_of"]

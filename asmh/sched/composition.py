@@ -1049,6 +1049,7 @@ class ControlPlane:
                                                   repository_of=self.repositories.get, trace_versions=self._trace_versions,
                                                   waits=self.waits, timing_of=self.timing_of)
             self.lifecycle.left_design = self.design_compiler.left_design
+            self.lifecycle.design_waits = self.design_compiler.review_pending
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
                                                  compiler=self.design_compiler, phase=self.deployed_phase, timing_of=self.timing_of,

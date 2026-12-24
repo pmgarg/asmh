@@ -367,7 +367,7 @@ def test_a_breaking_change_needs_a_new_version_and_its_review_before_anything_is
     with p.store.read() as u:
         v = ReadView(u)
         assert "IF-REPORT adapts IF-REPORT" in p.cp.design_compiler.review_pending(v, p.prj)
-        assert "wait for a REVIEW" in p.cp._design_first(v, p.prj, IF.build_item(p.c[2].split(".")[0]))[0]
+        assert "GRANTED REVIEW of exactly this version" in p.cp._design_first(v, p.prj, IF.build_item(p.c[2].split(".")[0]))[0]
     end_design_tasks(p)
     for _ in range(3):
         p.tick()
