@@ -61,6 +61,7 @@ class PPlane(IPlane):
         # the trial runtime's work-tree locator (PiTrial.run_workspace_path over k1_workspace_of), bound to that port
         rt = SimpleNamespace(cp=cp, _workspace=self.incr, root=self.root)
         rt._task_of_run = lambda run_id: PiTrial._task_of_run(rt, run_id)
+        rt.profile_of_task = PiTrial.profile_of_task
         rt.workspace_of = lambda run_id: PiTrial.workspace_of(rt, run_id)
         cp.run_work_tree_of = lambda run_id: PiTrial.run_workspace_path(rt, run_id)
         cp.checkpoints.workspace_of = cp._run_tree_of_run      # the plane's default: C02 locates through the runtime
