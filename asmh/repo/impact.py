@@ -236,11 +236,14 @@ def component_of(path: str, index: RepoIndex | None = None) -> str:
 def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int = 1,
             produced_by: Mapping[str, Any], coverage: CoverageMap | None = None,
             trace: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+            trace_unknown: Mapping[str, str] | None = None,
             safety_critical: Iterable[str] = (), cost_limit: int = COST_LIMIT,
             root: str | Path | None = None, now: datetime | None = None) -> dict[str, Any]:
     """The impact-analysis-report for `change` against `index` (which should be the index of the base commit).
 
     trace: requirement id -> {"implemented_by": [paths or index nodes], "verified_by": [test ids]} (C18 trace edges).
+    trace_unknown: path or index node ("*": any) -> why the trace cannot say which requirement it serves: an affected one is
+    MISSING_COVERAGE, as the tests linked to its requirement are not known.
     safety_critical: component prefixes marked safety-critical (scope FULL_SUITE when affected); "*" marks every one.
     """
     rootp = Path(root) if root is not None else index.root
@@ -460,12 +463,18 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
             if index.files.get(f, {}).get("role") == "source" and not index.files[f].get("test"):
                 uncertain("MISSING_COVERAGE", f, "no coverage map: tests of its component")
     requirements: set[str] = set()
+    linked: set[str] = set()
+
+    def touched(node: str) -> bool:              # a symbol counts with its whole file: a member's change names no container
+        return node in affected_files or node in affected or node.partition("::")[0] in affected_files
     for req, links in (trace or {}).items():
-        impl = set(links.get("implemented_by", ()))
-        if impl & affected_files or impl & affected or any(i.startswith(tuple(f + "::" for f in affected_files))
-                                                            for i in impl):
+        if any(map(touched, links.get("implemented_by", ()))):
             requirements.add(req)
-            tests.update(links.get("verified_by", ()))
+            linked.update(links.get("verified_by", ()))
+    tests |= linked
+    for node, reason in sorted((trace_unknown or {}).items()):
+        if node == "*" or touched(node):
+            uncertain("MISSING_COVERAGE", "trace links" if node == "*" else node, f"{reason}: tests of its component"[:300])
 
     # ---------------------------------------------------------------- completeness and scope
     complete = not uncertainty and fixpoint
@@ -476,14 +485,14 @@ def analyse(index: RepoIndex, change: Change, *, project_id: str, version: int =
     # a test module the change adds is in no index: it is selected by its path (level 1 runs it if the candidate has it)
     if not fresh or full_suite or cost_hit or critical:
         scope = "FULL_SUITE"
-        tests = set(index.tests)
+        tests = set(index.tests) | linked
     elif complete:
         scope = "SELECTED"
     else:
         scope = "EXPANDED"
         tests |= _component_tests(index, rev, components, affected)
     if change.lines and index.tests and not (tests | added_tests):
-        scope, tests, complete = "FULL_SUITE", set(index.tests), False      # nothing selected is not a verification
+        scope, tests, complete = "FULL_SUITE", set(index.tests) | linked, False      # nothing selected is not a verification
         if not uncertainty:
             uncertain("MISSING_COVERAGE", change.changed_files[0], "no test reaches the change: full regression suite")
     tests |= added_tests
