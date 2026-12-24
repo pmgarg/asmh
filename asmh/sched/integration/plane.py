@@ -228,6 +228,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         phase2.attach(project_id, host=host, executor=executor, publisher=publisher, environment=env, controller=ctl,
                       product_of=product_of, branch=next(iter(protected_branches)))
         plane.phase2 = phase2.work
+    if phase2 is not None:                                   # with or without merges: T12 reads the same facts
+        vc.human_wait_of[project_id] = phase2.trajectory.human_wait
     cp.external_operations({"MERGE": cp.merge_adapter(host, project_id=project_id, repo=repo_name,
                                                       protected=set(protected_branches))})
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,

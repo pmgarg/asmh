@@ -17,7 +17,7 @@ from typing import Any, Mapping, Sequence
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, record_digest, thaw
 from asmh.req.api import trajectory_failures
 from asmh.sched.phase2_constraints import derived
-from asmh.sched.phase2_reviews import review
+from asmh.sched.phase2_reviews import review, standing
 
 RECORD = "environment_registry"
 SUBJECT = "trajectory_review"
@@ -111,6 +111,23 @@ class TrajectoryControl:
         except ValidationError:
             return None                                              # unreadable inputs: nothing to approve
         return {"artifact_digests": ds} if ds else None
+
+    def human_wait(self, task_id: str) -> str | None:
+        """Why T12 of the task waits for a person: no usable environment registry, or a MANDATORY trajectory FAIL whose
+        review is not decided. A DENIED review waits for nobody: the verification then takes its failure route."""
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            t = view.projection("task", task_id)
+            pid = t.data.get("project_id") if t is not None else None
+            try:
+                if pid is None or not self.failures(view, task_id):
+                    return None
+            except RegistryMissing as e:
+                return str(e)
+            except ValidationError:
+                return None
+            state = standing(self.cp, view, pid, (SUBJECT, task_id), "owner")[0]
+        return f"trajectory review of {task_id} is {state or 'not asked yet'}" if state not in ("GRANTED", "DENIED") else None
 
     def step(self, project_id: str) -> list[dict]:
         out = []

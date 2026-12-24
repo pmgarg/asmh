@@ -102,8 +102,9 @@ def _symbol_name(v: Any) -> list[str]:
 
 
 def _named(symbol: Mapping[str, Any], stated: Any) -> bool:
+    """`calc.add` names `add` of calc.py and of the package file calc/__init__.py."""
     want = _symbol_name(stated)
-    have = _symbol_name(re.sub(r"\.py$", "", str(symbol.get("file") or ""))) + _symbol_name(symbol.get("qualname")
+    have = _symbol_name(re.sub(r"(?:(?:^|/)__init__)?\.py$", "", str(symbol.get("file") or ""))) + _symbol_name(symbol.get("qualname")
                                                                                        or symbol.get("name"))
     return bool(want) and have[-len(want):] == want
 

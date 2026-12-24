@@ -29,7 +29,6 @@ from asmh.thread.api import product_package
 BRANCH = "asmh/product-package"
 RECORD, PROPOSAL = "product_package", "package_change_proposal"
 MAX_CONTENT = 65536
-PRINCIPAL = {"id": VERIFIER["id"], "kind": "service", "role": "controller"}
 
 
 class PackageControl:
@@ -51,6 +50,11 @@ class PackageControl:
                      f"{k} {c[k]}" for k in ("given", "when", "then") if c.get(k))} for c in r.get("acceptance_criteria") or []]}
                 for r in reqs]
         adrs, specs, _ = self.cp.phase2.gates.rules(view, project_id)
+        for a in adrs:                                        # K5: the chosen option's pros and cons say why and at what cost
+            opt = next((o for o in a.get("options") or [] if o.get("name") == a.get("choice")), {})
+            a.update(decision="\n".join([str(a.get("choice")), *(f"- {x}" for x in opt.get("pros") or [])]),
+                     consequences="\n".join(f"- {x}" for x in [*(opt.get("cons") or []),
+                                                               *(a.get("unresolved_limitations") or [])]) or "(none recorded)")
         rec = current_design_record(view, project_id)
         comp, _ = compilation_of(rec)
         cons = []
@@ -80,7 +84,7 @@ class PackageControl:
         store = self.cp.protected_store_of(project_id) if self.cp.protected_store_of else None
         if store is None:
             return None
-        inv = store.inventory(PRINCIPAL, purpose="product package export scan")
+        inv = store.inventory(VERIFIER, purpose="product package export scan")
         return product_package.ProtectedSet(
             ids=frozenset({i["handle"] for i in inv} | {store.reference(i["handle"]) for i in inv}),
             digests=frozenset(i["file_digest"] for i in inv))

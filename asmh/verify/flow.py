@@ -210,6 +210,9 @@ class VerificationController:
     # changed is never routed (no defect report, no T10 for an environment change): the task waits for fresh
     # verification after the owner's re-pin (asmh.verify.env_currency.recover_environment)
     environment_problem_of: dict = field(default_factory=dict, init=False, repr=False)
+    # phase 2 (R12): {project: fn(task_id) -> reason | None}: T12 waits for a human fact (environment registry, the
+    # owner's trajectory review) instead of ending the task. Empty in phase 1 (asmh.sched.phase2 registers it)
+    human_wait_of: dict = field(default_factory=dict, init=False, repr=False)
     _jobs: dict = field(default_factory=dict, init=False, repr=False)
     _live: set = field(default_factory=set, init=False, repr=False)
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
@@ -615,6 +618,11 @@ class VerificationController:
         if unaudited:
             return dict(res, action="WAITING", monitor=unaudited,
                         reason=f"T12 refused while the builder run has no trusted trajectory audit: {unaudited}")
+        fn = self.human_wait_of.get(project_id)
+        why = fn(task_id) if fn is not None else None
+        from asmh.verify.failure_route import failed_obligations
+        if why and not failed_obligations(thaw(self._task(task_id).data).get("obligation_set") or {}):
+            return dict(res, action="AWAITING_HUMAN_REVIEW", reason=f"T12 refused until a person decides: {why}")
         res["route"] = self.route_failure(task_id, f"{res.get('reason')}: {res.get('failed')}")
         return res
 

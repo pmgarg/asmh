@@ -26,7 +26,7 @@ from typing import Any, Callable, Mapping, Sequence
 from asmh.context.bundle import BundleStore, CandidateItem, build_bundle
 from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT, declaration_problems
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
-from asmh.core.api import thaw
+from asmh.core.api import RUNTIME_PHASE, thaw
 
 PROPOSE = ("Change project state only through proposals: call `proposal_schema` for a kind, send `propose` with a "
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
@@ -277,6 +277,25 @@ INTERFACE_RULE = ("Send each `interface_contract.update` only after your `design
 # Checkpoint 23 pass 2 P2-RV-04: told up front, before any gate refuses it. Phase 1 routes every obligation of a
 # NON_FUNCTIONAL requirement to NEED_NFR_ACCEPTANCE (no verifier route: asmh.verify.capabilities), so P07 refuses the
 # design as a verifier capability gap and the owner is asked (DENY: the requirements behind it are revised)
+CONSTRAINT_RULE_PHASE1 = (
+    "Do not send `constraint.add`: phase 1 refuses it (CR-0023), because no phase 1 check evaluates "
+    "a recorded constraint before merge. Write every rule the request imposes on the product as an "
+    "acceptance criterion of a requirement (an observable Given/When/Then, verified by a protected "
+    "test or the product journey) or as an entry of that requirement's `prohibitions` (checked by "
+    "the owner's source review), citing the request part in its `source_refs`. If a "
+    "`constraint.add` was refused, its refusal names the refused constraint's id: rewrite it ONCE "
+    "as such a requirement keeping its exact values, units, conditions and polarity, and add "
+    "{\"source_id\": \"refused-constraint\", \"kind\": \"SECTION\", \"value\": <that id>} to its "
+    "`source_refs`; a rewrite that changes its meaning goes to the owner instead (CR-0024).")
+CONSTRAINT_RULE_PHASE2 = (
+    "Record a rule about HOW the product is built or changed (forbidden files, calls, dependencies, network targets) "
+    "with `constraint.add`: one checkable statement with its `checker`, or check_kind MANUAL for a rule a person must "
+    "judge. The owner accepts it; from then on the controller checks it on the exact tree of every merge. Write "
+    "observable product behaviour as an acceptance criterion instead. If a `constraint.add` was refused, its refusal "
+    "names the refused constraint's id: rewrite it ONCE as a requirement keeping its exact values, units, conditions "
+    "and polarity, and add {\"source_id\": \"refused-constraint\", \"kind\": \"SECTION\", \"value\": <that id>} to its "
+    "`source_refs` (CR-0024).")
+CONSTRAINT_RULE = CONSTRAINT_RULE_PHASE2 if RUNTIME_PHASE >= 2 else CONSTRAINT_RULE_PHASE1
 NFR_PHASE1_RULE = ("Phase 1 cannot verify non-functional targets: no phase 1 verifier measures latency, throughput, "
                    "load, availability, resource use or other quality targets, so a NON_FUNCTIONAL requirement (or a "
                    "target written into a functional one) makes the design stop at the design review as a verifier "
@@ -310,15 +329,7 @@ DELIVERABLES: dict[str, str] = {
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
-                   "Do not send `constraint.add`: phase 1 refuses it (CR-0023), because no phase 1 check evaluates "
-                   "a recorded constraint before merge. Write every rule the request imposes on the product as an "
-                   "acceptance criterion of a requirement (an observable Given/When/Then, verified by a protected "
-                   "test or the product journey) or as an entry of that requirement's `prohibitions` (checked by "
-                   "the owner's source review), citing the request part in its `source_refs`. If a "
-                   "`constraint.add` was refused, its refusal names the refused constraint's id: rewrite it ONCE "
-                   "as such a requirement keeping its exact values, units, conditions and polarity, and add "
-                   "{\"source_id\": \"refused-constraint\", \"kind\": \"SECTION\", \"value\": <that id>} to its "
-                   "`source_refs`; a rewrite that changes its meaning goes to the owner instead (CR-0024).",
+                   + CONSTRAINT_RULE,
     "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "
