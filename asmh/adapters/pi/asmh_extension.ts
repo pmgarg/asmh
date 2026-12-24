@@ -1,5 +1,5 @@
-// ASMH extension for Pi (S1.6.2; FR-RT-12). Registers the five harness tools, plus propose and
-// proposal_schema when the run may submit proposals, and nothing else. Each tool call is
+// ASMH extension for Pi (S1.6.2; FR-RT-12). Registers the five harness tools, plus propose when the run may submit
+// proposals (six at most; a kind's body schema is `propose` with `schema_only: true`), and nothing else. Each tool call is
 // sent to the shim over the private socket named by ASMH_TOOL_SOCK; the shim applies the policy decision, loop
 // detector, timeouts, output cap and secret scan before and after running it (asmh/adapters/pi/runtime.py). This
 // file holds no policy of its own: if the shim is unreachable the call fails, it never runs locally.
@@ -54,17 +54,16 @@ const TOOLS = [
 // proposal-kinds.yaml for the run's role and task kind). The shim fills the envelope and returns the K1 ack.
 const KINDS = (process.env.ASMH_PROPOSAL_KINDS || "").split(",").filter((k) => k.length > 0);
 const PROPOSAL_TOOLS = KINDS.length === 0 ? [] : [
-  { name: "proposal_schema", description: "Return the JSON Schema (draft 2020-12) of the body of one proposal kind. " +
-      "Kinds offered to this run: " + KINDS.join(", ") + ".",
-    parameters: Type.Object({ kind: Type.String() }) },
   { name: "propose", description: "Submit a proposal: the only way to change project state. `kind` is one of " +
-      KINDS.join(", ") + "; `body` must be valid against proposal_schema(kind). Optional `target` " +
+      KINDS.join(", ") + ". With `schema_only: true` (and no body) it returns the JSON Schema (draft 2020-12) of " +
+      "the kind's body and sends nothing. Otherwise `body` must be valid against that schema. Optional `target` " +
       "({entity, id?, expected_version?}) and `rationale`. Returns the control plane's answer: ACCEPTED with the " +
-      "committed {entity, id, version}, DUPLICATE, or REJECTED with errors (fix the body and resend).",
+      "committed {entity, id, version}, DUPLICATE, or REJECTED with errors (fix the body and resend); a refusal " +
+      "for the body's schema carries the kind's schema.",
     // run 18: a body or target the model sends as a JSON string is accepted here (Pi would otherwise refuse the
     // call before the harness sees it, leaving no trace); the runtime parses it and records that it did
-    parameters: Type.Object({ kind: Type.String(),
-      body: Type.Union([Type.Object({}, { additionalProperties: true }), Type.String()]),
+    parameters: Type.Object({ kind: Type.String(), schema_only: Type.Optional(Type.Boolean()),
+      body: Type.Optional(Type.Union([Type.Object({}, { additionalProperties: true }), Type.String()])),
       target: Type.Optional(Type.Union([Type.Object({ entity: Type.String(), id: Type.Optional(Type.String()),
                                           expected_version: Type.Optional(Type.Integer({ minimum: 0 })) }),
                                         Type.String()])),
