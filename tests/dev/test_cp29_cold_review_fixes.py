@@ -222,6 +222,9 @@ def test_p1_1_engine_replay_route_past_the_window_hands_out_nothing(tmp_path, ba
     assert unauthorized_past_bound(w, "k-lost", send(w, "k-lost", p=q, b2=b2), q.store)
     recs = records(q.store, w, "k-lost")
     assert recs[0]["decision"] == "ALLOW" and len(recs) <= 2, recs
+    # a second record can only be the one platform DENY superseding that ALLOW (unconfirmed release), never another
+    assert all(x["decision"] == "DENY" and (x.get("supersedes") or {}).get("decision_id") == recs[0]["decision_id"]
+               for x in recs[1:]), recs
 
 
 def unauthorized_past_bound(w, key, reply, store=None) -> bool:

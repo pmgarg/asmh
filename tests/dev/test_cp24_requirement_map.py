@@ -682,7 +682,7 @@ def test_the_reviewers_six_sampled_rows_have_an_explicit_builder_verdict_and_are
     proven_later = {"NFR-SE-05", "FR-GT-01"}
     for rid in ("NFR-PF-02", "NFR-SE-02", "NFR-SE-05", "FR-RT-09", "NFR-SE-09", "FR-GT-01"):
         at = rows[rid]["acceptance_tests"][0]
-        allowed = ("PARTIAL", "DOES_NOT_PROVE") + (("PROVES",) if rid in proven_later else ())
+        allowed = ("PROVES",) if rid in proven_later else ("PARTIAL", "DOES_NOT_PROVE")   # pinned per row
         assert at["builder_verdict"] in allowed and len(at["verdict_reason"]) > 40, rid
     live = {r["requirement"]: r for r in RC.checklist("1")}
     for rid in ("NFR-PF-02", "NFR-SE-02", "NFR-SE-05", "FR-RT-09", "NFR-SE-09", "FR-GT-01"):
