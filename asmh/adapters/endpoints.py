@@ -38,6 +38,7 @@ module reaches it only through `RunSink`, so the B2 surface holds no state of it
 from __future__ import annotations
 
 import concurrent.futures
+import gc
 import logging
 import sys
 import threading
@@ -138,6 +139,23 @@ def bound_switch_interval(limit: float = PERMISSION_SWITCH_INTERVAL_S) -> float:
     return sys.getswitchinterval()
 
 
+# Checkpoint 32 (NFR-PF-01): a full (generation 2) garbage collection stops every thread of the process, a pending
+# permission answer included. On the composed plane (local E05 on 4acfdf0c) they took 70-110 ms each and ran about
+# every 7 s, because the conductor's rounds and the verification reports load many short-lived records that survive
+# the young collections; the slowest permission answers were the ones caught in such a pause. The endpoints raise the
+# number of generation 1 collections between full collections to this bound (never lower it, never disable the
+# collector): full collections become about ten times rarer; garbage without cycles is still freed at once.
+FULL_COLLECTION_EVERY = 100
+
+
+def bound_full_collections(every: int = FULL_COLLECTION_EVERY) -> tuple[int, int, int]:
+    """Raise the collector's third threshold to `every` when it is lower; returns the thresholds in force."""
+    t0, t1, t2 = gc.get_threshold()
+    if t2 < every:
+        gc.set_threshold(t0, t1, every)
+    return gc.get_threshold()
+
+
 class RunEndpoints:
     def __init__(self, *, store: StateStore, runs: RunDirectory, sink: RunSink, policy: PermissionDecider,
                  clock: Callable[[], datetime] = utcnow, permission_timeout_s: float = PERMISSION_DECISION_WINDOW_S,
@@ -158,6 +176,7 @@ class RunEndpoints:
         self._key_locks: dict[tuple[str, str], list] = {}   # (scope, key) -> [lock, holders]
         self._key_guard = threading.Lock()
         bound_switch_interval()
+        bound_full_collections()
         warm_validators()
 
     def close(self) -> None:
