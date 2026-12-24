@@ -232,7 +232,7 @@ def _security_relevant(job):
 @needs_grader
 def test_composed_the_scope_reaches_the_evidence_of_the_task_and_of_the_merge_tree(flow):  # noqa: F811
     """The running plane: the build job it verifies and the merge tree its integration worker verifies each record what level 3
-    mutated, in the attempt and in every signed record. The first change adds files the baseline's index does not hold: the whole repository."""
+    mutated, in the attempt and in every signed record. The change only adds files, which the baseline's index does not hold."""
     f = flow()
     _intake(f.p, f.wc, git(f.wc, "rev-parse", "main"), "BROWNFIELD_BASELINE_INDEX")
     f.plane.repository.repo_of = lambda pid: f.host.repo
@@ -249,7 +249,55 @@ def test_composed_the_scope_reaches_the_evidence_of_the_task_and_of_the_merge_tr
     assert set(done) == {"task", "merge_request"}
     for a in done.values():
         s = a["mutation"]["scope"]
-        assert s["mode"] == "WHOLE_REPOSITORY" and "APPROXIMATE" in s["reason"] and s["head_commit"] == a["candidate"], a["mutation"]
+        assert (s["mode"], s["completeness"], s["head_commit"]) == ("CHANGED_AND_IMPACTED", "APPROXIMATE", a["candidate"]), a["mutation"]
+        assert "STALE_INDEX" in {u["kind"] for u in s["uncertainty"]} and {"calc/__init__.py", "server.py"} <= set(s["lines"]), s
         assert a["mutation"]["mutants"] and s["impact_report_digest"].startswith("sha256:")
     signed = [r for r in f.evidence.store(f.p.prj).all_evidence() if r.get("level") == 2]
-    assert len(signed) >= 2 and all("level 3 mutation scope WHOLE_REPOSITORY" in r["result"]["details"] for r in signed)
+    assert len(signed) >= 2 and all("level 3 mutation scope CHANGED_AND_IMPACTED" in r["result"]["details"] for r in signed)
+
+
+LEGACY = "def rate(a, b):\n    return a * 9 + b * 8 - 7 if a > b and a > 3 else a - 11\n"
+
+
+@needs_grader
+def test_composed_a_high_risk_task_on_an_existing_repository_gets_a_narrowed_scope(flow, monkeypatch):  # noqa: F811
+    """A planned HIGH-risk build task on a repository that already holds code nobody protected: the plane's own job and levels, nothing
+    forced. Level 3 mutates the repaired function and its caller, never the legacy module. A narrowed scope is no pass: the one protected
+    test leaves mutants of the caller alive (score 0.6), and the threshold still refuses that."""
+    from tests.dev import test_verify_service as TVS
+    from tests.dev.test_p2_lane_b_composed import Flow
+    item, make = IF.build_item, Flow._candidate
+
+    def candidate(self, tmp_path, extra):
+        wc = make(self, tmp_path, {**extra, "legacy/__init__.py": "", "legacy/rates.py": LEGACY})
+        git(wc, "checkout", "-q", "main")                                       # the repository as it was: add is wrong
+        git(wc, "checkout", "-q", self.sha, "--", ".")
+        (wc / "calc/__init__.py").write_text(TVS.GOOD.replace("a + b", "a - b"))
+        git(wc, "add", "-A")
+        git(wc, "commit", "-qm", "existing product")
+        git(wc, "checkout", "-q", "-B", "cand")
+        (wc / "calc/__init__.py").write_text(TVS.GOOD)
+        git(wc, "commit", "-qam", self.message)
+        self.sha = git(wc, "rev-parse", "HEAD")
+        return wc
+    monkeypatch.setattr(IF, "build_item", lambda *a, **k: {**item(*a, **k), "risk_class": "HIGH"})
+    monkeypatch.setattr(Flow, "_candidate", candidate)
+    f = flow()
+    assert f.p.proj("task", f.task).data["risk_class"] == "HIGH"
+    _intake(f.p, f.wc, git(f.wc, "rev-parse", "main"), "BROWNFIELD_BASELINE_INDEX")
+    ru = f.plane.repository
+    ru.repo_of = lambda pid: f.host.repo
+    ru.step(f.p.prj)
+    f.verify()
+    (a,) = [a for a in f.rows("verification_attempt") if a["status"] == "EXECUTED"]
+    m, s = a["mutation"], a["mutation"]["scope"]
+    assert (s["mode"], s["completeness"], s["head_commit"]) == ("CHANGED_AND_IMPACTED", "APPROXIMATE", f.sha), s
+    assert [2, 2] in s["lines"]["calc/__init__.py"] and "server.py" in s["lines"] and not [p for p in s["lines"] if p.startswith("legacy/")], s
+    assert "MISSING_COVERAGE" in {u["kind"] for u in s["uncertainty"]}
+    files = {n: git(f.wc, "show", f"{f.sha}:{n}") for n in git(f.wc, "ls-tree", "-r", "--name-only", f.sha).split()}
+    assert m["killed"] and m["mutants"] < len(MU.generate_mutants(files, 1000)) and (m["score"], m["threshold"]) == (0.6, 0.7), m
+    (ia,) = f.rows("impact_analysis")
+    assert ia["report"]["completeness"] == "APPROXIMATE" and ia["candidate"] == f.sha
+    signed = [r for r in f.evidence.store(f.p.prj).all_evidence() if r.get("level") == 2]
+    assert signed and all("level 3 mutation scope CHANGED_AND_IMPACTED" in r["result"]["details"]
+                          and "the impact analysis is APPROXIMATE" in r["result"]["details"] for r in signed)
