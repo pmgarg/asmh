@@ -1,7 +1,11 @@
 """Checkpoint 31 (found by the phase 2 thread): code that asks whether a task has ENDED compared its state with
 "FAILED" (a run state, no task state) instead of "FAILED_TERMINAL". So a stage task that failed terminally stayed
 "live" for the design stage (no rework was ever opened for that kind again) and its rework never "ended"; and the
-FR-TG-08 cycle facts counted FAILED_TERMINAL and INVALIDATED tasks as open defects for ever."""
+FR-TG-08 cycle facts counted INVALIDATED tasks as open defects for ever.
+
+Checkpoint 31 cold review F17: the defect-closed set is NOT the end-state set. A FAILED_TERMINAL task has ended for the
+design stage, but its defect is unresolved (K2 T10/T15/T21 escalate; T17 human.reopen takes it back to READY), so the
+cycle facts keep it open (composed proof: tests/dev/test_cp32_open_defects.py)."""
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +32,8 @@ def task(state, **data):
 def test_the_end_state_sets_are_exactly_the_task_machine_s_end_states():
     states = {s.value for s in State}
     assert set(DS.TASK_ENDED) == ENDED and ENDED <= states
-    assert set(ControlPlane._DEFECT_CLOSED) == ENDED
+    # a defect is resolved by success, cancellation or invalidation (replanned); a terminal failure leaves it open
+    assert set(ControlPlane._DEFECT_CLOSED) == ENDED - {"FAILED_TERMINAL"}
 
 
 @pytest.mark.parametrize("state", sorted(ENDED))
