@@ -25,25 +25,45 @@ UPSTREAM = sorted(t.id for t in load_corpus(CORPUS) if t.start["kind"] == "git")
 SIMDJSON = next(s for s in load_protocol()["slices"] if s["id"] == "SLICE-2")["selection"]["subject"]
 
 
-def check(repo: Path, commit: str, tmp: Path, producer, verifier) -> None:  # noqa: F811
+def covered(d: dict) -> None:
+    assert d["coverage"]["ratio"] == 1.0, d["coverage"]
+
+
+def check(repo: Path, commit: str, tmp: Path, producer, verifier) -> dict:  # noqa: F811
     d, got = index_and_run(repo, commit, tmp, producer, verifier)
     print("\n" + "\n".join(f"{k} {' '.join(a)} -> {o.exit_code} in {o.duration_s:.0f} s" for k, a, o in got))
-    assert d["coverage"]["ratio"] == 1.0, d["coverage"]
     assert {"BUILD", "TEST"} <= {k for k, _a, _o in got}
     assert [(a, o.exit_code, o.log_tail) for _k, a, o in got if o.exit_code or o.timed_out] == []
+    return d
 
 
 @pytest.mark.parametrize("task", UPSTREAM)
 def test_an_upstream_projects_discovered_commands_succeed(task, tmp_path, producer, verifier):  # noqa: F811
     commit = eval_repository(task, tmp_path / "repo", cache=Path(os.environ["ASMH_EVAL_REPO_CACHE"]))
-    check(tmp_path / "repo", commit, tmp_path / "w", producer, verifier)
+    covered(check(tmp_path / "repo", commit, tmp_path / "w", producer, verifier))
 
 
-def test_simdjsons_discovered_commands_succeed(tmp_path, producer, verifier):  # noqa: F811
-    repo, src = tmp_path / "repo", os.environ["ASMH_SIMDJSON_GIT"]
+@pytest.fixture(scope="module")
+def simdjson(tmp_path_factory):
+    repo, src = tmp_path_factory.mktemp("simdjson") / "repo", os.environ["ASMH_SIMDJSON_GIT"]
     repo.mkdir()
     tar = subprocess.run(["git", "-C", src, "archive", SIMDJSON["commit"]], check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(repo)], input=tar, check=True)
+    return repo
+
+
+def test_simdjsons_discovered_commands_succeed(simdjson, tmp_path, producer, verifier):  # noqa: F811
+    repo = tmp_path / "repo"
+    shutil.copytree(simdjson, repo)
     # upstream's own cache folder for its dependencies (dependencies/import.cmake): the sandbox has no network
     shutil.copytree(os.environ["ASMH_SIMDJSON_DATA"], repo / "dependencies/.cache/simdjson-data", ignore=shutil.ignore_patterns(".git"))
     check(repo, commit_tree(repo), tmp_path / "w", producer, verifier)
+
+
+def test_every_source_file_of_simdjson_is_parsed(simdjson, tmp_path):
+    """RED at the time of writing: 437 of 449. Two files are no valid C++ on purpose (compile-failure examples and fuzz fragments), the
+    others use compiler vector keywords or template forms the Tree-sitter C++ grammar has no rule for. The index names each."""
+    from asmh.repo.api import build_index
+    repo = tmp_path / "repo"
+    shutil.copytree(simdjson, repo)
+    covered({"coverage": build_index(repo, commit_tree(repo)).coverage()})

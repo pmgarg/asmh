@@ -33,6 +33,7 @@ from typing import Any, Iterable, Mapping
 import yaml
 
 from asmh.core.api import ValidationError, record_digest
+from asmh.repo import cmacros
 from asmh.repo.langs import EXTENSIONS, UNSUPPORTED_SOURCE, Extract, extract, grammar_versions
 
 INDEX_FORMAT = "asmh-repo-index/1"
@@ -404,6 +405,8 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
     ix.library = _is_library(files, read)
     gomod = _go_module(files, read)
     extracts: dict[str, Extract] = {}
+    known = cmacros.macros(read(p) for p in sorted(files) if EXTENSIONS.get(os.path.splitext(p)[1].lower()) in ("c", "cpp")
+                           and (rootp / p).is_file())
     for p in sorted(files):
         role = _role(p)
         lang = EXTENSIONS.get(os.path.splitext(p)[1].lower())
@@ -428,7 +431,7 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
         if b"\0" in data[:8000]:
             ix.unparsed[p] = "binary content"
             continue
-        ex = extract(lang, data)
+        ex = extract(lang, data, known)
         extracts[p] = ex
         if ex.errors:
             ix.unparsed[p] = f"syntax errors at lines {sorted(set(ex.errors))[:10]}"

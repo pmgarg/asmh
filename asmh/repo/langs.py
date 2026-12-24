@@ -11,9 +11,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Callable
+from typing import Callable, Mapping
 
 import tree_sitter as ts
+
+from asmh.repo import cmacros
 
 # extension -> language id. Files with these extensions are "supported source" and must be parsed (AT-FR-RU-01).
 EXTENSIONS: dict[str, str] = {
@@ -259,9 +261,31 @@ def _callee(fn: ts.Node | None, lang: str) -> tuple[str | None, bool, str | None
     return None, False, None
 
 
-def extract(lang: str, src: bytes) -> Extract:
+def extract(lang: str, src: bytes, macros: Mapping[bytes, set[str]] | None = None) -> Extract:
+    """`macros` (C and C++): the repository's own macro names (asmh.repo.cmacros). A file with syntax errors is read again with
+    its preprocessor text set aside; only when every view of it is clean does that reading count."""
     if lang == "proto":
         return _extract_proto(src)
+    ex = _extract(lang, src)
+    if ex.errors and lang in ("c", "cpp"):
+        texts, aside = cmacros.views(src, macros or {})
+        seen: list[Extract] = []
+        for t in texts:
+            seen.append(_extract(lang, t))
+            if seen[-1].errors:                   # one view that does not parse is enough: the file stays unparsed
+                break
+        if seen and not seen[-1].errors:
+            for part in ("defs", "uses", "imports", "dynamic", "exports"):
+                merged = {repr(v): v for x in seen for v in getattr(x, part)}
+                setattr(ex, part, list(merged.values()))
+            ex.bindings = {k: v for x in seen for k, v in x.bindings.items()}
+            ex.uses += [Use(None, name, "REF", line) for name, line in dict.fromkeys(aside)]
+            ex.dynamic += [(None, "MACRO_OR_TEMPLATE", line, f"macro {name}") for name, line in dict.fromkeys(aside)]
+            ex.errors = []
+    return ex
+
+
+def _extract(lang: str, src: bytes) -> Extract:
     tree = parser(lang).parse(src)
     ex = Extract()
     defs_t = DEFS[lang]
