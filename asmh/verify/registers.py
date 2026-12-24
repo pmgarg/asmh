@@ -178,6 +178,8 @@ NOT_DECISIONS = {
     "verify.behaviour:_messages": "as above",
     "verify.behaviour:_wire": "as above, for a conversation on a TCP connection",
     "verify.testhost_tests:_judge_check": "one check of a test, reached only through verify.testhost_tests:judge (registered)",
+    "verify.testhost_tests:_judge_command": "one check of a command test, reached only through verify.testhost_tests:judge (registered)",
+    "verify.testhost_tests:_prints": "a null command's answer (CR-0024 vacuity): input of judge, where a pass counts against the test",
     "verify.testhost_tests:_returns": "a null library's answer (CR-0024 vacuity): input of judge, where a pass counts against the test",
     "verify.testhost_tests:_throws": "as above",
     "sched.integration.worker:merge_checks.quality_targets": "returns refusal reasons only ('APPROVED' filters the requirements read)",
