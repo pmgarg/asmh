@@ -1,0 +1,103 @@
+"""Owner decision 3 of 2026-12-24: protected tests that run an installed command (test host body with ``command`` and ``cli`` actions).
+
+They trust the APPROVED design (kind, binding language, pure and state_effects of the command), the author who saw no candidate, and the
+controller's runner. The candidate supplies only the installed file. Probed: a silent or constant command, a run nobody observed, a
+command that writes files, a Python command, a served interface, and phase 1."""
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+
+from asmh.arch import coverage as COV
+from asmh.verify import testhost_tests as T
+from asmh.verify.api import TEST_HOST_CHECK, cli_only_criteria, obligation_route, is_tested_command
+from asmh.verify.manifest import cli_only_errors
+from asmh.verify.obligations import command_criteria
+
+OK = {"status": "PASS", "exit_code": 0, "stdout": "5\n", "stderr": "", "json": 5, "crash": False, "timed_out": False}
+CMD = {"id": "IF-T", "kind": "CLI_COMMAND", "name": "total", "realises": ["R.AC1"], "binding": {"language": "CPP", "encoding": "BINARY"},
+       "signature": {"command": "total", "arguments": ["--plain"], "exit_codes": [0, 2]},
+       "semantics": {"operation": "total", "pure": True, "state_effects": []}}
+
+
+def body(**check):
+    return json.dumps({"format": T.FORMAT, "command": {"name": "total"}, "checks": [
+        {"id": "c", "actions": [{"op": "cli", "args": [], "stdin": "2 3"}],
+         "oracle": {"type": "EXPECTED_OUTPUT", "field": "stdout", "expected": "5\n"}, **check}]}).encode()
+
+
+@pytest.mark.parametrize("bad", [
+    {"actions": []}, {"actions": [{"op": "call", "fn": "x", "args": []}]}, {"actions": [{"op": "cli", "command": "sh"}]},
+    {"actions": [{"op": "cli", "args": "x"}]}, {"actions": [{"op": "cli", "stdin": 1}]}, {"actions": [{"op": "cli", "timeout_ms": 0}]},
+    {"exit_code": True}, {"exit_code": 137}, {"limits": {"latency_ms": 5}},
+    {"oracle": {"type": "EXPECTED_OUTPUT", "field": "status", "expected": "PASS"}},
+    {"oracle": {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 2}, "exit_code": 2}])
+def test_a_malformed_command_test_is_refused(bad):
+    assert T.parse(body())[1] == [] and T.parse(body(**bad))[0] is None
+    d = json.loads(body())
+    for name in ("../sh", "/bin/sh", "a b", "", None):
+        assert T.parse(json.dumps({**d, "command": {"name": name}}).encode())[0] is None, name
+    assert T.parse(json.dumps({**d, "library": {}}).encode())[0] is None
+
+
+@pytest.mark.parametrize("seen, outcome", [
+    (OK, "PASS"), ({**OK, "stdout": "6\n"}, "FAIL"), ({**OK, "exit_code": 1}, "FAIL"), ({**OK, "crash": True, "exit_code": -1}, "FAIL"),
+    ({**OK, "timed_out": True}, "FAIL"), ({}, "UNVERIFIABLE"), ({"status": "UNKNOWN", "error": "no observation"}, "UNVERIFIABLE"),
+    ({k: v for k, v in OK.items() if k != "stdout"}, "UNVERIFIABLE")])
+def test_only_an_observed_and_right_run_passes(seen, outcome):
+    assert T.judge(T.parse(body())[0], lambda a: seen)[0] == outcome
+
+
+def test_a_test_a_useless_command_passes_is_vacuous():
+    code = {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 2}
+    assert T.null_library_runs(body())["status"] == "OK"
+    assert T.null_library_runs(body(oracle=code))["passed_on"] == ["silent_exit_2", "echoes_input_exit_2"]      # it always refuses
+    assert T.null_library_runs(body(oracle={**code, "expected": 0}))["status"] == "VACUOUS"
+    assert T.null_library_runs(body(oracle={"type": "EXPECTED_OUTPUT", "field": "stdout", "expected": "2 3"}))["status"] == "VACUOUS"
+    assert T.null_library_runs(json.dumps(T.CLI_EXAMPLE).encode())["status"] == "OK"
+
+
+def _design(**over):
+    cmd = {**copy.deepcopy(CMD), **over}
+    ob = {"id": "TO-1", "tier": 2, "level": "INTEGRATION", "criteria": ["R.AC1"], "interfaces": ["IF-T"], "contract": {
+        "trigger": {"kind": "CLI", "ref": "IF-T"}, "assertions": [{"subject": "output", "operator": "EQUALS", "expected": "it prints 5"}]}}
+    return {"interfaces": [cmd], "test_obligations": [ob], "implementation_order": [{"step": 1, "interfaces": ["IF-T"]}]}, ob
+
+
+TEXTS = {"R.AC1": {"given": "the installed command total", "when": "total reads 2 3", "then": "it prints 5"}}
+
+
+def test_the_route_runs_a_pure_native_command_from_phase_2_only():
+    comp, ob = _design()
+    assert obligation_route(ob, comp, criteria_texts=TEXTS, phase=2) == (TEST_HOST_CHECK, None)
+    assert obligation_route(ob, comp, criteria_texts=TEXTS, phase=1)[0] is None
+    assert cli_only_criteria(comp["interfaces"]) == frozenset() and command_criteria(comp["interfaces"]) == {"R.AC1"}
+    analysed = T.analyse_checks(body(), ob, comp, values=["5"], negative=None)
+    assert all(c["ok"] is not False for c in analysed.values()), analysed
+    other = T.analyse_checks(body().replace(b'"total"', b'"other"'), ob, comp, values=["9"], negative=True)
+    assert {k for k, c in other.items() if c["ok"] is False} == {"operation", "values", "negative_case"}
+
+
+@pytest.mark.parametrize("over", [
+    {"semantics": {"operation": "total", "pure": True, "state_effects": ["writes out.txt"]}}, {"semantics": {"operation": "total"}},
+    {"semantics": {"operation": "total", "pure": True}}, {"binding": {"language": "PYTHON"}}, {"binding": None}, {"kind": "LIBRARY_API"}])
+def test_every_other_command_keeps_the_journey_and_both_copies_agree(over):
+    comp, ob = _design(**over)
+    i = comp["interfaces"][0]
+    assert not is_tested_command(i) and not COV.is_tested_command(i)
+    if i["kind"] == "CLI_COMMAND":
+        assert cli_only_criteria(comp["interfaces"]) == COV.cli_only_criteria(comp) == {"R.AC1"}
+        assert obligation_route(ob, comp, criteria_texts=TEXTS, phase=2)[0] != TEST_HOST_CHECK
+
+
+def test_coverage_needs_a_tier_2_obligation_and_product_validation_still_observes_the_command():
+    comp, ob = _design()
+    assert COV.is_tested_command(comp["interfaces"][0]) and COV.cli_only_criteria(comp) == set()
+    assert COV.derive_coverage(comp, ["R.AC1"])["verdict"] == "COMPLETE"
+    ob["tier"] = 1
+    assert COV.derive_coverage(comp, ["R.AC1"])["criteria_without_test_obligation"] == ["R.AC1"]
+    assert cli_only_errors({}, comp["interfaces"], lambda x: True, cli_checks=True)               # no journey or check: refused
+    two = {**comp, "interfaces": comp["interfaces"] + [{**copy.deepcopy(CMD), "id": "IF-I", "semantics": {"pure": False, "state_effects": ["installs"]}}]}
+    assert COV.cli_only_criteria(two) == cli_only_criteria(two["interfaces"]) == {"R.AC1"}             # one of its commands writes

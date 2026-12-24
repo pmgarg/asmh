@@ -173,6 +173,8 @@ class NativeSession:
         if spec is None:
             return "UNVERIFIABLE", "TEST_REFUSED", "; ".join(probs)[:300]
         self._check()
+        if "command" in spec:
+            return self._command(spec)
         want = repr(spec["library"])
         if want != self._library or self._sb.host is None:
             self._sb.manifest, self._sb.host, self._library = TT.manifest_of(spec, self.native), None, None
@@ -188,6 +190,26 @@ class NativeSession:
             return seen[-1]
         out = TT.judge(spec, act)
         ms, mem = [o.get("process_ms") for o in seen], [o.get("mem_mb") for o in seen]
+        self.observed = {"latency_ms": sorted(ms) if ms and None not in ms else None,
+                         **({"peak_memory_bytes": int(max(mem) * 1024 ** 2)} if mem and None not in mem else {})}
+        return out
+
+    def _command(self, spec: Mapping) -> tuple[str, str | None, str]:
+        """Owner decision 3 of 2026-12-24: one protected test of an installed command. Every run is a fresh container that mounts the
+        installed prefix read-only, without network; the controller's own runner reads the exit status and the output."""
+        name = spec["command"]["name"]
+        path = next((p for p in (f"bin/{name}", name) if self._sb.has_installed(p)), None)
+        if path is None:
+            return "FAIL", "BUILD_ERROR", f"the installed product has no command bin/{name} or {name}"
+        self._sb.manifest, self._sb.host, self._library = TT.command_manifest(name, path, self.native), None, None
+        seen: list[Mapping] = []
+
+        def act(a: dict) -> Mapping:
+            self._check()
+            seen.append(self._sb.act({**a, "command": name}))
+            return seen[-1]
+        out = TT.judge(spec, act)
+        ms, mem = [o.get("latency_ms") for o in seen], [o.get("mem_mb") for o in seen]
         self.observed = {"latency_ms": sorted(ms) if ms and None not in ms else None,
                          **({"peak_memory_bytes": int(max(mem) * 1024 ** 2)} if mem and None not in mem else {})}
         return out

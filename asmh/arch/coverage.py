@@ -30,16 +30,27 @@ RELATIONAL_LISTS = ("criterion_test_interface_mismatch", "criterion_responsibili
 INTEGRATION_LEVELS = ("CONTRACT", "INTEGRATION", "END_TO_END", "E2E")
 
 
+def is_tested_command(interface: Mapping[str, Any]) -> bool:
+    """Owner decision 3 of 2026-12-24: a command the controller's test host runs in a protected test: a CLI_COMMAND the APPROVED design
+    binds to C or C++ (what the phase 2 toolchain sandbox builds; phase 1 refuses such a design) and declares pure, without state
+    effects. A command that writes, installs or packages keeps CR-0018's journey."""
+    binding = interface.get("binding") if isinstance(interface.get("binding"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    return (interface.get("kind") == "CLI_COMMAND" and str(binding.get("language")).lower() in ("c", "cpp")
+            and sem.get("pure") is True and sem.get("state_effects") == [])
+
+
 def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
     """CR-0018: the criteria a design compilation realises only by CLI_COMMAND interfaces (packaging, build and install
     scripts the service does not expose). The mandatory product-validation journey observes them; no protected test
-    and no build-task verification (T12) can."""
+    and no build-task verification (T12) can. A criterion of which every command is a :func:`is_tested_command` is not one."""
     kind_of = {i["id"]: i.get("kind") for i in comp.get("interfaces", []) or ()}
+    tested = {i["id"] for i in comp.get("interfaces", []) or () if is_tested_command(i)}
     realisers: dict[str, set] = {}
     for i in comp.get("interfaces", []) or ():
         for c in i.get("realises", []) or ():
             realisers.setdefault(c, set()).add(i["id"])
-    return {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs)}
+    return {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs) and not rs <= tested}
 
 
 def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
@@ -174,4 +185,4 @@ def check_submitted_report(report: Mapping[str, Any], comp: Mapping[str, Any], a
 
 
 __all__ = ["K5_LISTS", "RELATIONAL_LISTS", "VERIFICATION_CONTROLLER", "check_submitted_report", "cli_only_criteria", "coverage_report",
-           "derive_coverage", "satisfaction"]
+           "derive_coverage", "satisfaction", "is_tested_command"]

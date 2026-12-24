@@ -339,6 +339,11 @@ class CliSandbox:
     def _logs(self, _a) -> dict:
         return {"status": "PASS", "lines": list(self._stderr_tail)}
 
+    def has_installed(self, path: str) -> bool:
+        """Whether the installed prefix holds a file at ``path``; a link counts by itself and is resolved only in the container."""
+        p = self._work / "prefix" / path
+        return self._installed and _rel(path) and (p.is_symlink() or p.is_file())
+
     def export_prefix(self, dest: Path) -> Path:
         """Copy the installed prefix out of the session (for controller tools such as the ABI analyzer); symlinks are kept."""
         shutil.copytree(self._work / "prefix", dest, symlinks=True)

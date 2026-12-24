@@ -16,6 +16,15 @@ store and reviewed like every other protected test. The candidate only supplies 
 declared API, the host, the calls or the expected values. Every string that reaches the generated host passes
 :func:`asmh.verify.testhost_runtime.library_problems`.
 
+A command-line product (owner decision 3 of 2026-12-24) has ``command`` in place of ``library``, and every action runs it::
+
+    {"format": .., "command": {"name": "nummedian"},
+     "checks": [{"id": "refuses-a-word", "actions": [{"op": "cli", "args": [], "stdin": "1 x"}],
+                 "oracle": {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 2}}]}
+
+The controller runs the installed ``bin/<name>`` (or ``<name>``) of the install prefix, never a tool of its own image. A check of
+``stdout`` or ``json`` also needs the exit status its ``exit_code`` states (0 when it states none).
+
 Fail closed: a body with a problem, a call the host did not run, and an oracle that cannot decide are UNVERIFIABLE; a crash, a
 timeout, a process that ended itself, and an exception where a result was expected are FAIL, whatever the oracle says (so an
 expected ``null`` never passes on a call that returned nothing because it died). Resource limits and PERFORMANCE oracles are
@@ -24,6 +33,7 @@ refused: the test host's timing is not calibrated (CR-0022).
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.verify import oracles as O
@@ -32,6 +42,9 @@ LANGUAGE = "asmh-testhost-checks+json"
 FORMAT = "asmh-testhost-checks/1"
 ORACLES = ("EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL")
 FIELDS = ("result", "exception")
+CLI_FIELDS = ("stdout", "stderr", "exit_code", "json")
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CLI_KEYS = {"op", "args", "stdin", "timeout_ms"}
 MAX_CHECKS, MAX_CALLS, MAX_BODY = 64, 256, 512 * 1024
 _CHECK_KEYS = {"id", "actions", "oracle"}
 _CALL_KEYS = {"op", "fn", "args", "timeout_ms"}
@@ -43,6 +56,12 @@ EXAMPLE = {"format": FORMAT,
                        "oracle": {"type": "NUMERICAL", "field": "result", "reference": 6.0, "abs_tol": 1e-12}},
                       {"id": "refuses-negative", "actions": [{"op": "call", "fn": "scale", "args": [2.0, -1.0]}],
                        "oracle": {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"}}]}
+
+CLI_EXAMPLE = {"format": FORMAT, "command": {"name": "total"},
+               "checks": [{"id": "adds", "actions": [{"op": "cli", "args": ["--plain"], "stdin": "2 3"}],
+                           "oracle": {"type": "EXPECTED_OUTPUT", "field": "stdout", "expected": "5\n"}},
+                          {"id": "refuses-a-word", "actions": [{"op": "cli", "args": [], "stdin": "2 x"}],
+                           "oracle": {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 2}}]}
 
 
 def is_testhost(record: Mapping) -> bool:
@@ -69,10 +88,17 @@ def parse(body: bytes) -> tuple[dict | None, list[str]]:
         spec = json.loads(body.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_no_constant)
     except (ValueError, RecursionError) as e:
         return None, [f"the test body is not one JSON object ({type(e).__name__}: {str(e)[:120]})"]
-    if not isinstance(spec, dict) or set(spec) != {"format", "library", "checks"} or spec.get("format") != FORMAT:
-        return None, [f"the test body must have exactly the keys format ({FORMAT!r}), library and checks"]
-    man = {"interfaces": {"library": spec["library"]}}
-    probs = library_problems(man) if isinstance(spec["library"], dict) else ["library must be an object"]
+    if not isinstance(spec, dict) or set(spec) not in ({"format", "library", "checks"}, {"format", "command", "checks"}) \
+            or spec.get("format") != FORMAT:
+        return None, [f"the test body must have exactly the keys format ({FORMAT!r}), library (or command) and checks"]
+    cli = "command" in spec
+    man = {"interfaces": {"library": spec.get("library")}}
+    if cli:
+        c = spec["command"]
+        probs = [] if isinstance(c, dict) and set(c) == {"name"} and isinstance(c["name"], str) and _NAME.match(c["name"]) else [
+            "command must be an object with exactly the key name, the plain file name of the installed command"]
+    else:
+        probs = library_problems(man) if isinstance(spec["library"], dict) else ["library must be an object"]
     checks = spec["checks"]
     if not isinstance(checks, list) or not 0 < len(checks) <= MAX_CHECKS:
         return None, probs + [f"checks must be a list of 1 to {MAX_CHECKS} checks"]
@@ -80,7 +106,7 @@ def parse(body: bytes) -> tuple[dict | None, list[str]]:
         return None, probs
     ids, calls = [], 0
     for c in checks:
-        if not isinstance(c, dict) or set(c) != _CHECK_KEYS or not isinstance(c.get("id"), str) or not c["id"]:
+        if not isinstance(c, dict) or set(c) - ({"exit_code"} if cli else set()) != _CHECK_KEYS or not isinstance(c.get("id"), str) or not c["id"]:
             probs.append(f"a check has exactly the keys {sorted(_CHECK_KEYS)} (resource limits are not calibrated, CR-0022)")
             continue
         ids.append(c["id"])
@@ -90,6 +116,9 @@ def parse(body: bytes) -> tuple[dict | None, list[str]]:
             continue
         calls += len(acts)
         for a in acts:
+            if cli:
+                probs += [f"{where}: {x}" for x in _cli_problems(a)]
+                continue
             if not isinstance(a, dict) or a.get("op") != "call" or set(a) - _CALL_KEYS:
                 probs.append(f"{where}: an action is a call with the keys {sorted(_CALL_KEYS)}")
                 continue
@@ -99,9 +128,12 @@ def parse(body: bytes) -> tuple[dict | None, list[str]]:
             why = call_problems(man, a)[2]
             if why:
                 probs.append(f"{where}: {why}")
-        if not isinstance(o, dict) or o.get("type") not in ORACLES or o.get("field") not in FIELDS:
-            probs.append(f"{where}: the oracle type is one of {list(ORACLES)} over the field {' or '.join(FIELDS)}")
+        fields = CLI_FIELDS if cli else FIELDS
+        if not isinstance(o, dict) or o.get("type") not in ORACLES or o.get("field") not in fields:
+            probs.append(f"{where}: the oracle type is one of {list(ORACLES)} over the field {' or '.join(fields)}")
             continue
+        if "exit_code" in c and (o["field"] not in ("stdout", "json") or type(c["exit_code"]) is not int or not 0 <= c["exit_code"] < 126):
+            probs.append(f"{where}: exit_code is the status (0 to 125) a check of stdout or json expects beside its output")
         # the oracle must be able to decide: evaluated on placeholder observations it may answer FAIL, never "malformed"
         probs += [f"{where}: {p}" for p in _oracle_problems(o, len(acts))]
     if len(set(ids)) != len(ids):
@@ -109,6 +141,19 @@ def parse(body: bytes) -> tuple[dict | None, list[str]]:
     if calls > MAX_CALLS:
         probs.append(f"{calls} calls, at most {MAX_CALLS}")
     return (None, probs) if probs else (spec, [])
+
+
+def _cli_problems(a: Any) -> list[str]:
+    if not isinstance(a, dict) or a.get("op") != "cli" or set(a) - _CLI_KEYS:
+        return [f"an action runs the command, with the keys {sorted(_CLI_KEYS)}"]
+    out, args, t = [], a.get("args", []), a.get("timeout_ms", 1000)
+    if not isinstance(args, list) or len(args) > 64 or not all(isinstance(x, str) and "\0" not in x for x in args):
+        out.append("args must be a list of at most 64 strings")
+    if not isinstance(a.get("stdin", ""), str):
+        out.append("stdin must be a string")
+    if type(t) is not int or not 0 < t <= 60_000:
+        out.append("timeout_ms must be an integer from 1 to 60000")
+    return out
 
 
 def _oracle_problems(o: Mapping, n: int) -> list[str]:
@@ -132,10 +177,17 @@ def _oracle_problems(o: Mapping, n: int) -> list[str]:
 
 
 def manifest_of(spec: Mapping, native: Mapping) -> dict:
-    """The host manifest of one test: the test's own API declaration, with only the trusted product configuration's build and
+    """The host manifest of one library test: the test's own API declaration, with only the trusted product configuration's build and
     install steps (never a value the candidate wrote)."""
     return {"build": {"command": list(native["build_command"]), "artifact": native["artifact"]},
             "install": {"script": native["install_script"]}, "interfaces": {"library": spec["library"]}}
+
+
+def command_manifest(name: str, path: str, native: Mapping) -> dict:
+    """The manifest of one command test: the installed file ``path`` (below the prefix) under the declared name, and the trusted
+    product configuration's build and install steps."""
+    return {"build": {"command": list(native["build_command"]), "artifact": native["artifact"]},
+            "install": {"script": native["install_script"]}, "interfaces": {"cli": [{"name": name, "argv": ["{target}/" + path]}]}}
 
 
 def judge(spec: Mapping, act: Callable[[dict], Mapping]) -> tuple[str, str | None, str]:
@@ -154,6 +206,8 @@ def judge(spec: Mapping, act: Callable[[dict], Mapping]) -> tuple[str, str | Non
 
 
 def _judge_check(c: Mapping, obs: list[dict]) -> tuple[str, str | None, str]:
+    if any(a["op"] == "cli" for a in c["actions"]):
+        return _judge_command(c, obs)
     for i, x in enumerate(obs):
         out = x["observation"].get("outcome")
         if out in ("CRASH", "TIMEOUT", "EXITED"):
@@ -162,6 +216,25 @@ def _judge_check(c: Mapping, obs: list[dict]) -> tuple[str, str | None, str]:
             return "UNVERIFIABLE", "NOT_RUN", f"call {i} was not observed ({out}: {x['observation'].get('error')})"
         if out == "EXCEPTION" and c["oracle"]["field"] == "result":
             return "FAIL", "TEST_FAILED", f"call {i} threw {x['observation'].get('exception')} instead of returning"
+    v, why = O.evaluate(dict(c["oracle"]), obs)
+    return v, {"PASS": None, "FAIL": "TEST_FAILED"}.get(v, "UNPARSEABLE_OUTPUT"), why
+
+
+def _judge_command(c: Mapping, obs: list[dict]) -> tuple[str, str | None, str]:
+    field = c["oracle"]["field"]
+    for i, x in enumerate(obs):
+        o = x["observation"]
+        if o.get("timed_out") or o.get("crash"):
+            return "FAIL", "TIMEOUT" if o.get("timed_out") else "CRASH", f"run {i} ended by {'its time limit' if o.get('timed_out') else 'a signal'}"
+        if type(o.get("exit_code")) is not int:
+            return "UNVERIFIABLE", "NOT_RUN", f"run {i} was not observed ({o.get('error')})"
+        if field in ("stdout", "json"):
+            if o["exit_code"] != c.get("exit_code", 0):
+                return "FAIL", "TEST_FAILED", f"run {i} exited with {o['exit_code']}, not {c.get('exit_code', 0)}"
+            if "stdout" not in o:
+                return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"run {i} printed more than the controller keeps"
+            if field == "json" and "json" not in o:
+                return "FAIL", "TEST_FAILED", f"run {i} did not print one JSON value"
     v, why = O.evaluate(dict(c["oracle"]), obs)
     return v, {"PASS": None, "FAIL": "TEST_FAILED"}.get(v, "UNPARSEABLE_OUTPUT"), why
 
@@ -187,6 +260,32 @@ NULL_LIBRARIES: dict[str, Callable[[dict], dict]] = {
     "returns_first_argument": _echoes, "always_throws": _throws}
 
 
+def _prints(text: Callable[[dict], str], code: int = 0) -> Callable[[dict], dict]:
+    def act(a: dict) -> dict:
+        out = text(a)
+        o = {"status": "PASS" if code == 0 else "FAIL", "exit_code": code, "stdout": out, "stderr": out if code else "", "crash": False,
+             "timed_out": False}
+        try:
+            o["json"] = json.loads(out)
+        except ValueError:
+            pass
+        return o
+    return act
+
+
+def null_commands(spec: Mapping) -> dict[str, Callable[[dict], dict]]:
+    """What a command that does nothing useful reports for every run: silence, a constant, its input or its arguments, and always one
+    exit status: 0, 1 and every status the test itself expects (so a test of a refusal must also see an accepted input)."""
+    codes = {0, 1} | {x for c in spec["checks"] for x in [c.get("exit_code"), *_leaves(
+        [c["oracle"].get("expected"), c["oracle"].get("recording"), c["oracle"].get("reference")] if c["oracle"]["field"] == "exit_code" else [])]
+        if type(x) is int}
+    out = {f"silent_exit_{n}": _prints(lambda a: "", n) for n in sorted(codes)}
+    out.update({f"echoes_input_exit_{n}": _prints(lambda a: a.get("stdin") or "", n) for n in sorted(codes)})
+    out.update({"echoes_arguments": _prints(lambda a: " ".join(a.get("args") or []) + "\n"), "prints_0": _prints(lambda a: "0\n"),
+                "prints_1": _prints(lambda a: "1\n"), "prints_true": _prints(lambda a: "true\n"), "prints_newline": _prints(lambda a: "\n")})
+    return out
+
+
 def null_library_runs(body: bytes) -> dict:
     """The CR-0024 vacuity result of a test host test: its checks judged against every null library. Needs no sandbox: the body is
     data and the host's report of a constant library is the constant. A test that passes against one is VACUOUS."""
@@ -194,10 +293,11 @@ def null_library_runs(body: bytes) -> dict:
     spec, probs = parse(body)
     if spec is None:
         return {"version": ANALYSIS_VERSION, "status": "UNAVAILABLE", "passed_on": [], "runs": {}, "detail": "; ".join(probs)[:500]}
-    runs = {n: judge(spec, act)[0] for n, act in NULL_LIBRARIES.items()}
+    what = "commands" if "command" in spec else "libraries"
+    runs = {n: judge(spec, act)[0] for n, act in (null_commands(spec) if "command" in spec else NULL_LIBRARIES).items()}
     passed = [n for n, v in runs.items() if v == "PASS"]
     return {"version": ANALYSIS_VERSION, "status": "VACUOUS" if passed else "OK", "passed_on": passed, "runs": runs,
-            "detail": f"the test PASSES against null libraries {passed}: it passes regardless of the candidate's behaviour"
+            "detail": f"the test PASSES against null {what} {passed}: it passes regardless of the candidate's behaviour"
             if passed else ""}
 
 
@@ -224,6 +324,19 @@ def names_operation(fn: Mapping, ops: Iterable[str]) -> bool:
     return any(op == fn["symbol"] or op == parts[-1] or op in parts[:-1] or fn["symbol"].startswith(op + "::") for op in ops)
 
 
+def command_operations(obligation: Mapping, compilation: Mapping | None) -> list[str]:
+    """The command names the design gives the obligation's CLI_COMMAND interfaces: the first word of signature command, operation or
+    name, of the semantics operation, and of the interface name."""
+    want, out = set(obligation.get("interfaces") or ()), []
+    for i in (compilation or {}).get("interfaces") or ():
+        if not isinstance(i, Mapping) or i.get("kind") != "CLI_COMMAND" or not (i.get("id") in want or i.get("name") in want):
+            continue
+        sig = i.get("signature") if isinstance(i.get("signature"), Mapping) else {}
+        sem = i.get("semantics") if isinstance(i.get("semantics"), Mapping) else {}
+        out += [sig.get(k) for k in ("command", "operation", "name")] + [sem.get("operation"), i.get("name")]
+    return list(dict.fromkeys(s.split()[0] for s in out if isinstance(s, str) and s.split()))
+
+
 def library_operations(obligation: Mapping, compilation: Mapping | None) -> list[str]:
     """The names the design gives the obligation's LIBRARY_API and NUMERIC_ROUTINE interfaces (signature operation/function/name/symbol(s), the
     semantics operation, the interface name's last word)."""
@@ -248,14 +361,20 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
     if spec is None:
         return {"parse": {"ok": False, "detail": "; ".join(probs)[:500]}}
     out: dict[str, dict] = {"assertion": {"ok": True, "detail": ""}}        # parse: every call of every check is judged
-    ops = library_operations(obligation, compilation)
-    off = [f["symbol"] for f in called_functions(spec) if not names_operation(f, ops)]
-    out["operation"] = {"ok": bool(ops) and not off, "detail": "" if ops and not off else
-                        f"called functions {off} are not of the obligation's library operations {ops}"}
+    if "command" in spec:
+        ops = command_operations(obligation, compilation)
+        ok = spec["command"]["name"] in ops
+        out["operation"] = {"ok": ok, "detail": "" if ok else f"command {spec['command']['name']!r} is not one of the obligation's {ops}"}
+    else:
+        ops = library_operations(obligation, compilation)
+        off = [f["symbol"] for f in called_functions(spec) if not names_operation(f, ops)]
+        out["operation"] = {"ok": bool(ops) and not off, "detail": "" if ops and not off else
+                            f"called functions {off} are not of the obligation's library operations {ops}"}
     if values is None:
         out["values"] = {"ok": None, "detail": "no criterion values supplied"}
     else:
-        leaves = [x for c in spec["checks"] for x in _leaves([[a.get("args") for a in c["actions"]], c["oracle"]])]
+        leaves = [x for c in spec["checks"] for x in _leaves(
+            [[[a.get("args"), a.get("stdin")] for a in c["actions"]], c["oracle"], c.get("exit_code")])]
         text = "\n".join(json.dumps(x) if not isinstance(x, str) else x for x in leaves).lower()
         have = {float(x) for x in leaves if isinstance(x, (int, float)) and not isinstance(x, bool)}
         miss = []
@@ -266,9 +385,9 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
                 miss.append(str(v))
         out["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}" if miss else ""}
     if negative:
-        neg = any(_is_negative(c["oracle"]) for c in spec["checks"])
-        out["negative_case"] = {"ok": neg, "detail": "" if neg else "no check of an error or refusal (an expected exception, or "
-                                                                    "false)"}
+        neg = any(_is_negative(c["oracle"]) or bool(c.get("exit_code")) for c in spec["checks"])
+        out["negative_case"] = {"ok": neg, "detail": "" if neg else "no check of an error or refusal (an expected exception, a "
+                                                                    "non-zero exit status, or false)"}
     else:
         out["negative_case"] = {"ok": None, "detail": "not applicable"}
     return out
@@ -276,8 +395,10 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
 
 def _is_negative(o: Mapping) -> bool:
     want = o.get("recording") if o["type"] == "DIFFERENTIAL" else [o.get("expected")]
+    if o["field"] == "exit_code":
+        return any(type(x) is int and x != 0 for x in want or ())
     return any(isinstance(x, str) and x for x in want) if o["field"] == "exception" else any(x is False for x in want or ())
 
 
-__all__ = ["EXAMPLE", "FORMAT", "LANGUAGE", "NULL_LIBRARIES", "ORACLES", "analyse_checks", "is_testhost", "judge",
+__all__ = ["CLI_EXAMPLE", "EXAMPLE", "FORMAT", "LANGUAGE", "NULL_LIBRARIES", "ORACLES", "analyse_checks", "command_manifest", "null_commands", "is_testhost", "judge",
            "library_operations", "manifest_of", "null_library_runs", "parse"]

@@ -57,7 +57,7 @@ from typing import Any, Mapping
 
 from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.reason import Reason
-from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network
+from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network, is_tested_command
 
 BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW, TEST_HOST_CHECK, PROTOCOL_TEST = (
     "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW", "TEST_HOST_CHECK", "PROTOCOL_TEST")
@@ -101,9 +101,9 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     },
     TEST_HOST_CHECK: {
         "channel": "CONTROLLER_OBSERVED", "tiers": (1, 2), "from_phase": NATIVE_PHASE,
-        "interface_kinds": NATIVE_LIBRARY_KINDS,
+        "interface_kinds": NATIVE_LIBRARY_KINDS | {"CLI_COMMAND"},      # a command: is_tested_command only (_reaches)
         "requires_network_interface": False,
-        "trigger_kinds": frozenset({"CALL"}),
+        "trigger_kinds": frozenset({"CALL", "CLI"}),
         # what the test body's oracles can state: an exact value, a value within a tolerance, a thrown type
         "operators": frozenset({"EQUALS", "WITHIN_TOLERANCE", "RAISES"}),
         "launch_settings": False, "restart": False, "stored_files": False, "dependency_services": False,
@@ -696,6 +696,8 @@ def _reaches(route: str, interface: Mapping, compilation: Mapping) -> bool:
         return False
     if route == BLACK_BOX_TEST and served_over_network(interface):
         return True
+    if route == TEST_HOST_CHECK and kind == "CLI_COMMAND":
+        return is_tested_command(interface)
     return kind in CAPABILITIES[route].get("interface_kinds", frozenset())
 
 
@@ -710,6 +712,8 @@ def _can_trigger(route: str, interface: Mapping, compilation: Mapping) -> str | 
     if route == BLACK_BOX_TEST and not served_over_network(interface):
         return (f"it is a {kind} interface not served over the candidate's network interface, so a controller-observed "
                 "test cannot call it")
+    if route == TEST_HOST_CHECK and kind == "CLI_COMMAND" and not is_tested_command(interface):
+        return "it is a CLI_COMMAND the design does not declare pure and without state effects, in C or C++"
     if route == PRODUCT_JOURNEY and kind != "CLI_COMMAND":
         return f"it is a {kind} interface, and a product-validation journey triggers only CLI_COMMAND interfaces"
     if route == IN_PROCESS_TEST and kind not in CAPABILITIES[route]["interface_kinds"]:
@@ -751,7 +755,7 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
         how = {BLACK_BOX_TEST: "calls the candidate over its network interface (CALL)",
                IN_PROCESS_TEST: "calls the candidate's code in its process (CALL)",
                PRODUCT_JOURNEY: "runs CLI commands (CLI)",
-               TEST_HOST_CHECK: "calls the installed library from the controller's test host (CALL)",
+               TEST_HOST_CHECK: "calls the installed library or runs the installed command from the controller's test host (CALL or CLI)",
                PROTOCOL_TEST: "sends the product a message of its TCP protocol (MESSAGE or CALL)"}.get(route, "has no trigger")
         return _r("NEED_TRIGGER_KIND", f"{oid}: trigger {kind or 'missing'} cannot be performed by the {route} "
                                        f"route, which only {how}; write the trigger as the route performs it, or the "
@@ -1128,7 +1132,7 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     bad_ops = sorted(ops - cap["operators"])
     where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",
              PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)",
-             TEST_HOST_CHECK: "by the controller's test host (returned value, thrown type)",
+             TEST_HOST_CHECK: "by the controller's test host (returned value, thrown type; a command's output and exit status)",
              PROTOCOL_TEST: "on the product's TCP connection"}.get(route, "")
     out.append(("assertion", _r("NEED_OPERATOR", f"{oid}: assertion operators {bad_ops} cannot be observed {where}")
                 if bad_ops else None))
@@ -1200,7 +1204,8 @@ def _choose(obligation: Mapping, compilation: Mapping, phase: int = 1) -> tuple[
     kinds = {i.get("kind") for i in ifs}
     if crit and set(crit) <= cli_only_criteria(compilation.get("interfaces")):
         return PRODUCT_JOURNEY, None                                     # CR-0018
-    if phase >= NATIVE_PHASE and ifs and all(native_library(i) for i in ifs):
+    if phase >= NATIVE_PHASE and ifs and (all(native_library(i) for i in ifs) or all(
+            is_tested_command(i) and not served_over_network(i) for i in ifs)):
         return TEST_HOST_CHECK, None                                     # S2.7.4; its needs are checked like any route's
     if phase >= PROTOCOL_PHASE and _speaks_protocol(ifs, compilation) and (tier != 1 or any(
             i.get("kind") == "PROTOCOL_MESSAGE" for i in ifs)):
@@ -1295,7 +1300,7 @@ def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapp
     if (route == TEST_HOST_CHECK) != is_testhost(test):
         return (f"obligation {obligation.get('id')} is verified by the controller's test host: its test is a BLACK_BOX "
                 f"test whose body language is {LANGUAGE!r}" if route == TEST_HOST_CHECK else
-                f"obligation {obligation.get('id')} is not a library obligation the test host verifies; a test of body "
+                f"obligation {obligation.get('id')} is not a library or command obligation the test host verifies; a test of body "
                 f"language {LANGUAGE!r} cannot verify it")
     if route in (BLACK_BOX_TEST, TEST_HOST_CHECK, PROTOCOL_TEST) and mode != "BLACK_BOX":
         return f"obligation {obligation.get('id')} needs a BLACK_BOX test (controller-observed)"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 
+from asmh.verify.api import is_tested_command
 from asmh.core.api import thaw
 from tests.dev import test_integration_flow as IF
 
@@ -38,7 +39,7 @@ def submission(p, interfaces, domain="GENERIC"):
         for c in i["realises"]:
             groups.setdefault(decl.get(c), []).append(c)
         obs += [dict(copy.deepcopy(ob), id=f"TO-{i['id'][3:]}{'-SET' if n else ''}", interfaces=[i["id"]], criteria=cs,
-                     tier=1 if i["kind"] == "CLI_COMMAND" else 2, **({"launch_settings": [n]} if n else {}))
+                     tier=1 if i["kind"] == "CLI_COMMAND" and not is_tested_command(i) else 2, **({"launch_settings": [n]} if n else {}))
                 for n, cs in groups.items()]
     return dict(comp, domain_profile=domain, interfaces=interfaces, test_obligations=obs, implementation_order=[
         {"step": 1, "layer": "all", "interfaces": [i["id"] for i in interfaces]}])

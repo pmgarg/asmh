@@ -37,7 +37,7 @@ UNCALIBRATED_ORACLES = {
     "TEMPORAL": "timing in the product sandbox is not calibrated, so a time bound or ordering-in-time cannot be judged",
     "PERFORMANCE": "latency and throughput in the product sandbox are not calibrated, so a performance bound cannot be judged",
 }
-from asmh.verify.obligations import cli_only_criteria
+from asmh.verify.obligations import command_criteria
 from asmh.verify.qa_signers import (QaSignerRegister, signature_valid, template_digest, template_obligations,
                                     verify_attestation)
 
@@ -202,7 +202,7 @@ def cli_only_errors(manifest, approved_interfaces, attested: Callable[[Mapping],
     QA-attested CLI check of the command's output or exit status observes the criterion too (cli_observations)."""
     if approved_interfaces is None:
         return []
-    cli_only = cli_only_criteria(approved_interfaces)
+    cli_only = command_criteria(approved_interfaces)        # product validation observes every command, tested or not
     if not cli_only:
         return []
     E = []

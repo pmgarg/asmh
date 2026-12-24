@@ -82,7 +82,24 @@ def served_over_network(interface: Mapping) -> bool:
     return bool(http_paths(interface))
 
 
+def is_tested_command(interface: Mapping) -> bool:
+    """Owner decision 3 of 2026-12-24: a command the controller's test host runs in a protected test: a CLI_COMMAND the APPROVED design
+    binds to C or C++ (what the phase 2 toolchain sandbox builds; phase 1 refuses such a design) and declares pure, without state
+    effects. A command that writes, installs or packages keeps CR-0018's journey."""
+    binding = interface.get("binding") if isinstance(interface.get("binding"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    return (interface.get("kind") == "CLI_COMMAND" and str(binding.get("language")).lower() in ("c", "cpp")
+            and sem.get("pure") is True and sem.get("state_effects") == [])
+
+
 def cli_only_criteria(interfaces: Iterable[Mapping] | None) -> frozenset[str]:
+    """CR-0018: the :func:`command_criteria` that only the product-validation journey verifies: all but those whose every command
+    protected tests run (:func:`is_tested_command`); these are planned, tested and verified like any other criterion."""
+    its = [i for i in interfaces or () if isinstance(i, Mapping)]
+    return frozenset(c for c in command_criteria(its) if not all(is_tested_command(i) for i in its if c in map(str, i.get("realises") or ())))
+
+
+def command_criteria(interfaces: Iterable[Mapping] | None) -> frozenset[str]:
     """CR-0018: criteria whose realising interfaces in the APPROVED design are all CLI_COMMAND interfaces the running
     service does not expose (packaging, build and install scripts). They are verified by a mandatory controller-observed
     product-validation journey (cli step, then the file it writes), not by a protected test."""

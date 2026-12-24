@@ -294,7 +294,8 @@ PROTOCOL_RULE = (
     if RUNTIME_PHASE >= 2 else "")
 BUILDER_PROTOCOL_RULE = (
     "- A PROTOCOL_MESSAGE interface with transport TCP is served as a plain TCP connection on that same port, not as HTTP: "
-    "read and answer exactly the framing its contract states." if RUNTIME_PHASE >= 2 else "")
+    "read and answer exactly the framing its contract states.\n- A C or C++ CLI_COMMAND interface is installed by the install script "
+    "as the file `$PREFIX/bin/<command>`: protected tests run it from there." if RUNTIME_PHASE >= 2 else "")
 TEST_PROTOCOL_RULE = (
     "- This obligation is about the product's own TCP protocol, not HTTP: open a connection with socket.create_connection "
     "to the host and port above (with a timeout), send the bytes the interface contract states, name the message in the "
@@ -317,7 +318,9 @@ CLI_CRITERION_RULE = (
 CLI_OUTPUT_RULE = (
     "\nA CLI_COMMAND that only reads its input and prints or exits states semantics.pure true, state_effects [] and every "
     "exit status in signature.exit_codes; one that writes, installs or packages anything states its state_effects and is "
-    "verified by the files it leaves, whatever it prints." if RUNTIME_PHASE >= 2 else "")
+    "verified by the files it leaves, whatever it prints. Exception to the tier 1 rule above: a criterion realised only by pure "
+    "C or C++ commands (binding.language C or CPP) is verified by protected tests that run the command, so give it a tier 2 obligation with a CLI trigger; the "
+    "product installs the command as `bin/<command>` under $PREFIX, and signature.command is that file name." if RUNTIME_PHASE >= 2 else "")
 
 # Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
 # REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
@@ -1101,6 +1104,8 @@ class TaskContext:
         if task.get("assurance_type") == "TEST_AUTHORING" and isinstance(order, Mapping) \
                 and self._library_order(u, pid, order):
             extra.append(self._test_host_howto())
+        elif task.get("assurance_type") == "TEST_AUTHORING" and isinstance(order, Mapping) and self._command_order(u, pid, order):
+            extra.append(self._command_howto())
         elif task.get("assurance_type") == "TEST_AUTHORING":
             extra += self._test_environment(task, protocol=isinstance(order, Mapping) and self._protocol_order(u, pid, order))
         return self._requirement_items(reqs) + extra
@@ -1124,6 +1129,34 @@ class TaskContext:
         want = set(order.get("interfaces") or ())
         ifs = [i for i in (compilation_of(rec)[0] or {}).get("interfaces") or () if i.get("id") in want or i.get("name") in want]
         return bool(ifs) and all(native_library(i) for i in ifs)
+
+    def _command_order(self, u, pid: str, order: Mapping[str, Any]) -> bool:
+        """Owner decision 3: the ordered obligation names only commands the controller's test host runs (the route's own rule)."""
+        from asmh.sched.api import compilation_of
+        from asmh.verify.api import is_tested_command
+        rec = u.projections.get("record:design_compilation", str(order.get("design_record")))
+        if rec is None or rec.data.get("project_id") != pid:
+            return False
+        want = set(order.get("interfaces") or ())
+        ifs = [i for i in (compilation_of(rec)[0] or {}).get("interfaces") or () if i.get("id") in want or i.get("name") in want]
+        return bool(ifs) and all(is_tested_command(i) for i in ifs)
+
+    def _command_howto(self) -> CandidateItem:
+        from asmh.verify.api import TESTHOST_CLI_EXAMPLE, TESTHOST_LANGUAGE
+        lines = [
+            "How the protected test of a command's obligation is written and run (it is data, never code):",
+            f"- test.mode is BLACK_BOX and test.body.language is \"{TESTHOST_LANGUAGE}\"; the output file is one JSON object like "
+            f"{json.dumps(TESTHOST_CLI_EXAMPLE)}",
+            "- `command.name` is the command exactly as the approved design's interface names it. The controller builds and installs the "
+            "product and runs the installed command in a fresh process without network. Nothing is kept between runs.",
+            "- A check has `id`, `actions` (runs: `args`, `stdin`) and one `oracle` over `stdout`, `stderr`, `exit_code` or `json` (the "
+            "output read as one JSON value; a printed number is one): EXPECTED_OUTPUT (`expected`) and NUMERICAL (`reference`, `abs_tol`, "
+            "`rel_tol`) judge one run; PROPERTY and DIFFERENTIAL (`recording`) judge several.",
+            "- A check of `stdout` or `json` also needs exit status 0, or the check's own `exit_code`.",
+            "- No time or memory limits. A crash and a timeout fail by themselves.",
+            "- State every value of the criterion. A test of an exit status also checks an input with another result, or it is refused as "
+            "vacuous (it would pass on a command that always exits like that)."]
+        return CandidateItem("CONSTRAINTS", "test-host", "\n".join(lines), "SPEC", pinned=True)
 
     def _test_host_howto(self) -> CandidateItem:
         from asmh.verify.api import TESTHOST_EXAMPLE, TESTHOST_LANGUAGE
