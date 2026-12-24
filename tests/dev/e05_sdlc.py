@@ -191,6 +191,22 @@ def brownfield_script(change_seq: int, planned: list):
 
 
 # ------------------------------------------------------------------ the owner's second request (brownfield)
+def changed_body(d: dict) -> dict:
+    """The new version's draft body: the approved requirement's whole content (criteria, prohibitions, NFR target,
+    dependencies) with the second request added to its statement. KVM 51647524400 picked the requirement carrying the
+    request's prohibitions (requirement ids are time ordered, so the pick varies by run); a body without them left
+    S6.a-c uncovered and the spec submit was refused (CR-0021), which is the coverage check working, not a defect."""
+    body = {k: d.get(k) for k in ("title", "kind", "priority", "source_refs", "assumption_ids")}
+    body["statement"] = d["statement"] + SECOND_REQUEST
+    body["acceptance_criteria"] = [{k: c[k] for k in ("given", "when", "then")} for c in d["acceptance_criteria"]]
+    if d.get("prohibitions"):
+        body["prohibitions"] = [x["rule"] for x in d["prohibitions"]]
+    for k in ("quality_characteristic", "target", "depends_on"):
+        if k in d:
+            body[k] = d[k]
+    return body
+
+
 def second_request(p) -> dict:
     """The owner's change on the delivered project: a new version of one APPROVED requirement (C's new_version from the
     elicitation task, the SPEC submit, the human REQUIREMENT_REVIEW and the owner's SPEC grant, Q02), the old version
@@ -201,13 +217,12 @@ def second_request(p) -> dict:
     # a delivered requirement that no protected test is bound to (its criteria are verified as further criteria of the
     # design's joint obligation): a protected test bound to a superseded version is not re-authored (not covered)
     bound = {str(t.get("criterion") or "").rsplit(".", 1)[0] for t in _protected_tests(p)["tests"]}
-    old = [r for r in approved if r.entity_id not in bound][0]
+    # the hardest pick first (a requirement carrying prohibitions), so every run exercises the same change
+    old = sorted((r for r in approved if r.entity_id not in bound), key=lambda r: not r.data.get("prohibitions"))[0]
     d = thaw(old.data)
     elic = max(p.tasks("ELICITATION"), key=lambda t: t.last_seq)
     task = {**thaw(elic.data), "id": elic.entity_id}
-    body = {k: d.get(k) for k in ("title", "kind", "priority", "source_refs", "assumption_ids")}
-    body["statement"] = d["statement"] + SECOND_REQUEST
-    body["acceptance_criteria"] = [{k: c[k] for k in ("given", "when", "then")} for c in d["acceptance_criteria"]]
+    body = changed_body(d)
     new = p.req.new_version(old.entity_id, task, body, idempotency_key=f"e05-v-{old.entity_id}")
     assert p.req.submit_spec(new, review=p.req.current_review(new), elicitation_report=None,
                              idempotency_key=f"e05-s-{new}") == "PROPOSED"
