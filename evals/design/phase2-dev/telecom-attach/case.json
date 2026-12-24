@@ -1,0 +1,103 @@
+{
+ "id": "telecom-attach",
+ "set": "DEVELOPMENT",
+ "about": "Not a web product: protocol messages and the state machine they drive, over TCP.",
+ "request": "A TCP server answers the attach and detach messages of a subscriber.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Attach",
+   "statement": "The server attaches a subscriber.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "a running server of the attach procedure on TCP",
+     "when": "the client sends ATTACH 001",
+     "then": "the server answers ACCEPT 001"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  },
+  {
+   "key": "R2",
+   "title": "Detach",
+   "statement": "The server releases an attached subscriber.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "a client attached with ATTACH 001",
+     "when": "the client sends DETACH 001",
+     "then": "the server answers RELEASED 001"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "domain": [
+   "TELECOM_PROTOCOL"
+  ],
+  "interfaces": {
+   "attach": {
+    "kind": [
+     "PROTOCOL_MESSAGE"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "message": "(?i)attach"
+    }
+   },
+   "detach": {
+    "kind": [
+     "PROTOCOL_MESSAGE"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "message": "(?i)detach"
+    }
+   },
+   "subscriber": {
+    "kind": [
+     "STATE_MACHINE"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "states": "(?i)attached"
+    }
+   }
+  },
+  "order": [
+   [
+    "detach",
+    "subscriber"
+   ]
+  ],
+  "levels": {
+   "R2.AC1": [
+    "PROTOCOL_CONFORMANCE"
+   ]
+  }
+ }
+}

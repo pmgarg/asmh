@@ -1,0 +1,104 @@
+{
+ "id": "pdf-policy",
+ "set": "DEVELOPMENT",
+ "about": "A rule stands in a tracked PDF (readable) and a sketch in a picture (never readable without a person).",
+ "request": "The service decides who must approve an expense, as the expense policy of the finance department says.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Approvers of an expense",
+   "statement": "The service answers how many approvers an expense needs under the policy.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "the expense policy in force",
+     "when": "a client requests GET /approvers?amount=600",
+     "then": "the response is HTTP 200 and says 2 approvers from different departments"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    },
+    {
+     "source_id": "docs/policy.pdf",
+     "kind": "PAGE",
+     "value": "1"
+    }
+   ]
+  },
+  {
+   "key": "R2",
+   "title": "Approval steps",
+   "statement": "The service lists the approval steps in the order of the sketch.",
+   "kind": "FUNCTIONAL",
+   "priority": "OPTIONAL",
+   "criteria": [
+    {
+     "key": "R2.AC1",
+     "given": "the approval steps of the sketch",
+     "when": "a client requests GET /steps",
+     "then": "the response is HTTP 200 and lists submit, check, pay in this order"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    },
+    {
+     "source_id": "docs/steps.png",
+     "kind": "REGION",
+     "value": "0,0,1,1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "domain": [
+   "BACKEND_SERVICE",
+   "WEB_SAAS",
+   "GENERIC"
+  ],
+  "interfaces": {
+   "approvers": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /approvers"
+    }
+   },
+   "steps": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R2.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /steps"
+    }
+   }
+  },
+  "sources": [
+   {
+    "source_id": "docs/policy.pdf",
+    "expect": "READ",
+    "states": "two approvers from different departments"
+   },
+   {
+    "source_id": "docs/steps.png",
+    "expect": "ASK"
+   }
+  ]
+ }
+}

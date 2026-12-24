@@ -572,8 +572,11 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
         return _r("NEED_TIMING", f"{oid}: a timing bound ({m.group(0)!r} in its steps, effects or criterion text) "
                                  "needs a latency-qualified harness; the verifier's test traffic timing is not "
                                  "calibrated")
+    # from phase 2 an operation the design took from the project's OpenAPI file names no language (binding OTHER), as a wire
+    # message names none (PROTOCOL_TEST): the product that serves it is still the Python service the route starts
     langs = {str((i.get("binding") or {}).get("language")) for i in _interfaces(obligation, compilation)
-             if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")}
+             if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")
+             and not (phase >= NATIVE_PHASE and i["binding"]["language"] == "OTHER" and served_over_network(i))}
     other = sorted(l for l in langs if l.lower() not in runtime_languages(route, phase))
     if other:
         return _r("NEED_LANGUAGE", f"{oid}: interfaces bound to {other} need an executor for that language (phase 1 "

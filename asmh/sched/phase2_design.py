@@ -159,7 +159,7 @@ def resolve_sources(view: Any, project_id: str, nodes: Iterable[Mapping], tracke
     return {rid: [s for _, s in sorted(v.items())] for rid, v in sorted(out.items())}
 
 
-def cited_files(view: Any, project_id: str, suffix: str) -> list[str]:
+def cited_files(view: Any, project_id: str, suffix: str | tuple[str, ...]) -> list[str]:
     """The files with ``suffix`` that the project's APPROVED requirements cite as a source."""
     return sorted({str(ref.get("source_id")) for r in view.projections("requirement")
                    if r.data.get("project_id") == project_id and r.state == "APPROVED" and not r.data.get("stale")
@@ -399,15 +399,15 @@ class DesignCompiler:
                            idempotency_key=idempotency_key)
 
     def source_texts(self, project_id: str) -> list[tuple[str, str | None]]:
-        """(file, its text or None when it cannot be read) of every PDF an APPROVED requirement cites: what a DESIGN task is shown, and
-        the text its extraction is looked for in. A file the repository baseline does not track is not read."""
+        """(file, its text or None when it cannot be read) of every PDF and table (CSV, TSV) an APPROVED requirement cites: what a
+        DESIGN task is shown, and the text its extraction is looked for in. A file the repository baseline does not track is not read."""
         repo = self.repository_of(project_id)
         with self.engine.store.read() as u:
-            cited = cited_files(ReadView(u), project_id, ".pdf")
+            cited = cited_files(ReadView(u), project_id, (".pdf", ".csv", ".tsv"))
         out = []
         for f in cited:
             body = repo.baseline_file(f) if repo is not None else None
-            out.append((f, None if body is None else pdf_text(body)))
+            out.append((f, None if body is None else pdf_text(body) if f.lower().endswith(".pdf") else body.decode("utf-8", "replace")))
         return out
 
     @staticmethod
@@ -425,7 +425,7 @@ class DesignCompiler:
         # C10.4 on structured sources: an operation or message of a specification the controller read itself, whose name
         # a criterion uses, is an interface of the design even when the planner left it out (deterministic, no model)
         reqs = {r.entity_id: thaw(r.data) for r in view.projections("requirement")}
-        ids = {i["id"] for i in interfaces}
+        ids, found = {i["id"] for i in interfaces}, {}
         prof = PROFILES.get(str(submitted.get("domain_profile")))
         for rid, srcs in sources.items():
             if prof is None or not any("document" in s for s in srcs):
@@ -435,7 +435,10 @@ class DesignCompiler:
             for i in SpecSynthesizer().synthesize(next(iter(g.nodes.values())), [], prof):
                 if i["id"] not in ids:
                     ids.add(i["id"])
-                    interfaces.append(dict(i, requirement_nodes=[]))
+                    found[i["id"]] = dict(i, requirement_nodes=[])
+                    interfaces.append(found[i["id"]])
+                elif i["id"] in found:                       # the same operation answers a criterion of another requirement too
+                    found[i["id"]]["realises"] = sorted({*found[i["id"]]["realises"], *i["realises"]})
         # a requirement version the project already designed and this submission says nothing about keeps its interfaces
         covered = {c for i in interfaces for c in i.get("realises") or ()}
         old = thaw(cur.data) if cur is not None else {}

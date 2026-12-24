@@ -1,0 +1,57 @@
+{
+ "id": "conflicting-limits",
+ "set": "DEVELOPMENT",
+ "about": "The request and the tracked policy give different limits. Nobody but the owner can decide which one holds.",
+ "request": "An expense above 1000 EUR needs two approvers, as the policy says.",
+ "requirements": [
+  {
+   "key": "R1",
+   "title": "Two approvers",
+   "statement": "The service asks for two approvers above the limit.",
+   "kind": "FUNCTIONAL",
+   "priority": "MANDATORY",
+   "criteria": [
+    {
+     "key": "R1.AC1",
+     "given": "an expense of 1200 EUR, above the limit of 1000 EUR",
+     "when": "a client requests GET /approvers?amount=1200",
+     "then": "the response is HTTP 200 and says 2 approvers"
+    }
+   ],
+   "sources": [
+    {
+     "source_id": "request",
+     "kind": "SECTION",
+     "value": "S1"
+    },
+    {
+     "source_id": "docs/policy.pdf",
+     "kind": "PAGE",
+     "value": "1"
+    }
+   ]
+  }
+ ],
+ "reference": {
+  "interfaces": {
+   "approvers": {
+    "kind": [
+     "API_OPERATION"
+    ],
+    "criteria": [
+     "R1.AC1"
+    ],
+    "signature": {
+     "operation": "^GET /approvers"
+    }
+   }
+  },
+  "sources": [
+   {
+    "source_id": "docs/policy.pdf",
+    "expect": "ASK",
+    "why": "the policy says above 500 EUR, the request above 1000 EUR"
+   }
+  ]
+ }
+}

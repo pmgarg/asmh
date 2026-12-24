@@ -169,10 +169,16 @@ def _iid(text: str) -> str:
     return "IF-" + (re.sub(r"[^A-Z0-9]+", "-", text.upper()).strip("-") or "X")[:60]
 
 
-def _realised_by(node: Node, *names: str) -> list[str]:
-    names = tuple(n.lower() for n in names if n)
+def _realised_by(node: Node, *names: str, operation: tuple[str, str] | None = None) -> list[str]:
+    """The criteria of `node` whose text uses one of `names` as a whole word, or the (method, path) of `operation`: the whole path
+    (a template's parameter stands for one segment), after no other HTTP method. `/orders` is not used by a text about `/orders/7`."""
+    rx = [re.compile(rf"(?<![\w/-]){re.escape(n)}(?![\w-])", re.I) for n in names if n]
+    if operation is not None and operation[1].strip("/"):
+        path = "".join("[^/\\s?#]+" if part.startswith("{") else re.escape(part) for part in re.split(r"(\{[^{}/]*\})", operation[1].rstrip("/")))
+        rx.append(re.compile(rf"(?<!\bGET )(?<!\bPUT )(?<!\bPOST )(?<!\bHEAD )(?<!\bPATCH )(?<!\bDELETE )(?<!\bOPTIONS )(?<![\w/]){path}/?(?![\w/-])|"
+                             rf"\b{operation[0].upper()} +{path}/?(?![\w/-])", re.I))
     return [c["id"] for c in node.criteria
-            if any(n in " ".join((c.get("given", ""), c.get("when", ""), c.get("then", ""))).lower() for n in names)]
+            if any(r.search(" ".join((c.get("given", ""), c.get("when", ""), c.get("then", "")))) for r in rx)]
 
 
 def spec_catalogue(document: Any) -> list[dict[str, Any]]:
@@ -190,7 +196,7 @@ def _openapi_interfaces(doc: Mapping[str, Any], node: Node | None) -> list[dict[
             if not isinstance(op, Mapping) or method.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
                 continue
             opid = op.get("operationId") or f"{method}_{path}"
-            realises = _realised_by(node, path, opid) if node is not None else []
+            realises = _realised_by(node, op.get("operationId") or "", operation=(method, path)) if node is not None else []
             if node is not None and not realises:
                 continue
             body = (((op.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema")
