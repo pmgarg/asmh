@@ -8,20 +8,23 @@ together with the hash (content that is not the pinned tree) and the ALTERNATE P
 by the security approver, the base bundle without the owner's change)."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
 import shutil
 import subprocess
 import tarfile
+import tracemalloc
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError
+from asmh.core.api import AsmhError, PolicyDenied, ValidationError, thaw
 from asmh.core.store import InMemoryStateStore
 from asmh.policy.api import PolicyBundleRegistry, PolicyEngine, PolicyEnforcementPoint
+from asmh.security import source_archives
 from asmh.security.admission import OrgContext
 from asmh.security.dep_install import EngineDependencyAdmissions, InstallRefused, install_admitted
 from asmh.security.dep_sources import GuardedFetcher
@@ -47,6 +50,7 @@ class Host(Registry):
         super().__init__(root)
         self.dns = {"api.github.com": [PUBLIC], "codeload.github.com": [PUBLIC]}
         self.src, self.licence, self.archives, self.stated = root / "src", licence, {}, {}
+        self.forks, self.tags = set(), {}                       # commits GitHub serves although only a fork has them; tag -> commit
         self.src.mkdir()
         git(self.src, "init", "-q")
 
@@ -72,7 +76,14 @@ class Host(Registry):
         if p[:3] != ["repos", *REPO.split("/")]:
             return None
         if len(p) == 3:
-            return json.dumps({"created_at": "2020-01-01T00:00:00Z"}).encode()
+            return json.dumps({"created_at": "2020-01-01T00:00:00Z", "default_branch": "release/1"}).encode()
+        if p[3] == "compare":
+            c = p[4].removeprefix("release%2F1...")
+            out = {"status": "diverged", "ahead_by": 1} if c in self.forks else {"status": "behind", "ahead_by": 0}
+            return json.dumps(out).encode() if c in self.stated else None
+        if p[3] == "tags":
+            page, rows = int(path.rpartition("page=")[2]), [{"name": n, "commit": {"sha": c}} for n, c in self.tags.items()]
+            return json.dumps(rows[100 * page - 100:100 * page]).encode()
         if p[3] == "license":
             return json.dumps({"license": {"spdx_id": self.licence}}).encode() if self.licence else None
         return json.dumps({"sha": p[4], "commit": {"tree": {"sha": self.stated[p[4]]}}}).encode() if p[4] in self.stated else None
@@ -175,6 +186,100 @@ def test_every_pin_is_checked_against_the_content(base_registry, host, tmp_path)
     refused([{**lock[0], "name": "acme/other"}], sha)                                               # not a named repository
     host.archives[new] = host.archives[old]                                                         # older copy, with its own hash
     refused(host.pin(new)[0], host.pin(new)[1], InstallRefused)
+
+
+def _tar(entries):
+    """(name, type, size stated, content) -> a tar.gz made header by header, so that a header can state what it likes."""
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=1) as g:
+        for name, kind, size, content in entries:
+            m = tarfile.TarInfo(name)
+            m.type, m.size = kind, size
+            g.write(m.tobuf(tarfile.GNU_FORMAT))
+            for part in content:
+                g.write(part)
+    return buf.getvalue()
+
+
+def test_nothing_is_unpacked_before_the_pinned_hash_matches(base_registry, host, tmp_path, monkeypatch):
+    """Review 4, D-3. The archive's bytes are the host's; what is trusted is the hash in the owner's configuration."""
+    c = host.commit({"a": "1"})
+    _w, ctl = _controller(base_registry, host, tmp_path)
+    lock, sha = host.pin(c)
+    unpacked = []
+    monkeypatch.setattr(source_archives, "archive_files", lambda b: unpacked.append(b) or archive_files(b))
+    host.archives[c] += b"\0"
+    for want in (sha, {REPO: "sha256:" + "0" * 64}, {REPO: None}, {"acme/other": sha[REPO]}):
+        with pytest.raises(InstallRefused, match="pinned hash"):
+            ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=want)
+    with pytest.raises(InstallRefused, match="pinned hash"):
+        ctl.registry.fetch(REPO, lock[0]["version"], tmp_path / "x")
+    assert unpacked == [] and not (tmp_path / "archives").exists()
+    host.archives[c] = host.archives[c][:-1]
+    assert ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha).status == "APPROVAL_REQUIRED" and len(unpacked) == 1
+
+
+ZEROS = [b"\0" * (1 << 20)] * 80
+
+
+@pytest.mark.parametrize("entries", [
+    lambda: [("././@LongLink", tarfile.GNUTYPE_LONGNAME, 80 << 20, ZEROS)],
+    lambda: [("x", tarfile.XHDTYPE, 80 << 20, ZEROS)],
+    lambda: [("x", tarfile.XGLTYPE, 80 << 20, ZEROS)],
+    lambda: [("d/a", tarfile.REGTYPE, 1, [b"1" + b"\0" * 511]), ("././@LongLink", tarfile.GNUTYPE_LONGNAME, 80 << 20, ZEROS)],
+    lambda: ((f"d/{i}", tarfile.DIRTYPE, 0, ()) for i in range(source_archives.MAX_ENTRIES + 1)),
+    lambda: (("././@LongLink", tarfile.GNUTYPE_LONGNAME, 3, [b"d/a" + b"\0" * 509]) for _ in range(20_000)),
+    lambda: [("d/a", tarfile.REGTYPE, 1 << 33, ZEROS)],
+], ids=["long-name", "pax", "pax-global", "long-name-after-a-file", "folders", "chained-names", "huge-file"])
+def test_an_archive_cannot_use_more_than_the_limits(entries, monkeypatch):
+    monkeypatch.setattr(source_archives, "MAX_ENTRIES", 5_000)
+    blob = _tar(entries())
+    tracemalloc.start()
+    try:
+        with pytest.raises(InstallRefused):
+            archive_files(blob)
+        assert tracemalloc.get_traced_memory()[1] < 40 << 20
+    finally:
+        tracemalloc.stop()
+
+
+def test_the_whole_decompressed_stream_is_bounded(monkeypatch):
+    monkeypatch.setattr(source_archives, "MAX_STREAM", 1 << 20)
+    ok = [("d/a", tarfile.REGTYPE, 1, [b"1" + b"\0" * 511])]
+    assert archive_files(_tar(ok)) == {"a": (False, b"1")}
+    with pytest.raises(InstallRefused, match="larger"):
+        archive_files(_tar(ok + [("d/b", tarfile.REGTYPE, 2 << 20, [b"\0" * (2 << 20)])]))
+
+
+def test_a_long_path_still_unpacks():
+    """git archive writes a path over 100 characters with a pax header, and the commit id with a global one."""
+    name = "d/" + "/".join(["n" * 60] * 5)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": "0" * 40}) as t:
+        m = tarfile.TarInfo(name)
+        m.size = 3
+        t.addfile(m, io.BytesIO(b"abc"))
+    assert archive_files(buf.getvalue()) == {name[2:]: (False, b"abc")}
+
+
+def test_the_owner_sees_whether_the_commit_is_the_repositorys_own(base_registry, host, tmp_path):
+    """Review 4, D-4. GitHub answers for a fork's commit at the parent's address; only the compare and tag answers tell them apart."""
+    c = host.commit({"a": "1"})
+    lock, sha = host.pin(c)
+
+    def shown():
+        w, ctl = _controller(base_registry, host, tmp_path)
+        out = ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
+        assert out.status == "APPROVAL_REQUIRED"
+        with w.engine.store.read() as u:
+            (v,) = [thaw(x.data) for x in u.projections.list(source_archives.VIEW_RECORD)]
+        return v["view"]["closure"][0]["facts"]["commit_in_history"]
+    assert shown() == "default branch"
+    host.forks.add(c)
+    host.tags = {f"v{i}": "1" * 40 for i in range(150)}
+    assert shown() is None
+    host.tags["v9999"] = c                                      # on the second page
+    assert shown() == "tag"
 
 
 @pytest.mark.parametrize("name, kind", [("d/../x", tarfile.REGTYPE), ("d/l", tarfile.SYMTYPE), ("/abs", tarfile.REGTYPE),

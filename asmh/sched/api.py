@@ -62,7 +62,14 @@ def control_plane(store, directory, clock, **ports):
     return ControlPlane(store, directory, clock, **ports)
 
 
-__all__ += ["verification_plane", "control_plane"]
+def wall_clock():
+    """The control plane's clock on the machine's time."""
+    from datetime import datetime, timezone
+    from asmh.sched.composition import Clock
+    return Clock(lambda: datetime.now(timezone.utc))
+
+
+__all__ += ["verification_plane", "control_plane", "wall_clock"]
 
 
 from asmh.sched.owner_channel import only_written_by, owner_channel, owner_channel_problems  # noqa: E402

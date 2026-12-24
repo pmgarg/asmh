@@ -50,6 +50,9 @@ that is older than one this store already had in force. Without the dependency f
 register, nor a folder above it, may be writable by another account: a checkout made with umask 002 needs `chmod -R g-w`. Registers held by
 a separate governance account are named with `"register_owners": [uid]` in the file; the plane then only reads them.
 
+`python -m asmh.evals.deployment_start` checks the two files without a real store: it prints the bundle that would be in force and what is
+missing, or why the start is refused.
+
 For each project the plane writes `<directory>/<project>/research/packet.json`. The owner copies it, signs (for example
 `reviewer_cli.py research-catalog --packet packet.json --catalog catalog.yaml --out catalog.json --credential-file KEY`) and puts only the
 signed file back beside it. Without the channel nothing opens: no page is fetched and a claim check waits for good.

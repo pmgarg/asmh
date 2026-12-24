@@ -4,8 +4,12 @@ Some repositories need data from another repository to run their own test suite 
 admitted by the same path as a package, with these differences:
 
 * it comes from a repository the organisation NAMED (``OrgContext.source_repositories``), through the guarded fetcher;
-* it is pinned three times: version ``<commit>.<tree>`` (git object ids) and the sha256 of the archive. GitHub states the commit's
-  tree, and the controller computes the tree id again from the files in the archive, so the content is the committed one;
+* it is pinned three times: version ``<commit>.<tree>`` (git object ids) and the sha256 of the archive. Nothing is unpacked before
+  the sha256 is the pinned one. GitHub states the commit's tree, and the controller computes the tree id again from the files in the
+  archive, so the content is the committed one;
+* GitHub also serves the commits of a repository's forks at the repository's own address. The controller therefore asks whether the
+  commit is in the history of the default branch or is the commit of a tag. ``commit_in_history`` in the owner's view states the
+  answer; null means that it is neither (it can be another branch's or a fork's commit), and the owner decides on that;
 * the scope is always ``test_only``: it is never installed, never passes the merge check of ``asmh.deps.json`` and is only placed as
   read-only files for the test command. No build, install or product session mounts it, so it cannot be in the product package;
 * GitHub publishes no advisories, publisher proof or archive hash, so admission is ASK, and the OWNER decides the exact view (this is
@@ -18,14 +22,17 @@ Trusted: the organisation's configuration, the policy bundle, the approval recor
 data: only regular files and folders are placed, never a link, a device or a path outside the target, and nothing in it runs here."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
 import shutil
 import tarfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
+from urllib.parse import quote
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.admission import NA
@@ -42,15 +49,46 @@ EFFECT = ("APPROVE lets the project's test command read exactly this archive (co
           "installed, merged or shipped. It is also your decision on its licence and on every fact shown as null: null means that "
           "nobody could establish it. DENY keeps the archive out.")
 MAX_FILES, MAX_BYTES = 100_000, 1024 ** 3
+MAX_ENTRIES, MAX_HEADER = 2 * MAX_FILES, 64 * 1024      # files and folders; one read of anything but a file's content (a long name)
+MAX_STREAM = MAX_BYTES + 4096 * MAX_ENTRIES              # everything decompressed, headers and padding included
+MAX_TAG_PAGES = 10
+
+
+class _Bounded(io.RawIOBase):
+    """The decompressed archive, never more of it than the limits: the reader below it takes sizes from the archive's own headers."""
+
+    def __init__(self, blob: bytes) -> None:
+        self._z, self.content = gzip.GzipFile(fileobj=io.BytesIO(blob)), 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1) -> bytes:
+        if not 0 <= n <= max(MAX_HEADER, self.content) or self._z.tell() + n > MAX_STREAM:
+            raise InstallRefused("the source archive is larger than the limit")
+        return self._z.read(n)
+
+    def tell(self) -> int:
+        return self._z.tell()
+
+    def seek(self, to: int, whence: int = io.SEEK_SET) -> int:
+        if whence != io.SEEK_SET or to > MAX_STREAM:
+            raise InstallRefused("the source archive is larger than the limit")
+        return self._z.seek(to)
 
 
 def archive_files(blob: bytes) -> dict[str, tuple[bool, bytes]]:
     """{path below the archive's one top folder: (executable, content)}. Anything but regular files and folders is refused."""
     out: dict[str, tuple[bool, bytes]] = {}
-    tops, total = set(), 0
+    tops, total, entries = set(), 0, 0
     try:
-        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as t:
-            for m in t:
+        stream = _Bounded(blob)
+        with tarfile.open(fileobj=stream, mode="r:") as t:
+            while (m := t.next()) is not None:
+                t.members = []                          # not kept: nothing here looks a member up again
+                entries += 1
+                if entries > MAX_ENTRIES:
+                    raise InstallRefused("the source archive has more entries than the limit")
                 top, _, rel = m.name.partition("/")
                 rel = rel.rstrip("/")
                 tops.add(top)
@@ -62,8 +100,10 @@ def archive_files(blob: bytes) -> dict[str, tuple[bool, bytes]]:
                 total += m.size
                 if len(out) >= MAX_FILES or total > MAX_BYTES:
                     raise InstallRefused("the source archive is larger than the limit")
+                stream.content = m.size
                 out[rel] = (bool(m.mode & 0o100), t.extractfile(m).read())
-    except (tarfile.TarError, OSError, EOFError, ValueError) as e:
+                stream.content = 0
+    except (tarfile.TarError, OSError, EOFError, ValueError, RecursionError, zlib.error) as e:
         raise InstallRefused(f"the source archive is unreadable: {type(e).__name__}") from e
     if len(tops) != 1 or not out:
         raise InstallRefused("the source archive must hold files below exactly one top folder")
@@ -113,7 +153,7 @@ class GithubArchives:
                                              for p in r.split("/")) for r in repositories):
             raise ValidationError("source repositories are distinct 'owner/name' values")
 
-    def _json(self, path: str) -> dict | None:
+    def _json(self, path: str) -> Any:
         status, body, _ = self.fetcher.get(self.source.api + path, api=True, accept="application/vnd.github+json")
         if status in (404, 422):                     # 422: GitHub's answer for a commit id it does not have
             return None
@@ -121,8 +161,26 @@ class GithubArchives:
             raise PolicyDenied(f"{self.registry} answered {status} for {path} (facts unknown)")
         return json.loads(body)
 
+    def _in_history(self, repo: str, commit: str, branch: Any) -> str | None:
+        """Where the repository itself (not a fork of it) has the commit: "default branch", "tag", or None. The answers name no branch or
+        tag, so that a new tag on the same commit does not ask the owner again."""
+        if isinstance(branch, str) and branch:
+            got = self._json(f"/repos/{repo}/compare/{quote(branch, safe='')}...{commit}?per_page=1") or {}
+            if got.get("status") in ("identical", "behind") and got.get("ahead_by") == 0:
+                return "default branch"
+        for page in range(1, MAX_TAG_PAGES + 1):
+            tags = self._json(f"/repos/{repo}/tags?per_page=100&page={page}")
+            if not isinstance(tags, list):
+                return None
+            if any(isinstance(t, dict) and (t.get("commit") or {}).get("sha") == commit for t in tags):
+                return "tag"
+            if len(tags) < 100:
+                return None
+        return None
+
     def fetch(self, name: str, version: str, wheelhouse: Path, env: Mapping[str, str] | None = None, *,
-              pinned_publisher: str | None = None) -> FetchedArtifact | None:
+              pinned_publisher: str | None = None, sha256: str | None = None) -> FetchedArtifact | None:
+        """``sha256``: the pinned hash of the archive ("sha256:<hex>"); an archive with another hash is never unpacked."""
         repo = self.repositories.get(_norm(name))
         if repo is None:
             raise PolicyDenied(f"{name}: not one of the repositories approved for source archives")
@@ -136,11 +194,13 @@ class GithubArchives:
         status, blob, _ = self.fetcher.get(f"https://{host}/{repo}/tar.gz/{commit}", api=False)
         if status != 200:
             raise PolicyDenied(f"{repo}@{commit}: download answered {status}")
+        digest = hashlib.sha256(blob).hexdigest()
+        if sha256 != f"sha256:{digest}":
+            raise InstallRefused(f"{repo}@{commit}: the pinned hash is {sha256}, the archive's is sha256:{digest}")
         made = git_tree(archive_files(blob))
         if not tree == stated == made:
             raise InstallRefused(f"{repo}@{commit}: the pinned tree is {tree}, {self.registry} states {stated} and the archive's "
                                  f"files give {made}")
-        digest = hashlib.sha256(blob).hexdigest()
         Path(wheelhouse).mkdir(parents=True, exist_ok=True)
         dest = Path(wheelhouse) / f"{digest}.tar.gz"
         dest.write_bytes(blob)
@@ -150,7 +210,8 @@ class GithubArchives:
         except (ValueError, TypeError):
             age = None
         facts = {"exists": True, "malicious": None, "first_publish_age_days": age, "publisher_verified": NA,
-                 "repository": repo, "commit": commit, "tree": made, "downloaded_sha256": f"sha256:{digest}",
+                 "repository": repo, "commit": commit, "tree": made,
+                 "commit_in_history": self._in_history(repo, commit, head.get("default_branch")), "downloaded_sha256": f"sha256:{digest}",
                  # the archive's own hash is computed here; GitHub publishes none, and no advisory source covers a repository
                  "versions": {version: {"sha256": None, "licence": None if lic in (None, "NOASSERTION") else lic, "vulns": None,
                                         "install_scripts": NA}}}
@@ -177,7 +238,7 @@ class SourceArchiveController(DependencyController):
         if (self.org.registry_sources.get(self.registry.ecosystem) or {}).get(self.registry.registry) != self.registry.source \
                 or self.registry.repositories.get(_norm(e["name"])) not in self.org.source_repositories:
             raise PolicyDenied(f"{e['name']}: not an approved source repository, or its approved endpoints changed")
-        f = self.registry.fetch(e["name"], str(e["version"]), self.wheelhouse, self.env)
+        f = self.registry.fetch(e["name"], str(e["version"]), self.wheelhouse, self.env, sha256=e.get("sha256"))
         return [{"ecosystem": self.registry.ecosystem, "name": _norm(e["name"]), "version": str(e["version"]),
                  "sha256": f.sha256 if f is not None else "",
                  "source": {"kind": "registry", "registry": self.registry.registry}}], [f]
@@ -186,6 +247,8 @@ class SourceArchiveController(DependencyController):
                 expected_sha256: Mapping[str, str] | None = None) -> DependencyOutcome:
         if scope != TEST_SCOPE or not expected_sha256:
             raise ValidationError(f"a source archive has scope {TEST_SCOPE} and a pinned sha256")
+        want = {_norm(k): v for k, v in expected_sha256.items()}
+        lock = [{**e, "sha256": want.get(_norm(e["name"]))} for e in lock]
         return self._request(lock, root=root, subject=subject, scope=scope, expected_sha256=expected_sha256)
 
     def _admission_approval(self, view_digest, decision, subject, view):
