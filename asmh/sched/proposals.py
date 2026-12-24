@@ -269,7 +269,8 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
     return {"task_graph.update": task_graph_update}
 
 
-def design_committers(engine: Any, clock: Callable[[], datetime], *, research_composed: bool = False) -> dict[str, Committer]:
+def design_committers(engine: Any, clock: Callable[[], datetime], *, research_composed: bool = False,
+                      compiler: Any = None) -> dict[str, Committer]:
     """DESIGN and RESEARCH artifacts of A's design stage (S1.16.1): every record is stored with the proposing run as
     its author and decides nothing by itself. A research plan resolves only with a GRANTED REVIEW bound to its
     digest, an ADR is accepted only by accept_adr (SR-04), and a design record makes the design compiler capability
@@ -356,8 +357,14 @@ def design_committers(engine: Any, clock: Callable[[], datetime], *, research_co
                                 expected_version=cur.version if cur is not None else 0)
         return _committed("record:design_compilation", rec)
 
+    def compiled_design(ctx: ProposalContext) -> Committed:
+        """Phase 2 (C10): the submission is the planner's proposal; the compiler's output is the design record."""
+        return _committed("record:design_compilation", compiler.commit(
+            ctx.run.project_id, ctx.body["compilation"], by=agent_of(ctx), run_id=ctx.run.run_id,
+            task_id=ctx.run.task_id, idempotency_key=ctx.idempotency_key))
+
     out = {"research_plan.update": research_plan, "interface_contract.update": interface_contract,
-           "adr.draft": adr_draft, "design_compilation.submit": design_compilation}
+           "adr.draft": adr_draft, "design_compilation.submit": design_compilation if compiler is None else compiled_design}
     if research_composed:            # C09's controller commits research_plan.update with SR-09 (asmh.research.api)
         del out["research_plan.update"]
     return out

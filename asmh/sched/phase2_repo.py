@@ -54,10 +54,12 @@ def _git(root: Path, *a: str) -> str:
     return r.stdout.strip()
 
 
-def provenance_problem(view: ReadView, record_type: str, rid: str, writer: Mapping[str, str]) -> str | None:
+def provenance_problem(view: ReadView, record_type: str, rid: str, writer: Mapping[str, str], *,
+                       last_only: bool = False) -> str | None:
     """Why the current content of record:<record_type> `rid` is not what `writer` committed (None: it is): never
     written, any version written by another identity, an event that does not match its own hash or its successor's
-    link, or a projection that differs from the last event."""
+    link, or a projection that differs from the last event. ``last_only``: only the last version must be the writer's
+    (a record whose earlier versions another identity wrote, e.g. a design made before the compiler was deployed)."""
     etype = f"record:{record_type}"
     try:
         evs = view.record_provenance(etype, rid)
@@ -66,7 +68,7 @@ def provenance_problem(view: ReadView, record_type: str, rid: str, writer: Mappi
     p = view.projection(etype, rid)
     if p is None or not evs:
         return f"{record_type} {rid} has no committed event"
-    if any(thaw(e.envelope.get("actor")) != dict(writer) for e in evs):
+    if any(thaw(e.envelope.get("actor")) != dict(writer) for e in (evs[-1:] if last_only else evs)):
         return f"{record_type} {rid} was not written by {writer['id']}"
     after = thaw(evs[-1].payload).get("projection") or {}
     if after.get("data") != thaw(p.data):
@@ -244,6 +246,25 @@ class RepositoryUnderstanding:
             return None, None, why
         d = thaw(rec.data)
         return self._load(d), {**d, "id": rec.entity_id}, None
+
+    def baseline_files(self, *, suffixes: tuple[str, ...] = ()) -> list[str]:
+        """Tracked files of the indexed baseline commit with one of ``suffixes`` (none indexed: empty)."""
+        _ix, meta, why = self.current()
+        if why:
+            return []
+        out = _git(self._root(meta["commit"]), "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "-z",
+                   meta["commit"])
+        return [f for f in out.split("\0") if f and f.lower().endswith(suffixes or ("",))]
+
+    def baseline_file(self, path: str, limit: int = 4_000_000) -> bytes | None:
+        """The bytes of one tracked regular file at the indexed baseline commit, read from the commit itself (never the
+        checkout, so no link or untracked file is followed); None when there is none, or it is over ``limit``."""
+        _ix, meta, why = self.current()
+        if why or path not in self.baseline_files():
+            return None
+        r = subprocess.run(["git", "-C", str(self._root(meta["commit"])), "cat-file", "blob", f"{meta['commit']}:{path}"],
+                           capture_output=True)
+        return r.stdout if r.returncode == 0 and len(r.stdout) <= limit else None
 
     # ------------------------------------------------------------------------------------------------ impact
     def impact_of(self, task_id: str, candidate: str, repo: Any) -> tuple[dict | None, dict[str, str], str | None]:

@@ -120,6 +120,13 @@ def qualification_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, s
     return binds
 
 
+def _ordered_tiers(rec: Any) -> tuple[int, ...]:
+    """The obligation tiers a protected test is ordered for. A design the phase 2 compiler wrote (C10) has a tier 1
+    obligation per interface, and SR-10 / FR-VR-23 expect evidence for EVERY obligation of a task's criteria, so those
+    get a test too; the planner's own phase 1 design keeps the phase 1 rule (tier 2 only)."""
+    return (1, 2) if rec is not None and rec.data.get("compiled") else (2,)
+
+
 def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, requested_by: Mapping = CONTROLLER,
                      required_role: str = "reviewer") -> Callable[[str, str, Mapping, Mapping], str]:
     """``request_test_review`` for :func:`asmh.verify.proposals.proposal_committers`: (project_id, handle, test, task) ->
@@ -234,7 +241,8 @@ class ProtectedTestJobs:
         if comp is None:
             return [{"action": "NO_COMPILATION", "reason": why}]
         cli_only = cli_only_criteria(comp.get("interfaces"))          # CR-0018: covered by a product-validation journey
-        tier2 = [o for o in comp["test_obligations"] if o.get("tier") == 2 and not cli_only_obligation(o, cli_only)]
+        tier2 = [o for o in comp["test_obligations"]
+                 if o.get("tier") in _ordered_tiers(rec) and not cli_only_obligation(o, cli_only)]
         ddig = design_record_digest(rec.data)
         current = {self._refs_key(o, reqs, ddig)[1] for o in tier2 if o.get("criteria")
                    and not {criterion_requirement(c) for c in o["criteria"]} - set(reqs)}
@@ -417,11 +425,12 @@ class ProtectedTestJobs:
                        if p.data.get("project_id") == project_id]
             findings = decision_checks(view, approval_id)
         oblig = None if comp is None else next((o for o in comp["test_obligations"]
-                                                if o.get("id") == item.get("obligation_id") and o.get("tier") == 2), None)
+                                                if o.get("id") == item.get("obligation_id")
+                                                and o.get("tier") in _ordered_tiers(rec)), None)
         if oblig is None or not oblig.get("criteria") \
                 or {criterion_requirement(c) for c in oblig["criteria"]} - set(reqs):
             return {**base, "action": "DENIED",
-                    "reason": f"the denied test's obligation is not a tier-2 obligation of the current design "
+                    "reason": f"the denied test's obligation is not one a protected test is ordered for in the current design "
                               f"({why or 'not found'}); no rework ordered"}
         _, _, jobs = self._read(project_id)
         ddig = design_record_digest(rec.data)

@@ -81,6 +81,7 @@ from asmh.sched.design_stage import (DesignStageController, DesignStagePredicate
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
+from asmh.sched.phase2_design import DesignCompiler
 from asmh.sched.phase2_repo import RepositoryUnderstanding, brownfield_index_verified
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
@@ -899,6 +900,7 @@ class ControlPlane:
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
         self._books: dict[str, DiagnosisBook] = {}
         self.repositories: dict[str, RepositoryUnderstanding] = {}      # phase 2: project -> its C08 index job
+        self.design_compiler: DesignCompiler | None = None              # phase 2: C10, composed below
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
         scoped = {n: dict(ps) for n, ps in self.approval_guards.machine_scoped().items()}       # B: approval, waiver
@@ -922,7 +924,8 @@ class ControlPlane:
                                          retirement_evidence=self.retirement_evidence,
                                          system_failure=system_failure).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
-                 ("A", DesignStagePredicates(clock=self.clock.dt,
+                 ("A", DesignStagePredicates(clock=self.clock.dt, phase=self.deployed_phase,
+                                             compiler=lambda: self.design_compiler,
                                              protected_readiness=self._protected_readiness,
                                              automated_research=(self._research_resolved
                                                                  if self.research_factory is not None else None)).predicates()),
@@ -930,7 +933,7 @@ class ControlPlane:
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", trace_guards(self._trace_versions)),
                  ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None), self._current_versions)),
-                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
+                 ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister(deployed_phase=self.deployed_phase).guards()), ("C", dict(self.runtime_guards)),
                  ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
         for owner, part in parts:
             for name, fn in part.items():
@@ -1011,8 +1014,13 @@ class ControlPlane:
             self.policy_engine.run_admission = self.run_admission
             self.budget.compose_admission(self.run_admission, stopped=self._suspend_stopped_run)
         self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
+        # phase 2 (C10): the design compiler over the project's repository index (asmh.sched.phase2_design)
+        if self.deployed_phase >= 2:
+            self.design_compiler = DesignCompiler(self.engine, self.approvals, self.clock.dt,
+                                                  repository_of=self.repositories.get, trace_versions=self._trace_versions)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
+                                                 compiler=self.design_compiler,
                                                  waits=self.waits)   # Fruntime-02: a spent/unrevised stage -> owner
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
@@ -3601,7 +3609,8 @@ class ControlPlane:
                                                      runtime_for_of=lambda: self.runtime_for,
                                                      call_reservation_of=lambda: self.call_reservation_for,
                                                      design_first=self._design_first if self.design_first else None)),
-                            ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None)),
+                            ("A", design_committers(self.engine, self.clock.dt, research_composed=self.research is not None,
+                                                    compiler=self.design_compiler)),
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),

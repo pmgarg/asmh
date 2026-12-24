@@ -35,9 +35,10 @@ from asmh.thread.proposals import derived_id, proposal_committers, run_principal
 
 __all__ += ["derived_id", "proposal_committers", "run_principal"]
 from asmh.thread.trace import SEMANTIC_FROM_PHASE, required_levels  # noqa: F401,E402
-from asmh.thread.trace_maintainer import DERIVER, TraceMaintainer, evidence_node_versions  # noqa: F401,E402
+from asmh.thread.trace_maintainer import (DERIVER, TraceMaintainer, evidence_node_versions,  # noqa: F401,E402
+                                          observed_observations)  # noqa: F401,E402
 
-__all__ += ["SEMANTIC_FROM_PHASE", "required_levels", "DERIVER", "TraceMaintainer", "evidence_node_versions"]
+__all__ += ["SEMANTIC_FROM_PHASE", "required_levels", "DERIVER", "TraceMaintainer", "observed_observations", "evidence_node_versions"]
 from asmh.thread.signed_path import evidence_path_from_client, project_evidence_path, register_file  # noqa: F401,E402
 __all__ += ["evidence_path_from_client", "project_evidence_path", "register_file"]
 from asmh.thread.evidence import (DEFAULT_LAUNCH, LAUNCH_FIELD, launch_configuration_digest,  # noqa: F401,E402

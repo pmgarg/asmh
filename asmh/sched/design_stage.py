@@ -55,6 +55,7 @@ ADR = "architecture_decision"
 ADR_ACCEPTANCE = "adr_acceptance"
 INTERFACE_CONTRACT = "interface_contract"
 COMPARISON = "architecture_comparison"
+SOURCE_EXTRACTION = "source_extraction"          # phase 2 (C10.2, R8): a low-confidence extraction the owner confirms
 ARCH_CHECKS_RECORD = "architecture_checks"
 ARCH_CHECKS = ("no-cycles", "layering")          # C10.8 fitness checks the compiler registers with C13
 DESIGN_CONTROLLER = {"id": "asmh-design-controller", "kind": "service"}
@@ -115,7 +116,7 @@ def artifact_binds(view, artifact_id: str) -> dict[str, Any] | None:
     """Binds provider for approvals whose subject is a design-stage artifact (research plan, ADR, interface
     contract, architecture comparison, claim ledger): one artifact digest of its current content (B's bind keys). None for any
     other artifact, so the composition can chain it with C's design_binds."""
-    for rt in (RESEARCH_PLAN, CLAIM_LEDGER, ADR, INTERFACE_CONTRACT, COMPARISON):
+    for rt in (RESEARCH_PLAN, CLAIM_LEDGER, ADR, INTERFACE_CONTRACT, COMPARISON, SOURCE_EXTRACTION):
         p = view.projection(f"record:{rt}", artifact_id)
         if p is not None:
             return {"artifact_digests": [content_digest(p.data)]}
@@ -409,10 +410,14 @@ class DesignStagePredicates:
     def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  protected_readiness: Callable[[str, list[str]], Mapping[str, bool] | None] | None = None,
                  phase: int = RUNTIME_PHASE,
-                 automated_research: Callable[[GuardContext], tuple[bool, str]] | None = None):
+                 automated_research: Callable[[GuardContext], tuple[bool, str]] | None = None,
+                 compiler: Any = None):
         self.clock, self.protected_readiness, self.phase = clock, protected_readiness, phase
         # C09 pipeline (asmh.research.api.research_resolved): composed from phase 2 on; absent = fail closed
         self.automated_research = automated_research
+        # C10 design compiler (asmh.sched.phase2_design.DesignCompiler; a zero-argument callable gives the one composed
+        # by now): with the design_compiler capability available P07 accepts only its record; absent = fail closed
+        self._compiler = compiler
 
     def predicates(self) -> dict[str, Callable[[GuardContext], Any]]:
         return {"research_resolved": self.research_resolved, "adrs_accepted": self.adrs_accepted,
@@ -421,6 +426,10 @@ class DesignStagePredicates:
                 "arch_checks_registered": self.arch_checks_registered,
                 "protected_suite_ready": self.protected_suite_ready,
                 "architecture_selected": self.architecture_selected}
+
+    @property
+    def compiler(self) -> Any:
+        return self._compiler() if callable(self._compiler) else self._compiler
 
     # ---- P05
     def research_resolved(self, ctx: GuardContext):
@@ -471,6 +480,11 @@ class DesignStagePredicates:
         comp, why = compilation_of(rec)
         if comp is None:
             return False, why if rec is not None else "no accepted design compilation"
+        if _available("design_compiler", self.phase):
+            if self.compiler is None:
+                return False, "the C10 design compiler is not composed (fail closed)"
+            if why := self.compiler.problem(ctx.view, pid, rec, self.clock()):
+                return False, why
         crit = approved_criteria(ctx.view, pid)
         if not crit:
             return False, "no APPROVED requirement criteria"
@@ -531,6 +545,11 @@ class DesignStagePredicates:
         p = ctx.view.projection(f"record:{COMPARISON}", cid)
         if granted_on(ctx.view, pid, "REVIEW", cid, content_digest(p.data), self.clock()) is None:
             return False, "architecture comparison not REVIEWED by an architect"
+        if _available("design_compiler", self.phase):
+            why = "the C10 design compiler is not composed (fail closed)" if self.compiler is None else \
+                self.compiler.comparison_problem(ctx.view, pid, cid)
+            if why:
+                return False, why
         return True, ""
 
     def _selected_comparison(self, view, pid, rec, comp, criteria) -> tuple[str | None, str]:
@@ -822,7 +841,8 @@ class DesignStageController:
     It decides nothing a guard decides: P05 and P07 still evaluate their own predicates."""
 
     def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None,
-                 escalate: Callable[[str, Mapping[str, Any]], Any] | None = None, waits: Any = None):
+                 escalate: Callable[[str, Mapping[str, Any]], Any] | None = None, waits: Any = None,
+                 compiler: Any = None):
         """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
         a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing.
         `waits` (checkpoint 23 pass 2 Fruntime-02): the plane's WaitBounds. A stage whose rework is spent, or whose
@@ -832,6 +852,7 @@ class DesignStageController:
         ESCALATED (as before: nothing asks the owner)."""
         self.engine, self.approvals, self.clock, self.escalate = engine, approvals, clock, escalate
         self.waits = waits
+        self.compiler = compiler           # phase 2: C10 (asmh.sched.phase2_design.DesignCompiler); None in phase 1
         self.requested_by = dict(requested_by or DESIGN_CONTROLLER)
 
     def _generation(self, project_id: str, kind: str) -> tuple[int, bool]:
@@ -851,7 +872,7 @@ class DesignStageController:
 
     def step(self, project_id: str) -> list[str]:
         from asmh.core.api import ReadView
-        done: list[str] = []
+        done: list[str] = self.compiler.step(project_id) if self.compiler is not None else []
         now = self.clock()
         with self.engine.store.read() as u:
             view = ReadView(u)
@@ -863,7 +884,8 @@ class DesignStageController:
                     todo_reviews.append((rec.entity_id, d, self._author(u, rec)))
             design = current_design_record(view, project_id)
             design_digest = design_record_digest(design.data) if design is not None else None
-            if design is not None and (design.entity_id, design_digest) not in reviews:
+            if design is not None and (design.entity_id, design_digest) not in reviews and not (
+                    self.compiler is not None and self.compiler.awaiting_owner(view, project_id, design)):
                 todo_reviews.append((design.entity_id, design_digest, self._author(u, design)))
             accepted = {p.data.get("adr") for p in _records(view, ADR_ACCEPTANCE, project_id)}
             adrs = [p.entity_id for p in _records(view, ADR, project_id)
@@ -974,7 +996,10 @@ class DesignStageController:
         if gap is not None:
             done.append(self._capability_gap(project_id, *gap))
         if checks_due:
-            register_arch_checks(self.engine, project_id, idempotency_key=f"checks:{design.entity_id}:{design_digest}")
+            # the version too: a record that returns to an earlier content (SR-25 selection, a repeated submission) needs
+            # its checks registered again, and the earlier key would only answer with the earlier registration
+            register_arch_checks(self.engine, project_id,
+                                 idempotency_key=f"checks:{design.entity_id}:{design.version}:{design_digest}")
             done.append(f"architecture checks registered {design.entity_id}")
         return done
 
