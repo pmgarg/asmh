@@ -27,6 +27,7 @@ STAKEHOLDER_CLASSES = ("end_user", "administrator", "support", "security", "oper
 MAP_STATUSES = ("CONSULTED", "SIMULATED", "NOT_APPLICABLE")
 MAX_ROUNDS = 3
 
+CriterionCheck = Callable[[Mapping[str, Any]], "str | None"]
 Refiner = Callable[[list[dict[str, Any]], list[str]], list[dict[str, Any]]]
 
 
@@ -34,9 +35,10 @@ def _norm(s: str) -> str:
     return " ".join(str(s).lower().split())
 
 
-def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | None = None, *,
+              criterion_check: CriterionCheck | None = None) -> dict[str, Any]:
     """One deterministic review pass over requirement drafts (proposal bodies or entity data) and the elicitation
-    report. Returns the K5 elicitation-report `review` verdicts with findings (without the round count)."""
+    report. `criterion_check`: a further check of each criterion this plane deploys (phase 2: status_only_problem). Returns the K5 elicitation-report `review` verdicts with findings (without the round count)."""
     f = {"unambiguity": [], "completeness": [], "consistency": [], "testability": []}
     seen_titles: dict[str, str] = {}
     by_trigger: dict[tuple[str, str], tuple[str, str]] = {}
@@ -45,6 +47,9 @@ def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | N
         crit = r.get("acceptance_criteria") or []
         for e in lint_criteria(crit):
             (f["unambiguity"] if "vague" in e else f["testability"]).append(f"{rid} {e}")
+        for k, c in enumerate(crit, 1):
+            if criterion_check is not None and (why := criterion_check(c)):
+                f["testability"].append(f"{rid} AC{k}: {why}")
         stmt = _norm(r.get("statement", ""))
         vague = [w for w in VAGUE if f" {w} " in f" {stmt} "]
         if vague and not any(ch.isdigit() for ch in stmt):
@@ -80,7 +85,8 @@ def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | N
 
 
 def review_rounds(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | None = None, *,
-                  refine: Refiner | None = None, max_rounds: int = MAX_ROUNDS) -> tuple[dict[str, Any], list[dict]]:
+                  refine: Refiner | None = None, max_rounds: int = MAX_ROUNDS,
+                  criterion_check: CriterionCheck | None = None) -> tuple[dict[str, Any], list[dict]]:
     """FR-RQ-07: review, refine, re-review, at most `max_rounds` refinements (default 3, configurable 0..3 per K5).
     Returns (review record for the elicitation report, final drafts). What still fails goes to the human with the
     findings; the review never claims PASS for a check it did not pass."""
@@ -88,11 +94,11 @@ def review_rounds(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any]
         raise ValidationError(f"max_rounds must be 0..{MAX_ROUNDS}")
     cur = [thaw(d) for d in drafts]
     rounds = 0
-    res = check_set(cur, report)
+    res = check_set(cur, report, criterion_check=criterion_check)
     while res["findings"] and refine is not None and rounds < max_rounds:
         cur = [thaw(d) for d in refine(cur, list(res["findings"]))]
         rounds += 1
-        res = check_set(cur, report)
+        res = check_set(cur, report, criterion_check=criterion_check)
     return {"rounds": rounds, **res}, cur
 
 

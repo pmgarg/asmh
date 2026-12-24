@@ -65,7 +65,7 @@ from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_
                            QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem,
                            task_trajectory_reasons)
 from asmh.req.api import proposal_committers as req_committers
-from asmh.req.api import spec_binding
+from asmh.req.api import spec_binding, status_only_problem
 from asmh.req.api import recovery_consultation
 from asmh.research.api import proposal_committers as research_committers, research_resolved
 from asmh.sched.phase2_research import compose_research
@@ -1066,6 +1066,7 @@ class ControlPlane:
             from asmh.sched.phase2 import Phase2
             self.phase2 = Phase2(self)
             self.requirements.constraint_intake = self.phase2.constraints.propose
+            self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}

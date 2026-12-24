@@ -55,6 +55,45 @@ def lint_criterion(c: Mapping[str, Any], label: str = "criterion") -> list[str]:
     return errs
 
 
+# Phase 2: the design compiler gives every criterion a protected test of its own, and the controller refuses a test that
+# passes on a product that does nothing (asmh.verify.test_analysis NULL_CANDIDATES: the same status for every call, with
+# an empty body). A criterion that states no more than such a status can never have an accepted test: P07 never opens.
+EMPTY_PRODUCT_CODES = frozenset({"200", "404", "500"})          # test_status_only_criteria pins it to NULL_CANDIDATES
+_FILLER = frozenset("""a an the and or of to with by for from in is are be will shall should must it its that this then http
+https status code codes response responses respond responds responded answer answers answered reply replies return returns
+returned give gives get gets receive receives received send sends sent client clients caller callers user service server
+api endpoint request requests success successful successfully succeeds ok internal error not found""".split())
+_IDLE = frozenset("""a an the and is are has have been it service server api app application product program process system
+client clients user running run started start starts up ready available deployed installed launched healthy reachable
+listening online normally any no state given with exists http""".split())
+_TOKENS = re.compile(r"[a-z0-9_$./{}\[\]\"'=:?&%-]+")
+_VERB = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
+_REQUEST = re.compile(r"\brequests?\b|\bcalls?\b", re.I)
+_MORE_STEPS = re.compile(r"\b(?:then|after|before|again|twice|second|repeat\w*|and\s+(?:sends?|calls?|requests?))\b", re.I)
+
+
+def status_only_problem(c: Mapping[str, Any]) -> str | None:
+    """Why no protected test of this criterion alone can tell the product from an empty one (None: one can). Only when
+    ALL hold: the Then names nothing but a status an empty product also answers (or bare success); the Given names no
+    state, setting or value; the When is one request. A body, a header, another status, a stated precondition or a
+    second step is something to test, and the criterion is accepted. Deterministic; it judges no wording."""
+    given, when, then = (str(c.get(k) or "") for k in ("given", "when", "then"))
+    said = [t.strip(".'\"") for t in _TOKENS.findall(then.lower())]
+    codes = {t for t in said if re.fullmatch(r"[1-5]\d\d", t)} | ({"200"} if "2xx" in said else set())
+    rest = [t for t in said if t and t not in _FILLER and t not in codes and t != "2xx"]
+    success = bool({"ok", "success", "successful", "successfully", "succeeds"} & set(said))
+    if rest or not (codes or success) or not codes <= EMPTY_PRODUCT_CODES:
+        return None
+    if any(t.strip(".'\"") not in _IDLE and not re.fullmatch(r"[\w-]+\.(?:py|sh)", t.strip(".'\""))
+           for t in _TOKENS.findall(given.lower()) if t.strip(".'\"")):
+        return None
+    if len(_VERB.findall(when) or _REQUEST.findall(when)) > 1 or _MORE_STEPS.search(when):
+        return None
+    return (f"the Then clause names only {'HTTP ' + ', '.join(sorted(codes)) if codes else 'success'}, which a product that "
+            "does nothing answers too, so no protected test of it can be accepted: name what else is observable (the "
+            "response body, a header, stored state), or state in the Given what the product must already do or hold")
+
+
 def lint_criteria(criteria: Iterable[Mapping[str, Any]]) -> list[str]:
     crit = list(criteria)
     if not crit:

@@ -262,6 +262,12 @@ COMPILED_ORDER_RULE = (
     "its own interfaces call, unless it builds that interface itself or it is implemented already."
     if RUNTIME_PHASE >= 2 else "")
 
+# Phase 2: every criterion gets a protected test of its own (asmh.req.linter.status_only_problem refuses the others)
+STATUS_CRITERION_RULE = (
+    "Every criterion is verified by its own test, which must fail on a product that does nothing. A Then that names only "
+    "a status such a product also answers (\"HTTP 200\") is refused: name the body, a header or the stored state too, or "
+    "state in the Given what the product must already do or hold.\n" if RUNTIME_PHASE >= 2 else "")
+
 # Phase 2 (S2.7.8, LLD C10.19): a criterion several interfaces realise
 REALISATION_RULE = (
     "\nA criterion several interfaces realise is JOINT: each of them must provide it. When the design offers several ways "
@@ -344,7 +350,7 @@ DELIVERABLES: dict[str, str] = {
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
-                   + CONSTRAINT_RULE,
+                   + STATUS_CRITERION_RULE + CONSTRAINT_RULE,
     "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "
