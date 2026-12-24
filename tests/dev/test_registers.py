@@ -866,30 +866,63 @@ def _probe_http_timing():
 
 def _probe_cxx_profile_check():
     """Owner decision 7: a mandatory C++ check passes only when the build, the own suite and every protected test ran under the check,
-    nothing was reported and every compiled unit and installed file shows it."""
+    nothing was reported, every compiled unit and installed file shows it, and the recorded preprocessor output of every compilation
+    shows the same code with and without the check's switches (review 4, FV2)."""
+    import gzip
+    import shutil
+    import tempfile
     from contextlib import contextmanager
+    from pathlib import Path
     from types import SimpleNamespace as NS
     from asmh.verify import cxx_profile as X
     flag = X.INSTRUMENT[X.ASAN]["flag"]
 
     def outcome(built=True, own="PASS", protected="PASS", reports=(), units=f"DW_AT_producer : GNU C++ {flag}", bare=b"", code=0,
-                check=X.ASAN):
+                check=X.ASAN, record=None):
+        top = Path(tempfile.mkdtemp(prefix="asmh-probe-"))
+        (top / "src").mkdir()
+        (top / "src/a.cpp").write_text("int a;\n")
+        taken = []
+
+        def take_records(last=False):
+            """The first call gives the build's one compilation, as the recorder writes it; the suite then compiles nothing."""
+            taken.append(top / f"cc-{len(taken)}")
+            taken[-1].mkdir()
+            if len(taken) > 1:
+                return taken[-1]
+            text = '# 0 "/src/a.cpp"\n# 1 "/src/a.cpp"\nint a;\n'
+            rec = {"cwd": b"/out\n", "args": b"/usr/libexec/gcc/x86_64-linux-gnu/13/cc1plus\0/src/a.cpp\0", "status": b"0\n", "read": b"0\n0\n",
+                   "names": b"", "real": b"", "files": b"", "on.gz": gzip.compress(text.encode()), "off.gz": gzip.compress(text.encode()),
+                   **(record or {})}
+            if any(v is not None for v in rec.values()):
+                (taken[-1] / "r.1").mkdir()
+            for n, v in rec.items():
+                if v is not None:
+                    (taken[-1] / "r.1" / n).write_bytes(v)
+            return taken[-1]
         text = f"<1> {units}\n<1> DW_AT_name : /src/a.cpp\n<1> DW_AT_comp_dir : /out\n" if units else ""
 
         def run(cmd, _mounts, timeout):
             return NS(returncode=code, stdout=text.encode() if cmd[-1] == X._UNITS else bare)
         files = [NS(name=r) for r in reports]
         ses = NS(build=lambda: (built, "why", None), own_tests=lambda: (own, None, "", {}), protected=lambda _b: (protected, None, ""),
-                 _sb=NS(_run=run, log=[{"observation": {}}], _work=NS(__truediv__=None)))
+                 _sb=NS(_run=run, take_records=take_records, log=[{"observation": {}}], _work=NS(__truediv__=None)))
         ses._sb._work = type("Work", (), {"__truediv__": lambda _s, _n: NS(iterdir=lambda: list(files))})()
 
         @contextmanager
         def opened(*_a, **_k):
             yield ses
-        return X.run_check(check, NS(open=opened), NS(files={"a.cpp": b""}, root="/nonexistent"), NS(native={}, timeout_s=1), {"t_1": b""})["outcome"]
+        try:
+            return X.run_check(check, NS(open=opened), NS(files={"a.cpp": b"int a;\n"}, root=str(top / "src")), NS(native={}, timeout_s=1), {"t_1": b""})["outcome"]
+        finally:
+            shutil.rmtree(top)
 
     assert outcome() == "PASS"
-    cases = {"not built": {"built": False}, "own suite failed": {"own": "FAIL"}, "own suite without a result": {"own": None},
+    other = gzip.compress(b'# 0 "/src/a.cpp"\n# 1 "/src/a.cpp"\nint b;\n')
+    fields = ("cwd", "args", "status", "read", "names", "real", "files", "on.gz", "off.gz")
+    cases = {"no record": {"record": dict.fromkeys(fields)}, "the check changes the code": {"record": {"off.gz": other}},
+             "a record without its text": {"record": {"on.gz": None}}, "a compilation that did not end": {"record": {"status": None}},
+             "another compiler": {"record": {"args": b"/src/cc1plus\0"}}, "not built": {"built": False}, "own suite failed": {"own": "FAIL"}, "own suite without a result": {"own": None},
              "protected failed": {"protected": "FAIL"}, "protected without a result": {"protected": "UNVERIFIABLE"}, "a report": {"reports": ("r.1",)},
              "no compiled unit": {"units": ""}, "compiled without the check": {"units": "DW_AT_producer : GNU C++"},
              "a bare installed file": {"bare": b"/opt/product/lib.so"}, "the reader failed": {"code": 1}}
