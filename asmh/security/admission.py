@@ -41,6 +41,8 @@ def verified_policy(document: Mapping[str, Any]) -> dict[str, Any]:
     if len(act) != 1:
         raise PolicyDenied(f"exactly one ACTIVE {POLICY_KEY} required in the approved-policy register")
     entry = act[0]
+    if not entry.get("approved_by") or not entry.get("decision_ref"):
+        raise PolicyDenied(f"the register names no owner decision for {entry['policy_id']}")
     if not isinstance(document, Mapping) or document.get("policy_id") != entry["policy_id"]:
         raise PolicyDenied(f"admission policy must be the ACTIVE {entry['policy_id']}")
     if record_digest(dict(document)) != entry["digest"]:

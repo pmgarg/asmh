@@ -1,0 +1,14 @@
+{
+ "format": "asmh-dependency-deployment/1",
+ "admission_policy": "/srv/asmh/checkout/governance/policies/asmh-dependency-admission-v5.json",
+ "wheelhouse": "/srv/asmh/wheelhouse",
+ "licence_profile": "COMMERCIAL_SAAS",
+ "registries": {
+  "pypi": {"pypi.org": {"api": "https://pypi.org", "artefact_hosts": ["files.pythonhosted.org:443"], "provenance": "pep740"}},
+  "other": {"github.com": {"api": "https://api.github.com", "artefact_hosts": ["codeload.github.com:443"]}}
+ },
+ "source_archives": [
+  {"repository": "simdjson/simdjson-data", "commit": "a5b13babe65c1bba7186b41b43d4cbdc20a5c470",
+   "tree": "fc6af76991a30db8d897b7c658a4d6af1aebcd1a", "sha256": "sha256:aa5c4e199d05730116f3c9664a1897a75fde30dd9236334800eb83b08c6aba70"}
+ ]
+}

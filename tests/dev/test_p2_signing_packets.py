@@ -127,6 +127,10 @@ def test_the_next_admission_policy_counts_only_once_the_register_names_it(monkey
     (tmp_path / "contracts").mkdir()
     (tmp_path / "contracts/approved-policies.json").write_text(json.dumps(reg))
     monkeypatch.setattr(A.resources, "files", lambda _pkg: tmp_path)
+    with pytest.raises(PolicyDenied, match="names no owner decision"):                              # the entry as drafted, not yet approved
+        A.verified_policy(v5)
+    entry.update(approved_by="TEST owner", decision_ref="TEST")
+    (tmp_path / "contracts/approved-policies.json").write_text(json.dumps(reg))
     assert A.verified_policy(v5) == v5
     for bad in (V4, {**v5, "source_archives": {**v5["source_archives"], "decided_by": "reviewer"}}):
         with pytest.raises(PolicyDenied):
