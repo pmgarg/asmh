@@ -55,15 +55,17 @@ Pair bounds(const std::vector<double>& xs) {
 """,
     "build.sh": """#!/bin/sh
 set -eu
+src="$PWD"
+cd "$ASMH_BUILD_OUT"
 mkdir -p build/pkg/lib build/pkg/include/seed dist
-g++ -O2 -g -std=c++17 -fPIC -shared -Iinclude -Wl,-soname,libseed.so.1 -o build/pkg/lib/libseed.so.1 src/seed.cpp
+g++ -O2 -g -std=c++17 -fPIC -shared -I"$src"/include -Wl,-soname,libseed.so.1 -o build/pkg/lib/libseed.so.1 "$src"/src/seed.cpp
 ln -sf libseed.so.1 build/pkg/lib/libseed.so
-cp include/seed/seed.hpp build/pkg/include/seed/
+cp "$src"/include/seed/seed.hpp build/pkg/include/seed/
 tar -czf dist/seed.tar.gz -C build/pkg lib include
 """,
     "install.sh": """#!/bin/sh
 set -eu
-if [ -n "${ARTIFACT:-}" ]; then tar -xzf "$ARTIFACT" -C "$PREFIX"; else cp -R "$DEV_TREE/build/pkg/." "$PREFIX/"; fi
+if [ -n "${ARTIFACT:-}" ]; then tar -xzf "$ARTIFACT" -C "$PREFIX"; else cp -R "$DEV_BUILD/build/pkg/." "$PREFIX/"; fi
 """,
 }
 _HPP, _CPP, _BUILD = "include/seed/seed.hpp", "src/seed.cpp", "build.sh"
