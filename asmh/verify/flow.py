@@ -204,6 +204,7 @@ class VerificationController:
     # counted durably per task; at the bound its project is held and the owner escalated once, and the task is not
     # verified until the owner releases it. None: waits are reported only (the old behaviour)
     waits: Any = None
+    phase: int = 1                # the control plane's deployed phase: which verification routes exist
     checkpoint_report: list = field(default_factory=list, init=False, repr=False)
     # cp22 Fverify-07: project id -> fn() -> why the project's verification environment is not its pinned one (None:
     # it is), registered by each project's plane (EnvironmentCurrency.problem). A T12 refused while the environment
@@ -271,7 +272,7 @@ class VerificationController:
             raise PolicyDenied(f"verification refused: {mismatch} (Fverify-02: the committed set is verified, "
                                "never a caller's)")
         unrouted = current_unrouted(self.engine, pid, committed if committed is not None
-                                    else [e.get("id") for e in expected])
+                                    else [e.get("id") for e in expected], phase=self.phase)
         if unrouted:
             # CP22-05: re-checked here from committed state whoever built the job (no alternate route): refused before
             # any attempt or verifier call; the worker takes the bounded refusal route (_verification_error)

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Iterable, Mapping
@@ -126,6 +127,49 @@ def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS) -
             continue
         out.append(Mutant(f"M{n:03d}", path, line, op, desc, src + "\n"))
     return out
+
+
+CXX_SOURCES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl")
+CXX_NOT_PRODUCT = frozenset({"test", "tests", "testing", "benchmark", "benchmarks", "example", "examples", "fuzz", "third_party",
+                             "thirdparty", "external", "vendor", "dependencies"})
+# text no mutation may touch: comments, literals and preprocessor lines (with their continuations)
+_CXX_OPAQUE = re.compile(r'//[^\n]*|/\*.*?\*/|R"([^()\\\s]{0,16})\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|'
+                         r"'(?:\\.|[^'\\\n])+'|^[ \t]*#(?:\\\n|[^\n])*", re.S | re.M)
+# binary operators only where both sides are spaced (so templates, references, pointers, signs and iterators are left alone)
+_CXX_SITES = re.compile(r"(?<=[\w)\]] )(?P<op>&&|\|\||==|!=|<=|>=|<|>|\+|-|\*|/|%)(?= [\w(!-])|(?P<bool>\b(?:true|false)\b)|"
+                        r"(?P<int>(?<![\w.'])\d+(?![\w.']))")
+_CXX_OPS = {"&&": ("LCR", "||"), "||": ("LCR", "&&"), "==": ("ROR", "!="), "!=": ("ROR", "=="), "<": ("ROR", "<="), "<=": ("ROR", "<"),
+            ">": ("ROR", ">="), ">=": ("ROR", ">"), "+": ("AOR", "-"), "-": ("AOR", "+"), "*": ("AOR", "/"), "/": ("AOR", "*"),
+            "%": ("AOR", "*")}
+
+
+def cxx_product_source(path: str) -> bool:
+    p = PurePosixPath(path)
+    return p.suffix in CXX_SOURCES and not CXX_NOT_PRODUCT & {x.lower() for x in p.parts[:-1]} and not is_test_file(path)
+
+
+def generate_cxx_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS) -> list[Mutant]:
+    """Deterministic first-order mutants of the product's C and C++ sources (path -> source): one operator, boolean or integer
+    literal changed in the text, outside comments, literals and preprocessor lines. The text is not parsed, so a mutant may not
+    compile; the caller builds each one and does not count those. At most ``max_mutants``, evenly spaced over all sites."""
+    if type(max_mutants) is not int or max_mutants < 1:
+        raise ValueError("max_mutants must be a positive integer")
+    sites = []
+    for path in sorted(files):
+        if not cxx_product_source(path):
+            continue
+        src = files[path]
+        masked = _CXX_OPAQUE.sub(lambda m: "".join("\n" if c == "\n" else "\0" for c in m.group(0)), src)
+        for m in _CXX_SITES.finditer(masked):
+            old = m.group(0)
+            op, new = _CXX_OPS[old] if m.group("op") else ("BCR", "false" if old == "true" else "true") if m.group("bool") \
+                else ("CRP", str(int(old) + 1))
+            sites.append((path, m.start(), old, op, new))
+    if len(sites) > max_mutants:
+        step = len(sites) / max_mutants
+        sites = [sites[int(k * step)] for k in range(max_mutants)]
+    return [Mutant(f"M{n:03d}", path, files[path].count("\n", 0, at) + 1, op, f"{old} -> {new}",
+                   files[path][:at] + new + files[path][at + len(old):]) for n, (path, at, old, op, new) in enumerate(sites)]
 
 
 @dataclass(frozen=True)

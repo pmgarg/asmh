@@ -511,7 +511,7 @@ class DesignStagePredicates:
         conf = configuration_problems(comp) + setting_reference_problems(ctx.view, pid, comp)
         if conf:
             return False, "startup settings not verifiable (CR-0020): " + "; ".join(conf)
-        gaps = capability_gaps(comp, criteria_texts=approved_criterion_texts(ctx.view, pid))
+        gaps = capability_gaps(comp, criteria_texts=approved_criterion_texts(ctx.view, pid), phase=self.phase)
         if gaps:     # CR-0022 condition 12: escalated to the owner by the design stage controller, never design rework
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
@@ -696,7 +696,8 @@ MAX_REWORK = 2          # CR-0016 (APPROVED 2026-12-15): rework tasks per stage 
 CAPABILITY_GAP_RECORD = "verifier_capability_gap"   # CR-0022 condition 12: one per (project, design record digest)
 
 
-def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
+def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any],
+                    phase: int = 1) -> list[str]:
     """CR-0022 condition 12 (owner, 2026-12-17): the reasons of every test obligation of the design that NO verifier
     route can observe (D's capability register), except an obligation naming no interface of the design (a design
     defect the design checks refuse; reason code ROUTE_UNRESOLVED). Each is a verifier capability gap: the design stage
@@ -710,7 +711,8 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
     # CP22 cold review C1-08: the design defect is recognised by the reason's CODE, never by a phrase in its text (a
     # reason embeds design-authored text such as a trigger ref); a reason without a code is a gap (fail closed)
     return [str(why) for _, (route, why) in sorted(verify_api.design_routes(compilation,
-                                                                            criteria_texts=criteria_texts).items())
+                                                                            criteria_texts=criteria_texts,
+                                                                            phase=phase).items())
             if route is None and why and not verify_api.design_defect(why)]
 
 
@@ -856,7 +858,7 @@ class DesignStageController:
     def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None,
                  escalate: Callable[[str, Mapping[str, Any]], Any] | None = None, waits: Any = None,
                  compiler: Any = None,
-                 before: Callable[[str], list[str]] | None = None):
+                 before: Callable[[str], list[str]] | None = None, phase: int = 1):
         """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
         a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing.
         `waits` (checkpoint 23 pass 2 Fruntime-02): the plane's WaitBounds. A stage whose rework is spent, or whose
@@ -866,6 +868,7 @@ class DesignStageController:
         ESCALATED (as before: nothing asks the owner)."""
         self.engine, self.approvals, self.clock, self.escalate = engine, approvals, clock, escalate
         self.waits = waits
+        self.phase = phase                 # the plane's deployed phase: which verification routes exist
         self.compiler = compiler           # phase 2: C10 (asmh.sched.phase2_design.DesignCompiler); None in phase 1
         self.before = before                    # phase 2: the C09 research plane's step (asmh.sched.phase2_research)
         self.requested_by = dict(requested_by or DESIGN_CONTROLLER)
@@ -971,7 +974,8 @@ class DesignStageController:
                 # CR-0022 condition 12: obligations of the current design no verifier route can observe are a
                 # capability gap of the VERIFIER, escalated once per design digest; no rework task is opened for them
                 comp_now, _ = compilation_of(design)
-                gaps = capability_gaps(comp_now, criteria_texts=approved_criterion_texts(view, project_id))
+                gaps = capability_gaps(comp_now, criteria_texts=approved_criterion_texts(view, project_id),
+                                       phase=self.phase)
                 gid = capability_gap_id(project_id, design_digest) if gaps else None
                 if gaps and view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,

@@ -269,3 +269,11 @@ from asmh.verify.abi_qualification import (run_qualification as run_abi_qualific
                                            suite_digest as abi_suite_digest, tool_identity)
 __all__ += ["ABI_CLASS", "ABI_TOOL", "AbiAnalyzer", "analyze_library_change", "run_abi_qualification", "abi_suite_digest",
             "tool_identity"]
+
+# S2.7.4: native (C and C++) products in the verifier, and protected tests the controller's test host runs
+from asmh.verify.capabilities import TEST_HOST_CHECK, native_library  # noqa: E402
+from asmh.verify.native_verify import NATIVE_PHASE, NativeToolchain, VerifierEnvironment  # noqa: E402
+from asmh.verify.testhost_tests import EXAMPLE as TESTHOST_EXAMPLE, LANGUAGE as TESTHOST_LANGUAGE  # noqa: E402
+
+__all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_EXAMPLE", "TESTHOST_LANGUAGE", "TEST_HOST_CHECK", "VerifierEnvironment",
+            "native_library"]
