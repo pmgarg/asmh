@@ -305,20 +305,30 @@ def _project_of(ctx: GuardContext) -> str:
     return ctx.entity.entity_id if ctx.machine == "project" else ctx.command.project_id
 
 
-def _claims(view, project_id: str, now: datetime) -> dict[str, str]:
+CLAIM_ORDER = ("SUPPORTED", "CONTESTED")                 # best first; every other status is no support
+
+
+def _claims(view, project_id: str, now: datetime, refs: Iterable[str] = ()) -> dict[str, str]:
     """Claim statuses are derived (SR-12; agents may set only PROPOSED). Before the C09 pipeline derives them, a
     ledger's statuses count only when an expert's GRANTED REVIEW binds the ledger's current digest; otherwise every
     claim in it is PROPOSED. Phase 2: they also count when the research controller derived exactly this ledger content
-    from an APPLIED independent claim check (record:claim_check, written only by that controller)."""
+    from an APPLIED independent claim check (record:claim_check, written only by that controller).
+    Claim ids are unique in one ledger only. An id that several ledgers define means the claim of the ledgers named in `refs`
+    (the ADR's evidence_refs), and of those, or of all when none is named, the WORST status counts: a contested claim is never
+    read as the supported one of another research task."""
     out: dict[str, str] = {}
+    named: dict[str, str] = {}
+    worst = lambda a, b: b if a is None else max(a, b, key=lambda s: CLAIM_ORDER.index(s) if s in CLAIM_ORDER else 9)   # noqa: E731
     checked = {(c.data.get("ledger_id"), c.data.get("applied_ledger_digest")) for c in _records(view, "claim_check", project_id)
                if c.data.get("status") == "APPLIED"}
     for led in _records(view, CLAIM_LEDGER, project_id):
         reviewed = granted_on(view, project_id, "REVIEW", led.entity_id, content_digest(led.data), now) is not None \
             or (led.entity_id, record_digest(thaw(led.data).get("ledger"))) in checked
         for c in thaw(led.data).get("ledger", {}).get("claims", []):
-            out[c.get("id")] = c.get("status") if reviewed else "PROPOSED"
-    return out
+            st = c.get("status") if reviewed else "PROPOSED"
+            for d in (out, named) if led.entity_id in refs else (out,):
+                d[c.get("id")] = worst(d.get(c.get("id")), st)
+    return {**out, **named}
 
 
 def _adr_body(p) -> dict:
@@ -331,7 +341,8 @@ def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
     plans = _records(view, RESEARCH_PLAN, project_id)
     level = max([int(thaw(p.data).get("plan", {}).get("level", 0) or 0) for p in plans] or [0])
     risk = granted_on(view, project_id, "RISK_ACCEPTANCE", adr.entity_id, content_digest(adr.data), now) is not None
-    errs = sr04_adr(dict(body, status="ACCEPTED", research_level=level), _claims(view, project_id, now), risk)
+    errs = sr04_adr(dict(body, status="ACCEPTED", research_level=level), _claims(
+        view, project_id, now, {str(r.get("id")) for r in body.get("evidence_refs") or ()}), risk)
     for r in body.get("evidence_refs") or []:
         found = None
         for rt in (RESEARCH_PLAN, CLAIM_LEDGER, INTERFACE_CONTRACT, COMPARISON):

@@ -49,6 +49,13 @@ TERMINAL_TASK = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALID
 TERMINAL_RUN = frozenset({"COMPLETED", "FAILED", "EXPIRED", "CANCELLED", "SUPERSEDED", "REJECTED"})
 LIVE_RUN = frozenset({"RUNNING", "RESUMING"})
 EXPERT_ROUTE = "EXPERT_REVIEW"
+STATUS_RULE = {
+    "SUPPORTED": "SUPPORTED by the independent check, may be used as a fact",
+    "CONTESTED": "CONTESTED, eligible evidence disagrees: never state it as a fact; where you rely on it, label it contested",
+    "CONTRADICTED": "CONTRADICTED by the evidence: do not rely on it",
+    "UNSUPPORTED": "UNSUPPORTED, no eligible evidence: do not rely on it",
+    "SOURCE_UNAVAILABLE": "SOURCE_UNAVAILABLE, not checkable: do not rely on it",
+    "PROPOSED": "PROPOSED, not checked yet: do not rely on it"}
 PASSAGE_WINDOW = 1500                     # characters of the snapshot shown around a quote
 
 
@@ -546,6 +553,37 @@ class ResearchPlane:
         extra = [("claim-check-report", R.as_model_input(R.FetchedSource(
             rep["report"]["body_digest"], "", "", rep["report"]["body_digest"], "", "text/plain", text)))] if text else []
         return [*extra, ("claim-check", json.dumps(body, indent=1, ensure_ascii=False)), ("claim-check-passages", "\n\n".join(passages))]
+
+    def findings(self, task: Mapping[str, Any]) -> list[tuple[str, str]]:
+        """(ref, text) context of a task that builds on research (FR-RS-02, FR-RS-06; C09.5 "the writer may only cite SUPPORTED
+        claims as facts and must label CONTESTED ones"): one item per research task it depends on; for DESIGN, per research
+        task of the project. Outside the envelope stand only the controller's words: outcome, claim ids and the status the
+        independent check gave them. Statements, quotes and a resolution are the research agent's and the web's: data. Every
+        claim is named, contested ones first, whatever its status: a contested or refused claim is never left out silently."""
+        pid, kind = str(task.get("project_id")), task.get("kind")
+        if kind == "VERIFICATION_JOB":
+            return []
+        named = {str(d) for d in task.get("depends_on") or ()}
+        out = []
+        for t in self._research_tasks(pid):
+            if t.data.get(R.RESEARCH_OF) or t.entity_id == task.get("id") or not (kind == "DESIGN" or t.entity_id in named):
+                continue
+            led, _ = self.ctl.ledger(self.ctl.control(pid, t.entity_id)["ledger_id"])
+            claims = sorted((led or {}).get("claims") or (), key=lambda c: (c["status"] != "CONTESTED", c["status"] != "CONTRADICTED"))
+            urls = {s["source_id"]: (s.get("identity") or {}).get("url") for s in (led or {}).get("sources") or ()}
+            by: dict[str, list[str]] = {}
+            for c in claims:
+                by.setdefault(c["status"], []).append(c["id"])
+            body = json.dumps({"question": t.data.get("objective"), "claims": [
+                {**{k: c[k] for k in ("id", "status", "statement", "materiality", "resolution") if c.get(k)},
+                 **{side: [{"url": urls.get(p["source_id"]), "quote": p.get("quote")} for p in c.get(side) or ()]
+                    for side in ("supporting", "contradicting") if c.get(side)}} for c in claims]}, indent=1, ensure_ascii=False)
+            dg = record_digest(led or {})
+            text = [f"Research evidence of task {t.entity_id}: outcome {self.ctl.outcome(pid, t.entity_id)}.",
+                    *(f"- {STATUS_RULE[s]}: {', '.join(i)}" for s, i in by.items())]
+            out.append((f"research-findings/{t.entity_id}", "\n".join(text if claims else [*text, "- It has no claim: it settles nothing."])
+                        + ("\n" + R.as_model_input(R.FetchedSource(dg, "", "", dg, "", "text/plain", body)) if claims else "")))
+        return out
 
     def committers(self) -> dict[str, Callable]:
         def claim_verdict(ctx: Any) -> dict[str, Any]:

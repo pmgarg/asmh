@@ -592,6 +592,7 @@ class ResearchController:
         stated = {c["id"]: c.get("statement") or "" for c in ledger.get("claims") or []}
         over = [s["text"][:60] for s in statements if s.get("material") and s.get("kind", "FACT") == "FACT"
                 and s.get("verdict") == "SUPPORTED" and not Q.stated(s["text"], stated.get(s.get("matched_claim"), ""))]
+        over += self._silent_conflicts(rep, ledger, statements)
         if over:                                      # a number the claim does not state is not supported by it (R5)
             audit = {"status": "FAIL", "unsupported": list(audit["unsupported"]) + over}
         self._put(REPORT, r.entity_id, {"report": rep, "status": "AUDITED", "task_id": task_id,
@@ -601,6 +602,17 @@ class ResearchController:
                                         "audit": dict(audit, by=dict(CONTROLLER)),
                                         "audit_claims_digest": S.report_claims_digest(audited, ledger)},
                   project_id, CONTROLLER, f"{key}:audit")
+
+    @staticmethod
+    def _silent_conflicts(report: Mapping, ledger: Mapping, statements: Iterable[Mapping]) -> list[str]:
+        """FR-RS-06 "contradicting evidence shall be recorded and resolved or reported", C09.5 "must label CONTESTED ones":
+        a contested or contradicted claim needs its resolution text in the ledger or a statement of the report that labels it
+        contested; a contested claim the report cites needs that label whatever its resolution says."""
+        labelled = {s.get("matched_claim") for s in statements if s.get("verdict") == "LABELLED_CONTESTED"}
+        cited = set(report.get("cited_claims") or ())
+        return [f"{c['id']} is {c['status']} and the report neither labels nor resolves it" for c in ledger.get("claims") or ()
+                if c.get("status") in ("CONTESTED", "CONTRADICTED") and c["id"] not in labelled
+                and (c["id"] in cited or not str(c.get("resolution") or "").strip())]
 
     def audit_pass(self, project_id: str, task_id: str) -> bool:
         """The LATEST report is audited PASS against its current version and the claim content it relied on."""

@@ -403,6 +403,7 @@ class PiTrial:
                                    candidate_disk=candidate_disk,                   # CR-0022, once D composes it
                                    claim_check_items=getattr(getattr(cp, "phase2_research", None),   # phase 2 (C09.5)
                                                              "claim_check_items", None),
+                                   research_findings=getattr(getattr(cp, "phase2_research", None), "findings", None),
                                    source_texts=getattr(getattr(cp, "design_compiler", None),        # phase 2 (C10.2)
                                                         "source_texts", None))
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),

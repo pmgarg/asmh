@@ -98,7 +98,7 @@ class Plane:
                                                    for o in ("o1", question)], actor=IF.SVC, idempotency_key="plan-2")
         PlannerAdmission(self.p.eng, self.p.leases).submit(
             planner.entity_id, planner.data["lease_token"],
-            {"objectives": ["o1", question], "add_tasks": [res, {**IF.build_item(rid), "depends_on": ["res-1"]}], "remove_task_ids": []},
+            {"objectives": ["o1", question], "add_tasks": [res, {**IF.build_item(rid), "depends_on": ["res-1"], "budget": dict(IF.BUDGET)}], "remove_task_ids": []},
             idempotency_key="g1")
         return self.p.task_of("RESEARCH").entity_id, self.p.task_of("IMPLEMENTATION").entity_id
 

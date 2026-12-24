@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -307,12 +308,12 @@ def pi(plane, tmp_path, pi_image, monkeypatch):  # noqa: F811
     model = ScriptedModel(tmp_path / "model" / "model.sock", [])
     made = []
 
-    def make(net, bind=None, plane_kw=None, **research):
+    def make(net, bind=None, plane_kw=None, policy=None, **research):
         holder = {}
         t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], require_qualification=False,
-                    clock=lambda: holder["f"].p.clock.at if holder else IF.Clock().at)
+                    clock=lambda: holder["f"].p.clock.at if holder else datetime.now(timezone.utc))   # probes are as old
         made.append(t)
-        f = holder["f"] = plane(settings(transport=net, **research), **t.control_plane_kwargs(), **(plane_kw or {}))
+        f = holder["f"] = plane(policy or settings(transport=net, **research), **t.control_plane_kwargs(), **(plane_kw or {}))
         t.bind(f.cp, model_gateway_for=f.cp.model_gateway_for(
                    ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
                    transports={ROUTE.name: ScriptedTransport(unix_transport(model.path))},

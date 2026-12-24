@@ -434,7 +434,8 @@ PHASE2_DELIVERABLES: dict[str, str] = {
                        "dependencies have accepted evidence. 3. `research_report.submit`, after plan and ledger are accepted: "
                        "it cites their `committed.id` as artifact ids (the controller writes the two digests; any valid digest "
                        "will do), its body is a file of at most 20000 characters, and every material statement in it must be "
-                       "backed by a claim of the ledger or labelled as a hypothesis or uncertainty.\n"
+                       "backed by a claim of the ledger or labelled as a hypothesis or uncertainty. When sources disagree, record "
+                       "both sides in the claim, say in its `resolution` how you weigh them, and call it contested in the report.\n"
                        "The plan check (LLD C09.2) refuses a plan unless: `plan.project_id` is this project; the subtasks "
                        "form a DAG whose `depends_on` name existing subtasks and never a subtask at the same `depth`; every "
                        "`depth` is at most 3; there is exactly one SYNTHESIS subtask, at the greatest depth; every subtask's "
@@ -807,9 +808,12 @@ class TaskContext:
                  test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
                  launch_configuration: bool = False, candidate_disk: bool = False,
                  claim_check_items: Callable[[Mapping[str, Any]], Any] | None = None,
+                 research_findings: Callable[[Mapping[str, Any]], Any] | None = None,
                  source_texts: Callable[[str], Any] | None = None):
         # phase 2: (CLAIM_CHECK job) -> [(ref, text)] of the ledger it was ordered for (asmh.sched.phase2_research)
         self.claim_check_items = claim_check_items
+        # phase 2: (task) -> [(ref, text)] the checked claims of the research a task builds on (FR-RS-02, FR-RS-06)
+        self.research_findings = research_findings
         # phase 2: (project id) -> [(cited PDF file, its text or None)] (asmh.sched.phase2_design, C10.2)
         self.source_texts = source_texts
         self.store, self.bundles, self.model_of = store, bundles, model_of
@@ -868,6 +872,8 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
+            if self.research_findings is not None and kind != "VERIFICATION_JOB":
+                items += [CandidateItem("RESEARCH_NOTE", ref, text, "SPEC", pinned=True) for ref, text in self.research_findings(task)]
             rework = self._rework(u, pid, kind, task)
             items += rework
             items += self._id_references(u, run, task, role, kind)

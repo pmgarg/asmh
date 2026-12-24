@@ -52,7 +52,9 @@ def _claims(view: Any, task: Mapping[str, Any], run_id: str) -> dict[str, str]:
     for led in _project_records(view, "record:claim_ledger", str(task.get("project_id"))):
         for c in (thaw(led.data).get("ledger") or {}).get("claims") or ():
             if isinstance(c, Mapping) and c.get("id"):
-                out[str(c["id"])] = f"{c.get('status', 'PROPOSED')}: {str(c.get('statement') or c.get('text') or '')[:80]}"
+                said = f"{c.get('status', 'PROPOSED')}: {str(c.get('statement') or c.get('text') or '')[:80]}"
+                n = str(c["id"])                       # the same id in several ledgers: an ADR names the ledger it means
+                out[n] = f"{out[n]} | in {led.entity_id}: {said}" if n in out else said
     return out
 
 
