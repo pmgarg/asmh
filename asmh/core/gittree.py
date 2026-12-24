@@ -150,6 +150,25 @@ def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[b
     return buf.getvalue(), tree, [p.decode("utf-8", "surrogateescape") for p, _m, _o in listing]
 
 
+def extract_tree(data: bytes, dest: Path, *, outside: bool = True) -> None:
+    """Write the files of a :func:`tree_archive` into ``dest`` with the tar ``data`` filter. A link that is absolute or leaves the tree is
+    refused (ValidationError: what the commit's author wrote, never a crash of the reader); ``outside=False`` leaves such links out instead,
+    for a reader that names what it did not get."""
+    def keep(m: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        try:
+            up = m.linkname.split("/")
+            if m.issym() and next((i for i, x in enumerate(up) if x != ".."), len(up)) > m.name.count("/"):
+                raise tarfile.LinkOutsideDestinationError(m, m.linkname)   # also one that comes back by the name ``dest`` happens to have
+            return tarfile.data_filter(m, path)
+        except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError) as e:
+            if outside:
+                raise ValidationError(f"the tree has a symbolic link that leaves it ({e}): keep every link inside the repository, or replace it "
+                                      "by the file") from None
+            return None
+    with tarfile.open(fileobj=io.BytesIO(data)) as t:
+        t.extractall(dest, filter=keep)
+
+
 def tar_tree_id(data: bytes, like: str) -> tuple[str, list[str]]:
     """(the git tree id, the file paths) of the tree a tar (as :func:`tree_archive` writes it) holds, computed from
     the archive alone in the object format of ``like``. Regular files are blobs (mode 100755 when the owner may
@@ -182,4 +201,4 @@ def tar_tree_id(data: bytes, like: str) -> tuple[str, list[str]]:
     return tree_id_of(entries, like), [p.decode("utf-8", "surrogateescape") for p, _m, _o in entries]
 
 
-__all__ = ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]
+__all__ = ["GITLINK_PAX", "extract_tree", "tar_tree_id", "tree_archive", "tree_id_of"]

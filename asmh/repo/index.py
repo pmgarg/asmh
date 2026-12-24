@@ -36,6 +36,7 @@ import yaml
 from asmh.core.api import ValidationError, record_digest
 from asmh.repo import cmacros
 from asmh.repo.langs import EXTENSIONS, UNSUPPORTED_SOURCE, Extract, extract, grammar_versions
+from asmh.repo.sources import tree_file
 
 INDEX_FORMAT = "asmh-repo-index/2"          # 2: `repaired`; a stored index of format 1 is not read, it is built again
 EDGE_KINDS = ("references", "imports", "calls", "inherits", "reads_config", "consumes_interface", "generated_from",
@@ -390,6 +391,7 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
     full = checkout_state(rootp, commit)
     listing = _git(rootp, "ls-files", "-s", "-z").split("\0")
     blobs: dict[str, str] = {}
+    links: dict[str, Path | str] = {}                       # symbolic link -> what it leads to in the repository, or why nothing
     for ent in listing:
         if not ent:
             continue
@@ -398,22 +400,36 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
         if mode == "160000":                    # submodule: not part of this repository's text
             continue
         blobs[path] = blob
+        if mode == "120000":
+            try:
+                links[path] = tree_file(rootp, path)
+            except OSError as e:
+                links[path] = f"unreadable: {e}"[:300]
     files = set(blobs)
 
     def read(p: str) -> bytes:
-        return (rootp / p).read_bytes()
+        return tree_file(rootp, p).read_bytes()
 
     ix = RepoIndex(full, root=rootp)
     ix.tools = {**grammar_versions(), "ripgrep": _rg_version()}
     ix.library = _is_library(files, read)
-    gomod = _go_module(files, read)
+    gomod = _go_module({p for p in files if not isinstance(links.get(p), str)}, read)
     extracts: dict[str, Extract] = {}
-    native = [p for p in sorted(files) if EXTENSIONS.get(os.path.splitext(p)[1].lower()) in ("c", "cpp") and (rootp / p).is_file()]
+    native = [p for p in sorted(files) if EXTENSIONS.get(os.path.splitext(p)[1].lower()) in ("c", "cpp") and (p not in links or isinstance(links[p], Path) and links[p].is_file())]
     known = cmacros.macros(map(read, native))
     for p in sorted(files):
         role = _role(p)
         lang = EXTENSIONS.get(os.path.splitext(p)[1].lower())
         ix.files[p] = {"role": role, "lang": lang, "blob": blobs[p], "test": bool(TEST_FILE.search(p))}
+        if p in links:
+            to = links[p]
+            if isinstance(to, str):                                  # what stands there cannot be known: source nobody read
+                ix.files[p]["role"], ix.unparsed[p] = "unsupported_source", to
+                continue
+            ix.files[p]["link"] = to.relative_to(rootp).as_posix()      # an impact analysis follows it
+            if to.is_dir():
+                ix.files[p]["role"] = "other"                          # its files are in the index under their own paths
+                continue
         if role == "unsupported_source":
             ix.unparsed[p] = "no registered grammar for this language"
             continue
@@ -721,7 +737,10 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
     # SQL files (migrations) define and read tables too
     for p, f in ix.files.items():
         if p.endswith(".sql") and ix.root is not None:
-            text = (ix.root / p).read_text("utf-8", "replace")
+            try:
+                text = tree_file(ix.root, p).read_text("utf-8", "replace")
+            except OSError:                                            # a link that leads nowhere: it is in `unparsed`
+                continue
             for m in SQL_CREATE.finditer(text):
                 tables.setdefault(m.group(1).lower(), {"producers": set(), "consumers": set()})["producers"] \
                     .add(f"file:{p}")
@@ -776,7 +795,7 @@ def _link(ix: RepoIndex, extracts: Mapping[str, Extract], files: set[str], gomod
         stem = re.sub(GENERATED_SUFFIX, "", p.rsplit("/", 1)[-1])
         inputs = sorted(q for q in files if q.endswith(".proto") and q.rsplit("/", 1)[-1] == stem + ".proto")
         if ix.root is not None and not inputs:
-            head = "\n".join((ix.root / p).read_text("utf-8", "replace").splitlines()[:10])
+            head = "\n".join(tree_file(ix.root, p).read_text("utf-8", "replace").splitlines()[:10])
             tokens = set(re.findall(r"(?:filename|source|from|input)s?:?\s+([\w./-]+)", head, re.I))
             tokens |= set(re.findall(r"[\w-]+(?:/[\w.-]+)+|[\w-]+\.[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", head))
             hits: set[str] = set()

@@ -14,7 +14,8 @@
    the K5 constraint evaluation with signed CONSTRAINTS evidence.
 4. `graph_of(task, tree)` is the merge decision's port (read-only: it also runs inside the I01 recheck): None when no
    accepted constraint applies or the stored evaluation of exactly this constraint set and tree PASSes; "FAIL" when a
-   check failed; otherwise the reason the request waits.
+   check failed; "UNREADABLE: ..." when a check lacks content the tree only points at (both go back to planning); otherwise the
+   reason the request waits.
 
 Trusts: the event log, the product host's objects and the register. An evaluation of another tree, task, project or
 constraint set is never read for this one (its id is derived from all four), and an altered one is refused by digest.
@@ -23,14 +24,16 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
-from asmh.req.api import (CheckEvidence, ConstraintRegister, constraint_evaluation_record, diff_evidence,
+from asmh.req.api import (NOT_READ, CheckEvidence, ConstraintRegister, constraint_evaluation_record, diff_evidence,
                           trajectory_events)
 from asmh.sched.phase2_reviews import review, standing
 
 VERIFIER = {"id": "asmh-verification-controller", "kind": "service"}
+UNREADABLE = "UNREADABLE"             # graph_of: what the checks lack is not in the tree, which only its builder can change
 EVALUATION_RECORD = "constraint_evaluation"
 CHECK_REQUEST = "constraint_check_request"
 SUBJECT, CHECK_SUBJECT = "constraint", "constraint_check"
@@ -43,10 +46,54 @@ def derived(prefix: str, *parts: Any) -> str:
     return new_id(prefix, ms=int.from_bytes(d[:6], "big") % (2 ** 48), rand=d[6:16])
 
 
+MAX_LINKED = 20_000                    # entries reached through links of one tree; past it no link counts as read
+
+
 def tree_texts(root: Any) -> dict[str, str]:
-    """{path: text} of an exported tree (links are not followed; bytes that are not UTF-8 are replaced)."""
-    return {str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace")
-            for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()}
+    """{path: text} of an exported tree (bytes that are not UTF-8 are replaced). A symbolic link is what the running product finds there:
+    the text of the file it leads to, or every file below the folder it leads to, under the link's own path. A link that leads nowhere, out of
+    the tree or to nothing that can be read is not in the result (:func:`outside` names it)."""
+    root = Path(root)
+    base, out, linked, steps = root.resolve(), {}, {}, 0
+
+    def below(d: Path, at: str, seen: tuple[Path, ...], into: dict[str, str]) -> None:
+        nonlocal steps
+        for p in sorted(d.iterdir()):
+            name = f"{at}{p.name}"
+            steps += into is linked
+            if into is linked and steps > MAX_LINKED:                            # the tree's own files are always read
+                return
+            if p.is_symlink():
+                try:
+                    to = p.resolve(strict=True)
+                except (OSError, RuntimeError):                                  # it leads nowhere, or in a circle
+                    continue
+                if not to.is_relative_to(base):
+                    continue
+                if to.is_dir():
+                    if to not in seen:                                           # a folder within itself is read once
+                        below(to, name + "/", (*seen, to), linked)
+                elif to.is_file():
+                    linked[name] = to.read_text(encoding="utf-8", errors="replace")
+            elif p.is_dir():
+                below(p, name + "/", seen, into)
+            elif p.is_file():
+                into[name] = p.read_text(encoding="utf-8", errors="replace")
+    below(root, "", (), out)
+    return dict(sorted((out if steps > MAX_LINKED else {**linked, **out}).items()))
+
+
+def tree_entries(host: Any, tree: str) -> list[list[str]]:
+    """[mode, type, object, size, path] of every entry of a tree."""
+    return [[*r.split("\t", 1)[0].split(), r.split("\t", 1)[1]] for r in host._git("ls-tree", "-r", "-l", "-z", tree).stdout.split("\0") if r]
+
+
+def outside(host: Any, tree: str, files: Mapping[str, str]) -> list[str]:
+    """What the tree only points at, so that no count of it covers the product: submodules, symbolic links that lead to nothing in the tree
+    (``files`` holds what the others lead to, under the link's path) and Git LFS pointers."""
+    held = {p[:i] for p in files for i in (*(n for n, c in enumerate(p) if c == "/"), len(p))}
+    return [r[4] for r in tree_entries(host, tree) if r[1] == "commit" or r[0] == "120000" and r[4] not in held] + sorted(
+        p for p, t in files.items() if t.startswith("version https://git-lfs.github.com/spec/"))
 
 
 def commit_message(repo: Any, commit: str) -> str | None:
@@ -200,6 +247,9 @@ class ConstraintControl:
         bad = {v: [f"{r['constraint']['id']}@{r['constraint']['version']}" for r in ev.get("results") or []
                    if r["verdict"] == v and f"{r['constraint']['id']}@{r['constraint']['version']}" in mandatory]
                for v in ("FAIL", "UNVERIFIABLE")}
+        if not bad["FAIL"] and (gone := sorted({e for r in ev.get("results") or [] for e in r["evidence"] if r["verdict"] == "UNVERIFIABLE"
+                                                and e.startswith(NOT_READ) and f"{r['constraint']['id']}@{r['constraint']['version']}" in mandatory})):
+            return f"{UNREADABLE}: {gone[:10]}: put the content into the repository or remove the path"
         return "FAIL" if bad["FAIL"] else f"UNVERIFIABLE: {bad['UNVERIFIABLE'] or ev.get('conflicts')}"
 
     def _manual(self, project_id: str, c: Mapping[str, Any], tree: str, mr: Any) -> dict | None:
@@ -237,7 +287,7 @@ class ConstraintControl:
             except (ValueError, KeyError, TypeError):
                 deps = None                                                     # unreadable: not collected
         return CheckEvidence(changed=diff_evidence(str(host.repo), base, tree), files=files, commands=commands,
-                             network=network, commit_message=commit_message(host.repo, mr.requested_commit),
+                             network=network, commit_message=commit_message(host.repo, mr.requested_commit), unread=outside(host, tree, files),
                              dependencies=deps, source={"DIFF": f"{base}..{tree}", "SOURCE": tree,
                                                         "TRAJECTORY": f"runs {runs}", "COMMIT_MESSAGE": mr.requested_commit,
                                                         **({"dependencies": "asmh.deps.json"} if deps is not None else {})})
@@ -299,5 +349,5 @@ def merge_port(control: ConstraintControl, prohibition: Any) -> Any:
     return graph
 
 
-__all__ = ["CHECK_SUBJECT", "ConstraintControl", "SUBJECT", "derived", "merge_port", "standing", "trajectory_events",
-           "tree_texts"]
+__all__ = ["CHECK_SUBJECT", "ConstraintControl", "SUBJECT", "derived", "merge_port", "outside", "standing", "trajectory_events",
+           "tree_entries", "tree_texts"]

@@ -41,7 +41,6 @@ Parameter shapes of the checkers are this module's contract (P13 Table 4 names t
 """
 from __future__ import annotations
 
-import ast
 import fnmatch
 import re
 import shlex
@@ -91,6 +90,8 @@ _PARAMS: dict[str, tuple[set[str], set[str]]] = {        # checker -> (required 
     "network_usage": (set(), {"allowed_hosts", "forbidden_hosts"}),
 }
 
+# of a tree a SOURCE rule covers: the start of the evidence for what only the builder can put right
+NOT_READ = "the tree only points at its content: "
 UNKNOWN = "UNKNOWN"                                    # internal; written as UNVERIFIABLE in K5 records
 
 
@@ -118,9 +119,10 @@ class CheckEvidence:
     dependencies: Mapping[str, str] | None = None
     tests: Mapping[str, str] | None = None
     source: Mapping[str, str] = field(default_factory=dict)      # provenance labels: evidence type -> ref
+    unread: Sequence[str] = ()          # paths of the candidate tree whose content is elsewhere (a link that leads nowhere, a submodule): in no `files`
 
     def digest(self) -> str:
-        return record_digest({k: thaw(getattr(self, k)) for k in self.__dataclass_fields__})
+        return record_digest({k: thaw(getattr(self, k)) for k in self.__dataclass_fields__ if k != "unread" or self.unread})
 
 
 def diff_evidence(repo: str, base: str, head: str) -> dict[str, dict[str, Any]]:
@@ -446,53 +448,58 @@ def _ck_line_count(p, ev, _et):
         return r
     sel = _in_scope(ev.files, p["paths"])
     if not sel:
-        return _result(UNKNOWN, [f"no file of the tree matches {p['paths']}"])
-    out = [_range(len(ev.files[f].splitlines()), p, f"lines of {f}") for f in sel]
-    return _result("FAIL" if any(o["verdict"] == "FAIL" for o in out) else "PASS", [o["evidence"][0] for o in out])
+        return _result(UNKNOWN, _not_read(ev, p["paths"]) or [f"no file of the tree matches {p['paths']}"])
+    out, gone = [_range(len(ev.files[f].splitlines()), p, f"lines of {f}") for f in sel], _not_read(ev, p["paths"])
+    failed = any(o["verdict"] == "FAIL" for o in out)
+    return _result("FAIL" if failed else UNKNOWN if gone else "PASS", [*(() if failed else gone), *(o["evidence"][0] for o in out)])
 
 
-def _imports(text: str) -> set[str] | None:
+def _imports(path: str, text: str) -> tuple[set[str], list[str]] | None:
+    from asmh.repo.api import python_imports
+    parts = path.removesuffix(".py").split("/")
+    package = parts[:-1]
     try:
-        tree = ast.parse(text)
-    except SyntaxError:
+        return python_imports(text, ".".join(package if parts[-1] == "__init__" else parts), ".".join(package))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    mods: set[str] = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Import):
-            mods.update(a.name for a in n.names)
-        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
-            mods.add(n.module)
-        elif isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("import_module", "__import__") \
-                and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
-            mods.add(n.args[0].value)
-    return mods
+
+
+def _not_read(ev: CheckEvidence, globs: Sequence[str]) -> list[str]:
+    """What of the tree a SOURCE rule over ``globs`` (all of it: none) has no text for: the path matches, or a path below it can."""
+    def below(p: str, g: str) -> bool:
+        fixed = re.split(r"[*?\[]", g, maxsplit=1)[0]
+        return f"{p}/".startswith(fixed) or fixed.startswith(f"{p}/")
+    return [f"{NOT_READ}{p}" for p in ev.unread if not globs or _match(p, globs) or any(below(p, g) for g in globs)]
 
 
 def _ck_import_check(p, ev, _et):
-    """Python imports (static and literal dynamic imports) of the selected files. `forbidden` (default True): no
-    selected file imports `module` or a submodule; False: at least one selected file imports it. An unparsable file
-    is UNKNOWN (fail closed: it might hide the import)."""
+    """Python imports (static and dynamic, asmh.repo.pyimports) of the selected files. `forbidden` (default True): no
+    selected file imports `module` or a submodule; False: at least one selected file imports it. A file that does not
+    parse, has an import whose target its text does not name, or is not in the tree is UNKNOWN (fail closed: it might hide the import)."""
     if (r := _need(ev.files, "SOURCE")) is not None:
         return r
-    sel = [f for f in _in_scope(ev.files, _globs(p.get("paths"), "paths") or ["*.py"]) if f.endswith(".py")]
-    if not sel:
+    globs = _globs(p.get("paths"), "paths") or ["*.py"]
+    sel = [f for f in _in_scope(ev.files, globs) if f.endswith(".py")]
+    hidden = _not_read(ev, globs)
+    if not sel and not hidden:
         return _result(UNKNOWN, ["no Python file of the tree is in the rule's scope"])
     mod, forbidden = p["module"], p.get("forbidden", True)
-    hits, unparsable = [], []
+    hits = []
     for f in sel:
-        m = _imports(ev.files[f])
+        m = _imports(f, ev.files[f])
         if m is None:
-            unparsable.append(f)
-        elif any(x == mod or x.startswith(mod + ".") for x in m):
+            hidden.append(f"unparsable: {f}")
+        elif any(x == mod or x.startswith(mod + ".") for x in m[0]):
             hits.append(f)
+        else:
+            hidden += [f"{f} {u}" for u in m[1]]
     if forbidden:
         if hits:
             return _result("FAIL", [f"{f} imports {mod}" for f in hits])
-        return _result(UNKNOWN if unparsable else "PASS",
-                       [f"unparsable: {f}" for f in unparsable] or [f"{len(sel)} files, none imports {mod}"])
+        return _result(UNKNOWN if hidden else "PASS", hidden or [f"{len(sel)} files, none imports {mod}"])
     if hits:
         return _result("PASS", [f"{f} imports {mod}" for f in hits])
-    return _result(UNKNOWN if unparsable else "FAIL", [f"no selected file imports {mod}"])
+    return _result(UNKNOWN if hidden else "FAIL", hidden or [f"no selected file imports {mod}"])
 
 
 def _ck_regex_match(p, ev, et):
@@ -501,8 +508,9 @@ def _ck_regex_match(p, ev, et):
         if (r := _need(ev.files, "SOURCE")) is not None:
             return r
         texts = {f: ev.files[f] for f in _in_scope(ev.files, _globs(p.get("paths"), "paths"))}
-        if not texts:
-            return _result(UNKNOWN, ["no file of the tree is in the rule's scope"])
+        gone = _not_read(ev, _globs(p.get("paths"), "paths"))
+        if not texts or gone and not any(rx.search(t) for t in texts.values()):
+            return _result(UNKNOWN, gone or ["no file of the tree is in the rule's scope"])
     elif et == "DIFF":                       # DIFF evidence carries paths only: the pattern matches changed paths
         if (r := _need(ev.changed, "DIFF")) is not None:
             return r

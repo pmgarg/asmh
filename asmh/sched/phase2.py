@@ -19,7 +19,7 @@ from typing import Any, Mapping
 from asmh.core.api import ReadView, ValidationError
 from asmh.sched import performance_calibrations
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
-from asmh.sched.phase2_gates import GateControl
+from asmh.sched.phase2_gates import MERGE_REQUEST, GateControl
 from asmh.sched.phase2_package import PackageControl
 from asmh.sched.phase2_statements import SUBJECT as STATEMENT_SUBJECT, Statements
 from asmh.sched.phase2_trace import MAPPING_SUBJECT, TraceControl
@@ -35,6 +35,7 @@ def subject_binds(cp: Any) -> dict[str, Any]:
             CHECK_SUBJECT: lambda view, i: cp.phase2.constraints.check_binds(view, i),
             MAPPING_SUBJECT: lambda view, i: cp.subject_binds["artifact"](view, i),
             TRAJECTORY_SUBJECT: lambda view, i: cp.phase2.trajectory.binds(view, i),
+            MERGE_REQUEST: lambda view, i: cp.phase2.gates.binds(view, i),
             STATEMENT_SUBJECT: lambda view, i: cp.phase2.statements.binds(view, i)}
 
 
@@ -69,7 +70,7 @@ class Phase2:
         key = (str(host.repo), tree)
         if self._tree is None or self._tree[:2] != key:
             with tempfile.TemporaryDirectory(prefix="asmh-p2-") as d:
-                root = host.export_tree(tree, Path(d) / "tree")
+                root = host.export_tree(tree, Path(d) / "tree", outside=False)
                 self._tree = (*key, tree_texts(Path(root)))
         return self._tree[2]
 

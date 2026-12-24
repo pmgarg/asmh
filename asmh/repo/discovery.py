@@ -45,6 +45,7 @@ import yaml
 
 from asmh.core.api import ValidationError, record_digest
 from asmh.repo.index import checkout_state, _git
+from asmh.repo.sources import tree_file
 
 SANDBOX_ISOLATION = ("MICROVM",)        # C19 isolation class (asmh.security agent_vm / asmh.verify microvm)
 KINDS = ("BUILD", "TEST", "LINT", "INSTALL")
@@ -122,7 +123,7 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
     skipped: list[dict[str, str]] = []
 
     def text(p: str) -> str:
-        return (rootp / p).read_text("utf-8", "replace")
+        return tree_file(rootp, p).read_text("utf-8", "replace")
 
     def is_ci(p: str) -> bool:
         return p == ".gitlab-ci.yml" or p.startswith(".github/workflows/")
@@ -206,7 +207,7 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
             elif is_ci(p) and name.endswith((".yml", ".yaml")):
                 for where, script, cwd in _ci_scripts(p, text(p), skipped):
                     _ci_commands(out, script, where, cwd, files, text, skipped)
-        except (ValueError, yaml.YAMLError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        except (OSError, ValueError, yaml.YAMLError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
             problems.append(f"{p}: {type(e).__name__}: {str(e)[:200]}")
     if not any(c.kind == "TEST" for c in out) and (tests := sorted(p for p in files if _PY_TEST.search(p))):
         _add(out, "TEST", ["python", "-m", "pytest", "-q"], f"{tests[0]} (test files, no configured test command)")

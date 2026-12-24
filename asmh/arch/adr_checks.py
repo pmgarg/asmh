@@ -9,10 +9,10 @@ architecture package. `compile_checks` turns each into a `Check` registered with
   forbidden?: [{from, to}], independent?: [[prefix, ...]]}`. Layers are ordered top to bottom: a module may import
   only its own layer or a layer below it; `forbidden` pairs never import each other in the stated direction;
   `independent` groups never import one another. The import graph comes from the Python AST of the repository
-  files (static and literal dynamic imports, relative imports resolved, imports from a source folder such as src/ resolved to
-  its modules). An unparsable file is UNKNOWN for the whole check (it might hide an import), never PASS. So is a file of
-  another language (or of none that is known) that lies in a layer, a forbidden "from" or an independent group: nothing here
-  reads its imports, so the rule is UNVERIFIABLE over it.
+  files (static and dynamic imports with a readable target, relative imports resolved, imports from a source folder such as src/
+  resolved to its modules). An unparsable file is UNKNOWN for the whole check (it might hide an import), never PASS. So is a file of
+  another language (or of none that is known) that lies in a layer, a forbidden "from" or an independent group, and a Python file
+  there with an import whose target its text does not name (:func:`unread_imports`): the rule is UNVERIFIABLE over it.
 * CONTRACT_TEST (level 1 + level 2): level 1 compares the repository's OpenAPI operations with the compilation's
   API_OPERATION interfaces (every compiled method/path present); level 2 runs the spec's command (for example
   Schemathesis against the running product) through the verifier's sandbox runner port.
@@ -31,10 +31,10 @@ is the AT-FR-AC-01 inspection: every accepted ADR with a checkable rule has an e
 """
 from __future__ import annotations
 
-import ast
 import json
 import math
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -169,52 +169,50 @@ def unread_source(files: Mapping[str, str]) -> dict[str, str]:
     return {p: lang for p, t in sorted(files.items()) if (lang := source_language(p, t)) not in (None, "python")}
 
 
+# folders whose content is imported without their name also when they are a package themselves (src/__init__.py)
+SOURCE_FOLDERS = ("src", "lib", "source", "python")
+
+
 def import_graph(files: Mapping[str, str], root: str = "") -> tuple[dict[str, set[str]], list[str]]:
     """{module: imported modules} of the Python files (also those a "#!" line makes Python) and the unparsable ones. Relative imports are
     resolved against the package; an absolute import that names no module as such also stands for the modules it names from a folder
-    that is no package itself (src/shop/a.py is "src.shop.a" here and imported as "shop.a")."""
-    from asmh.repo.api import source_language
+    that is no package itself (src/shop/a.py is "src.shop.a" here and imported as "shop.a"), or from a top folder of SOURCE_FOLDERS that is one."""
+    return _imports(files, root)[:2]
+
+
+def unread_imports(files: Mapping[str, str], root: str = "") -> dict[str, list[str]]:
+    """{path: the places} of the Python files that can import a module their text does not name (asmh.repo.pyimports): the graph lacks those."""
+    return _imports(files, root)[2]
+
+
+def _imports(files: Mapping[str, str], root: str) -> tuple[dict[str, set[str]], list[str], dict[str, list[str]]]:
+    from asmh.repo.api import python_imports, source_language
     g: dict[str, set[str]] = {}
-    bad, packages = [], set()
+    bad, packages, unread = [], set(), {}
     for path in sorted(files):
         mod = _module_of(path, root) if source_language(path, files[path]) == "python" else None
         if mod is None:
             continue
+        package = path.endswith("__init__.py")
         try:
-            tree = ast.parse(files[path])
+            deps, hidden = python_imports(files[path], mod, mod if package else mod.rpartition(".")[0])
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             bad.append(path)
             continue
-        if path.endswith("__init__.py"):
+        if package:
             packages.add(mod)
-        pkg = mod if path.endswith("__init__.py") else mod.rpartition(".")[0]
-        deps: set[str] = set()
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Import):
-                deps.update(a.name for a in n.names)
-            elif isinstance(n, ast.ImportFrom):
-                if n.level:
-                    base = pkg.split(".") if pkg else []
-                    base = base[:len(base) - (n.level - 1)] if n.level > 1 else base
-                    m = ".".join(base + ([n.module] if n.module else []))
-                    deps.add(m)
-                    deps.update(f"{m}.{a.name}" for a in n.names)
-                elif n.module:
-                    deps.add(n.module)
-                    deps.update(f"{n.module}.{a.name}" for a in n.names)
-            elif isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("import_module", "__import__") \
-                    and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
-                deps.add(n.args[0].value)
+        if hidden:
+            unread[path] = hidden
         g.setdefault(mod, set()).update(deps)              # a.py and a/__init__.py, or a.pyi, are one module: no import is dropped
     alias: dict[str, set[str]] = {}
     for m in g:
         parts = m.split(".")
         for i in range(1, len(parts)):
-            if ".".join(parts[:i]) not in packages:
+            if ".".join(parts[:i]) not in packages or i == 1 and parts[0] in SOURCE_FOLDERS and parts[1] not in sys.stdlib_module_names:
                 alias.setdefault(".".join(parts[i:]), set()).add(m)
     for deps in g.values():
         deps.update(*(alias[d] for d in list(deps) if d not in g and d in alias))
-    return g, bad
+    return g, bad, unread
 
 
 def _under(m: str, prefix: str) -> bool:
@@ -222,7 +220,7 @@ def _under(m: str, prefix: str) -> bool:
 
 
 def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[str, Any]:
-    g, bad = import_graph(files, spec.get("root", ""))
+    g, bad, hidden = _imports(files, spec.get("root", ""))
     layers = spec["layers"]
 
     def layer(m: str) -> int | None:
@@ -258,6 +256,9 @@ def check_layering(spec: Mapping[str, Any], files: Mapping[str, str]) -> dict[st
     if unread := [f"{n}: {p} ({lang}) is not read" for p, lang in unread_source(files).items() if (m := _module_of(p, spec.get("root", "")))
                   for n, ps in named if any(_under(m, x) for x in ps)]:
         return {"verdict": "UNVERIFIABLE", "evidence": ["this rule reads the imports of Python files only", *unread[:50]]}
+    if unread := [f"{n}: {p} {h}" for p, hs in sorted(hidden.items()) for n, ps in named if any(_under(_module_of(p, spec.get("root", "")), x) for x in ps)
+                  for h in hs]:
+        return {"verdict": "UNVERIFIABLE", "evidence": ["an import whose target the text does not name can be one this rule forbids", *unread[:50]]}
     if not g:
         return {"verdict": "UNVERIFIABLE", "evidence": ["the repository has no Python module: nothing was checked"]}
     if empty := [n for n, ps in named if not any(_under(m, p) for m in g for p in ps)]:
@@ -391,4 +392,4 @@ def architecture_items(results: Iterable[Mapping[str, Any]], suite_gaps: Sequenc
 
 
 __all__ = ["KINDS", "Check", "adr_problems", "architecture_items", "canonical_path", "check_contract_static", "check_layering",
-           "compile_checks", "import_graph", "openapi_operations", "operation_of", "run_check", "spec_problems", "suite_problems", "unread_source"]
+           "compile_checks", "import_graph", "openapi_operations", "operation_of", "run_check", "spec_problems", "suite_problems", "unread_imports", "unread_source"]
