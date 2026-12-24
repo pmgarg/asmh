@@ -1343,7 +1343,22 @@ def test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_th
         for _ in range(3):
             held("mismatch escalated to the owner")
         return
+    # Checkpoint 30 (CP26-05, lane V06): on an integrated plane a dependant starts from the project's LATEST verified
+    # baseline, so it waits until that baseline holds the dependency's work (asmh.sched.scheduler.unreconciled_merge),
+    # not only until the intent is reconciled. The integration controller's next round settles the request: a CONFIRMED
+    # merge becomes MERGED with its verified baseline and the dependant is leased; an ABORTED merge sends the request
+    # back to AWAITING_VERIFICATION (the dependency's work is in no verified baseline), so the dependant stays held.
+    from asmh.core.api import ReadView
+    from asmh.sched.scheduler import unreconciled_merge
+    m.round()
+    with p.cp.store.read() as u:
+        why = unreconciled_merge(ReadView(u), m.b.task)
     p.tick()                                                             # reconciled: dependent work continues
+    if final == "ABORTED":
+        assert why and "AWAITING_VERIFICATION" in why, why
+        assert p.state("task", dep) not in ("LEASED", "RUNNING"), why
+        return
+    assert why is None, why
     assert p.state("task", dep) == "LEASED", p.proj("task", dep).data  # AT-FR-CP-06: POSITIVE dependant-leased-once-reconciled
 
 
