@@ -1046,7 +1046,9 @@ class VerifierService:
                                 release=release_scope)
         if plan.native is not None and (1 in levels or release_scope) and build_ok:
             o, fcls, d, facts = self._session.own_tests()
-            results.append(CheckResult(1, "own-tests", o, fcls, d, facts=facts or None))
+            ran, why = self._session.own_coverage() if o == "PASS" else ({}, "")          # S2.5.1: decides nothing
+            results.append(CheckResult(1, "own-tests", o, fcls, d, executed=ran or None,
+                                       facts={**facts, **({"coverage_note": why} if why else {})} or None))
         elif (1 in levels or release_scope) and build_ok:
             for t in reg.tests:
                 src = (fc.root / t).read_text(errors="replace")

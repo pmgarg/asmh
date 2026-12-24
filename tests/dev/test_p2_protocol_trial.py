@@ -200,6 +200,13 @@ def test_a_numeric_product_reaches_a_verified_increment(store, evidence, base_re
     routes = design_routes(comp, criteria_texts=p.cp._criteria_texts(p.prj), phase=2)
     assert comp["domain_profile"] == "SCIENTIFIC_COMPUTING" and {r for r, _ in routes.values()} == {TEST_HOST_CHECK}, routes
     assert "NUMERICAL" in {o["level"] for o in comp["test_obligations"]}
+    # S2.5.1: what the merge tree's own C++ suite executed is recorded, and gives `tests` links to the routines' code
+    own = "tests/unit_tests.cpp::main"
+    ran = [thaw(a.data)["coverage"] for a in p.listing("record:verification_attempt") if thaw(a.data).get("coverage")]
+    assert ran and all({"src/numlib.cpp::numlib.median", "src/numlib.cpp::numlib.mean"} <= set(c[own]) for c in ran), ran
+    links = {(d["to"]["id"], d["validation"]["status"]) for x in p.listing("record:trace_link")
+             if (d := thaw(x.data))["edge"] == "tests" and d["from"]["id"] == own}
+    assert {("src/numlib.cpp::numlib.median", "VALIDATED"), ("src/numlib.cpp::numlib.mean", "VALIDATED")} <= links, links
 
 
 # ------------------------------------------------------------------------------------------------ the route alone

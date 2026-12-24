@@ -182,11 +182,16 @@ class CliSandbox:
         """A path in the build's output folder, as the controller sees it."""
         return self._work / "out" / name
 
-    def run_on_source(self, cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess:
+    def run_on_source(self, cmd: list[str], *, timeout: int, out: str = "out",
+                      env: Mapping | None = None) -> subprocess.CompletedProcess:
         """Run a command of the product on its READ-ONLY source (owner decision 8), writing only into ``$ASMH_BUILD_OUT``; the
-        controller re-checks the tree and the frozen candidate afterwards."""
-        r = self._run(list(cmd), [("src", "/src", True), ("out", "/out", False)], timeout=timeout, workdir="/src",
-                      env={"HOME": "/tmp", "ASMH_BUILD_OUT": "/out"})
+        controller re-checks the tree and the frozen candidate afterwards. ``out``: another output folder of the session, so
+        a run beside the build leaves the build as it is."""
+        if not (self._work / out).exists():
+            (self._work / out).mkdir()
+            os.chmod(self._work / out, 0o777)
+        r = self._run(list(cmd), [("src", "/src", True), (out, "/out", False)], timeout=timeout, workdir="/src",
+                      env={**(env or {}), "HOME": "/tmp", "ASMH_BUILD_OUT": "/out"})
         why = tree_view_problems(self._work / "src", self._src_digests) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import ValidationError
+from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
 from asmh.verify.capabilities import NATIVE_PHASE
 from asmh.verify.cli_runtime import _docker, _rel
@@ -156,6 +157,12 @@ class NativeSession:
             return "UNVERIFIABLE", "NOT_RUN", f"{len(facts['skipped'])} of {len(cases)} tests did not run: " \
                                               f"{facts['skipped'][:10]}"[:500], facts
         return "PASS", None, f"{len(cases)} passed", facts
+
+    def own_coverage(self) -> tuple[dict[str, list[str]], str]:
+        """Which code each own test executed (:mod:`asmh.verify.native_coverage`), after :meth:`own_tests` passed."""
+        self._check()
+        files = {p: (Path(self.fc.root) / p).read_text(errors="replace") for p in self.fc.files if not (Path(self.fc.root) / p).is_symlink()}
+        return NC.collect(self._sb, self.native["test_command"], files, self.timeout_s)
 
     def protected(self, body: bytes) -> tuple[str, str | None, str]:
         """Level 2 or 3: one protected test host test against the installed library."""
