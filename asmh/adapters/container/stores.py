@@ -8,6 +8,9 @@ plan independently, workstream B):
   or `assurance_inputs`, CR-0014 items 2-3: one of the profile's mounts) with mode `ro`; the per-run location is the
   adapter's host-side resolution (`store_dir(store, run)`), never part of the ref. The primary store is the profile's own input store (research, semantic_judge -> context_bundle;
   test_author, trace_discovery -> assurance_inputs), which must itself be an ro mount of that profile;
+* research_experiment (S2.6.1) has no `workspace` mount either, so its K1 workspace is `context_bundle`, ro (K5 allows
+  a RESEARCH start only ro). Its writable `scratch_workspace` is a mount of the trust-zone profile, never named by the start
+  request: the adapter derives it from the run's task (asmh.adapters.experiments) and the run works there;
 * nothing else: any other ref, a writable mode, an absolute ref, `..`, backslashes or NUL are refused.
 
 The store directory is created by the adapter for the run (outside every workspace and every repository), holds only
@@ -20,7 +23,7 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
-PRIMARY_STORE = {"research": "context_bundle", "semantic_judge": "context_bundle",
+PRIMARY_STORE = {"research": "context_bundle", "research_experiment": "context_bundle", "semantic_judge": "context_bundle",
                  "test_author": "assurance_inputs", "trace_discovery": "assurance_inputs"}
 STORE_MOUNT = {"context_bundle": "/task", "assurance_inputs": "/assurance"}
 WORKSPACE_MOUNT = "/workspace"            # a workspace profile's working directory in the container

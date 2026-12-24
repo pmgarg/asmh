@@ -252,12 +252,12 @@ def pi(plane, tmp_path, pi_image, monkeypatch):  # noqa: F811
     model = ScriptedModel(tmp_path / "model" / "model.sock", [])
     made = []
 
-    def make(net):
+    def make(net, bind=None, plane_kw=None, **research):
         holder = {}
         t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], require_qualification=False,
                     clock=lambda: holder["f"].p.clock.at if holder else IF.Clock().at)
         made.append(t)
-        f = holder["f"] = plane(settings(transport=net), **t.control_plane_kwargs())
+        f = holder["f"] = plane(settings(transport=net, **research), **t.control_plane_kwargs(), **(plane_kw or {}))
         t.bind(f.cp, model_gateway_for=f.cp.model_gateway_for(
                    ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
                    transports={ROUTE.name: ScriptedTransport(unix_transport(model.path))},
@@ -266,7 +266,7 @@ def pi(plane, tmp_path, pi_image, monkeypatch):  # noqa: F811
                routing=pinned_routing(served=lambda prov, mid: mid in ROUTE.gateway.prices), profile_document=PROFILE_DOC,
                gateway_allows=lambda dc: True, state_dirs=(str(tmp_path / "state"),),
                pipeline=f.cp.proposal_pipeline(decide=IF.ProposalDecider()),
-               qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
+               qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [], **(bind or {}))
         return f, t, model
     yield make
     for t in made:

@@ -1,0 +1,241 @@
+"""S2.6.1 (FR-RS-08, AT-FR-RS-08, SR-16, RX3-07; LLD C09.9, C09.14 G03) on the running phase 2 plane: the control plane's
+experiment task runs in a REAL Pi container under the research_experiment profile (scripted model), and the controller
+replays its spike in a second container.
+
+What the checks trust, and who can write it: the spike report, the scratch workspace and everything committed in it are the
+agent's and prove nothing. The verdict is derived from the metrics the controller's own replay produced; the environment
+digest, product snapshot and datasets come from `record:experiment_workspace` (adapter manager, written once); Not covered here: a microVM boot of the profile (no KVM in this lane)."""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from hashlib import sha256
+from types import SimpleNamespace
+
+import pytest
+
+from asmh.adapters.container.stores import workspace_problems as adapter_workspace_problems
+from asmh.adapters.experiments import MODES
+from asmh.core.api import InMemoryStateStore, PolicyDenied, PreconditionFailed, thaw
+from asmh.research import api as R
+from asmh.security.roles import workspace_problems as sandbox_workspace_problems
+from tests.dev import test_integration_flow as IF
+from tests.dev.phase2_research_world import EXPERIMENT_BUDGET, DictTransport
+from tests.dev.test_dep_controller import ORG, Registry, publish
+from tests.dev.test_dependency_admission import DOC
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_phase2_research import experiment, level2, plane, records, spike_report  # noqa: F401
+from tests.dev.test_phase2_research_sources import call, pi, pi_image, wait_for  # noqa: F401
+
+DATA = b"3\n4\n5\n"
+DIGEST = "sha256:" + sha256(DATA).hexdigest()
+BENCH = f'''import json, sys
+rows = [int(x) for x in open("/datasets/{DIGEST.replace(":", "-")}")]
+base = int(open("/product/base.txt").read())
+json.dump([{{"name": "p95_ms", "option": "postgres", "value": base + sum(rows)}}], open("metrics.json", "w"))
+'''
+
+
+@pytest.fixture
+def lab(pi, base_registry, tmp_path):  # noqa: F811
+    """A plane whose experiment task is leased and prepared, with a product repository, one dataset and a registry."""
+    regs = []
+
+    def make(datasets=None):
+        repo = tmp_path / "product.git-work"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / "base.txt").write_text("20\n")
+        for a in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "product"]):
+            subprocess.run(["git", "-C", str(repo), *a], check=True)
+        (tmp_path / "data.txt").write_bytes(DATA)
+        store = InMemoryStateStore()
+        f, t, model = pi(DictTransport({}), bind={"repo_of": lambda pid: repo}, experiment_budget=EXPERIMENT_BUDGET,
+                         datasets=lambda pid: datasets or {DIGEST: tmp_path / "data.txt"},
+                         plane_kw={"store": store, "policy_engine": IF._policy_engine(base_registry, store)})
+        res, _ = level2(f)
+        reg = Registry(tmp_path / "registry")
+        regs.append(reg)
+        publish(reg)
+        f.cp.dependency_controller(f.prj, registry=reg.pypi(clock=f.p.clock.dt), org=ORG, admission_policy=DOC,
+                                   wheelhouse=tmp_path / "wheelhouse")
+        f.step()
+        f.step()
+        (exp,) = experiment(f)
+        assert exp.state == "LEASED"
+        return SimpleNamespace(f=f, t=t, model=model, reg=reg, res=res, task=exp.entity_id, run=exp.data["current_run_id"],
+                               root=t.root.resolve())
+    yield make
+    for r in regs:
+        r.close()
+
+
+def prepared(x):
+    x.t.experiments.prepare({"id": x.task, "project_id": x.f.prj})
+    return x.t.experiments.record(x.task)
+
+
+def dep(x, name, version, **kw):
+    f = x.reg.projects.get(name, {}).get(version)
+    return {"ecosystem": "pypi", "name": name, "version": version, "registry": "pypi-proxy", "scope": "SCRATCH", "reason": "spike",
+            "integrity_hash": "sha256:" + (f["file"]["digests"]["sha256"] if f else "0" * 64), **kw}
+
+
+def report(x, value=32, commands=("python3 bench.py",), digest=None):
+    r = spike_report(x.f)
+    r["metrics"][0]["value"] = value
+    return x.f.by_run(x.run, dict(r, commands=list(commands), environment_digest=digest or prepared(x)["environment_digest"]))
+
+
+def submit(rep):
+    return call("propose", kind="spike_report.submit", body={"report": rep})
+
+
+def shell(c):
+    return call("shell", command=c)
+
+
+def run(x, *script):
+    x.model.script += [*script, {"text": "done"}]
+    x.t.launcher.launch(x.run)
+    x.f.cp.dispatcher.drain()
+    with x.f.p.store.read() as u:
+        errs = [(i.effect, i.last_error) for i in u.outbox.items() if i.last_error]
+    assert x.f.p.state("execution_run", x.run) == "RUNNING", errs
+    assert wait_for(lambda: x.f.p.state("execution_run", x.run) != "RUNNING"), x.model.tool_results()[-3:]
+    return x.model.tool_results()
+
+
+def ended(x):
+    x.f.cp.dispatcher.drain()
+    x.f.vc.work(x.f.prj)
+    assert x.f.state(x.task) == "SUCCEEDED", thaw(x.f.p.proj("execution_run", x.run).data)
+    done = x.f.step()
+    x.f.cp.dispatcher.drain()
+    return done + x.f.step()
+
+
+def spikes(x):
+    return [p.data["status"] for p in records(x.f, "spike_report")]
+
+
+def test_an_experiment_works_only_in_its_scratch_and_a_consistent_spike_is_replayed_and_then_destroyed(lab):
+    x = lab()
+    rec = prepared(x)
+    got = run(x, shell("cat /product/base.txt /datasets/*; pwd; cat asmh-experiment.json"),
+              shell("echo x > /product/base.txt"), shell("echo x > /datasets/new"), shell("ls /assurance /evidence /state"),
+              call("write", path="bench.py", content=BENCH), shell("python3 bench.py && cat metrics.json"), submit(report(x)))
+    assert "20\n3\n4\n5\n/workspace" in got[0] and rec["environment_digest"] in got[0]
+    assert all("exit code: 0" not in g and ("ead-only" in g or "ermission denied" in g) for g in got[1:3]), got[1:3]
+    assert "exit code: 0" not in got[3]
+    assert '"value": 32' in got[5] and '"ACCEPTED"' in got[6], got[4:]
+    # CHK-12: the plan the container was started from is the profile's, checked as the sandbox manager checked it
+    with x.f.p.store.read() as u:
+        box = thaw(u.projections.get("record:sandbox", x.run).data)
+    assert box["profile"] == R.EXPERIMENT_PROFILE and box["identity"] == "run-workload"
+    assert box["stores"] == {"scratch_workspace": "rw", "product_snapshot": "ro", "dataset_registry": "ro", "context_bundle": "ro"}
+    assert R.check_experiment_plan(R.ExperimentPlan(x.task, tuple(box["stores"].items()), box["network"], box["identity"],
+                                                    tuple(box["routes"]), "per_task", 0.5)) == []
+    assert box["backend"]["network_enforced"] == "none"
+    assert spikes(x) == ["CLAIMED"]
+    done = ended(x)
+    assert spikes(x) == ["REPLAYED_CONSISTENT"], [thaw(p.data) for p in records(x.f, "spike_replay")]
+    (rp,) = records(x.f, "spike_replay")
+    assert rp.data["problem"] is None and rp.data["metrics"][0]["value"] == 32 and rp.data["exit"] == 0
+    assert any("destroyed" in d for d in done)
+    assert not (x.root / "scratch" / x.task).exists() and not (x.root / "experiment-inputs" / x.task).exists()
+    assert subprocess.run(["git", "-C", str(x.root.parent / "product.git-work"), "status", "--porcelain"], capture_output=True,
+                          text=True).stdout == ""
+
+
+@pytest.mark.parametrize("case", ["other_number", "saved_metrics", "uncommitted_input", "other_environment", "failing"])
+def test_a_spike_whose_replay_differs_or_gives_nothing_is_rejected(lab, case):
+    """Inconsistent; a metrics file that was only committed; a file the run did not commit; another environment; a command
+    that fails when it runs again."""
+    x = lab()
+    kw = {"other_number": {"value": 64}, "saved_metrics": {"commands": ["true"]}, "other_environment": {"digest": "sha256:" + "1" * 64},
+          "uncommitted_input": {"commands": ["test -f /tmp/local && python3 bench.py"]},
+          "failing": {"commands": ["python3 bench.py", "exit 3"]}}[case]
+    run(x, call("write", path="bench.py", content=BENCH), shell("touch /tmp/local; python3 bench.py"), submit(report(x, **kw)))
+    ended(x)
+    assert spikes(x) == ["REPLAY_FAILED"]
+    (rp,) = records(x.f, "spike_replay")
+    assert (rp.data["problem"] is None) == (case == "other_number"), thaw(rp.data)
+
+
+def test_no_dependency_reaches_an_experiment_that_the_admission_or_the_deny_floor_refuses(lab):
+    """The scratch twin of RX3-07 through the run's proposal endpoint: a package the registry does not serve, a hash that is
+    not the registry's, another source, another scope and a product dependency admit nothing. A package that passes all of
+    that is refused by B's deny floor, which forbids `dep.add` to every RESEARCH task: the floor holds here until the owner
+    decides the difference to AUTH-1 (CR draft experiment-dependency-floor)."""
+    x = lab()
+    prepared(x)
+    f = x.f
+    run_id, tok = f.start(x.task)
+    f.p.eng.put_record("sandbox", run_id, {"run_id": run_id, "status": "ACTIVE", "profile": R.EXPERIMENT_PROFILE}, project_id=f.prj,
+                       actor={"id": "asmh-sandbox-manager", "kind": "service"}, idempotency_key="sb")
+    ask = lambda body, kind="experiment_dependency.add": json.dumps(f.propose(x.task, run_id, tok, kind, body))     # noqa: E731
+    for body, why in ((dep(x, "reqeusts-totally-real", "99.0.0"), "not the registry's|DENY"),
+                      (dep(x, "asmhdep", "2.0.0", integrity_hash="sha256:" + "0" * 64), "not the registry's"),
+                      (dep(x, "asmhdemo", "1.0.0"), "not in the locked closure"),
+                      (dep(x, "asmhdep", "2.0.0", registry="pypi.org"), "approved dependency source"),
+                      (dep(x, "asmhdep", "2.0.0", scope="PRODUCT"), "scope|SCRATCH")):
+        got = ask(body)
+        assert "ACCEPTED" not in got and re.search(why, got), (body, got)
+    product = {k: v for k, v in dep(x, "asmhdep", "2.0.0", direct=True).items() if k != "scope"}
+    assert "not permitted" in ask(product, "dependency.add")
+    assert "denied by policy" in ask(dep(x, "asmhdep", "2.0.0"))
+    last = [e.payload for e in f.p.store.iter_events() if e.type == "policy.decided"][-1]
+    assert list(last["reasons"]) == ["deny_floor", "task_kind_forbids:RESEARCH:dep.add"]
+    assert not records(f, "dependency_admission") and not list((x.root / "scratch" / x.task).glob("asmh-deps-*"))
+
+
+def test_an_admitted_package_is_placed_without_following_what_the_agent_planted(lab, tmp_path):
+    """Component level (the plane refuses the admission before this, see above): the host side of a scratch install."""
+    x = lab()
+    prepared(x)
+    ws, outside = x.root / "scratch" / x.task, tmp_path / "outside"
+    outside.mkdir()
+    install = lambda target: (target / "pkg.py").write_text("X = 1\n")                  # noqa: E731
+    (ws / "asmh-experiment.lock.json").symlink_to(outside / "lock.json")
+    x.t.experiments.add_dependency(x.task, "art_1", {"admission_id": "art_1"}, install)
+    assert json.loads((ws / "asmh-experiment.lock.json").read_text())["admissions"] == [{"admission_id": "art_1"}]
+    assert (ws / "asmh-deps-art_1" / "pkg.py").is_file() and not (ws / "asmh-experiment.lock.json").is_symlink()
+    (ws / "asmh-deps-art_2").symlink_to(outside)
+    with pytest.raises(PreconditionFailed, match="holds something at"):
+        x.t.experiments.add_dependency(x.task, "art_2", {"admission_id": "art_2"}, install)
+    assert not list(outside.iterdir())
+
+
+def test_the_stores_are_the_controllers_and_belong_to_one_task(lab, tmp_path):
+    x = lab()
+    rec = prepared(x)
+    own = {"ref": "context_bundle", "mode": "ro"}                    # K5: a RESEARCH start request is read-only (CR-0014 item 2)
+    for problems in (adapter_workspace_problems, lambda prof, _run, ws: sandbox_workspace_problems(prof, ws)):
+        assert problems("research_experiment", x.run, own) == []
+        for ws in ({"ref": f"scratch/{x.task}", "mode": "rw"}, {**own, "mode": "rw"}, {"ref": f"projects/{x.f.prj}", "mode": "ro"}):
+            assert problems("research_experiment", x.run, ws), ws
+    req = {"run_id": x.run, "task_id": x.res, "workspace": own}         # another task's scratch: not what the plan names
+    x.f.p.eng.put_record("sandbox", x.run, {"run_id": x.run, "status": "ACTIVE", "profile": "research_experiment", "network": "none",
+                         "stores": {**{s: m for s, m in MODES.items()}, "context_bundle": "ro"}, "backend": {
+                             "kind": "container", "network_enforced": "none", "paths": x.t.sandbox.backend.host_paths(x.run, "research_experiment")}},
+                         project_id=x.f.prj, actor={"id": "asmh-sandbox-manager", "kind": "service"}, idempotency_key="sb")
+    x.t.adapter.launch_spec({**req, "task_id": x.task})
+    with pytest.raises(Exception, match="another task|another host path|WORKSPACE_REFUSED"):
+        x.t.adapter.launch_spec(req)
+    # a store that is gone, and a record someone else rewrote, start nothing
+    (x.root / "experiment-inputs" / x.task / "datasets").rename(tmp_path / "moved")
+    with pytest.raises(PreconditionFailed, match="is gone"):
+        prepared(x)
+    x.f.p.eng.put_record("experiment_workspace", x.task, {k: v for k, v in rec.items() if k != "project_id"}, project_id=x.f.prj,
+                         actor={"id": "someone", "kind": "service"}, idempotency_key="forge", expected_version=1)
+    with pytest.raises(PreconditionFailed, match="not written once"):
+        prepared(x)
+
+
+def test_a_dataset_that_is_not_the_approved_file_starts_no_experiment(lab, tmp_path):
+    (tmp_path / "bad.txt").write_bytes(b"other")
+    x = lab(datasets={DIGEST: tmp_path / "bad.txt"})
+    with pytest.raises(PolicyDenied, match="not the approved file"):
+        prepared(x)
+    assert x.t.experiments.record(x.task) is None

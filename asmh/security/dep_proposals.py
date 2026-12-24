@@ -111,4 +111,61 @@ def dependency_committers(controller_of: Callable[[str], Any]) -> dict[str, Call
     return {"dependency.add": add}
 
 
-__all__ = ["PROPOSAL_RECORD", "dependency_committers", "run_subject"]
+def experiment_dependency_committers(controller_of: Callable[[str], Any], *, profile_of: Callable[[Any], str | None],
+                                     place: Callable[..., None]) -> dict[str, Callable[[Any], Mapping[str, Any]]]:
+    """`experiment_dependency.add` (S2.6.1, C09.14 G03; proposal-kinds.yaml "C19.5 admission with scope SCRATCH, then a
+    lockfile change in the experiment scratch workspace only"). The same admission as `dependency.add` (registry facts,
+    closure, `dep.add` for the proposing run, admission policy, the proposed hash only compared), with scope
+    scratch_experiment, which the controller never installs into a product. The body has no direct flag: every package is
+    admitted with its own closure, whose other members must be scratch dependencies this run was already admitted (leaves
+    first), so each hash was proposed and checked. `profile_of(run)`: the profile of the sandbox the run was launched in;
+    `place(run, admission_id, entry, install)`: installs into that run's scratch workspace."""
+
+    def add(ctx: Any) -> Mapping[str, Any]:
+        body, run, key = thaw(ctx.body), ctx.run, ctx.idempotency_key
+        if not isinstance(key, str) or not key:
+            raise ValidationError("a proposal commit needs an idempotency key")
+        if body.get("scope") != "SCRATCH" or profile_of(run) != "research_experiment":
+            raise PolicyDenied("experiment_dependency.add: only for the scratch workspace of a run launched in the "
+                               "research_experiment profile")
+        ctl = controller_of(run.project_id)
+        if ctl is None:
+            raise PolicyDenied(f"project {run.project_id} has no dependency controller: experiment dependencies fail closed")
+        if body.get("ecosystem") != ctl.registry.ecosystem or body.get("registry") != ctl.registry.registry:
+            raise PolicyDenied(f"{body.get('ecosystem')}/{body.get('registry')} is not this project's approved "
+                               f"dependency source ({ctl.registry.ecosystem}/{ctl.registry.registry})")
+        name, version, sha = _norm(str(body["name"])), str(body["version"]), _sha(body)
+        engine, pid = ctl.engine, _derived_id(f"experiment_dependency.add:{run.run_id}:{key}")
+        with engine.store.read() as u:
+            prior = u.projections.get(f"record:{PROPOSAL_RECORD}", pid)
+            members = {m["name"]: m for m in (thaw(p.data) for p in u.projections.list(f"record:{PROPOSAL_RECORD}"))
+                       if m.get("run_id") == run.run_id and m.get("scope") == "SCRATCH" and m.get("status") == "ADMITTED"}
+        if prior is not None:
+            aid, entry = prior.data["admission_id"], thaw(prior.data["entry"])
+        else:
+            members[name] = {"name": name, "version": version, "integrity_hash": sha}
+            lock = ctl.lock_of(name, {n: m["version"] for n, m in members.items()})
+            out = ctl.request([{"name": n, "version": members[n]["version"]} for n in lock], root=name,
+                              subject=run_subject(ctx), scope="scratch_experiment",
+                              expected_sha256={n: members[n]["integrity_hash"] for n in lock})
+            if out.status != "ADMITTED":
+                from asmh.policy.api import ApprovalRequired
+                raise ApprovalRequired(f"experiment dependency {name} {version} needs a security approver's decision "
+                                       f"(approval {out.approval_id}); propose again once it is decided",
+                                       approval_id=out.approval_id, view_digest=out.view_digest)
+            aid = out.admission_id
+            entry = {"admission_id": aid, "name": name, "version": version,
+                     "members": [{"name": n, "version": members[n]["version"], "sha256": members[n]["integrity_hash"]}
+                                 for n in lock]}
+            engine.put_record(PROPOSAL_RECORD, pid, {"run_id": run.run_id, "task_id": run.task_id, "name": name,
+                                                     "version": version, "integrity_hash": sha, "scope": "SCRATCH",
+                                                     "reason": str(body.get("reason") or ""), "registry": ctl.registry.registry,
+                                                     "status": "ADMITTED", "admission_id": aid, "entry": entry},
+                              project_id=run.project_id, actor=dict(ACTOR), idempotency_key="admitted")
+        place(run, aid, entry, lambda target: ctl.install(aid, target, subject=run_subject(ctx), purpose="scratch_experiment"))
+        return {"entity": f"record:{ADMISSION_RECORD}", "id": aid, "version": 1}
+
+    return {"experiment_dependency.add": add}
+
+
+__all__ = ["PROPOSAL_RECORD", "dependency_committers", "experiment_dependency_committers", "run_subject"]

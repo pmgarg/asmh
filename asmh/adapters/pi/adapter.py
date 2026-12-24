@@ -30,6 +30,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 from asmh.adapters import middleware
 from asmh.adapters.container import compat
 from asmh.adapters.container.adapter import ContainerAdapter
+from asmh.adapters.experiments import PROFILE as EXPERIMENT_PROFILE, WORKDIR
 from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, store_of
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.model_channel import serve_model_channel
@@ -302,6 +303,8 @@ class PiAdapter(ContainerAdapter):
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
                "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes)}
+        if self.profile(request) == EXPERIMENT_PROFILE:        # S2.6.1: works and commits in its scratch workspace
+            cfg.update(workspace=WORKDIR, workspace_mode="rw", outputs=False)
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:

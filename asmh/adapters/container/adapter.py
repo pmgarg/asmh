@@ -15,6 +15,7 @@ import subprocess
 
 from asmh.adapters.container.sandbox import plan_mount_problems
 from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, link_problems, store_of, workspace_problems
+from asmh.adapters.experiments import MODES, PROFILE as EXPERIMENT_PROFILE, WORKDIR, input_flags, store_paths
 from asmh.adapters.sdk import AdapterBase, CancelDeadlineMissed, LaunchRefused, ResumeImpossible, utcnow
 
 ADAPTER_NAME = "asmh-container-cli"
@@ -63,6 +64,7 @@ class ContainerAdapter(AdapterBase):
         # CR-0014: the run's execution profile, from committed state (composition); without it the request's role
         # names the profile (planner, builder, research); a role with no Z4 profile (verifier) is refused.
         self.profile_of = profile_of
+        self.task_of: Callable[[str], str] | None = None       # run id -> its task, from committed state (composition)
 
     def _declaration(self) -> dict[str, Any]:
         config = {"image": self.image, "argv": self.argv, "network": self.network, "code": _code_digest(),
@@ -90,6 +92,13 @@ class ContainerAdapter(AdapterBase):
         if store not in STORE_MOUNT or not run_id or "/" in run_id or ".." in run_id:
             raise LaunchRefused(f"no input store {store!r} for run {run_id!r}")
         return self._stores / store / run_id
+
+    def experiment_paths(self, *, run_id: str) -> dict[str, str]:
+        """Host path per store of the run's experiment task, but its context bundle (S2.6.1). Without the composition's
+        run -> task port there is none (fail closed)."""
+        if self.task_of is None:
+            raise LaunchRefused("no run -> task port: the experiment's stores are unknown")
+        return {s: str(p) for s, p in store_paths(self.root, self.task_of(run_id)).items()}
 
     def profile(self, request: Mapping[str, Any]) -> str | None:
         return self.profile_of(request) if self.profile_of is not None else request.get("role")
@@ -133,6 +142,10 @@ class ContainerAdapter(AdapterBase):
             mounts = {store: (str(d), "ro")}
             flags = compat.sandbox_flags(network=self.network, workspace=None, workspace_mode="ro", bundle=None,
                                          store=(d, STORE_MOUNT[store]))
+            if prof == EXPERIMENT_PROFILE:
+                paths = store_paths(self.root, request["task_id"])
+                mounts.update({s: (str(p), MODES[s]) for s, p in paths.items()})
+                flags += input_flags(paths) + ["-v", f"{paths['scratch_workspace']}:{WORKDIR}:rw", "-w", WORKDIR]
         if self.sandbox_plan is not None and profile is None:   # no container outside the run's recorded C19 plan
             problems = plan_mount_problems(self.sandbox_plan(rid), mounts, network=self.network, kind=self.isolation)
             if problems:
@@ -143,6 +156,13 @@ class ContainerAdapter(AdapterBase):
         rid, wsreq = request["run_id"], request["workspace"]
         image, argv, flags = self.launch_spec(request)
         store = store_of(wsreq["ref"])
+        scratch = None
+        if self.profile(request) == EXPERIMENT_PROFILE:
+            paths = store_paths(self.root, request["task_id"])
+            gone = [s for s, p in paths.items() if p.is_symlink() or not p.is_dir()]
+            if gone:                              # one made here would be empty and unrecorded
+                raise LaunchRefused(f"WORKSPACE_REFUSED: the experiment's stores {gone} were not prepared")
+            scratch = paths["scratch_workspace"]
         if store is None:
             self.workspace(wsreq["ref"]).mkdir(parents=True, exist_ok=True)
             self.bundle_path(rid).write_bytes(bundle)
@@ -151,10 +171,11 @@ class ContainerAdapter(AdapterBase):
         name = self.rt.name_for(rid)
         if self.rt.exists(name):                   # a previous delivery already started it: the ack is the same
             return
-        if store is None and request.get("mode") == "RESTART" and request.get("checkpoint") is not None:
+        tree = self.workspace(wsreq["ref"]) if store is None else scratch
+        if tree is not None and request.get("mode") == "RESTART" and request.get("checkpoint") is not None:
             # K1 s4: a RESTART with a checkpoint boots on that checkpoint's work tree (a RESTART without one, seq 0,
             # starts on the task's tree as it is)
-            self._restore_checkpoint(self.workspace(wsreq["ref"]), (request["checkpoint"] or {}).get("workspace_commit"))
+            self._restore_checkpoint(tree, (request["checkpoint"] or {}).get("workspace_commit"))
         self._prepare_run(request, bundle)
         ok, err = self.rt.start_detached(name, image, argv, flags)
         if not ok:

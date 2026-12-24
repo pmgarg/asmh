@@ -27,20 +27,22 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
+from asmh.adapters.api import run_result_of
 from asmh.arch.api import CapabilityRegister
 from asmh.core.api import (Command, Conflict, GuardContext, NotFound, PolicyDenied, PreconditionFailed, ReadView,
-                           ValidationError, new_id, record_digest, reserve_separate, settle_separate, thaw)
+                           Unavailable, ValidationError, new_id, record_digest, reserve_separate, settle_separate, thaw)
 from asmh.research import api as R
 from asmh.sched.design_stage import content_digest, granted_on
 from asmh.sched.leases import lease_of
 from asmh.sched.research_decisions import ResearchDecisions, owner_catalog
 from asmh.sched.project import CONTROL_PLANE_PRINCIPAL
 from asmh.sched.scheduler import SchedulerGuards
-from asmh.security.api import ResearchEgress, experiment_plan_check, run_profile_of
+from asmh.security.api import ResearchEgress, experiment_dependency_committers, experiment_plan_check, run_profile_of
 from asmh.verify.api import CLAIM_CHECK_ORDER, ClaimCheckJobService
 
 DEPTH = "research_depth"
 EXPERIMENT_BUDGET = "experiment_budget"
+SPIKE_REPLAY = "spike_replay"
 CONTROL_PLANE = dict(CONTROL_PLANE_PRINCIPAL)
 TERMINAL_TASK = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 TERMINAL_RUN = frozenset({"COMPLETED", "FAILED", "EXPIRED", "CANCELLED", "SUPERSEDED", "REJECTED"})
@@ -58,7 +60,9 @@ class ResearchSettings:
     claim_check_budget: K5 budget of one claim-check job (default: the project's planning budget or budget).
     experiment_budget: K5 grant of one experiment task; without it no experiment is leased (G03).
     transport: the fetch transport (default B's ResearchEgress over the allow-list).
-    replayer(project_id, spike report) -> {"rel_tol", "metrics"}: re-runs a spike; without it a spike stays CLAIMED."""
+    replayer(project_id, spike report) -> {"rel_tol", "metrics"}: re-runs a spike instead of the default, which runs the
+    reported commands again in a clean sandbox of the runtime (`ResearchPlane.experiments`). Neither: a spike stays CLAIMED.
+    datasets(project_id) -> {sha256 digest: host file}: the approved datasets an experiment may read."""
     catalog: R.SourceCatalog = field(default_factory=R.SourceCatalog)
     extra_allow: tuple[str, ...] = ()
     approved_stack: Callable[[str], Iterable[str]] = lambda _pid: ()
@@ -67,6 +71,7 @@ class ResearchSettings:
     experiment_budget: Mapping[str, Any] | None = None
     transport: Callable[[str], tuple[int, str, bytes]] | None = None
     replayer: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None
+    datasets: Callable[[str], Mapping[str, Any]] = lambda _pid: {}
 
 
 def compose_research(cp: Any) -> "ResearchPlane | None":
@@ -113,6 +118,8 @@ class ResearchPlane:
         self.cp, self.s = cp, settings
         self._level2 = CapabilityRegister(deployed_phase=cp.deployed_phase, research_depth=lambda view, pid: 2)
         self._brokers: dict[str, tuple[Any, R.ResearchBroker]] = {}
+        # the runtime's experiment stores and replay (asmh.adapters.experiments), set when a runtime is bound to the plane
+        self.experiments: Any = None
 
     # ================================================================== parts of the composition
     def controller(self, engine: Any) -> R.ResearchController:
@@ -377,19 +384,60 @@ class ResearchPlane:
         return [f"experiment task {tid} for {task.entity_id}"]
 
     def _replays(self, project_id: str) -> list[str]:
-        if self.s.replayer is None:
-            return []
-        done = []
+        """SR-16: every CLAIMED spike is replayed once by the controller; then the experiment's stores are destroyed."""
+        done, waiting = [], set()
         with self.cp.store.read() as u:
             rows = [p for p in u.projections.list(f"record:{R.SPIKE}")
                     if p.data.get("project_id") == project_id and p.data.get("status") == "CLAIMED"]
         for p in rows:
-            got = thaw(self.s.replayer(project_id, thaw(p.data["report"])))
+            try:
+                got = thaw(self.s.replayer(project_id, thaw(p.data["report"]))) if self.s.replayer is not None \
+                    else self._replay(project_id, p)
+            except Unavailable as e:                      # the sandbox did not start: nothing is known about the spike
+                done.append(f"spike {p.entity_id} not replayed yet: {e}")
+                got = None
+            if got is None:
+                waiting.add(p.data["task_id"])
+                continue
             st = self.ctl.replay_spike(project_id=project_id, spike_id=p.entity_id, idempotency_key=f"replay:{p.entity_id}",
                                        replay={"by": dict(R.CONTROLLER), **{k: got[k] for k in ("rel_tol", "metrics")
                                                                            if k in got}})
             done.append(f"spike {p.entity_id} {st}")
+        if self.experiments is not None:
+            for t in self._research_tasks(project_id):
+                if t.data.get(R.RESEARCH_OF) and t.state in TERMINAL_TASK and t.data[R.RESEARCH_OF] not in waiting \
+                        and self._sandbox_gone(t.data.get("current_run_id")) and self.experiments.destroy(t.entity_id):
+                    done.append(f"experiment stores of {t.entity_id} destroyed")
         return done
+
+    def _sandbox_gone(self, run_id: Any) -> bool:
+        with self.cp.store.read() as u:
+            p = u.projections.get("record:sandbox", str(run_id))
+        return p is None or p.data.get("status") == "DESTROYED"
+
+    def _replay(self, project_id: str, spike: Any) -> dict[str, Any] | None:
+        """The default replayer: the reported commands on the committed tree of the experiment run, in a sandbox of the
+        runtime. None: no runtime is bound, or the experiment has not ended. What was run and why it failed is kept in
+        `record:spike_replay`; a replay without metrics is a failed replay (never a pass)."""
+        exp = [t for t in self._research_tasks(project_id) if t.data.get(R.RESEARCH_OF) == spike.data["task_id"]]
+        if self.experiments is None or not exp or exp[0].state not in TERMINAL_TASK:
+            return None
+        run_id = exp[0].data.get("current_run_id")
+        with self.cp.store.read() as u:
+            res = run_result_of(ReadView(u), dict(thaw(exp[0].data), id=exp[0].entity_id), run_id)
+        got = self.experiments.replay(exp[0].entity_id, (res or {}).get("commit"), thaw(spike.data["report"]))
+        self._put(SPIKE_REPLAY, spike.entity_id, {"spike_id": spike.entity_id, "task_id": exp[0].entity_id, "run_id": run_id,
+                                                  **got}, project_id, self._record(SPIKE_REPLAY, spike.entity_id))
+        return {"rel_tol": self.ctl.spike_rel_tol_max, "metrics": got["metrics"]}
+
+    def _record(self, rt: str, rid: str) -> Any:
+        with self.cp.store.read() as u:
+            return u.projections.get(f"record:{rt}", rid)
+
+    def _add_scratch_dependency(self, run: Any, admission_id: str, entry: Mapping[str, Any], install: Callable) -> None:
+        if self.experiments is None:
+            raise PolicyDenied("no runtime with experiment workspaces is composed: experiment dependencies fail closed")
+        self.experiments.add_dependency(run.task_id, admission_id, entry, install)
 
     def _book_experiments(self, project_id: str) -> list[str]:
         done = []
@@ -488,7 +536,9 @@ class ResearchPlane:
             with self.cp.store.read() as u:
                 p = u.projections.get(f"record:{R.CLAIM_CHECK}", cid)
             return {"entity": f"record:{R.CLAIM_CHECK}", "id": cid, "version": int(p.version)}
-        return {"claim_verdict.submit": claim_verdict}
+        return {"claim_verdict.submit": claim_verdict,
+                **experiment_dependency_committers(self.cp._dependencies.get, profile_of=self.run_profile(),
+                                                   place=self._add_scratch_dependency)}
 
     def decide(self, job: Any, verdict: str, rationale: str, actor: Mapping[str, Any]) -> dict[str, Any]:
         """The QA decision on a CLAIM_CHECK job's result (K4 verification-jobs/{id}:human-decision): PASS applies the

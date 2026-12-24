@@ -225,6 +225,7 @@ def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | Non
     tool params. A workspace profile works in /workspace; a profile without a workspace mount (CR-0014) works in its
     own read-only input store's mount and writes only its run outputs, under OUTPUTS_ROOT. `run` is a run id or a
     run view with `run_id`. Unknown run, task or profile: None (no roots, so the floor refuses every write)."""
+    from asmh.adapters.experiments import PROFILE as EXPERIMENT_PROFILE
     from asmh.adapters.container.stores import OUTPUTS_ROOT, PRIMARY_STORE, STORE_MOUNT, WORKSPACE_MOUNT, \
         expected_workspace
 
@@ -244,7 +245,7 @@ def container_confinement_of(store: Any) -> Callable[[Any], dict[str, str] | Non
         except Exception:       # noqa: BLE001 - no known profile: no roots (fail closed)
             return None
         st = PRIMARY_STORE.get(prof)
-        if st is not None:
+        if st is not None and prof != EXPERIMENT_PROFILE:         # an experiment works in its scratch workspace
             return {"workspace_root": STORE_MOUNT[st], "outputs_root": OUTPUTS_ROOT}
         return {"workspace_root": WORKSPACE_MOUNT}
 
