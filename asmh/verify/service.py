@@ -1063,7 +1063,9 @@ class VerifierService:
                                 release=release_scope)
         if plan.native is not None and (1 in levels or release_scope) and build_ok:
             o, fcls, d, facts = self._session.own_tests()
-            results.append(CheckResult(1, "own-tests", o, fcls, d, facts=facts or None))
+            ran, why = self._session.own_coverage() if o == "PASS" else ({}, "")          # S2.5.1: decides nothing
+            results.append(CheckResult(1, "own-tests", o, fcls, d, executed=ran or None,
+                                       facts={**facts, **({"coverage_note": why} if why else {})} or None))
         elif (1 in levels or release_scope) and build_ok:
             for t in reg.tests:
                 src = (fc.root / t).read_text(errors="replace")
@@ -1358,7 +1360,7 @@ class VerifierService:
         # S2.7.5: a behaviour the controller saw going wrong is a FAIL whatever the test asserted; one it did not see
         # leaves the outcome alone and is never behavioural evidence (the trace validator reads ``seen``)
         exchanges = BEHAVIOUR.read_record(res.exchanges)
-        seen = BEHAVIOUR.judge(contract, exchanges) if contract is not None else None
+        seen = BEHAVIOUR.judge(contract, exchanges, BEHAVIOUR.read_wire(res.exchanges)) if contract is not None else None
         wrong = [f"{k}: {c['why']}" for k, c in (seen or {}).get("checks", {}).items() if c["verdict"] == "FAIL"]
         if wrong and o in ("PASS", "UNVERIFIABLE"):
             o, fcls, d = "FAIL", "TEST_FAILED", ("the observed behaviour is not the design's: " + "; ".join(wrong))[:500]

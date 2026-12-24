@@ -22,6 +22,7 @@ class CoverageMap:
     commit: str
     tests: dict[str, dict[str, list[int]]] = field(default_factory=dict)    # test id -> file -> covered lines
     complete_run: bool = True          # produced by a full test run (C08.2); a partial run is never authoritative
+    opaque: set[str] = field(default_factory=set)    # tests that ran code the map cannot see (another process): always selected
 
     def __post_init__(self) -> None:
         if not _COMMIT.match(self.commit):
@@ -29,6 +30,7 @@ class CoverageMap:
 
     def to_record(self) -> dict[str, Any]:
         return {"format": MAP_FORMAT, "commit": self.commit, "complete_run": self.complete_run,
+                **({"opaque": sorted(self.opaque)} if self.opaque else {}),
                 "tests": {t: {f: sorted(set(ls)) for f, ls in sorted(fs.items())} for t, fs in sorted(self.tests.items())}}
 
     def digest(self) -> str:
@@ -39,7 +41,40 @@ class CoverageMap:
         if rec.get("format") != MAP_FORMAT:
             raise ValidationError(f"not a {MAP_FORMAT} record")
         return cls(rec["commit"], {t: {f: list(ls) for f, ls in fs.items()} for t, fs in rec["tests"].items()},
-                   bool(rec["complete_run"]))
+                   bool(rec["complete_run"]), set(rec.get("opaque") or ()))
+
+    @classmethod
+    def from_executed(cls, executed: Mapping[str, Iterable[str]] | None, index: Any) -> "CoverageMap | None":
+        """The map of the indexed commit from {own test: definitions it executed} (``path::qualname``, "*" for another
+        process), each definition counting with its indexed lines. None: nothing was recorded. The run is complete only
+        when every test of the index is one the record knows and every definition it names is found in the index."""
+        if not executed:
+            return None
+        defs: dict[str, list[Any]] = {}
+        for s in index.symbols.values():
+            defs.setdefault(f"{s.file}::{s.qualname.split('#')[0]}", []).append(s)
+        tests: dict[str, dict[str, list[int]]] = {}
+        opaque, complete = set(), True
+        for t, ids in executed.items():
+            path, _, qual = t.partition("::")
+            tid = f"{path}::{qual.replace('.', '::')}"
+            files = tests.setdefault(tid, {})
+            for i in ids:
+                if i == "*":
+                    opaque.add(tid)
+                    continue
+                f, _, q = i.partition("::")
+                while f"{f}::{q}" not in defs and "." in q:      # a function the index does not name: the one around it
+                    q = q.rpartition(".")[0]
+                if f"{f}::{q}" not in defs:
+                    complete = False
+                for s in defs.get(f"{f}::{q}", ()):
+                    files.setdefault(f, []).extend(range(s.start, s.end + 1))
+        for t, node in index.tests.items():
+            f = index.files.get(index.file_of(node)) or {}
+            if t not in tests and not (f.get("lang") == "python" and node.startswith("file:")):
+                complete = False                                  # a test that did not run, or that no recorder watches
+        return cls(index.commit, tests, complete, opaque)
 
     @classmethod
     def from_coverage_py(cls, report: Mapping[str, Any], commit: str, *, root_prefix: str = "") -> "CoverageMap":

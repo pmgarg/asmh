@@ -284,5 +284,7 @@ __all__ += ["NATIVE_PHASE", "NativeToolchain", "TESTHOST_EXAMPLE", "TESTHOST_LAN
             "native_library", "PROTOCOL_TEST", "protocol_obligation"]
 from asmh.verify.behaviour import OBSERVER_DIGEST, expectation_digest, expectations  # noqa: E402  (S2.7.5)
 from asmh.verify.behaviour import stated as behaviour_stated  # noqa: E402
+from asmh.verify.behaviour import stated_on_wire, submitted_behaviour  # noqa: E402
+from asmh.verify.native_coverage import SCRIPT_DIGEST as NATIVE_COLLECTOR_DIGEST  # noqa: E402  (S2.5.1)
 from asmh.verify.own_coverage import COLLECTOR_DIGEST  # noqa: E402  (S2.5.1)
-__all__ += ["COLLECTOR_DIGEST", "OBSERVER_DIGEST", "behaviour_stated", "expectation_digest", "expectations"]
+__all__ += ["stated_on_wire", "submitted_behaviour", "COLLECTOR_DIGEST", "NATIVE_COLLECTOR_DIGEST", "OBSERVER_DIGEST", "behaviour_stated", "expectation_digest", "expectations"]

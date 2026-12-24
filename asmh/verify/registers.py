@@ -176,6 +176,7 @@ NOT_DECISIONS = {
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
     "verify.behaviour:_transitions": "per-kind evaluator reached only through verify.behaviour:judge (registered)",
     "verify.behaviour:_messages": "as above",
+    "verify.behaviour:_wire": "as above, for a conversation on a TCP connection",
     "verify.testhost_tests:_judge_check": "one check of a test, reached only through verify.testhost_tests:judge (registered)",
     "verify.testhost_tests:_returns": "a null library's answer (CR-0024 vacuity): input of judge, where a pass counts against the test",
     "verify.testhost_tests:_throws": "as above",

@@ -31,7 +31,7 @@ from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, VerifierEnvironment, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation, product_evidence_stores,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_config, verification_versions)
-from asmh.verify.api import COLLECTOR_DIGEST, OBSERVER_DIGEST
+from asmh.verify.api import COLLECTOR_DIGEST, NATIVE_COLLECTOR_DIGEST, OBSERVER_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -149,7 +149,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if deployed >= 2:                    # S2.7.5: the driver's recorder is part of the configuration evidence binds
         config = verification_config_of or (lambda: verification_config(harness_version))
         verification_config_of = lambda: {**config(), "driver_observer": OBSERVER_DIGEST,                       # noqa: E731
-                                          "execution_recorder": COLLECTOR_DIGEST}
+                                          "execution_recorder": COLLECTOR_DIGEST, "native_execution_recorder": NATIVE_COLLECTOR_DIGEST}
     env = EnvironmentCurrency(cp.engine, project_id, VerifierEnvironment(executor, native, project_id, product_of),
                               lockfile=dependency_lockfile,
                               config_of=verification_config_of, harness_version=harness_version, clock=cp.clock.iso,
@@ -209,7 +209,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
         plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
                                                    workdir=work / "repository", clock=cp.clock.iso,
-                                                   runner=ExecutorCommandRunner(executor))
+                                                   runner=ExecutorCommandRunner(executor),
+                                                   executed_of=lambda base: {} if host is None or cp.phase2 is None else
+                                                   cp.phase2.trace.run_of(project_id, base, host))      # C08.2
         plane.build_job = plane.repository.build_job(build_job)
         register = getattr(cp, "register_repository", None)
         if callable(register):

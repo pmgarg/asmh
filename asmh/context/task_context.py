@@ -288,7 +288,8 @@ REALISATION_RULE = (
 PROTOCOL_RULE = (
     "\nA message of the product's own TCP protocol is a PROTOCOL_MESSAGE interface with signature.transport \"TCP\" beside "
     "message, fields and encoding (state the exact framing and answer in its semantics); a STATE_MACHINE lists its "
-    "transitions as {from, on, to}, each `on` one of those messages. Without the transport nothing can verify it. The "
+    "transitions as {from, on, to, answer}, each `on` one of those messages and `answer` the word the answer line "
+    "starts with, and its `initial` state; it realises only criteria that take one of its transitions. Without the transport nothing can verify it. The "
     "verifier reaches one port of the product, so a design serves either its protocol or HTTP operations there, not both."
     if RUNTIME_PHASE >= 2 else "")
 BUILDER_PROTOCOL_RULE = (
