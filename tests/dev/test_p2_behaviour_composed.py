@@ -140,7 +140,7 @@ def test_a_passing_test_that_shows_no_behaviour_leaves_a_gap_with_its_owner(flow
 
 # ------------------------------------------------------------------------------------------------ the readings
 def x(n, path, state=None, *, status=200, i="1", method="POST", ms=5.0, test="t"):
-    return {"n": n, "test": test, "method": method, "path": path, "status": status, "start_ms": float(n), "ms": ms,
+    return {"n": n, "test": test, "method": method, "path": path, "status": status, "start_ms": float(n), "ms": ms, "whole": True,
             "body": None if state is None else {"id": i, "state": state}}
 
 
@@ -168,6 +168,8 @@ def test_messages_and_time_limits():
     assert v([x(0, "/o", status=201, ms=900.0), x(1, "/o/1/pay", ms=101.0)])["TIMING_BOUND"] == "FAIL"
     assert v([x(0, "/o", status=201, ms=900.0), x(1, "/o/1/pay")])["TIMING_BOUND"] == "PASS"       # the limit is the last step's
     assert v([x(0, "/o", status=201)])["TIMING_BOUND"] == "UNKNOWN"
+    slow = [*ok, x(2, "/o/1/pay", status=500, ms=900.0)]                                            # a slow refusal is a slow answer
+    assert v(slow)["TIMING_BOUND"] == "FAIL" and v([slow[0], slow[2]])["TIMING_BOUND"] == "UNKNOWN"
     assert B.judge({"sequence": ["pay the order", "ship it"], "expected": {}}, ok) is None         # prose states no order
 
 
@@ -262,7 +264,7 @@ THREE = ["DRAFT", "SUBMITTED", "APPROVED"]
 
 
 def row(n, method, path, body, status=200, **more):
-    return {"n": n, "test": "t", "method": method, "path": path, "status": status, "start_ms": n * 10.0, "ms": 5.0, "body": body, **more}
+    return {"n": n, "test": "t", "method": method, "path": path, "status": status, "start_ms": n * 10.0, "ms": 5.0, "whole": True, "body": body, **more}
 
 
 @pytest.mark.parametrize("exchanges,verdict", [

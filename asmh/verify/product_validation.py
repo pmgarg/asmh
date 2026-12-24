@@ -398,7 +398,8 @@ def screenshot_problems(log: Iterable[Mapping], *, browser: bool) -> list[str]:
         return [f"{len(pages)} page observation(s) without a browser adapter (no screenshots)"]
     bad = sorted({str((e.get("action") or {}).get("page")) for e in pages
                   if not (e.get("browser") or {}).get("png") or (e.get("browser") or {}).get("error")})
-    return [f"no screenshot for page(s) {bad[:5]}"] if bad else []
+    why = sorted({str(e["browser"]["error"])[:200] for e in pages if (e.get("browser") or {}).get("error")})
+    return [f"no screenshot for page(s) {bad[:5]}" + (f": {'; '.join(why[:3])}" if why else "")] if bad else []
 
 
 def assurance_report(*, code_verification: str | None, automated_tests: str | None, product: Mapping[str, dict],

@@ -691,9 +691,12 @@ def _timing(spec: Mapping[str, Any], exchanges: Sequence[Mapping[str, Any]]) -> 
     on = spec.get("on")
     if on is None:
         return "UNKNOWN", "the design does not name the message the limit is for"
-    samples = [x.get("ms") for x in exchanges if _matches(on, x) and _answered_as(on, x)]
-    if any(s is None for s in samples):
+    got = answers_to(on, exchanges)
+    if got is None:
         return "UNKNOWN", "an exchange has no measured end"
+    samples, stated = got                                       # a slow answer counts whatever its status (CV9)
+    if not stated:
+        return "UNKNOWN", "no answer with the status the limit is for was observed"
     r = TB.check_timing(samples, spec["max_ms"], 1)
     return r["verdict"], r["why"]
 
