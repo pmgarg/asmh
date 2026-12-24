@@ -50,7 +50,7 @@ EXAMPLES = [
 
 BASE = {
     "network": {"allowlist": ["pypi.org:443", "files.pythonhosted.org:443", "registry.npmjs.org:443"]},
-    "deps": {"registries": ["pypi", "npm"]},
+    "deps": {"registries": ["pypi", "npm", "other"]},
     "services": {"integration_controller": "asmh-integration-controller", "memory": "asmh-memory-service",
                  "secret_broker": "asmh-secret-broker"},
     "creds": {"scopes": ["model-gateway", "git-read", "git-push-task-branch", "package-registry-read"]},

@@ -234,24 +234,9 @@ def decisions(f):
     return [thaw(e.payload) for e in f.p.store.iter_events() if e.type == "policy.decided" and e.payload["action_type"] == "dep.add"]
 
 
-@pytest.fixture
-def proposed_bundle(policy_trust, policy_keys, tmp_path):
-    """The PROPOSED next base bundle (owner decision 10), signed with the synthetic test keys only: the shipped bundle does not
-    have the rule."""
-    from asmh.policy.api import PolicyBundleRegistry
-    from tests.dev.policy_fixtures import copy_next, sign
-    b = copy_next(tmp_path / "bundle-next")
-    sign(b, policy_keys)
-    reg = PolicyBundleRegistry(policy_trust)
-    reg.load(b)
-    yield reg
-    reg.close()
-
-
 def test_no_dependency_reaches_an_experiment_that_the_admission_refuses(lab):
     """The scratch twin of RX3-07 through the run's proposal endpoint: a package the registry does not serve, a hash that is
-    not the registry's, another source, another scope and a product dependency admit nothing. A package that passes all of
-    that is still refused under the shipped signed bundle: it has no rule for scratch dependencies (owner decision 10)."""
+    not the registry's, another source, another scope and a product dependency admit nothing, under the bundle that allows scratch dependencies."""
     x = lab()
     prepared(x)
     f = x.f
@@ -265,15 +250,23 @@ def test_no_dependency_reaches_an_experiment_that_the_admission_refuses(lab):
         assert "ACCEPTED" not in got and re.search(why, got), (body, got)
     product = {k: v for k, v in dep(x, "asmhdep", "2.0.0", direct=True).items() if k != "scope"}
     assert "not permitted" in ask(product, "dependency.add")
-    assert "no rule for scratch experiment dependencies" in ask(dep(x, "asmhdep", "2.0.0"))
     assert not records(f, "dependency_admission") and not list((x.root / "scratch" / x.task).glob("asmh-deps-*"))
 
 
-def test_an_experiment_gets_an_admitted_package_in_its_scratch_and_nowhere_else(lab, proposed_bundle, tmp_path):
-    """Owner decision 10 with the proposed bundle. Trusted: the sandbox record of B's sandbox manager and the admission's own
+def test_the_older_bundle_has_no_rule_for_scratch_dependencies(lab, old_registry):
+    """A package that passes every other check is refused while the bundle before owner decision 10 is in force."""
+    x = lab(bundles=old_registry)
+    prepared(x)
+    ask, _ = asking(x)
+    assert "no rule for scratch experiment dependencies" in ask(dep(x, "asmhdep", "2.0.0"))
+    assert not records(x.f, "dependency_admission") and not list((x.root / "scratch" / x.task).glob("asmh-deps-*"))
+
+
+def test_an_experiment_gets_an_admitted_package_in_its_scratch_and_nowhere_else(lab, tmp_path):
+    """Owner decision 10 with the bundle in force. Trusted: the sandbox record of B's sandbox manager and the admission's own
     scope. Probed: an agent that sends the policy's own values, a run whose sandbox has another profile, a sandbox record
     somebody else wrote, and the scratch admission used for a product."""
-    x = lab(bundles=proposed_bundle)
+    x = lab()
     prepared(x)
     f, good = x.f, dep(x, "asmhdep", "2.0.0")
     ask, sandbox = asking(x)

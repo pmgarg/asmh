@@ -3,7 +3,7 @@ composes the dependency and source archive controllers of a trial project from t
 
 TRUST: the approved-policy register of the package (here with the entry the owner still has to approve, added by the test), the signed
 bundle in force (synthetic keys) and the owner's approval of the exact archive. The deployment's file is the runner's; it grants nothing.
-Probes: ABSENT (no file, no bundle, no owner decision), EMPTY, OLDER (policy version 4, the bundle in force today), ALTERED (a policy document
+Probes: ABSENT (no file, no bundle, no owner decision), EMPTY, OLDER (policy version 4, the bundle before CR-0057), ALTERED (a policy document
 that is not the registered one, a register entry nobody approved, a wrong pin), ALTERNATE PATH (a file in the checkout, phase 1, another project).
 
 Doubles: the scripted agents and the network boundary (a local server holds the archive)."""
@@ -34,7 +34,7 @@ from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtu
 from tests.dev.test_native_verify import NATIVE, needs_native
 from tests.dev.test_p2_mutation_scope import _intake
 from tests.dev.test_p2_native_trial import library  # noqa: F401 (fixture)
-from tests.dev.test_p2_source_archives import REPO, host, proposed_registry  # noqa: F401 (fixtures)
+from tests.dev.test_p2_source_archives import REPO, host  # noqa: F401 (fixtures)
 from tests.dev.test_p2_source_archives_composed import FILES
 
 V5 = PROPOSED / "asmh-dependency-admission-v5.json"
@@ -93,7 +93,7 @@ def _compose(p, path, fetchers, checkout=ROOT):
 NEEDS_DATA = {"build_command": ["sh", "build.sh"], "native": {**NATIVE, "test_command": ["sh", "run-tests.sh"]}}
 
 
-def test_each_missing_piece_is_named_and_opens_nothing(world, approve, proposed_registry, base_registry, tmp_path):  # noqa: F811
+def test_each_missing_piece_is_named_and_opens_nothing(world, approve, base_registry, old_registry, tmp_path):  # noqa: F811
     config, fetchers, pin = world
     altered = tmp_path / "v5.json"
     altered.write_text(V5.read_text().replace("test_only", "product"))
@@ -101,7 +101,7 @@ def test_each_missing_piece_is_named_and_opens_nothing(world, approve, proposed_
     empty.write_text("")
     good = config()
     # the register as it is today: version 5 is not approved, version 4 opens packages but no archive
-    p = _platform(proposed_registry)
+    p = _platform(base_registry)
     st = _compose(p, good, fetchers)
     assert st.controller is st.archives is None and "must be the ACTIVE asmh-dependency-admission-v4" in st.problems[0]
     st = _compose(p, config("v4.json", admission_policy=str(V4)), fetchers)
@@ -117,37 +117,37 @@ def test_each_missing_piece_is_named_and_opens_nothing(world, approve, proposed_
                       (config("e.json", registries={}), "registries:"),
                       (config("f.json", source_archives=[{**pin, "branch": "main"}]), "source_archives:"),
                       (config("g.json", source_archives=[pin, pin]), "source_archives:")):
-        q = _platform(proposed_registry)
+        q = _platform(base_registry)
         st = _compose(q, path, fetchers)
         assert why in st.problems[0] and st.controller is st.archives is None, (path, st)
         assert q.cp.dependency_check_of(q.prj) is None
-    st = _compose(_platform(proposed_registry), good, fetchers, checkout=tmp_path)
+    st = _compose(_platform(base_registry), good, fetchers, checkout=tmp_path)
     assert "inside the dispatched checkout" in st.problems[0]
     st = _compose(_platform(None), good, fetchers)
     assert any("no signed policy bundle is in force" in x for x in st.problems) and st.controller is None
 
     approve(approved_by=None)
-    st = _compose(_platform(proposed_registry), good, fetchers)
+    st = _compose(_platform(base_registry), good, fetchers)
     assert "names no owner decision" in st.problems[0] and st.controller is None
     approve()
-    st = _compose(_platform(proposed_registry), config("h.json", admission_policy=str(altered)), fetchers)
+    st = _compose(_platform(base_registry), config("h.json", admission_policy=str(altered)), fetchers)
     assert "does not match its approved digest" in st.problems[0] and st.controller is None
-    q = _platform(base_registry)                                                                     # the bundle in force today
+    q = _platform(old_registry)                                                                      # the bundle before CR-0057
     st = _compose(q, good, fetchers)
     assert st.archives is not None and st.approvals == {} and st.archive_problems[0].startswith(f"{REPO}: not admitted"), st
     for n, wrong in enumerate(({"sha256": "sha256:" + "0" * 64}, {"tree": "0" * 40}, {"commit": "0" * 40})):
-        q = _platform(proposed_registry)
+        q = _platform(base_registry)
         st = _compose(q, config(f"p{n}.json", source_archives=[{**pin, **wrong}]), fetchers)
         assert st.approvals == {} and st.archive_problems[0].startswith(f"{REPO}: not admitted"), st
         assert q.listing("record:dependency_admission") == []
 
 
-def test_the_archive_waits_for_the_owner_and_a_refusal_is_final(world, approve, proposed_registry):  # noqa: F811
+def test_the_archive_waits_for_the_owner_and_a_refusal_is_final(world, approve, base_registry):  # noqa: F811
     config, fetchers, _ = world
     approve()
     bare = {k: v for k, v in NATIVE.items() if k != "test_command"}
     for grant in (True, False):
-        p = _platform(proposed_registry)
+        p = _platform(base_registry)
         st = _compose(p, config(), fetchers)
         rid = st.approvals[REPO]
         of = st.product_of(lambda pid: NEEDS_DATA)
@@ -195,7 +195,7 @@ def _trial(store, evidence, registry, world, tmp_path, monkeypatch, owner, round
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_a_trial_of_the_deployment_reads_the_archive_its_owner_approved(  # noqa: F811
-        store, evidence, proposed_registry, world, approve, tmp_path, monkeypatch, library):
+        store, evidence, base_registry, world, approve, tmp_path, monkeypatch, library):
     approve()
 
     def owner(p, st):
@@ -203,7 +203,7 @@ def test_a_trial_of_the_deployment_reads_the_archive_its_owner_approved(  # noqa
         if p.cp.approvals.record(rid)["state"] == "REQUESTED":
             p.grant(rid)
         return []
-    p, rec, _op, _agents, plane = _trial(store, evidence, proposed_registry, world, tmp_path, monkeypatch, owner, 60)
+    p, rec, _op, _agents, plane = _trial(store, evidence, base_registry, world, tmp_path, monkeypatch, owner, 60)
     assert rec.outcome == "DONE", (rec.outcome, rec.blockers, rec.errors, rec.actions[-12:])
     assert plane.dependencies.as_report()["admitted"][REPO] == p.listing("record:dependency_admission")[0].entity_id
     last = [thaw(r.data) for r in p.listing("record:system_verification")][-1]
@@ -213,9 +213,9 @@ def test_a_trial_of_the_deployment_reads_the_archive_its_owner_approved(  # noqa
 @needs_native
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_a_trial_without_the_owners_decision_never_runs_the_test_command(  # noqa: F811
-        store, evidence, proposed_registry, world, approve, tmp_path, monkeypatch, library):
+        store, evidence, base_registry, world, approve, tmp_path, monkeypatch, library):
     approve()
-    p, rec, _op, _agents, plane = _trial(store, evidence, proposed_registry, world, tmp_path, monkeypatch, lambda p, st: [], 12)
+    p, rec, _op, _agents, plane = _trial(store, evidence, base_registry, world, tmp_path, monkeypatch, lambda p, st: [], 12)
     assert rec.outcome != "DONE" and not [t for t in p.tasks("IMPLEMENTATION") if t.state == "SUCCEEDED"]
     assert "the owner has not decided" in plane.dependencies.archive_problems[0]
 

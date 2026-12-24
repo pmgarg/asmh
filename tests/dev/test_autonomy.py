@@ -28,7 +28,7 @@ def write(tmp_path, rows, **top):
 
 def test_web_saas_matrix_loads_and_is_digest_pinned():
     m = load_matrix(PROFILES / "web-saas.autonomy.yaml")
-    assert m.profile == "web-saas" and m.version == 1 and {r["decision"] for r in m.rows} <= {"ASK", "DENY"}
+    assert m.profile == "web-saas" and m.version == 2 and {r["decision"] for r in m.rows} <= {"ASK", "DENY"}
     assert m.data()["digest"] == load_matrix(PROFILES / "web-saas.autonomy.yaml").data()["digest"]
 
 

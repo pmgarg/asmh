@@ -14,8 +14,7 @@
   "deps": {
    "registries": [
     "pypi",
-    "npm",
-    "other"
+    "npm"
    ]
   },
   "network": {

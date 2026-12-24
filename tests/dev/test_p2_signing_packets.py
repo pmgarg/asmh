@@ -2,7 +2,8 @@
 tests/dev/data/proposed changes, and that it works once signed. Every signature here is made with synthetic keys of this run through
 the owner's own tools (tools/policy_sign.py, tools/reviewer_cli.py).
 
-TRUST: nothing in tests/dev/data/proposed is in force: the loader needs two registered signatures, the policy register needs the
+TRUST: the base bundle is in force since its two registered people signed it (2026-12-24; test_policy_bundles checks those signatures).
+Nothing in tests/dev/data/proposed is in force: the policy register needs the
 owner's entry, a trial needs the owner's signed review of the exact protocol digest. Anyone who can commit can change a draft; these
 tests tie each draft to the version in force and to its approved change, and the digest file to the content. Probed: unsigned, one
 signature, altered after signing, altered with its digest file, the older bundle after the newer one, the older policy version, the
@@ -25,8 +26,8 @@ from asmh.evals.protocol import check_protocol, load_protocol, protocol_digest, 
 from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust, load_credential, provision
 from asmh.policy.api import BASE_BUNDLE, BundleRefused, PolicyBundleRegistry, PolicyTrust, bundle_digest, read_bundle_files
 from asmh.security import admission as A
-from tests.dev.policy_fixtures import AGENT, PROPOSED, ROOT, admission_v5, copy_next, set_meta, sign
-from tests.dev.test_p2_source_archives import REPO, _controller, host, proposed_registry  # noqa: F401 (fixtures)
+from tests.dev.policy_fixtures import AGENT, OLD_BUNDLE, PROPOSED, ROOT, admission_v5, copy_base, copy_old, set_meta, sign
+from tests.dev.test_p2_source_archives import REPO, _controller, host  # noqa: F401 (fixtures)
 from tests.dev.test_policy_sign_cli import _cli, _prompt, _register, ceremony  # noqa: F401 (fixture)
 
 V4 = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v4.json").read_text())
@@ -41,8 +42,8 @@ def _reviewer_cli():
 
 
 # ------------------------------------------------------------------ the base policy bundle (decisions 6 and 10)
-def test_the_next_bundle_is_the_bundle_in_force_plus_the_two_approved_changes():
-    old, new = read_bundle_files(BASE_BUNDLE), read_bundle_files(PROPOSED / "base-next")
+def test_the_bundle_in_force_is_the_older_one_plus_the_two_approved_changes():
+    old, new = read_bundle_files(OLD_BUNDLE), read_bundle_files(BASE_BUNDLE)
     changed = {f for f in old.keys() | new.keys() if old.get(f) != new.get(f)}
     assert changed == {".manifest", "bundle.json", "data.json", "policy/deps.rego", "tests/main_test.rego"}
     a, b = json.loads(old["data.json"]), json.loads(new["data.json"])
@@ -50,23 +51,21 @@ def test_the_next_bundle_is_the_bundle_in_force_plus_the_two_approved_changes():
     assert a == b
     a, b = json.loads(old["bundle.json"]), json.loads(new["bundle.json"])
     assert b["serial"] > a["serial"] and {**a, "serial": 0, "version": ""} == {**b, "serial": 0, "version": ""}
-    rego = [x for x in new["policy/deps.rego"].decode().splitlines(True) if x != ARCHIVE_RULE and "CR-0057" not in x]
-    assert "".join(rego) == (PROPOSED / "10-bundle/deps.rego").read_text()                          # the change of decision 10
-    assert new["tests/main_test.rego"].decode().startswith((PROPOSED / "10-bundle/main_test.rego").read_text())
-    want = (PROPOSED / "base-next.digest").read_text().strip()
+    assert ARCHIVE_RULE in new["policy/deps.rego"].decode()
+    want = (BASE_BUNDLE.parent / "base.digest").read_text().strip()
     assert want == bundle_digest(new)
-    assert subprocess.run(["sh", "tools/bundle_digest.sh", str(PROPOSED / "base-next")], cwd=ROOT, capture_output=True,
+    assert subprocess.run(["sh", "tools/bundle_digest.sh", str(BASE_BUNDLE)], cwd=ROOT, capture_output=True,
                           text=True, check=True).stdout.strip() == want                             # what each signer runs
 
 
-def test_the_two_signatures_make_the_next_bundle_loadable_and_nothing_less_does(ceremony, tmp_path, capsys):  # noqa: F811
+def test_two_signatures_make_a_bundle_loadable_and_nothing_less_does(ceremony, tmp_path, capsys):  # noqa: F811
     cli = _cli()
     d, keys = ceremony
     reg = _register(cli, d, keys, capsys, {"prateek": "author", "sasha": "security_approver"})
     trust = PolicyTrust.from_file(reg)
 
     def signed(name, reviews=True, change=None):
-        b = copy_next(tmp_path / name)
+        b = copy_base(tmp_path / name)
         assert cli.main(["sign", "--bundle", str(b), "--as", "author", "--principal", "prateek", "--reviewer", "sasha", "--decision-ref",
                          "CR-0057 CR-0059", "--key", str(d / "machine-prateek/cosign.key")], prompt=_prompt("pw-prateek")[0]) == 0
         if reviews:
@@ -77,27 +76,27 @@ def test_the_two_signatures_make_the_next_bundle_loadable_and_nothing_less_does(
         return b
     r = PolicyBundleRegistry(trust)
     try:
-        for bad in (copy_next(tmp_path / "unsigned"), signed("one", reviews=False),
+        for bad in (copy_base(tmp_path / "unsigned"), signed("one", reviews=False),
                     signed("altered", change=lambda b: set_meta(b, version="1.1.0-other"))):
             with pytest.raises(BundleRefused):
                 r.load(bad)
         good = signed("good")
         assert cli.main(["verify", "--bundle", str(good), "--register", str(reg)]) == 0
         capsys.readouterr()
-        assert r.load(good).digest == (PROPOSED / "base-next.digest").read_text().strip()
+        assert r.load(good).digest == (BASE_BUNDLE.parent / "base.digest").read_text().strip()
     finally:
         r.close()
 
 
-def test_the_next_bundle_replaces_the_one_in_force_and_never_the_other_way(policy_keys, policy_trust, signed_base, tmp_path):
-    b = copy_next(tmp_path / "next")
-    sign(b, policy_keys)
+def test_the_bundle_in_force_replaces_the_older_one_and_never_the_other_way(policy_keys, policy_trust, signed_base, tmp_path):
+    old = copy_old(tmp_path / "old")
+    sign(old, policy_keys)
     r = PolicyBundleRegistry(policy_trust)
     try:
-        r.load(signed_base)
-        assert r.load(b).serial == 2
+        r.load(old)
+        assert r.load(signed_base).serial == 2
         with pytest.raises(BundleRefused, match="serial"):
-            r.load(signed_base)
+            r.load(old)
         assert r.active()[0].serial == 2
     finally:
         r.close()
@@ -138,9 +137,9 @@ def test_the_next_admission_policy_counts_only_once_the_register_names_it(monkey
 
 
 def test_the_owner_sees_every_fact_of_the_archive_and_decides_it_with_the_signing_tool(
-        proposed_registry, host, tmp_path, capsys, monkeypatch):  # noqa: F811
+        base_registry, host, tmp_path, capsys, monkeypatch):  # noqa: F811
     """The packet of the running trial, tools/reviewer_cli.py approval-review and the port that applies the signed answer."""
-    w, ctl = _controller(proposed_registry, host, tmp_path)
+    w, ctl = _controller(base_registry, host, tmp_path)
     lock, sha = host.pin(host.commit({"a": "1"}))
     out = ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha)
     assert ctl.request(lock, root=REPO, subject=AGENT, expected_sha256=sha).approval_id == out.approval_id    # asked once

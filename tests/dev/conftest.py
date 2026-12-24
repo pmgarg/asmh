@@ -142,6 +142,19 @@ def base_registry(policy_trust, signed_base):
     reg.close()
 
 
+@pytest.fixture
+def old_registry(policy_trust, policy_keys, tmp_path):
+    """The base bundle that was in force before owner decisions 6 and 10 (serial 1), signed with the same synthetic keys."""
+    from asmh.policy.api import PolicyBundleRegistry
+    from tests.dev.policy_fixtures import copy_old, sign
+    b = copy_old(tmp_path / "old-bundle")
+    sign(b, policy_keys)
+    reg = PolicyBundleRegistry(policy_trust)
+    reg.load(b)
+    yield reg
+    reg.close()
+
+
 # Evidence signing fixtures (workstream B, S1.10.1/S1.10.2/S1.12.2): one synthetic key per signer identity.
 @pytest.fixture(scope="session")
 def identity_keys(tmp_path_factory):
