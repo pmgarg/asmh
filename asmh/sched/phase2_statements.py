@@ -61,13 +61,17 @@ class Statements:
         return {"artifact_digests": [record_digest({"project": p.data["project_id"], "change_of": p.data["change_of"],
                                                     "text": p.data.get("text"), "by": who["id"]})]}
 
-    def _decider(self, pid: str, rid: str, who: Mapping[str, str], roles: frozenset, ask: str
+    def _decider(self, pid: str, rid: str, read: Mapping | None, who: Mapping[str, str], roles: frozenset, ask: str
                  ) -> tuple[str, Mapping[str, str] | None]:
+        """(GRANTED | DENIED | REQUESTED, who decided) for the statement as this round read it (`read`: its binds)."""
         if set(self.cp.directory.human_roles(who["id"])) & roles:
             return "GRANTED", who
         state, by = review(self.cp, pid, (SUBJECT, rid), role=ask)
         if state == "GRANTED" and (by or {}).get("id") == who["id"]:
             return "DENIED", by                                             # nobody approves their own statement
+        with self.cp.store.read() as u:
+            if read is None or self.binds(ReadView(u), rid) != read:
+                return "REQUESTED", None                                     # it changed since it was read: next round
         return state or "REQUESTED", by
 
     # ------------------------------------------------------------------------------------------- one round
@@ -75,16 +79,16 @@ class Statements:
         out = []
         with self.cp.store.read() as u:
             view = ReadView(u)
-            todo = [(p.last_seq, p.entity_id, thaw(p.data), self._author(view, p)) for p in view.projections(f"record:{REQUEST}")
+            todo = [(p.last_seq, p.entity_id, thaw(p.data), self._author(view, p), self.binds(view, p.entity_id)) for p in view.projections(f"record:{REQUEST}")
                     if p.data.get("project_id") == pid and p.data.get("status") == "SUBMITTED" and is_statement(p.data.get("change_of"))]
-        for seq, rid, d, who in sorted(todo, key=lambda x: x[0]):
+        for seq, rid, d, who, read in sorted(todo, key=lambda x: x[0]):
             if who is None:
                 out.append(self._settle(pid, rid, "REFUSED", "the statement was not written by the person it names"))
                 continue
             env = d["change_of"] == ENVIRONMENTS
             try:
                 said = json.loads(d.get("text") or "")
-                state, by = self._decider(pid, rid, who, WRITERS if env else REVIEW_ROLES, "owner" if env else "reviewer")
+                state, by = self._decider(pid, rid, read, who, WRITERS if env else REVIEW_ROLES, "owner" if env else "reviewer")
                 if state == "REQUESTED":
                     out.append({"action": "STATEMENT_REVIEW", "request": rid, "state": state})
                     continue
