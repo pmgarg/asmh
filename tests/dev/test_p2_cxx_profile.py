@@ -19,9 +19,10 @@ import pytest
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.gates import api as gates
 from asmh.verify import cxx_profile as C
+from asmh.verify import cxx_switches as SW
 from asmh.verify import test_plan as TP
 from asmh.verify.native_verify import NativeToolchain, native_plan
-from asmh.verify.service import freeze
+from asmh.verify.service import ExecutorUnavailable, freeze
 from tests.dev import test_native_verify as NV
 from tests.dev import test_testhost_product as TTH
 from tests.dev.test_native_verify import needs_native
@@ -143,6 +144,61 @@ def test_no_evidence_that_the_check_ran_is_a_failed_check(tmp_path, files, why):
     base = {"run-tests.sh": NV._runner(NV.JUNIT.format(NV.CASE.format("a", "")))}
     got = _run(tmp_path, {**base, **files}, C.UBSAN)
     assert (got["outcome"], got["failure_class"]) == ("FAIL", "NO_RESULT") and why in got["detail"], got
+
+
+OFF = {  # review 4, CV2: the module's own defects with one more line of source, which the compiler's command line does not show
+    "asan-attribute": (C.ASAN, 'int extra', '__attribute__((no_sanitize("address"))) int extra'),
+    "asan-only-uninstrumented": (C.ASAN, "int extra(int n) {", "int extra(int n) {\n#ifdef __SANITIZE_ADDRESS__\nreturn n;\n#endif\n"),
+    "ubsan-cxx-attribute": (C.UBSAN, "int extra", "[[gnu::no_sanitize_undefined]] int extra"),
+    "ubsan-macro": (C.UBSAN, "int extra", "#define A(x) __attribute__((no_##x))\n#define FAST A(sanitize_undefined)\nFAST int extra"),
+    "tsan-attribute": (C.TSAN, "int extra", "__attribute__((__no_sanitize_thread__)) int extra"),
+    "static-pragma": (C.STATIC, "int extra", '#pragma GCC diagnostic ignored "-Wuse-after-free"\nint extra'),
+    "static-operator": (C.STATIC, "int extra", '_Pragma("GCC diagnostic warning \\"-Wuse-after-free\\"") int extra'),
+    "static-system-header": (C.STATIC, "int extra", "#pragma GCC system_header\nint extra"),
+}
+
+
+@pytest.mark.parametrize("case", OFF)
+def test_a_switch_in_the_source_text_is_a_failed_check(tmp_path, case):
+    check, old, new = OFF[case]
+    files = _defect(DEFECTS[check])
+    files["src/numlib.cpp"] = files["src/numlib.cpp"].replace(old, new)
+    got = _run(tmp_path, files, check)
+    assert (got["outcome"], got["failure_class"]) == ("FAIL", "NO_RESULT") and "src/numlib.cpp" in got["facts"]["switches"][0], got
+
+
+def test_only_what_the_owner_accepted_may_keep_a_switch(tmp_path):
+    macro = '#define NO_UB __attribute__((no_sanitize("undefined")))\n#define QUIET(w) _Pragma("GCC diagnostic ignored " #w)\n'
+    had = {"a.hpp": macro + "NO_UB int f();\n// no_sanitize in a comment\n", "README.md": "we use no_sanitize\n",
+           "b.cpp": '#pragma GCC diagnostic ignored "-Wunused-function"\nint g();\n'}
+    found = lambda files, static: set(SW.switches(files, static=static, defects=C.DEFECTS))                       # noqa: E731
+    assert {p for p, _ in found(had, False)} == {"a.hpp"} and len(found(had, False)) == 2 == len(found(had, True)) + 1
+    for more, static in (("NO_UB int h();\n", False), ("QUIET(\"-Wuninitialized\")\n", True), ('#include "README.md"\n', False)):
+        now = {**had, "b.cpp": had["b.cpp"] + more}
+        assert found(now, static) - found(had, static), more
+        assert not found(now, not static) - found(had, not static) or "include" in more, more
+    assert not found({**had, "b.cpp": had["b.cpp"] + 'QUIET("-Wunused-function")\n'}, True) - found(had, True)
+    # in the check: the same text at the same place is kept, one more use of it is not
+    (tmp_path / "x").mkdir()
+    seen = []
+
+    class Native:
+        def open(self, *_a, **_k):
+            seen.append(1)
+            raise ExecutorUnavailable("reached the build")
+    plan = SimpleNamespace(native={}, timeout_s=1)
+
+    def frozen(name, files):
+        for p, t in files.items():
+            (tmp_path / name).mkdir(exist_ok=True)
+            (tmp_path / name / p).write_text(t)
+        return SimpleNamespace(root=tmp_path / name, files=files)
+    was = frozen("was", had)
+    with pytest.raises(ExecutorUnavailable):
+        C.run_check(C.UBSAN, Native(), was, plan, {}, was)
+    for accepted, now in ((None, had), (was, {**had, "a.hpp": had["a.hpp"] + "NO_UB int f();\n"}), (was, {**had, "c.hpp": "NO_UB int f();\n"})):
+        assert C.run_check(C.UBSAN, Native(), frozen(f"n{len(now)}{len(now['a.hpp'])}", now), plan, {}, accepted)["failure_class"] == "NO_RESULT"
+    assert len(seen) == 1
 
 
 def test_a_missing_image_and_a_product_that_is_not_native_have_no_pass():

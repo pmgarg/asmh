@@ -13,7 +13,9 @@ specs file (``CliSandbox.instrument``), so every gcc or g++ the build starts has
 
 PASS needs positive evidence that the check ran: the debug information of the files the build and the suite made must name at least
 one compiled source file of the candidate, every one it names must carry the check's switches, and no installed program or library
-may be without it (a stripped one shows nothing). No such file, no complete suite
+may be without it (a stripped one shows nothing). Nor may the candidate's own source text switch a check off (:mod:`asmh.verify.cxx_switches`): a
+switch that did not already stand there when the owner accepted the repository is a failed check, and one that did is named in the facts
+(``switched_off_since_intake``). No such file, no complete suite
 result, a missing image or any other missing or empty result is a failed check (``NO_RESULT``), never a skipped one.
 
 Cross-build and timing are part of the profile and NOT DEFINED yet (``NOT_YET_DEFINED``): every plan record names them so, with no
@@ -32,6 +34,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import ValidationError
 from asmh.verify import mutation as MU
+from asmh.verify.cxx_switches import switches, texts
 
 PROFILE = "cpp-native"
 ENVIRONMENT = "cxx_verifier"
@@ -128,9 +131,14 @@ def _result(outcome: str, cls: str | None, detail: str, **facts) -> dict:
     return {"outcome": outcome, "failure_class": cls, "detail": detail[-800:], **({"facts": facts} if facts else {})}
 
 
-def run_check(check: str, native: Any, fc: Any, plan: Any, protected: Mapping[str, bytes]) -> dict:
-    """One mandatory check on the frozen candidate ``fc``: {outcome PASS | FAIL, failure_class, detail, facts}."""
+def run_check(check: str, native: Any, fc: Any, plan: Any, protected: Mapping[str, bytes], accepted: Any = None) -> dict:
+    """One mandatory check on the frozen candidate ``fc``: {outcome PASS | FAIL, failure_class, detail, facts}. ``accepted``: the frozen
+    repository the owner accepted at intake, None when ASMH created the product."""
     ins = INSTRUMENT[check]
+    off, old = (switches(texts(x.root, x.files), static=check == STATIC, defects=DEFECTS) if x is not None else {} for x in (fc, accepted))
+    new = sorted(f"{p}: {line}"[:200] for (p, line), n in off.items() if n > old.get((p, line), 0))
+    if new:
+        return _result("FAIL", "NO_RESULT", f"the source switches {check} off, so nothing shows the check covered it: {new[:5]}", switches=new[:20])
     with native.open(fc, plan.native, timeout_s=plan.timeout_s, instrument=ins) as s:
         built, why, _ = s.build()
         if not built:
@@ -161,12 +169,14 @@ def run_check(check: str, native: Any, fc: Any, plan: Any, protected: Mapping[st
         return _result("PASS", None, f"{len(names)} source files compiled with {ins['flag']}", compiled=len(names),
                        cxx_units=sum(1 for n in names if not n.endswith(".c")),
                        product_sources_not_compiled=len(rest), examples_not_compiled=rest[:10],
+                       **({"switched_off_since_intake": len(off), "examples_switched_off": sorted(f"{p}: {x}"[:200] for p, x in off)[:20]}
+                          if off else {}),
                        **({} if check == STATIC else {"own_tests": facts.get("cases"), "protected_tests": len(protected)}))
 
 
-def profile_checks(verifier: Any, repo: Path, candidate: str, plan: Any) -> dict[str, dict]:
+def profile_checks(verifier: Any, repo: Path, candidate: str, plan: Any, accepted: str | None = None) -> dict[str, dict]:
     """Every mandatory check of the profile on ``candidate``, for the release scope run (asmh.verify.system). A product that is not
-    configured as a native one has no result for any check."""
+    configured as a native one has no result for any check. ``accepted``: the commit the owner accepted at intake, if any."""
     from asmh.verify.service import CONTROLLER, ExecutorUnavailable, freeze
     from asmh.verify.testhost_tests import is_testhost
     if plan.native is None or verifier.native is None:
@@ -177,11 +187,12 @@ def profile_checks(verifier: Any, repo: Path, candidate: str, plan: Any) -> dict
         for h, body in verifier.store.blackbox_subset(CONTROLLER, crit, purpose=why).items():
             if is_testhost(verifier.store.record_of(CONTROLLER, h, purpose=why)):
                 protected[h] = body
-    fc = freeze(repo, candidate, Path(tempfile.mkdtemp(prefix="cxx-profile-", dir=verifier.workdir)) / "candidate")
+    work = Path(tempfile.mkdtemp(prefix="cxx-profile-", dir=verifier.workdir))
+    fc, was = freeze(repo, candidate, work / "candidate"), freeze(repo, accepted, work / "accepted") if accepted else None
     out = {}
     for c in CHECKS:
         try:
-            out[c] = run_check(c, verifier.native, fc, plan, protected)
+            out[c] = run_check(c, verifier.native, fc, plan, protected, was)
         except (ExecutorUnavailable, ValidationError) as e:
             out[c] = _result("FAIL", "NO_RESULT", f"{type(e).__name__}: {e}")
     return out

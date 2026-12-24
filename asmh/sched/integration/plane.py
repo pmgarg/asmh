@@ -224,9 +224,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     system.environments_of = lambda: test_plan.runner_environments(executor, native)
     if getattr(cp, "phase2", None) is not None:
         system.quality_of = cp.phase2.gates.system_targets               # S2.2.3: QLT-1 over the release scope
+    from asmh.sched.phase2_repo import accepted_repository
     if native is not None:                                               # owner decision 7: the C++ profile's mandatory checks
         system.profile_checks = {cxx_profile.PROFILE: lambda repo, commit, plan: cxx_profile.profile_checks(
-            verifier, repo, commit, plan)}
+            verifier, repo, commit, plan, accepted_repository(cp.engine, project_id) if deployed >= 2 else None)}
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of,
                              phase=phase, timing=timing)
     policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind

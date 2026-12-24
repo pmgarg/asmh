@@ -886,7 +886,7 @@ def _probe_cxx_profile_check():
         @contextmanager
         def opened(*_a, **_k):
             yield ses
-        return X.run_check(check, NS(open=opened), NS(files={"a.cpp": b""}), NS(native={}, timeout_s=1), {"t_1": b""})["outcome"]
+        return X.run_check(check, NS(open=opened), NS(files={"a.cpp": b""}, root="/nonexistent"), NS(native={}, timeout_s=1), {"t_1": b""})["outcome"]
 
     assert outcome() == "PASS"
     cases = {"not built": {"built": False}, "own suite failed": {"own": "FAIL"}, "own suite without a result": {"own": None},
