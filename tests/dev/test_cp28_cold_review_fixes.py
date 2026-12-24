@@ -570,7 +570,8 @@ def test_audit_a_granted_ask_allow_names_its_grant_in_the_log(tmp_path, ask_regi
     """The ALLOW an ASK's GRANTED approval decides is logged with the grant's id. Pre-fix: the record held only the
     reason ask_approval_granted."""
     w = Run(tmp_path, ask_registry)
-    assert ask(w.p, w.b2, w.run, w.bearer, SHELL).body["decision"] == "ASK"
+    first = ask(w.p, w.b2, w.run, w.bearer, SHELL).body
+    assert first["decision"] == "ASK", first      # CI 51614395180: a DENY here printed no reasons
     with w.p.store.read() as u:
         (apr,) = [a for a in u.projections.list("approval") if a.data.get("kind") == "ASK"]
     rec = w.p.cp.approvals.record(apr.entity_id)
