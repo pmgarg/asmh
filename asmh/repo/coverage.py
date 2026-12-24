@@ -74,11 +74,11 @@ class CoverageMap:
 def changed_since(root: str | Path, since: str, until: str) -> set[str] | None:
     """Files changed between two commits, or None if `since` is unknown to the repository (the map cannot be
     placed in history, so every file is stale)."""
-    r = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "--no-renames", since, until],
+    r = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", since, until],
                        capture_output=True, text=True)
     if r.returncode != 0:
         return None
-    return set(r.stdout.split("\n")) - {""}
+    return set(r.stdout.split("\0")) - {""}
 
 
 __all__ = ["MAP_FORMAT", "CoverageMap", "changed_since"]

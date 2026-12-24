@@ -50,7 +50,7 @@ from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency
 from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
-                           AHEAD_OF_LOG, projection_divergence)
+                           AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
@@ -81,6 +81,7 @@ from asmh.sched.design_stage import (DesignStageController, DesignStagePredicate
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
+from asmh.sched.phase2_repo import RepositoryUnderstanding, brownfield_index_verified
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
@@ -824,6 +825,9 @@ class ControlPlane:
     # route are not composed (phase 1 behaviour: expert-review route, fail closed above it).
     research_factory: Callable[[Any], Any] | None = None           # engine -> ResearchController(engine, ...)
     research_run_profile: Callable[[Any], str | None] | None = None
+    # The deployed phase of this plane's phase 2 behaviour (C08 repository index, C10 design compiler: asmh.sched.
+    # phase2_repo, phase2_design); RUNTIME_PHASE unless a composition states another. Below 2 nothing changes.
+    deployed_phase: int = RUNTIME_PHASE
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -894,6 +898,7 @@ class ControlPlane:
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
         self._books: dict[str, DiagnosisBook] = {}
+        self.repositories: dict[str, RepositoryUnderstanding] = {}      # phase 2: project -> its C08 index job
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
         scoped = {n: dict(ps) for n, ps in self.approval_guards.machine_scoped().items()}       # B: approval, waiver
@@ -910,7 +915,8 @@ class ControlPlane:
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
-                                         brownfield_verified=self.brownfield_verified,
+                                         brownfield_verified=self.brownfield_verified or (
+                                             brownfield_index_verified if self.deployed_phase >= 2 else None),
                                          system_evidence=self._system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
                                          retirement_evidence=self.retirement_evidence,
@@ -3988,6 +3994,11 @@ class ControlPlane:
         if not isinstance(project_id, str) or not project_id or not callable(versions) or not callable(system_evidence):
             raise ValidationError("register_currency: a project id and both readers are required")
         self.currency_ports[project_id] = (versions, system_evidence)
+
+    def register_repository(self, repository: RepositoryUnderstanding) -> None:
+        """Phase 2 (C08): the project's repository index job, composed by its verification plane; the design compiler
+        reads its reuse catalogue (FR-AC-11)."""
+        self.repositories[repository.project_id] = repository
 
     def versions_provider(self, project_id: str) -> Callable[[str, Mapping], Any] | None:
         """The project's current_versions_of: its plane's registered reader, else the free kwarg (None: none)."""

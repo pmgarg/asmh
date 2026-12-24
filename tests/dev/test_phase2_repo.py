@@ -1,0 +1,173 @@
+"""Phase 2 C08 on the composed plane (S2.1.1, S2.1.2; FR-RU-01, FR-RU-02): ControlPlane + verification_plane at phase 2.
+
+Trust anchors: the current verified baseline record names the commit and tree; the index record is trusted only when
+every version was committed by the repository indexer, it names this project, that commit and that tree, and the stored
+body has the recorded digest. Probed: absent, empty (no baseline), older copy (baseline moved), altered (body, record),
+foreign project. The whole-loop proof is tests/dev/test_phase2_design.py (the trial at phase 2)."""
+from __future__ import annotations
+
+import gzip
+
+import pytest
+
+from asmh.core.api import InMemoryStateStore, ReadView, new_id, thaw
+from asmh.repo.api import RepoIndex
+from asmh.sched.integration.plane import verification_plane
+from asmh.sched.phase2_repo import (IMPACT_RECORD, INDEX_RECORD, brownfield_index_verified)
+from asmh.schemas.registry import k5
+from asmh.verify.service import DockerExecutor, ExecResult
+from tests.dev import test_integration_flow as IF
+from tests.dev.repo_fixture import git, make_repo
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.test_verification_plane import _ports
+
+ICTL = {"id": "asmh-integration-controller", "kind": "service"}
+FILES = {"app/__init__.py": "", "app/calc.py": "def add(a, b):\n    return a + b\n",
+         "app/other.py": "def neg(a):\n    return -a\n",
+         "Makefile": "build:\n\ttrue\ntest:\n\tpytest\n",
+         "tests/test_calc.py": "from app.calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+         "tests/test_other.py": "from app.other import neg\n\ndef test_neg():\n    assert neg(1) == -1\n"}
+
+
+class VM(DockerExecutor):
+    """The executor port reporting a microVM (test stand-in: records the commands, runs nothing)."""
+    label = "MICROVM"
+
+    def __init__(self):
+        super().__init__()
+        self.argv = []
+
+    def identity(self):
+        return {"isolation": self.label, "executor": "stand-in"}
+
+    def build(self, workspace, command, timeout_s, out=None):
+        assert not (workspace / ".git").exists()
+        self.argv.append(list(command))
+        return ExecResult(1 if "test" in command else 0, False, None, "ran")
+
+
+class Container(VM):
+    label = "CONTAINER_NOT_MICROVM"
+
+
+@pytest.fixture
+def world(tmp_path, producer, verifier):  # noqa: F811
+    store = InMemoryStateStore()
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    p = IF.Platform(store, evidence=ev, deployed_phase=2)
+    IF.to_requirements(p)
+    repo = tmp_path / "product"
+    c1 = make_repo(repo, FILES)
+
+    def plane(executor, n="a", **kw):
+        return verification_plane(p.cp, p.prj, **_ports(p, ev, tmp_path / n, executor=executor, merges=False, host=None,
+                                                        system_repo_of=lambda pid: repo, **kw))
+    for n in ("a", "b"):
+        (tmp_path / n).mkdir()
+    yield p, repo, c1, plane
+    ev.close()
+    store.close()
+
+
+def baseline(p, repo, commit, seq):
+    return p.eng.put_record("verified_baseline", new_id("art"),
+                            {"commit": commit, "tree": git(repo, "rev-parse", f"{commit}^{{tree}}"), "sequence": seq,
+                             "verified_commit": commit, "target_branch": "main", "evidence": []},
+                            project_id=p.prj, actor=ICTL, idempotency_key=f"b{seq}")
+
+
+def test_phase_1_composes_no_repository_job(world):
+    p, _repo, _c, plane = world
+    pl = plane(VM(), phase=1)
+    assert pl.repository is None and "phase2" not in pl.build_job.__module__
+
+
+def test_the_index_job_binds_the_baseline_and_runs_the_discovered_commands_in_the_vm(world):
+    p, repo, c1, plane = world
+    vm = VM()
+    pl = plane(vm)
+    ru = pl.repository
+    assert ru.step(p.prj) == [] and ru.current()[2] == "the project has no verified baseline"       # EMPTY
+    baseline(p, repo, c1, 1)
+    assert "no index" in ru.current()[2]                                                             # ABSENT
+    assert [a["action"] for a in pl.workers()["verification"](p.prj)] == ["REPOSITORY_INDEXED"]       # the plane's worker
+    (rec,) = p.listing(f"record:{INDEX_RECORD}")
+    d = thaw(rec.data)
+    assert (d["commit"], d["tree"]) == (c1, git(repo, "rev-parse", f"{c1}^{{tree}}")) and d["coverage"]["ratio"] == 1.0
+    cmds = {c["kind"]: c["status"] for c in d["discovery"]["commands"]}
+    assert cmds == {"BUILD": "VALIDATED", "TEST": "FAILED"} and len(vm.argv) == 2
+    assert ru.step(p.prj) == [] and p.cp.repositories[p.prj] is ru
+    with p.store.read() as u:
+        v = ReadView(u)
+        assert brownfield_index_verified(v, p.prj, {"repo_commit": c1})
+        assert not brownfield_index_verified(v, p.prj, {"repo_commit": "0" * 40})
+        assert not brownfield_index_verified(v, new_id("prj"), {"repo_commit": c1})                # FOREIGN
+        assert not brownfield_index_verified(v, p.prj, {})
+
+
+def test_a_container_runs_no_discovered_command(world):
+    p, repo, c1, plane = world
+    vm = Container()
+    ru = plane(vm).repository
+    baseline(p, repo, c1, 1)
+    ru.step(p.prj)
+    d = thaw(p.listing(f"record:{INDEX_RECORD}")[0].data)
+    assert vm.argv == [] and {c["status"] for c in d["discovery"]["commands"]} == {"REFUSED"}
+
+
+def test_an_impact_report_expands_verification_and_a_stale_or_altered_index_is_refused(world, tmp_path):
+    p, repo, c1, plane = world
+    pl = plane(VM())
+    ru = pl.repository
+    baseline(p, repo, c1, 1)
+    ru.step(p.prj)
+    (repo / "app/calc.py").write_text("def add(a, b):\n    return b + a\n")
+    git(repo, "commit", "-qam", "candidate")
+    c2 = git(repo, "rev-parse", "HEAD")
+    rep, comps, why = ru.impact_of("tsk_1", c2, repo)
+    assert why is None and k5().validate("artifacts/impact-analysis-report.schema.json", rep) is None
+    assert rep["completeness"] == "APPROXIMATE" and rep["verification_scope"] == "EXPANDED"      # no coverage map
+    assert rep["project_id"] == p.prj and comps["tests/test_other.py"] == "tests"
+    from asmh.verify.api import select_regression
+    sel = select_regression(rep, [f for f in FILES if f.startswith("tests/")], comps, candidate_commit=c2)
+    assert sel.scope == "EXPANDED" and set(sel.tests) == {"tests/test_calc.py", "tests/test_other.py"}
+    wrapped = ru.build_job(lambda r: {"candidate": c2, "repo": repo})({"subject": {"id": "tsk_1"}})
+    assert wrapped["impact_report"]["change"]["head_commit"] == c2 and wrapped["test_components"] == comps
+    assert ru.build_job(lambda r: None)({"subject": {"id": "tsk_1"}}) is None
+    assert ru.impact_of("tsk_1", "f" * 40, repo)[0] is None                                        # unknown candidate
+    # ALTERED body: refused, and the worker re-indexes
+    body = ru._body_path(c1)
+    good = body.read_bytes()
+    other = RepoIndex(c1)
+    import json
+    body.write_bytes(gzip.compress(json.dumps(other.to_record()).encode()))
+    ru._loaded = None
+    assert ru.impact_of("tsk_2", c2, repo)[0] is None and "altered" in ru.current()[2]
+    body.unlink()
+    assert "missing or altered" in ru.current()[2]
+    assert [a["action"] for a in ru.step(p.prj)] == ["REPOSITORY_INDEXED"] and body.read_bytes() == good
+    # OLDER COPY: the baseline moved; the old index is stale until the job runs again, and the job keeps the raw kwargs
+    baseline(p, repo, c2, 2)
+    out = ru.build_job(lambda r: {"candidate": c2, "repo": repo})({"subject": {"id": "tsk_3"}})
+    assert "impact_report" not in out
+    refused = [thaw(r.data) for r in p.listing(f"record:{IMPACT_RECORD}") if r.data["status"] == "REFUSED"]
+    assert any("no index of the current baseline" in r["reason"] for r in refused)
+    ru.step(p.prj)
+    assert ru.current()[0].commit == c2
+    # ALTERED record: another writer's version of the index record is never used
+    rec = next(r for r in p.listing(f"record:{INDEX_RECORD}") if r.data["commit"] == c2)
+    p.eng.put_record(INDEX_RECORD, rec.entity_id, {k: v for k, v in thaw(rec.data).items() if k != "project_id"},
+                     project_id=p.prj, actor=ICTL, idempotency_key="forge", expected_version=rec.version)
+    assert "was not written by" in ru.current()[2]
+
+
+def test_a_baseline_record_whose_tree_is_not_the_commits_is_not_indexed(world):
+    p, repo, c1, plane = world
+    ru = plane(VM()).repository
+    p.eng.put_record("verified_baseline", new_id("art"), {"commit": c1, "tree": "0" * 40, "sequence": 1}, project_id=p.prj,
+                     actor=ICTL, idempotency_key="x")
+    assert ru.step(p.prj)[0]["action"] == "REPOSITORY_INDEX_FAILED" and ru.current()[0] is None
+    assert ru.step(p.prj) == []                                              # recorded once, visible, no busy loop
+
+

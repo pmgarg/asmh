@@ -196,8 +196,10 @@ class ControlPredicates:
             if pj is None:
                 return False
             return self._approval(replace(ctx, machine="project", entity=pj, arg="DISCOVERY"), "DISCOVERY")[0]
-        return research_depth(ctx.view, pid, discovery_approved=approved,
-                              brownfield_verified=self.brownfield_verified)
+        verified = self.brownfield_verified
+        if getattr(verified, "needs_view", False):       # phase 2: the repository index record, read in this view
+            verified = (lambda bb, port=verified: port(ctx.view, pid, bb))
+        return research_depth(ctx.view, pid, discovery_approved=approved, brownfield_verified=verified)
 
     def research_required(self, ctx: GuardContext):
         lvl, rule = self._depth(ctx)

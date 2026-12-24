@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import ValidationError
+from asmh.core.api import RUNTIME_PHASE, ValidationError
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
@@ -54,6 +54,8 @@ class VerificationPlane:
     environment: Any = None
     integration: IntegrationController | None = None
     worker: IntegrationWorker | None = None
+    # phase 2 (C08): the project's repository index job and impact analysis (asmh.sched.phase2_repo); None in phase 1
+    repository: Any = None
     composed: dict = field(default_factory=dict)
 
     def workers(self) -> dict[str, Callable[[str], list]]:
@@ -62,7 +64,8 @@ class VerificationPlane:
         # each runs sandboxes in its turn (candidate builds and suites, the system suite, the merge's product
         # validation): its turn is taken without the plane's mutation lock (asmh.sched.turns, CP19-01)
         out: dict[str, Callable[[str], list]] = {
-            "verification": sandbox_worker(lambda pid: list(self.controller.work(pid, build_job=self.build_job))),
+            "verification": sandbox_worker(lambda pid: (self.repository.step(pid) if self.repository else [])
+                                           + list(self.controller.work(pid, build_job=self.build_job))),
             "system": sandbox_worker(lambda pid: list(self.system.work(pid, system_job=self.system_job))),
         }
         if self.worker is not None:
@@ -90,7 +93,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                        services_of: Callable[[str], Mapping] = lambda _pid: {},
                        dependency_lockfile: Path | None = None,
                        verification_config_of: Callable[[], Mapping] | None = None,
-                       environment_ttl_s: float | None = None) -> VerificationPlane:
+                       environment_ttl_s: float | None = None, phase: int | None = None) -> VerificationPlane:
     """Compose the plane of ``project_id`` on ``cp`` (module doc). ``policy`` = {"version", "digest"} of the policy
     bundle in force (the evidence binds it); ``repo_of(task data)`` the candidate repository of a build task;
     ``system_repo_of(pid)`` the integrated product repository; ``dependencies`` B's dependency controller install port
@@ -182,6 +185,15 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                         protected_store_of=store_of, evidence_status=evidence_status,
                                                         policy_digest_of=policy_digest_of,
                                                         environment_digest_of=env_of)
+    if (getattr(cp, "deployed_phase", RUNTIME_PHASE) if phase is None else phase) >= 2:      # C08, S2.1.1, S2.1.2
+        from asmh.sched.phase2_repo import ExecutorCommandRunner, RepositoryUnderstanding
+        plane.repository = RepositoryUnderstanding(cp.engine, project_id, repo_of=system_repo_of,
+                                                   workdir=work / "repository", clock=cp.clock.iso,
+                                                   runner=ExecutorCommandRunner(executor))
+        plane.build_job = plane.repository.build_job(build_job)
+        register = getattr(cp, "register_repository", None)
+        if callable(register):
+            register(plane.repository)               # C10's reuse catalogue reads it (FR-AC-11)
     if not merges:
         _register_currency(cp, plane)
         return plane

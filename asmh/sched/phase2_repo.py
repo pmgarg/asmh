@@ -1,0 +1,296 @@
+"""Phase 2 wiring of C08 repository understanding (S2.1.1, S2.1.2; FR-RU-01, FR-RU-02) into the running plane.
+
+:class:`RepositoryUnderstanding` is one project's controller job (no agent, no model):
+
+* :meth:`step` keeps ONE record:repository_index of the project's CURRENT verified baseline (baseline 0 of an accepted
+  intake counts, CR-0010). It exports the baseline's exact tree with the controller's own git into a new directory,
+  checks that commit and tree are the baseline record's, builds the index, discovers the build and test commands and
+  runs them once through the ``runner`` port (`CommandRunner`, MICROVM only: `validate` refuses any other class). The
+  record binds commit, tree and baseline id, and the digest of the stored index body; the body itself is a file of the
+  plane's work directory, read back only at that digest.
+* :meth:`impact_of` gives the K5 impact-analysis-report of one candidate against that index: record:impact_analysis,
+  bound to candidate, index record and index digest. REFUSED (no report, so the verifier runs the FULL suite: FR-VR-07)
+  when there is no index, the index is of another commit or tree than the current baseline (stale), its stored body is
+  missing or altered, its record was not written by this controller or names another project, or the change cannot be
+  read. A refusal is recorded with its reason; it is never an empty analysis.
+* :meth:`build_job` wraps the plane's ``build_job`` port: the same job plus ``impact_report`` and ``test_components``.
+  An APPROXIMATE report has scope EXPANDED or FULL_SUITE (K5), so it can only widen what level 1 runs.
+
+What stays full whatever this reports: the merge-tree verification and every release-scope run take no impact report.
+There is no per-test coverage producer yet, so the result of a source change is APPROXIMATE (MISSING_COVERAGE)."""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
+from asmh.repo.api import (CommandRunner, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
+                           discover, validate)
+from asmh.schemas.registry import k5
+from asmh.sched.integration.controller import latest_verified_baseline
+
+INDEX_RECORD = "repository_index"
+IMPACT_RECORD = "impact_analysis"
+INDEXER = {"id": "asmh-repository-indexer", "kind": "service"}
+IMPACT_SCHEMA = "artifacts/impact-analysis-report.schema.json"
+
+
+def _stable(kind: str, *parts: str) -> str:
+    h = hashlib.sha256("\0".join((kind, *parts)).encode()).digest()
+    return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def _git(root: Path, *a: str) -> str:
+    r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ValidationError(f"git {a[0]}: {r.stderr.strip()[:300]}")
+    return r.stdout.strip()
+
+
+def provenance_problem(view: ReadView, record_type: str, rid: str, writer: Mapping[str, str]) -> str | None:
+    """Why the current content of record:<record_type> `rid` is not what `writer` committed (None: it is): never
+    written, any version written by another identity, an event that does not match its own hash or its successor's
+    link, or a projection that differs from the last event."""
+    etype = f"record:{record_type}"
+    try:
+        evs = view.record_provenance(etype, rid)
+    except AsmhError as e:
+        return f"{record_type} {rid}: {e}"
+    p = view.projection(etype, rid)
+    if p is None or not evs:
+        return f"{record_type} {rid} has no committed event"
+    if any(thaw(e.envelope.get("actor")) != dict(writer) for e in evs):
+        return f"{record_type} {rid} was not written by {writer['id']}"
+    after = thaw(evs[-1].payload).get("projection") or {}
+    if after.get("data") != thaw(p.data):
+        return f"{record_type} {rid} is not what its last committed event recorded"
+    return None
+
+
+def brownfield_index_verified(view: ReadView, project_id: str, baseline: Mapping[str, Any]) -> bool:
+    """The depth selector's brownfield port (C09.1 rule 2) read in the guard's own view: the commit the discovery
+    report names was indexed for THIS project by the repository indexer, with parsed or tracked source in it. No
+    record, a FAILED index, an index of another commit or project, or an empty repository is not verified."""
+    commit = str((baseline or {}).get("repo_commit") or "")
+    rid = _stable(INDEX_RECORD, project_id, commit)
+    p = view.projection(f"record:{INDEX_RECORD}", rid)
+    if not commit or p is None or provenance_problem(view, INDEX_RECORD, rid, INDEXER):
+        return False
+    d = thaw(p.data)
+    cov = d.get("coverage") or {}
+    return (d.get("status") == "INDEXED" and d.get("project_id") == project_id and d.get("commit") == commit
+            and bool(cov.get("supported_source_files") or cov.get("unsupported_source")))
+
+
+brownfield_index_verified.needs_view = True
+
+
+class ExecutorCommandRunner:
+    """The discovery's `CommandRunner` over the plane's isolated executor (C19): the job tree is mounted read-only and
+    network-less, exactly as a candidate build. ``isolation`` is the class the executor reports; `validate` runs
+    nothing on a class that is not a microVM."""
+
+    def __init__(self, executor: Any):
+        self.executor = executor
+
+    @property
+    def isolation(self) -> str:
+        return str(self.executor.identity().get("isolation") or "UNDECLARED")
+
+    def run(self, argv, *, cwd: str, commit: str, timeout_s: int) -> RunOutcome:
+        import time
+        t0 = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="asmh-disc-") as tmp:
+            ws = Path(tmp) / "ws"
+            shutil.copytree(cwd, ws, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            r = self.executor.build(ws, list(argv), timeout_s)
+        body = json.dumps({"exit": r.exit_code, "timed_out": r.timed_out, "log": r.log_tail}).encode()
+        return RunOutcome(-1 if r.exit_code is None else int(r.exit_code), time.monotonic() - t0,
+                          "sha256:" + hashlib.sha256(body).hexdigest(), self.isolation, bool(r.timed_out))
+
+
+class RepositoryUnderstanding:
+    def __init__(self, engine: Any, project_id: str, *, repo_of: Callable[[str], Any], workdir: Path,
+                 clock: Callable[[], str], runner: CommandRunner | None = None, command_timeout_s: int = 1800,
+                 safety_critical_of: Callable[[str], Any] = lambda _pid: ()):
+        self.engine, self.project_id, self.repo_of = engine, project_id, repo_of
+        self.workdir, self.clock, self.runner = Path(workdir), clock, runner
+        self.command_timeout_s, self.safety_critical_of = command_timeout_s, safety_critical_of
+        self._loaded: tuple[str, RepoIndex] | None = None
+
+    # ------------------------------------------------------------------------------------------------ the job
+    def step(self, project_id: str | None = None) -> list[dict]:
+        """Index the current baseline when it has no index record yet. A failure is recorded (FAILED, with its reason)
+        and is not a verification result: candidates then get the full suite."""
+        pid = self.project_id
+        if project_id not in (None, pid):
+            return []
+        base = latest_verified_baseline(self.engine, pid)
+        if base is None or self.repo_of(pid) is None:
+            return []
+        rec = self._record(base["commit"])
+        if rec is not None and rec.data.get("status") == "FAILED" and rec.data.get("baseline") == base["id"]:
+            return []                                                     # one attempt per baseline record: visible
+        if rec is not None and rec.data.get("status") == "INDEXED" and self._problem(rec, base) is None:
+            return []
+        try:
+            data = self._index(base)
+        except (AsmhError, OSError, subprocess.SubprocessError) as e:
+            data = {"status": "FAILED", "reason": f"{type(e).__name__}: {e}"[:500]}
+        data = {**data, "commit": base["commit"], "tree": base["tree"], "baseline": base["id"], "at": self.clock()}
+        try:
+            self._put(INDEX_RECORD, self._index_id(base["commit"]), data, rec.version if rec is not None else 0)
+        except Conflict:
+            return []                                                     # another process indexed it first
+        return [{"action": f"REPOSITORY_{'INDEXED' if data['status'] == 'INDEXED' else 'INDEX_FAILED'}",
+                 "commit": base["commit"], **({"reason": data["reason"]} if data["status"] == "FAILED" else {})}]
+
+    def _index(self, base: Mapping[str, Any]) -> dict[str, Any]:
+        root = self._checkout(base)
+        ix = build_index(root, base["commit"])
+        disc = discover(root, base["commit"])
+        if self.runner is not None:
+            validate(disc, self.runner, root, timeout_s=self.command_timeout_s)
+        else:
+            disc.problems.append("no sandboxed command runner is composed: the commands were discovered, never run")
+        body = gzip.compress(json.dumps(ix.to_record(), sort_keys=True).encode(), mtime=0)
+        path = self._body_path(base["commit"])
+        path.write_bytes(body)
+        return {"status": "INDEXED", "index_digest": ix.digest(), "coverage": ix.coverage(), "tools": dict(ix.tools),
+                "tests": len(ix.tests), "interfaces": len(ix.interfaces), "discovery": disc.to_record(),
+                "discovery_digest": disc.digest()}
+
+    def _checkout(self, base: Mapping[str, Any]) -> Path:
+        """A new clean checkout of exactly the baseline commit in the controller's work directory."""
+        src = Path(self.repo_of(self.project_id))
+        root = self._root(base["commit"])
+        root.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix="checkout-", dir=root.parent))
+        try:
+            _git(tmp, "init", "-q")
+            _git(tmp, "-c", "protocol.file.allow=always", "fetch", "-q", "--no-tags", str(src.resolve()), base["commit"])
+            _git(tmp, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", base["commit"])
+            got = (_git(tmp, "rev-parse", "HEAD"), _git(tmp, "rev-parse", "HEAD^{tree}"))
+            if got != (base["commit"], base["tree"]):
+                raise ValidationError(f"the checkout is {got}, not the verified baseline {base['commit']} {base['tree']}")
+            shutil.rmtree(root, ignore_errors=True)
+            tmp.rename(root)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return root
+
+    def _root(self, commit: str) -> Path:
+        return self.workdir / commit / "tree"
+
+    def _body_path(self, commit: str) -> Path:
+        return self.workdir / commit / "index.json.gz"
+
+    # ------------------------------------------------------------------------------------------------ reads
+    def _index_id(self, commit: str) -> str:
+        return _stable(INDEX_RECORD, self.project_id, commit)
+
+    def _record(self, commit: str) -> Any:
+        with self.engine.store.read() as u:
+            return u.projections.get(f"record:{INDEX_RECORD}", self._index_id(commit))
+
+    def _problem(self, rec: Any, base: Mapping[str, Any]) -> str | None:
+        """Why the index record may not be used for the current baseline (None: it may)."""
+        if rec is None:
+            return f"no index of the current baseline {base['commit'][:12]}"
+        d = thaw(rec.data)
+        if d.get("status") != "INDEXED":
+            return f"the baseline's index is {d.get('status')}: {d.get('reason')}"
+        if d.get("project_id") != self.project_id:
+            return "the index record is another project's"
+        if (d.get("commit"), d.get("tree")) != (base["commit"], base["tree"]):
+            return "STALE_INDEX: the index is of another commit or tree than the current baseline"
+        with self.engine.store.read() as u:
+            why = provenance_problem(ReadView(u), INDEX_RECORD, rec.entity_id, INDEXER)
+        if why:
+            return why
+        try:
+            self._load(d)
+        except (OSError, ValueError, KeyError, TypeError, EOFError, AsmhError) as e:
+            return f"the stored index is missing or altered ({type(e).__name__}: {e})"
+        return None
+
+    def _load(self, d: Mapping[str, Any]) -> RepoIndex:
+        if self._loaded is not None and self._loaded[0] == d["index_digest"]:
+            return self._loaded[1]
+        rec = json.loads(gzip.decompress(self._body_path(d["commit"]).read_bytes()))
+        if record_digest(rec) != d["index_digest"]:
+            raise ValidationError("its digest is not the recorded one")
+        ix = RepoIndex.from_record(rec, self._root(d["commit"]))
+        if ix.commit != d["commit"]:
+            raise ValidationError("it is the index of another commit")
+        self._loaded = (d["index_digest"], ix)
+        return ix
+
+    def current(self) -> tuple[RepoIndex | None, dict[str, Any] | None, str | None]:
+        """(index, its record data with ``id``, None) of the current baseline, or (None, None, why)."""
+        base = latest_verified_baseline(self.engine, self.project_id)
+        if base is None:
+            return None, None, "the project has no verified baseline"
+        rec = self._record(base["commit"])
+        why = self._problem(rec, base)
+        if why:
+            return None, None, why
+        d = thaw(rec.data)
+        return self._load(d), {**d, "id": rec.entity_id}, None
+
+    # ------------------------------------------------------------------------------------------------ impact
+    def impact_of(self, task_id: str, candidate: str, repo: Any) -> tuple[dict | None, dict[str, str], str | None]:
+        """(K5 report, {test file: component}, None) of ``candidate``, or (None, {}, why refused)."""
+        ix, meta, why = self.current()
+        report: dict[str, Any] | None = None
+        comps: dict[str, str] = {}
+        rid = _stable(IMPACT_RECORD, self.project_id, task_id, candidate, (meta or {}).get("index_digest") or str(why))
+        with self.engine.store.read() as u:
+            prior = u.projections.get(f"record:{IMPACT_RECORD}", rid)
+        if ix is not None:
+            try:
+                root = self._root(ix.commit)
+                if _git(root, "rev-parse", "HEAD") != ix.commit or _git(root, "status", "--porcelain"):
+                    raise ValidationError("the indexed checkout changed")
+                change = diff_change(repo, ix.commit, candidate)
+                if change.head_commit != candidate:
+                    raise ValidationError("the candidate is not a full commit id")
+                report = analyse(ix, change, project_id=self.project_id, produced_by={"principal": dict(INDEXER)},
+                                 root=root, now=datetime.fromisoformat(self.clock().replace("Z", "+00:00")),
+                                 safety_critical=tuple(self.safety_critical_of(self.project_id) or ()))
+                k5().validate(IMPACT_SCHEMA, report)
+                comps = {f: component_of(f, ix) for f in _git(Path(repo), "-c", "core.quotePath=false", "ls-tree", "-r",
+                                                              "--name-only", "-z", candidate).split("\0") if f}
+            except (AsmhError, OSError) as e:
+                report, comps, why = None, {}, f"impact analysis refused: {type(e).__name__}: {e}"[:500]
+        if prior is None:
+            self._put(IMPACT_RECORD, rid, {"task": task_id, "candidate": candidate, "index": (meta or {}).get("id"),
+                                           "index_digest": (meta or {}).get("index_digest"),
+                                           "status": "ANALYSED" if report is not None else "REFUSED",
+                                           **({"report": report} if report is not None else {"reason": why})}, 0)
+        return report, comps, why
+
+    def build_job(self, job: Callable[[Mapping], Any]) -> Callable[[Mapping], Any]:
+        def wrapped(request: Mapping) -> Any:
+            out = job(request)
+            if not out:
+                return out
+            report, comps, _why = self.impact_of(request["subject"]["id"], out["candidate"], out["repo"])
+            return {**out, "impact_report": report, "test_components": comps} if report is not None else out
+        return wrapped
+
+    def _put(self, record_type: str, rid: str, data: Mapping[str, Any], version: int) -> Any:
+        return self.engine.put_record(record_type, rid, dict(data), project_id=self.project_id, actor=dict(INDEXER),
+                                      idempotency_key=f"{rid}:{version}:{record_digest(dict(data))}",
+                                      expected_version=version)
+
+
+__all__ = ["ExecutorCommandRunner", "IMPACT_RECORD", "INDEXER", "INDEX_RECORD", "RepositoryUnderstanding",
+           "brownfield_index_verified", "provenance_problem"]
