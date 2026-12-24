@@ -188,3 +188,20 @@ def test_a_fully_proven_row_is_unchanged_by_the_new_status(repo):
     r = _run(repo, m)
     assert r["status"] == "BUILDER_VALIDATED" and r["blocked_on"] == "REVIEW"
     assert r["acceptance_tests"][0]["deferred_parts"] == []
+
+
+def test_a_cr_that_names_the_requirement_apart_from_the_part_never_qualifies(repo):
+    """Checkpoint 30 cold review: an APPROVED CR that mentions the requirement in one place ("does not change
+    FR-XX-01") and carries the clause sentence elsewhere (about another requirement) defers nothing for FR-XX-01."""
+    unrelated = (f"# CR-0099 - test record: another requirement's release part (APPROVED)\n\n"
+                 f"* Status: **APPROVED**. Owner decision cited as \"{AUTH}\".\n\n"
+                 "This record does not change FR-XX-01.\n\n## Normative text\n\n"
+                 f"> The release part of FR-XX-02 (\"{PART}\") is deferred to {MILESTONE}.\n")
+    _cr(repo, unrelated)
+    r = _run(repo, _partial_map())
+    at = r["acceptance_tests"][0]
+    assert r["status"] != "PART_DEFERRED" and at["deferred_parts"] == [], r
+    assert any("names FR-XX-01 together with the part's clause text" in x for x in at["deferred_part_problems"]), at
+    _cr(repo)                                             # positive control: the same part in FR-XX-01's own item
+    r = _run(repo, _partial_map())
+    assert r["status"] == "PART_DEFERRED", r
