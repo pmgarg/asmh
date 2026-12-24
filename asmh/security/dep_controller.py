@@ -520,8 +520,8 @@ class DependencyController:
         refused: unsupported ecosystems fail closed. Returns the problems; empty means the dependencies may merge.
 
         ``accepted`` {path: git blob id}: the regular files of the existing repository the owner accepted at intake (phase 2). FR-RL-01
-        admits every NEW OR CHANGED dependency; a manifest that is byte for byte the accepted one at the same path is neither. Any other
-        manifest is refused as before, and `asmh.deps.json` is always checked."""
+        admits every NEW OR CHANGED dependency; the npm declarations of a tree are neither when all of them are the accepted ones
+        (:func:`_npm_as_accepted`). Any other manifest is refused as before, and `asmh.deps.json` is always checked."""
         return merge_dependency_problems(Path(tree), self, subject=subject, accepted=accepted)
 
     def _root_of(self, ca) -> str:
@@ -566,6 +566,28 @@ def _pyproject_problems(path: Path) -> list[str]:
     return out
 
 
+# What decides which packages an npm, yarn, pnpm or bun install of the tree would take. Only this family can be judged as accepted: its
+# manifests are data. A requirements file or a pyproject.toml can include any file, and a setup.py, a Gemfile or a Gradle build is a program.
+_NPM_MANIFESTS = frozenset({"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb"})
+_NPM_FILES = _NPM_MANIFESTS | {"bun.lock", "bunfig.toml", ".npmrc", "npmrc", ".yarnrc", ".yarnrc.yml", ".yarnrc.yaml", "pnpm-workspace.yaml",
+                               "pnpm-workspace.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", "pnpmfile.js", ".pnp.cjs", ".pnp.js", ".pnp.loader.mjs", "lerna.json",
+                               "rush.json", "deno.json", "deno.jsonc", "deno.lock"}
+
+
+def _npm_file(path: str) -> bool:
+    parts = path.lower().split("/")
+    return parts[-1] in _NPM_FILES or parts[-1].endswith(".npmrc") or any(d in (".yarn", "node_modules") for d in parts[:-1])
+
+
+def _npm_as_accepted(tree: Path, accepted: Mapping[str, str] | None) -> bool:
+    """Every file that decides what an npm install of ``tree`` takes is there with the accepted content, and none was added or left out."""
+    if not accepted:
+        return False
+    now = {r: p for p in tree.rglob("*") for r in [p.relative_to(tree).as_posix()]
+           if (p.is_symlink() or p.is_file()) and not r.startswith(".git/") and _npm_file(r)}
+    return set(now) == {r for r in accepted if _npm_file(r)} and all(_is_accepted(p, accepted[r]) for r, p in now.items())
+
+
 def _is_accepted(p: Path, blob: str | None) -> bool:
     """p is a regular file with exactly the content of the git blob (sha1 or sha256 object ids)."""
     if not blob or p.is_symlink():
@@ -577,11 +599,12 @@ def _is_accepted(p: Path, blob: str | None) -> bool:
 def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subject: Mapping[str, Any],
                               accepted: Mapping[str, str] | None = None) -> list[str]:
     problems: list[str] = []
+    npm_unchanged = _npm_as_accepted(tree, accepted)
     for p in sorted(tree.rglob("*")):
         rel = p.relative_to(tree)
         if ".git" in rel.parts or not p.is_file():
             continue
-        if accepted and p.name != DEPS_FILE and _is_accepted(p, accepted.get(rel.as_posix())):
+        if npm_unchanged and p.name in _NPM_MANIFESTS:
             continue                                             # not new and not changed since the owner accepted the repository
         if p.name in FOREIGN_MANIFESTS or _FOREIGN_RE.search(p.name):
             problems.append(f"{rel}: a dependency manifest the controller does not mediate (unsupported ecosystem "

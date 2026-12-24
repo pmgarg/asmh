@@ -9,10 +9,10 @@ the working directory joins the test's result).
 What a design states, and where (test obligation contract of the design compilation, K5):
 
 * ``expected.state_changes`` ["DRAFT -> SUBMITTED -> APPROVED"]: a TRANSITION_SEQUENCE. States are read from the ``state``
-  or ``status`` (or ``*_state`` / ``*_status``) fields of successful JSON answers, per entity (:func:`observed_paths`): its
-  ``id`` or ``uuid``, or ``order_id`` below a path that names orders; without one, the known id its path names, or the one
-  resource a GET reads. One answer gives one entity one state, so a transition always needs two exchanges, and the state of an
-  object nobody can name is no observation;
+  or ``status`` (or ``*_state`` / ``*_status``) field of successful JSON answers, per thing (:func:`observed_paths`): the
+  collections and ids that lead to it, its id being ``id`` or ``uuid``, or ``order_id`` below a path that names orders;
+  without one, the known thing its path names, or the one resource a GET reads. One answer gives one thing one state, so a
+  transition always needs two exchanges, and the state of an object nobody can name is no observation;
 * ``sequence`` of two or more steps that all read "VERB /path" (with "-> 201" for the answer's status), or that all read
   "SEND <message>" (with "-> <answer>": the product's own TCP protocol, S2.4.4): a MESSAGE_SEQUENCE. A sequence in prose
   is not executable and is no expectation;
@@ -334,6 +334,11 @@ def _singular(segment: str) -> str:
     return w[:-3] + "y" if w.endswith("ies") else w[:-1] if w.endswith("s") and not w.endswith("ss") else w
 
 
+def _noun(segment: str) -> str:
+    """A collection's name in the singular; an id stays as it is."""
+    return _singular(segment) or segment if re.fullmatch(r"[A-Za-z][A-Za-z_-]*", segment) else segment
+
+
 def _entity_id(o: Mapping[str, Any], nouns: Sequence[str]) -> str | None:
     """The id of the object itself: ``id`` or ``uuid``, or ``<noun>_id`` of the last thing its path names (never another id field:
     a customer's id is not the order's)."""
@@ -345,56 +350,113 @@ def _entity_id(o: Mapping[str, Any], nouns: Sequence[str]) -> str | None:
     return None
 
 
-def _entities(body: Any, nouns: Sequence[str], depth: int = 0) -> Iterable[tuple[str | None, str, bool]]:
-    """(id or None, state, whether the object is the whole answer and names no id at all) of every object of a JSON answer
-    that carries one state field."""
-    if depth > 6:
-        return
-    if isinstance(body, dict):
-        found = {str(v) for k, v in body.items() if isinstance(v, str)
-                 and re.fullmatch(r"(?:.*_)?(state|status)", str(k), re.I)}
-        if len(found) == 1:                           # two different state fields: which one is meant is not known
-            nameless = not any(re.search(r"(?:^|_)(?:uu)?id$|I[dD]$", str(k)) for k in body)
-            yield _entity_id(body, nouns), found.pop(), depth == 0 and nameless
-        for v in body.values():
-            yield from _entities(v, nouns, depth + 1)
-    elif isinstance(body, list):
-        for v in body[:500]:
-            yield from _entities(v, nouns, depth + 1)
+_STATE_FIELD = re.compile(r"(?:.*_)?(state|status)", re.I)
+_ENVELOPE = frozenset({"content", "data", "entry", "item", "payload", "record", "response", "result", "row", "value"})
+# what an answer about the same thing may say otherwise the next time
+_VOLATILE = re.compile(r"(?i).*(?:_at|At|_on|time|timestamp)|(?:last_?)?(?:updated|modified|changed).*|version|revision|etag|message|detail")
+
+
+def _own_state(o: Mapping[str, Any]) -> tuple[str, str] | None:
+    """(field, state) of an object with exactly one state field; of two, which one is meant is not known."""
+    found = [(str(k).lower(), v) for k, v in o.items() if isinstance(v, str) and _STATE_FIELD.fullmatch(str(k))]
+    return found[0] if len(found) == 1 else None
+
+
+def _things(method: str, path: str, status: int, body: Any, known: Iterable[tuple[str, ...]]
+            ) -> Iterable[tuple[tuple[str, ...], str, str, dict[str, Any] | None]]:
+    """(address, state field, state, None or the other scalars) of every object of a JSON answer that carries one state field and
+    whose place is known. An address is the collections and ids that lead to the thing (("order", "1"), ("order", "5", "line", "1")),
+    so order 1, invoice 1 and line 1 of order 5 are three things. The scalars come with an object that names no id: it is the thing the
+    path names, unless they show that another one was read (:func:`observed_paths`)."""
+    segments = [p for p in path.split("?")[0].split("/") if p]
+    ids = {a[-1] for a in known}
+    where = tuple(s if s in ids else _noun(s) for s in segments)
+
+    def about(rest: Sequence[str]) -> bool:
+        """What follows the thing in the path is an operation on it (/submit) or its state, not a collection below it (/invoices)."""
+        return not rest or len(rest) == 1 and (_STATE_FIELD.fullmatch(rest[0]) is not None or method != "GET" and status != 201
+                                               and _noun(rest[0]) == rest[0].lower())
+
+    def place(o: Mapping[str, Any], at: tuple[str, ...], top: bool) -> tuple[tuple[str, ...] | None, bool]:
+        """(the object's address, whether it names its own id)"""
+        i = _entity_id(o, at)
+        if i is not None:
+            if top and i in segments:                # the thing the path names, or what an operation on it answers
+                n = max(k for k, s in enumerate(segments) if s == i)
+                if n and about(segments[n + 1:]):
+                    return (*where[:n - 1], _noun(segments[n - 1]), i), True
+            return (*at, i), True
+        if not top or any(re.search(r"(?:^|_)(?:uu)?id$|I[dD]$", str(k)) for k in o):
+            return None, False
+        for n in range(len(where), max(len(where) - 2, 0), -1):   # an operation on a known thing: /orders/1/submit
+            if where[:n] in known and status != 201 and about(segments[n:]):
+                return where[:n], False
+        return (where if method == "GET" and "?" not in path else None), False
+
+    def walk(v: Any, at: tuple[str, ...] | None, top: bool, single: bool, depth: int) -> Iterable:
+        if depth > 6 or at is None:
+            return
+        if isinstance(v, list):
+            for o in v[:500]:
+                yield from walk(o, at, top, False, depth + 1)
+            return
+        if not isinstance(v, dict):
+            return
+        own, (mine, named) = _own_state(v), place(v, at, top)
+        if not named and not single:                 # one of several that nobody can name
+            mine = None
+        if own and mine:
+            yield mine, own[0], own[1], None if named else {
+                str(k): x for k, x in v.items() if isinstance(x, (str, int, float, bool)) and str(k).lower() != own[0]
+                and not _VOLATILE.fullmatch(str(k))}
+        wraps = top and not named and own is None    # {"data": {..}}, {"orders": [..]}: an envelope, not a thing
+        for k, x in v.items():
+            if not isinstance(x, (dict, list)):
+                continue
+            noun = _noun(str(k))
+            if wraps and (noun in _ENVELOPE or noun in where):
+                yield from walk(x, at, True, single, depth + 1)
+            else:
+                yield from walk(x, (*(at if wraps else mine or ()), noun) if wraps or mine else None, False, False, depth + 1)
+    yield from walk(body, where, True, True, 0)
 
 
 def observed_paths(exchanges: Sequence[Mapping[str, Any]], states: Iterable[str]) -> list[list[str]]:
-    """Per test and entity, the states its successful answers showed, in order, without repetitions. An answer counts for an entity
-    only when it shows it in exactly one state. An id two kinds of things carry (order 1 and invoice 1, by the collections
-    their paths name) names neither."""
+    """Per test, thing and state field, the states its successful answers showed, in order, without repetitions. A thing is known by the
+    collections and ids that lead to it (:func:`_things`), never by a bare id. An answer counts for it only when it shows it in exactly one
+    state; a thing that was deleted ends, and the next one with its address is another. An object without an id is the thing its path
+    names only as long as nothing in its answers says that it is another one."""
     names = {s.upper(): s for s in states}
-    runs: dict[tuple[str, str], list[str]] = {}
-    known: dict[str, dict[str, set[str]]] = {}               # test -> id -> the collections it was seen in
+    runs: dict[tuple, list[str]] = {}
+    known: dict[str, set[tuple[str, ...]]] = {}
+    ended: dict[tuple, int] = {}                             # (test, address) -> how many things of this address were deleted
+    traits: dict[tuple, dict[str, Any]] = {}
+    mixed: set[tuple] = set()
     for x in exchanges:
         if not isinstance(x.get("status"), int) or not 200 <= x["status"] < 300:
             continue
-        ids = known.setdefault(x["test"], {})
-        segments = [p for p in x["path"].split("?")[0].split("/") if p]
-        nouns = [_singular(p) for p in segments]
-        shown: dict[str, set[str]] = {}
-        for i, state, whole in _entities(x.get("body"), nouns):
-            if i is not None:
-                ids.setdefault(i, set())
-                if x["status"] == 201 and i not in segments and segments:
-                    ids[i].add(segments[-1])
-            elif whole:                                      # the answer is one object: the thing its path names
-                i = next((p for p in reversed(segments) if p in ids), None) or (
-                    "/" + "/".join(segments) if x["method"] == "GET" and "?" not in x["path"] else None)
-            if i is not None:
-                shown.setdefault(i, set()).add(names.get(state.upper(), state))
-        for a, b in zip(segments, segments[1:]):
-            if b in ids:
-                ids[b].add(a)
-        for i, seen in shown.items():
-            run = runs.setdefault((x["test"], i), [])
+        test, there = x["test"], known.setdefault(x["test"], set())
+        shown: dict[tuple, set[str]] = {}
+        for at, field, state, scalars in list(_things(x["method"], x["path"], x["status"], x.get("body"), there)):
+            key = (test, at, ended.get((test, at), 0))
+            if scalars is not None:
+                before = traits.setdefault(key, {})
+                if any(k in before and before[k] != v for k, v in scalars.items()):
+                    mixed.add(key)
+                before.update(scalars)
+            else:
+                there.add(at)
+            shown.setdefault((*key, field), set()).add(names.get(state.upper(), state))
+        for key, seen in shown.items():
+            run = runs.setdefault(key, [])
             if len(seen) == 1 and run[-1:] != list(seen):
                 run.append(next(iter(seen)))
-    return [p for (t, i), p in runs.items() if any(s in names.values() for s in p) and len(known[t].get(i, ())) < 2]
+        if x["method"] == "DELETE":
+            segments = [p for p in x["path"].split("?")[0].split("/") if p]
+            for at in {k[1] for k in runs if k[0] == test}:
+                if len(at) >= len(segments) > 1 and all(a in (s, _noun(s)) for a, s in zip(at, segments)):    # and what is below it
+                    ended[(test, at)] = ended.get((test, at), 0) + 1
+    return [p for k, p in runs.items() if k[:3] not in mixed and any(s in names.values() for s in p)]
 
 
 def _subsequence(a: Sequence[str], b: Sequence[str]) -> bool:

@@ -242,6 +242,7 @@ def test_what_the_owner_accepted_with_an_existing_repository_is_no_new_dependenc
     intake it is neither. Probes: no intake, another writer's intake, changed, moved, added, a link, asmh.deps.json, phase 1."""
     config, fetchers, _ = world
     repo = make_repo(tmp_path / "r", {"lib.c": "int f;\n", "scripts/javascript/package.json": '{"dependencies": {"a": "1"}}\n',
+                                      "scripts/javascript/yarn.lock": "a@1:\n",
                                       "asmh.deps.json": "{}\n", "tools/requirements.txt": "b==1\n"}) and tmp_path / "r"
     accepted = git(repo, "rev-parse", "HEAD")
     p = _platform(base_registry)
@@ -253,25 +254,42 @@ def test_what_the_owner_accepted_with_an_existing_repository_is_no_new_dependenc
         host, out = GitHost(repo), tmp_path / new_id("art")
         git(repo, "add", "-A")
         return sorted(x.split(":")[0] for x in p.cp.dependency_check_of(p.prj)(host.export_tree(git(repo, "write-tree"), out), subject=subject))
-    every = ["asmh.deps.json", "scripts/javascript/package.json", "tools/requirements.txt"]
+    every = ["asmh.deps.json", "scripts/javascript/package.json", "scripts/javascript/yarn.lock", "tools/requirements.txt"]
     assert problems() == every                                                                       # no accepted repository
     _intake(p, repo, accepted, "BROWNFIELD_BASELINE_INDEX", actor=IF.SVC, key="other")
     assert problems() == every                                                                       # not the controller's record
     _intake(p, repo, accepted, "BROWNFIELD_BASELINE_INDEX")
-    assert problems() == ["asmh.deps.json"]                                                          # always checked
-    (repo / "asmh.deps.json").unlink()
+    assert problems() == ["asmh.deps.json", "tools/requirements.txt"]            # always checked; a requirements file can include any file
+    for f in ("asmh.deps.json", "tools/requirements.txt"):
+        (repo / f).unlink()
     (repo / "lib.c").write_text("int g;\n")
     assert problems() == []
-    js = repo / "scripts/javascript/package.json"
-    text = js.read_text()
+    js, name = repo / "scripts/javascript/package.json", "scripts/javascript/package.json"
+    text, lock = js.read_text(), repo / "scripts/javascript/yarn.lock"
+    # review 4, D-1: the manifest is the accepted one, and something else changes what it resolves to
+    for other in (".npmrc", "scripts/.yarnrc.yml", "bun.lock", "scripts/javascript/.pnpmfile.cjs", ".yarn/plugins/x.cjs", "scripts/javascript/.NPMRC"):
+        (repo / other).parent.mkdir(parents=True, exist_ok=True)
+        (repo / other).write_text("registry=https://other.example\n")
+        assert problems() == [name, "scripts/javascript/yarn.lock"], other
+        (repo / other).unlink()
+    kept = lock.read_text()
+    lock.unlink()
+    assert problems() == [name]                                                                      # the lock file is gone
+    lock.write_text(kept + "\n")
+    assert problems() == [name, "scripts/javascript/yarn.lock"]
+    lock.write_text(kept)
+    assert problems() == []
     js.write_text(text.replace('"1"', '"2"'))
-    assert problems() == ["scripts/javascript/package.json"]
+    assert name in problems()
     js.rename(repo / "package.json")
     (repo / "package.json").write_text(text)
-    assert problems() == ["package.json"]                                                            # the same bytes at a new path
+    assert "package.json" in problems()                                                              # the same bytes at a new path
     (repo / "package.json").unlink()
     (repo / "copy").write_text(text)
     js.symlink_to("../../copy")
-    assert problems() == ["scripts/javascript/package.json"]
+    assert name in problems()
+    js.unlink()
+    js.write_text(text)
+    assert problems() == []
     p.cp.deployed_phase = 1
-    assert problems() == ["scripts/javascript/package.json", "tools/requirements.txt"]
+    assert problems() == [name, "scripts/javascript/yarn.lock"]

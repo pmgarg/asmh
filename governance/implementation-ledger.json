@@ -3623,7 +3623,7 @@
     "tests/dev/test_policy_bundles.py::test_bundle_without_tests_or_examples_refused",
     "tests/dev/test_policy_bundles.py::test_missing_required_package_refused",
     "tests/dev/test_policy_bundles.py::test_downgrade_replay_and_mandatory_removal_refused_previous_stays_active",
-    "tests/dev/test_policy_bundles.py::test_shipped_base_bundle_is_unsigned_until_the_owner_signs",
+    "tests/dev/test_policy_bundles.py::test_the_shipped_base_bundle_loads_with_its_owners_signatures_only",
     "tests/dev/test_policy_bundles.py::test_real_signer_register_is_owner_provisioned_and_well_formed",
     "tests/dev/test_policy_bundles.py::test_register_well_formedness_check_catches_bad_registers",
     "tests/dev/test_policy_bundles.py::test_generated_policy_data_in_sync",

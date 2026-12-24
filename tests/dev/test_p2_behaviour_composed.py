@@ -283,6 +283,29 @@ def row(n, method, path, body, status=200, **more):
     ([row(0, "POST", "/orders", {"id": "a", "status": "DRAFT"}, 201), row(1, "POST", "/orders/a/submit", {"status": "SUBMITTED"}),
       row(2, "GET", "/orders/a", {"status": "APPROVED"})], "PASS"),
     ([row(n, "GET", "/door", {"state": s}) for n, s in enumerate(THREE)], "PASS"),
+    # review 4, CV1: things of several kinds with one id, read from lists, created with 200, wrapped, or below several parents
+    ([row(n, "GET", p, [{"id": 1, "state": s}]) for n, (p, s) in enumerate(zip(("/orders", "/invoices", "/parcels"), THREE))], "UNKNOWN"),
+    ([row(n, "POST", p, {"id": 1, "state": s}) for n, (p, s) in enumerate(zip(("/orders", "/invoices", "/parcels"), THREE))], "UNKNOWN"),
+    ([row(n, "GET", "/all", {k: [{"id": 1, "state": s}]}) for n, (k, s) in enumerate(zip(("orders", "invoices", "parcels"), THREE))], "UNKNOWN"),
+    ([row(n, "GET", f"/orders/{n}", {"id": n, "lines": [{"id": 1, "state": s}]}) for n, s in enumerate(THREE)], "UNKNOWN"),
+    ([row(0, "POST", "/orders", {"id": 1, "state": "DRAFT"}, 201), row(1, "POST", "/orders/1/invoices", {"id": 1, "state": "SUBMITTED"}),
+      row(2, "GET", "/orders/1", {"id": 1, "state": "APPROVED"})], "UNKNOWN"),
+    ([row(0, "GET", "/orders/1", {"id": 1, "state": "DRAFT"}), row(1, "GET", "/orders/1/next", {"id": 1, "state": "SUBMITTED"}),
+      row(2, "GET", "/orders/1/next", {"id": 1, "state": "APPROVED"})], "UNKNOWN"),
+    # things whose own id is not known as one: numbers below a customer, whatever is the latest
+    ([row(9, "POST", "/customers", {"id": 7, "status": "active"}, 201)]
+     + [row(n, "POST", "/customers/7/orders", {"number": f"A{n}", "status": s}) for n, s in enumerate(THREE)], "UNKNOWN"),
+    *[([row(n, "GET", "/orders/latest", {k: f"A{n}", "state": s}) for n, s in enumerate(THREE)], "UNKNOWN") for k in ("number", "key", "code")],
+    # another field of the same thing, and another thing after the first one was deleted
+    ([row(n, "GET", "/orders/1", {"id": 1, f: s}) for n, (f, s) in enumerate(zip(("state", "payment_status", "state"), THREE))], "UNKNOWN"),
+    ([row(0, "POST", "/orders", {"id": 1, "state": "DRAFT"}, 201), row(1, "DELETE", "/orders/1", None, 204),
+      row(2, "POST", "/orders", {"id": 1, "state": "SUBMITTED"}, 201), row(3, "GET", "/orders/1", {"id": 1, "state": "APPROVED"})], "UNKNOWN"),
+    # and what stays seen: envelopes, a collection below its parent, a state resource, an answer with a new time
+    ([row(0, "POST", "/v1/orders", {"data": {"id": 1, "state": "DRAFT"}}, 201), row(1, "PATCH", "/v1/orders/1", {"order": {"id": 1, "state": "SUBMITTED"}}),
+      row(2, "GET", "/v1/orders", {"orders": [{"id": 1, "state": "APPROVED"}, {"id": 2, "state": "DRAFT"}]})], "PASS"),
+    ([row(0, "POST", "/customers/7/orders", {"id": 1, "state": "DRAFT"}, 201), row(1, "POST", "/customers/7/orders/1/submit", {"id": 1, "state": "SUBMITTED"}),
+      row(2, "GET", "/customers/7", {"id": 7, "orders": [{"id": 1, "state": "APPROVED"}]})], "PASS"),
+    ([row(n, "GET", "/orders/1/status", {"status": s, "updated_at": n}) for n, s in enumerate(THREE)], "PASS"),
 ])
 def test_a_transition_is_seen_only_on_one_known_thing_in_two_answers(exchanges, verdict):
     got = B.judge(PATH3, exchanges)

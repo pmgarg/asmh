@@ -280,8 +280,8 @@ def _returns(value: Any) -> Callable[[dict], dict]:
     return lambda a: {"status": "PASS", "outcome": "RETURNED", "result": value, "exception": None}
 
 
-def _throws(a: Mapping) -> dict:
-    return {"status": "PASS", "outcome": "EXCEPTION", "result": None, "exception": "std::exception"}
+def _throws(a: Mapping, name: str = "std::exception") -> dict:
+    return {"status": "PASS", "outcome": "EXCEPTION", "result": None, "exception": name}
 
 
 def _echoes(a: Mapping) -> dict:
@@ -296,11 +296,37 @@ NULL_LIBRARIES: dict[str, Callable[[dict], dict]] = {
     "returns_first_argument": _echoes, "always_throws": _throws}
 
 
-def _prints(text: Callable[[dict], str], code: int = 0) -> Callable[[dict], dict]:
+def _answers(spec: Mapping, field: str) -> list[Any]:
+    """Every distinct answer the test names for a field: what a candidate that knows one answer and nothing else would give."""
+    named: list[Any] = []
+    for c in spec["checks"]:
+        o = c["oracle"]
+        if o["field"] == field:
+            named += [o["expected"]] if "expected" in o else [o["reference"]] if "reference" in o else list(o.get("recording") or [])
+    numbers = [x for x in named if type(x) in (int, float)]
+    if len(numbers) == len(named) > 1:               # one constant within the tolerance of all of them
+        named.append((min(numbers) + max(numbers)) / 2)
+    return list({json.dumps(x, sort_keys=True): x for x in named}.values())
+
+
+def _always_one_answer(spec: Mapping) -> Iterable[Callable[[dict], dict]]:
+    """The candidates that give one answer of the test whatever they are asked (review 4, CV3)."""
+    if "command" not in spec:
+        yield from (_returns(v) for v in _answers(spec, "result"))
+        yield from (lambda a, n=n: _throws(a, n) for n in _answers(spec, "exception") if isinstance(n, str))
+        return
+    printed = [v if isinstance(v, str) else json.dumps(v) for v in _answers(spec, "stdout")] + [json.dumps(v) for v in _answers(spec, "json")]
+    errors = [v if isinstance(v, str) else json.dumps(v) for v in _answers(spec, "stderr")]
+    for n in sorted(_statuses(spec)):
+        for out, err in [*((o, e) for o in printed for e in ("", *errors[:1])), *(("", e) for e in errors)]:
+            yield _prints(lambda a, out=out: out, n, err)
+
+
+def _prints(text: Callable[[dict], str], code: int = 0, err: str | None = None) -> Callable[[dict], dict]:
     def act(a: dict) -> dict:
         out = text(a)
-        o = {"status": "PASS" if code == 0 else "FAIL", "exit_code": code, "stdout": out, "stderr": out if code else "", "crash": False,
-             "timed_out": False}
+        o = {"status": "PASS" if code == 0 else "FAIL", "exit_code": code, "stdout": out,
+             "stderr": err if err is not None else out if code else "", "crash": False, "timed_out": False}
         try:
             o["json"] = json.loads(out)
         except ValueError:
@@ -309,12 +335,17 @@ def _prints(text: Callable[[dict], str], code: int = 0) -> Callable[[dict], dict
     return act
 
 
-def null_commands(spec: Mapping) -> dict[str, Callable[[dict], dict]]:
-    """What a command that does nothing useful reports for every run: silence, a constant, its input or its arguments, and always one
-    exit status: 0, 1 and every status the test itself expects (so a test of a refusal must also see an accepted input)."""
-    codes = {0, 1} | {x for c in spec["checks"] for x in [c.get("exit_code"), *_leaves(
+def _statuses(spec: Mapping) -> set[int]:
+    """0, 1 and every exit status the test itself expects."""
+    return {0, 1} | {x for c in spec["checks"] for x in [c.get("exit_code"), *_leaves(
         [c["oracle"].get("expected"), c["oracle"].get("recording"), c["oracle"].get("reference")] if c["oracle"]["field"] == "exit_code" else [])]
         if type(x) is int}
+
+
+def null_commands(spec: Mapping) -> dict[str, Callable[[dict], dict]]:
+    """What a command that does nothing useful reports for every run: silence, a constant, its input or its arguments, and always one
+    exit status of :func:`_statuses` (so a test of a refusal must also see an accepted input)."""
+    codes = _statuses(spec)
     out = {f"silent_exit_{n}": _prints(lambda a: "", n) for n in sorted(codes)}
     out.update({f"echoes_input_exit_{n}": _prints(lambda a: a.get("stdin") or "", n) for n in sorted(codes)})
     out.update({"echoes_arguments": _prints(lambda a: " ".join(a.get("args") or []) + "\n"), "prints_0": _prints(lambda a: "0\n"),
@@ -328,7 +359,8 @@ def _fast_enough(_call: Mapping) -> tuple[str, str | None, str]:
 
 
 def null_library_runs(body: bytes) -> dict:
-    """The CR-0024 vacuity result of a test host test: its checks judged against every null library. Needs no sandbox: the body is
+    """The CR-0024 vacuity result of a test host test: its checks judged against every null library or command, and against one that
+    always gives the same answer of the test's own (so a test needs two inputs with different answers). Needs no sandbox: the body is
     data and the host's report of a constant library is the constant. A test that passes against one is VACUOUS."""
     from asmh.verify.test_analysis import ANALYSIS_VERSION
     spec, probs = parse(body, uncalibrated=lambda _library, _call: None)          # not an admission: the calibration is not its subject
@@ -336,6 +368,7 @@ def null_library_runs(body: bytes) -> dict:
         return {"version": ANALYSIS_VERSION, "status": "UNAVAILABLE", "passed_on": [], "runs": {}, "detail": "; ".join(probs)[:500]}
     what = "commands" if "command" in spec else "libraries"
     runs = {n: judge(spec, act, _fast_enough)[0] for n, act in (null_commands(spec) if "command" in spec else NULL_LIBRARIES).items()}
+    runs["always_one_answer"] = "PASS" if any(judge(spec, act, _fast_enough)[0] == "PASS" for act in _always_one_answer(spec)) else "FAIL"
     passed = [n for n, v in runs.items() if v == "PASS"]
     return {"version": ANALYSIS_VERSION, "status": "VACUOUS" if passed else "OK", "passed_on": passed, "runs": runs,
             "detail": f"the test PASSES against null {what} {passed}: it passes regardless of the candidate's behaviour"

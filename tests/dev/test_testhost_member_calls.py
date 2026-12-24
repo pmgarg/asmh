@@ -177,9 +177,10 @@ def test_the_analysis_reads_the_objects_and_the_member_functions():
     other = {"interfaces": [dict(comp["interfaces"][0], signature={"operation": "minify"}, name="other")]}
     assert not TT.analyse_checks(T1, ob, other, values=None, negative=False)["operation"]["ok"]
     assert TT.null_library_runs(T1)["status"] == "OK"
-    assert TT.null_library_runs(body(check("x", "error", ".a[1]", "OK")))["status"] == "OK"
+    assert TT.null_library_runs(body(check("x", "error", ".a[1]", "OK")))["passed_on"] == ["always_one_answer"]
+    assert TT.null_library_runs(body(check("x", "error", ".a[1]", "OK"), check("y", "error", ".a[1]0", "BAD_PATH")))["status"] == "OK"
     echo = TT.null_library_runs(body(check("x", "number", ".a[1]", DOC)))
-    assert echo["status"] == "VACUOUS" and echo["passed_on"] == ["returns_first_argument"]
+    assert echo["status"] == "VACUOUS" and echo["passed_on"] == ["returns_first_argument", "always_one_answer"]
     assert TT.parse(json.dumps(TESTHOST_MEMBER_EXAMPLE).encode())[1] == []
 
 

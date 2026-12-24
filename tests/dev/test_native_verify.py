@@ -116,14 +116,22 @@ def test_no_test_command_is_not_run_and_a_test_writing_into_the_source_fails(tmp
 
 
 # ------------------------------------------------------------------ the verifier service: levels 1 to 3 of a library
-def _body(fn: str, args: list, oracle: dict) -> bytes:
+def _body(fn: str, args: list, oracle: dict, *more: dict) -> bytes:
     return json.dumps({"format": "asmh-testhost-checks/1", "library": dict(TTH.LIBRARY, functions=[
         f for f in TTH.LIBRARY["functions"] if f["name"] == fn]), "checks": [
-        {"id": "criterion", "actions": [{"op": "call", "fn": fn, "args": [a]} for a in args], "oracle": oracle}]}).encode()
+        {"id": "criterion", "actions": [{"op": "call", "fn": fn, "args": [a]} for a in args], "oracle": oracle}, *more]}).encode()
 
 
-MEDIAN = _body("median", [[4, 1, 3, 2]], {"type": "NUMERICAL", "field": "result", "reference": 2.5, "abs_tol": 1e-12})
-MEAN = _body("mean", [[]], {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"})
+def _also(fn: str, arg: list, value: float) -> dict:
+    """A second input with another answer: a library that always gives the first one must not pass."""
+    return {"id": "another", "actions": [{"op": "call", "fn": fn, "args": [arg]}],
+            "oracle": {"type": "NUMERICAL", "field": "result", "reference": value, "abs_tol": 1e-12}}
+
+
+MEDIAN = _body("median", [[4, 1, 3, 2]], {"type": "NUMERICAL", "field": "result", "reference": 2.5, "abs_tol": 1e-12},
+               _also("median", [1, 2, 9], 2.0))
+MEAN = _body("mean", [[]], {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"},
+             _also("mean", [1, 3], 2.0))
 CONTRACT = {"polarity": "POSITIVE"}
 
 
@@ -215,6 +223,11 @@ def test_a_test_that_passes_against_a_library_that_does_nothing_is_vacuous():
     got = null_library_runs(zero)
     assert got["status"] == "VACUOUS" and "returns_0.0" in got["passed_on"]
     assert null_library_runs(b"{}")["status"] == "UNAVAILABLE"
+    # review 4, CV3: a library that knows one answer of the test and nothing else
+    for one in (_body("mean", [[1, 3]], {"type": "NUMERICAL", "field": "result", "reference": 2.0, "abs_tol": 1e-9}),
+                _body("mean", [[1, 3]], {"type": "NUMERICAL", "field": "result", "reference": 2.0, "abs_tol": 0.5}, _also("mean", [2, 2.0], 2.0)),
+                _body("mean", [[]], {"type": "EXPECTED_OUTPUT", "field": "exception", "expected": "std::invalid_argument"})):
+        assert null_library_runs(one)["passed_on"] == ["always_one_answer"], one
 
 
 @pytest.mark.parametrize("change", [

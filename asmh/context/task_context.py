@@ -1182,8 +1182,8 @@ class TaskContext:
             "`rel_tol`) judge one run; PROPERTY and DIFFERENTIAL (`recording`) judge several.",
             "- A check of `stdout` or `json` also needs exit status 0, or the check's own `exit_code`.",
             "- No time or memory limits. A crash and a timeout fail by themselves.",
-            "- State every value of the criterion. A test of an exit status also checks an input with another result, or it is refused as "
-            "vacuous (it would pass on a command that always exits like that)."]
+            "- State every value of the criterion, and at least two inputs with different answers, or the test is refused as vacuous (it "
+            "would pass on a command that always prints that text or always exits like that)."]
         return CandidateItem("CONSTRAINTS", "test-host", "\n".join(lines), "SPEC", pinned=True)
 
     def _test_host_howto(self) -> CandidateItem:
@@ -1205,8 +1205,8 @@ class TaskContext:
             "(`property`: equal, non_decreasing, strictly_increasing or all_distinct, `observations`: every call's index) and "
             "DIFFERENTIAL (`recording`: one expected value per call) judge several.",
             "- No time or memory limits. A crash, a timeout and an unexpected exception fail by themselves.",
-            "- State every value of the criterion, and at least two different results, or the test is refused as vacuous (it would pass "
-            "on a library that returns a constant)."]
+            "- State every value of the criterion, and at least two inputs with different answers (a result and an exception count), or the "
+            "test is refused as vacuous (it would pass on a library that always gives that answer)."]
         return CandidateItem("CONSTRAINTS", "test-host", "\n".join(lines), "SPEC", pinned=True)
 
     def _test_environment(self, task: Mapping[str, Any], *, protocol: bool = False) -> list[CandidateItem]:

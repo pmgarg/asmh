@@ -52,7 +52,13 @@ def test_only_an_observed_and_right_run_passes(seen, outcome):
 
 def test_a_test_a_useless_command_passes_is_vacuous():
     code = {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 2}
-    assert T.null_library_runs(body())["status"] == "OK"
+    out = lambda v, field="stdout": {"type": "EXPECTED_OUTPUT", "field": field, "expected": v}                                       # noqa: E731
+    d = json.loads(body())
+    d["checks"].append({"id": "other", "actions": [{"op": "cli", "args": [], "stdin": "2 4"}], "oracle": out("6\n")})
+    assert T.null_library_runs(json.dumps(d).encode())["status"] == "OK"
+    # review 4, CV3: a command that knows one answer of the test and prints it whatever it is given
+    for one in (body(), body(oracle=out({"total": 5}, "json")), body(oracle=out("bad word\n", "stderr")), body(exit_code=3)):
+        assert T.null_library_runs(one)["passed_on"] == ["always_one_answer"], one
     assert T.null_library_runs(body(oracle=code))["passed_on"] == ["silent_exit_2", "echoes_input_exit_2"]      # it always refuses
     assert T.null_library_runs(body(oracle={**code, "expected": 0}))["status"] == "VACUOUS"
     assert T.null_library_runs(body(oracle={"type": "EXPECTED_OUTPUT", "field": "stdout", "expected": "2 3"}))["status"] == "VACUOUS"
