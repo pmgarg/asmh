@@ -4,24 +4,35 @@
 
 * submodule: a gitlink (another repository's commit) or a line of ``.gitmodules``;
 * manifest under a name written in another case (``Package.json``: read as package.json on a file system that ignores case), and the
-  dependency, lock and package source files of ecosystems and tools the older list left out (:data:`MORE_FILES`);
+  dependency, lock and package source files of ecosystems and tools the older list left out (:data:`MORE_FILES`, a folder of requirement
+  lists);
+* file of any name that such a declaration reads its dependencies from (:func:`_read_by_manifests`): the ``dynamic`` tables of a
+  pyproject.toml, ``file:`` in a setup.cfg, a data file a setup.py names, ``-r`` and ``-c`` in a list or in a build file that calls pip;
 * download of a CMake build: the FetchContent, ExternalProject, CPM, Hunter and Conan commands, ``file(DOWNLOAD)``, a build step that runs a
-  downloader, ``cmake_language`` (it can run any of them), a call of a function or macro of the tree whose body does one of these, that
-  body, and every statement that sets a variable one of them reads.
+  downloader (also when the command stands in variables the tree sets, or is given to a function that runs it), ``cmake_language`` (it can run any of them), a call of a function or macro of the tree whose body does one of these, that
+  body, and every statement that sets a variable one of them reads. CMake code in an argument (``install(CODE)``) or in a file that the
+  build writes counts like code of the tree, and is refused when it cannot be taken apart.
 
 What was there before and is the same is neither new nor changed, so a repository that downloads its test data keeps doing so and its
 other CMake code can be changed. Whoever may merge it has no other rule to apply: any finding refuses the merge (fail closed), a CMake file
 the reader cannot take apart included.
 
-NOT detected: a download inside a script or program that the build runs, a command whose name CMake computes, an address in a data
-file, a condition around a download that was already there, and a variable set from outside the tree (the command line, the environment). In every verification run nothing of this can be
-fetched, because the sandboxes have no network and install admitted packages only: what is missed here can reach who builds the merged
-repository later, never the verified product.
+NOT detected: a download inside a script or program that the build runs (a setup.py, a build backend of the tree, a Makefile, a
+Dockerfile and a CI file are programs too; of the last ones only ``pip -r`` is read), a command whose name CMake computes, an address in a
+data file, a condition around a download that was already there, a variable set from outside the tree (the command line, the environment, the
+output of a program), and outside code that was copied into the tree as source or as an archive. In every
+verification run nothing of this can be fetched, because the sandboxes have no network and install admitted packages only: what is missed here
+can reach who builds the merged repository later, never the verified product.
 
 Trust: both trees are read from the control plane's repository by commit id. Every byte of them is the candidate's: data, only parsed."""
 from __future__ import annotations
 
+import configparser
+import posixpath
 import re
+import tomllib
+from collections import defaultdict
+from itertools import product
 from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 from asmh.security.dep_controller import DEPS_FILE, FOREIGN_MANIFESTS, FOREIGN_RE, npm_file
@@ -35,15 +46,17 @@ MORE_FILES = frozenset({
     "paket.lock", "rebar.config", "rebar.lock", "mix.lock", "pubspec.lock", "stack.yaml", "stack.yaml.lock", "cabal.project", "project.clj",
     "deps.edn", "go.work", "go.work.sum", "gems.rb", "gems.locked", "bower.json", "shard.yml", "shard.lock", "dub.json", "dub.sdl",
     "build.zig.zon", "vcpkg-configuration.json", "conan.lock", "pixi.toml", "pixi.lock", "uv.toml", "pip.conf", "pip.ini", "pylock.toml",
-    "ivy.xml", "maven_install.json"})
-_MORE_RE = re.compile(r"\.(gemspec|podspec|wrap)\Z|(^|/)\.cargo/config(\.toml)?\Z|(^|/)\.mvn/(settings|extensions|maven)[^/]*\Z")
+    "ivy.xml", "maven_install.json", "package.yaml", "package.yml", "package.json5", "xmake.lua"})
+_LIST = r"(^|/)(requirements?|constraints?)(/([^/]+/)*[^/]+|[^/]*)\.(txt|in|pip|lock)\Z|[-_.](requirements?|constraints?)\.(txt|in|pip|lock)\Z"
+_MORE_RE = re.compile(_LIST + r"|\.(gradle|gradle\.kts|bzl)\Z|\.(gemspec|podspec|wrap)\Z|(^|/)\.cargo/config(\.toml)?\Z|(^|/)\.mvn/(settings|extensions|maven)[^/]*\Z")
 _READ = frozenset(FOREIGN_MANIFESTS) | {"pyproject.toml", DEPS_FILE}        # the names the controller and the diff check read
 _OLD = frozenset(x.lower() for x in _READ)
 
 _DOWNLOADS = re.compile(r"fetchcontent_\w+|externalproject_\w+|externaldata_\w+|cpm(add|find|declare)package|hunter_\w+|conan_\w+|vcpkg_\w+"
-                        r"|cmake_language")
+                        r"|cmake_language|ctest_update")
 _RUNS = frozenset({"execute_process", "exec_program", "add_custom_command", "add_custom_target", "install", "add_test"})
-_TOOL = re.compile(r"(?<![-\w])(curl|wget|aria2c|svn|hg)\b|\bgit\w*\W.*\b(clone|fetch|pull|submodule|remote)\b"
+_TOOL = re.compile(r"(?<![-\w])(curl|wget|aria2c|svn|hg|scp|rsync|invoke-webrequest|iwr|bitsadmin|certutil)\b"
+                   r"|\b(urllib|urlretrieve|urlopen|downloadfile|downloadstring|requests\.get|http\.client)\b|\bgit\w*\W.*\b(clone|fetch|pull|submodule|remote)\b"
                    r"|(?<![-\w])(pip3?|pipx|uv|npm|npx|yarn|pnpm|cargo|go|gem|conan|vcpkg|apt|apt-get|brew)\b.*\b(install|add|get|download|sync|fetch|ci)\b", re.I | re.S)
 _URL = re.compile(r"\b(https?|ftp|git|ssh)://|\bgit@")
 _SETS = frozenset({"set", "option", "cmake_dependent_option", "list", "string", "math", "foreach", "file", "get_filename_component", "separate_arguments",
@@ -51,6 +64,17 @@ _SETS = frozenset({"set", "option", "cmake_dependent_option", "list", "string", 
 _REF = re.compile(r"\$(?:ENV|CACHE)?\{([\w.+/-]+)\}")
 _TOKEN = re.compile(r"""\#\[(?P<c>=*)\[.*?\](?P=c)\] | \#[^\n]* | \[(?P<b>=*)\[.*?\](?P=b)\] | "(?:[^"\\]|\\.)*" | [()] | (?:[^\s()"\#\\]|\\.)+ | \s+""",
                     re.S | re.X)
+
+
+_ESCAPE = re.compile(r"\\(.)", re.S)
+_CODE = re.compile(r"\bfile\s*\(\s*[\"\[=]*DOWNLOAD\b|\b(" + _DOWNLOADS.pattern + r")\s*\(", re.I)      # CMake code in what a command prints
+_NO_VALUE = frozenset({"file", "execute_process", "get_property", "load_cache", "math", "unset"})        # they set what is not in their arguments
+_LOADS = re.compile(r"(CMAKE|CPACK|CTEST)_\w*(INCLUDE\w*|TOOLCHAIN_FILE|_SCRIPTS?|CONFIG_FILE)|TEST_INCLUDE_FILES?")
+_PRESET = re.compile(r'"(?:toolchainFile|CMAKE_\w*(?:INCLUDE\w*|TOOLCHAIN_FILE))"\s*:\s*(?:\{[^}]*?"value"\s*:\s*)?"([^"]+)"')
+VARIANTS = 32                               # so many texts of one argument are told apart; with more, all its parts are looked at together
+_BY_PIP = re.compile(r"\bpip3?\b[^\n]*?\s(?:-r|-c|--requirement|--constraint)[\s=]*[\"']?([^\s\"',;&|\]]+)")
+_IN_LIST = re.compile(r"^\s*(?:-\s+)?[\"']?(?:--requirement|--constraint|-r|-c)[\s=]*[\"']?([^\s\"',#]+)", re.M)
+_DATA_NAME = re.compile(r"[\"']([^\"'\n]*\.(?:txt|in|pip|lock|json|toml|ya?ml|cfg|ini))[\"']")
 
 
 class Entry(NamedTuple):
@@ -97,12 +121,32 @@ def _calls(text: str, path: str) -> list[_Call]:
 
 
 def _bare(arg: str) -> str:
-    return arg[1:-1] if len(arg) > 1 and arg[0] == arg[-1] == '"' else arg
+    """What an argument says: without its quotes (a line may be continued inside them) or its brackets."""
+    if m := re.fullmatch(r"\[(=*)\[\n?(.*)\]\1\]", arg, re.S):
+        return m[2]
+    return arg[1:-1].replace("\\\n", "") if len(arg) > 1 and arg[0] == arg[-1] == '"' else arg
+
+
+def _value(arg: str) -> str:
+    """The text a command gets for an argument. Nothing is an escape in brackets."""
+    return _bare(arg) if arg.startswith("[") else _ESCAPE.sub(lambda m: {"n": "\n", "t": "\t", "r": "\r"}.get(m[1], m[1]), _bare(arg))
+
+
+def _variable(arg: str) -> str:
+    return re.sub(r"\A(?:ENV|CACHE)\{(.*)\}\Z", r"\1", _bare(arg))
+
+
+def _base(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
 
 
 def _is_cmake(path: str) -> bool:
     n = path.rsplit("/", 1)[-1].lower()
     return n.startswith("cmakelists.txt") or n.endswith((".cmake", ".cmake.in"))
+
+
+class _TooMuch(Exception):
+    """The texts of an argument grow without bound."""
 
 
 class _Tree:
@@ -112,22 +156,30 @@ class _Tree:
         self.calls: list[_Call] = []
         self.unread: dict[str, str] = {}
         self.presets: list[str] = []
+        self.inner: dict[int, list[_Call]] = {}         # id of a call -> the calls in the CMake code it holds or writes
+        self.unclear: set[int] = set()                  # ids of the calls whose CMake code cannot be taken apart
+        self.setters: dict[str, list[str]] = {}
+        self.known: dict[str, list[str]] = {}
         todo, seen = {p for p in files if _is_cmake(p)}, set()
         if not todo:
             return
-        presets = sorted(p for p in files if p.rsplit("/", 1)[-1].lower() in ("cmakepresets.json", "cmakeuserpresets.json"))
+        presets = sorted(p for p in files if _base(p).lower() in ("cmakepresets.json", "cmakeuserpresets.json"))
+        loaded = set()
         for body in self._text(presets, files, read).values():
             self.presets += [x.strip() for x in body.splitlines()]
-        while todo:                          # include() takes a file of any name
+            loaded |= {_base(x) for x in _PRESET.findall(body)}
+        while todo:                          # a file of any name can be loaded
             for path, body in self._text(sorted(todo), files, read).items():
                 try:
                     self.calls += _calls(body, path)
                 except ValueError as e:
                     self.unread[path] = str(e)
             seen |= todo
-            names = {_bare(c.args[0]).rsplit("/", 1)[-1] for c in self.calls if c.name == "include" and c.args}
-            todo = {p for p in files if p.rsplit("/", 1)[-1] in names} - seen
-        self.calls.sort(key=lambda c: c.path)
+            self.calls.sort(key=lambda c: c.path)
+            self._take_apart(loaded)
+            loaded |= self._loaded(loaded)
+            todo = {p for p in files if _base(p) in loaded} - seen
+        self._take_apart(loaded)
 
     def _text(self, paths: Iterable[str], files: Mapping[str, Entry], read: Callable) -> dict[str, str]:
         regular = [p for p in paths if files[p].mode not in (LINK, GITLINK)]
@@ -142,29 +194,182 @@ class _Tree:
                 out[p] = data.decode("utf-8", "replace")
         return out
 
+    # ---- what the variables of an argument can say
+    def _parts(self, calls: Iterable[_Call]) -> Iterable[_Call]:
+        for c in calls:
+            yield c
+            yield from self._parts(self.inner.get(id(c), ()))
+
+    def _variables(self) -> None:
+        """variable -> the texts that the statements of the tree give it, each alone and all of them put together"""
+        single: dict[str, list[str]] = defaultdict(list)
+        for c in self._parts(self.calls):
+            if c.name in _SETS - _NO_VALUE:
+                names, values = [_variable(a) for a in c.args], [_value(a) for a in c.args]
+                for i, v in enumerate(names[:1] if c.name in ("set", "option", "foreach", "find_program") else names):
+                    if re.fullmatch(r"[\w.+/-]+", v):
+                        rest = values[i + 1:]
+                        single[v] += [" ".join(rest), "".join(rest), *(rest if c.name in ("foreach", "list") else ())]
+        self.known = {}
+        self.setters = {v: list(dict.fromkeys([*x, "".join(x[1::2]), " ".join(x[::2])])) if len(x) > 2 else list(dict.fromkeys(x))
+                        for v, x in single.items()}
+
+    def _of(self, v: str) -> list[str]:
+        if v not in self.known:
+            self.known[v] = [""]                         # a variable that reads itself: its other texts are in the list too
+            self.known[v] = self.texts_of(self.setters[v])
+        return self.known[v]
+
+    def texts_of(self, texts: Iterable[str]) -> list[str]:
+        """The texts with every variable the tree sets replaced by what it can say. _TooMuch: no end of them."""
+        out: dict[str, None] = {}
+        for text in texts:
+            if text.count("${") > 2000:
+                raise _TooMuch
+            refs = [v for v in dict.fromkeys(_REF.findall(text)) if v in self.setters]
+            ways = [self._of(v) for v in refs]
+            n = 1
+            for w in ways:
+                n *= len(w)
+            if n > VARIANTS or n * len(text) > MAX_FILE:
+                ways = [[" ".join(w)] for w in ways]
+            for pick in product(*ways):
+                say = dict(zip(refs, pick))
+                if len(text) + sum(text.count("{" + v + "}") * len(x) for v, x in say.items()) > MAX_FILE:
+                    raise _TooMuch
+                out[_REF.sub(lambda m: say.get(m[1], m[0]), text)] = None
+        if len(out) > VARIANTS:
+            whole = " ".join(out)
+            if len(whole) > MAX_FILE:
+                raise _TooMuch
+            return [whole]
+        return list(out)
+
+    # ---- CMake code in arguments and in files the build writes
+    def _take_apart(self, loaded: set[str]) -> None:
+        self.inner, self.unclear = {}, set()
+        self._variables()
+        for _again in range(2):                          # what such code sets can stand in other such code
+            self.inner, self.unclear = {}, set()
+            level = self.calls
+            for _depth in range(4):
+                level = self._open(level, loaded)
+            self.unclear |= {id(c) for c in level if self._held([c])}
+            self._variables()
+
+    @staticmethod
+    def _held(calls: Iterable[_Call]) -> dict[tuple[str, str], list[tuple[_Call, str]]]:
+        """(path, target) -> the calls that write CMake code there, and what; code that is run at once has a target of its own"""
+        out: dict[tuple[str, str], list[tuple[_Call, str]]] = defaultdict(list)
+        for n, c in enumerate(calls):
+            says = [_value(a) for a in c.args]
+            if c.name == "install":
+                for i in (i for i, x in enumerate(says[:-1]) if x.upper() == "CODE"):
+                    out[c.path, f"\0{n}.{i}"].append((c, says[i + 1]))
+            elif c.name == "file" and says:
+                mode = says[0].upper()
+                if mode in ("WRITE", "APPEND", "TOUCH") and len(says) > 2:
+                    out["", says[1]].append((c, "".join(says[2:])))
+                elif mode in ("GENERATE", "CONFIGURE") and "OUTPUT" in says[:-1] and "CONTENT" in says[:-1]:
+                    out["", says[says.index("OUTPUT") + 1]].append((c, says[says.index("CONTENT") + 1]))
+        return out
+
+    def _open(self, calls: list[_Call], loaded: set[str]) -> list[_Call]:
+        got: list[_Call] = []
+        for (_path, target), pieces in self._held(calls).items():
+            try:
+                names = {_base(x) for x in self.texts_of([target])}
+                texts = self.texts_of(["".join(x for _c, x in pieces)])
+            except _TooMuch:
+                self.unclear |= {id(c) for c, _x in pieces}
+                continue
+            if not (target[:1] == "\0" or any(map(_is_cmake, names)) or names & loaded):
+                if any(map(_CODE.search, texts)):
+                    self.unclear |= {id(c) for c, _x in pieces}
+                continue
+            found, bad = [], []
+            for x in texts:
+                try:
+                    found += _calls(x, pieces[0][0].path)
+                except ValueError:
+                    bad.append(x)
+            if len(bad) == len(texts) or any(map(_CODE.search, bad)):
+                self.unclear |= {id(c) for c, _x in pieces}
+            for c, _x in pieces:
+                self.inner[id(c)] = self.inner.get(id(c), []) + found
+            got += found
+        return got
+
+    def _loaded(self, loaded: set[str]) -> set[str]:
+        """The names of the files that are run as CMake code although their name does not say so."""
+        out: set[str] = set()
+
+        def add(args: Iterable[str]) -> None:
+            try:
+                out.update(_base(y) for x in self.texts_of(map(_value, args)) for y in re.split(r"[;\s]+", x))
+            except _TooMuch:
+                pass                                     # such a text is no name; the command that uses it is judged by itself
+        for c in self._parts(self.calls):
+            says = [_value(a) for a in c.args]
+            if c.name == "include":
+                add(c.args[:1])
+            elif c.name == "configure_file" or c.name == "file" and says[:1] and says[0].upper() in ("RENAME", "COPY_FILE", "GENERATE", "CONFIGURE"):
+                if any(_is_cmake(x) or _base(x) in loaded for x in says):
+                    add(c.args)
+            for i, x in enumerate(says):
+                if x == "-P" or x == "SCRIPT" and c.name == "install":
+                    add(c.args[i + 1:i + 2])
+                elif _LOADS.fullmatch(x):
+                    add(c.args[i + 1:])
+        return out - {""}
+
+    # ---- what fetches
     def downloads(self) -> tuple[list[_Call], set[str]]:
         """(the commands that fetch, the calls of functions that do and the bodies of those functions; the variables they read)"""
         bodies: dict[str, list[_Call]] = {}
         params: dict[str, set[str]] = {}
         loose: list[_Call] = []
-        inside: list[str] = []
-        for c in self.calls:
-            if c.name in ("function", "macro") and c.args:
-                inside.append(_bare(c.args[0]).lower())
-                params.setdefault(inside[-1], set()).update(map(_bare, c.args[1:]))
-            if inside:
-                bodies.setdefault(inside[-1], []).append(c)
-            else:
-                loose.append(c)
-            if c.name in ("endfunction", "endmacro") and inside:
-                inside.pop()
+
+        def sort(calls: Iterable[_Call], out: list[_Call]) -> None:
+            inside: list[str] = []
+            for c in calls:
+                if c.name in ("function", "macro") and c.args:
+                    inside.append(_value(c.args[0]).lower())
+                    params.setdefault(inside[-1], set()).update(map(_bare, c.args[1:]))
+                (bodies.setdefault(inside[-1], []) if inside else out).append(c)
+                if c.name in ("endfunction", "endmacro") and inside:
+                    inside.pop()
+        sort(self.calls, loose)
+        for code in self.inner.values():
+            sort(code, [])
+        # function -> whether an address given to it can reach a command it runs (a test or an install step may be told one)
+        runs: dict[str, bool] = {n: n not in ("add_test", "install") for n in _RUNS}
+        grew = True
+        while grew:
+            grew = False
+            for n, b in bodies.items():
+                of = [runs[c.name] for c in b if c.name in runs and _REF.search(c.text)]
+                if of and runs.get(n) != (any(of) or runs.get(n, False)):
+                    runs[n], grew = any(of) or runs.get(n, False), True
         fetching: set[str] = set()
+        alone: dict[int, bool] = {}
+
+        def by_itself(c: _Call) -> bool:
+            if _DOWNLOADS.fullmatch(c.name) or id(c) in self.unclear or \
+                    c.name == "file" and c.args and (_value(c.args[0]).upper() == "DOWNLOAD" or "$" in c.args[0]):
+                return True
+            if c.name not in runs:
+                return False
+            try:
+                texts = self.texts_of([" ".join(map(_value, c.args))])
+            except _TooMuch:
+                return True
+            return any(_TOOL.search(x) or _CODE.search(x) or runs[c.name] and _URL.search(x) for x in texts)
 
         def fetches(c: _Call) -> bool:
-            return bool(c.name in fetching or _DOWNLOADS.fullmatch(c.name)
-                        or c.name == "file" and c.args and (_bare(c.args[0]).upper() == "DOWNLOAD" or "$" in c.args[0])
-                        or c.name in _RUNS and _TOOL.search(" ".join(map(_bare, c.args)))
-                        or c.name in _RUNS - {"add_test", "install"} and _URL.search(" ".join(c.args)))
+            if id(c) not in alone:
+                alone[id(c)] = by_itself(c)
+            return alone[id(c)] or c.name in fetching or any(map(fetches, self.inner.get(id(c), ())))
         while new := {n for n, b in bodies.items() if n not in fetching and any(map(fetches, b))}:
             fetching |= new
         found = [c for c in loose if fetches(c)] + [c for n in sorted(fetching) for c in bodies[n]]
@@ -176,20 +381,93 @@ class _Tree:
         """The other statements that set a variable of ``read``, or one that such a statement reads, in order."""
         mine, read = {id(c) for c in found}, set(read)
         got: dict[int, str] = {}
+        sets = [(i, c, {_variable(a) for x in self._parts([c]) if x.name in _SETS for a in x.args}) for i, c in enumerate(self.calls)
+                if id(c) not in mine]
         grew = True
         while grew:                          # a variable set from another variable
             grew = False
-            for i, c in enumerate(self.calls):
-                if i not in got and id(c) not in mine and c.name in _SETS and not read.isdisjoint(map(_bare, c.args)):
+            for i, c, names in sets:
+                if i not in got and not read.isdisjoint(names):
                     got[i], grew = c.text, True
                     read |= {v for a in c.args for v in _REF.findall(a)}
         return [x for _i, x in sorted(got.items())] + [x for x in self.presets if any(f'"{v}"' in x for v in read) or "FETCHCONTENT_" in x]
+
+
+def _strings(x: Any, key: str = "") -> Iterable[tuple[str, str]]:
+    """(the keys that lead there, the string) of every string in a parsed document"""
+    if isinstance(x, str):
+        yield key, x
+    for k, v in x.items() if isinstance(x, dict) else enumerate(x) if isinstance(x, list) else ():
+        yield from _strings(v, f"{key}.{k}")
+
+
+def _names_in(kind: str, text: str) -> Iterable[str]:
+    """The files that a dependency declaration reads dependencies from. ``kind``: its name in lower case."""
+    if kind == "pyproject.toml":
+        try:
+            doc = tomllib.loads(text)
+        except ValueError:
+            return                                       # no tool can read it either; when it is changed it is named itself
+        for key, x in _strings(doc.get("tool")):
+            if re.search(r"depend|require", key, re.I):
+                yield from (x, *re.split(r"[,\s]+", x))
+    elif kind == "setup.cfg":
+        cfg = configparser.RawConfigParser(strict=False, allow_no_value=True)
+        try:
+            cfg.read_string(text)
+        except configparser.Error:
+            return
+        for sec in cfg.sections():
+            for key, x in cfg.items(sec):
+                if x and "file:" in x and re.search(r"require", f"{sec}.{key}", re.I):
+                    yield from re.split(r"[,\s]+", x.replace("file:", " "))
+    elif kind == "setup.py":
+        yield from (x for x in _DATA_NAME.findall(text) if not re.match(r"(readme|license|changelog|changes|news|authors|version)\b", _base(x), re.I))
+    elif kind == "list":
+        yield from _IN_LIST.findall(text)
+    if kind != "list":
+        yield from _BY_PIP.findall(text)
+        if re.match(r"(environment|conda|tox)", kind):
+            yield from _IN_LIST.findall(text)
+
+
+_PIP_FILES = re.compile(r"(docker|container|make|just)file\b.*|.*\.(dockerfile|mk)|(environment|conda)[^/]*\.ya?ml|tox\.ini|noxfile\.py|\.readthedocs\.ya?ml"
+                        r"|pyproject\.toml|setup\.(cfg|py)")
+
+
+def _read_by_manifests(files: Mapping[str, Entry], read: Callable[[Iterable[str]], Mapping[str, bytes]]) -> dict[str, str]:
+    """{file: the declaration that takes dependencies from it}, over any number of steps and through links"""
+    lower = {p.lower(): p for p in files}
+    todo = {p: "list" if re.search(_LIST, p.lower()) else _base(p).lower() for p in files
+            if re.search(_LIST, p.lower()) or _PIP_FILES.fullmatch(_base(p).lower())}
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    while todo:
+        seen |= set(todo)
+        got = read({files[p].oid for p in todo if files[p].mode != GITLINK})
+        more: dict[str, str] = {}
+        for p, kind in todo.items():
+            if files[p].mode == GITLINK:
+                continue
+            text = got[files[p].oid][:MAX_FILE].decode("utf-8", "replace")
+            link = files[p].mode == LINK
+            for name in (text,) if link else _names_in(kind, text):
+                # a tool looks beside the declaration or where it was started: at the top of the tree
+                for where in (posixpath.dirname(p), ""):
+                    q = lower.get(posixpath.normpath(posixpath.join(where, name.strip())).lower())
+                    if q and q != p:
+                        out.setdefault(q, p)
+                        if q not in seen:
+                            more[q] = kind if link else "list"
+        todo = more
+    return out
 
 
 def new_outside_code(before: Mapping[str, Entry], after: Mapping[str, Entry], read: Callable[[Iterable[str]], Mapping[str, bytes]]) -> list[str]:
     """Why the tree ``after`` brings in outside code that ``before`` did not (module doc). ``read(object ids)`` -> their bytes."""
     out = []
     changed = sorted(p for p, e in after.items() if before.get(p) != e)
+    lists = _read_by_manifests(after, read) if changed else {}
     for p in changed:
         name = p.rsplit("/", 1)[-1]
         if after[p].mode == GITLINK:
@@ -202,6 +480,8 @@ def new_outside_code(before: Mapping[str, Entry], after: Mapping[str, Entry], re
             out.append(f"{p}: a dependency manifest under a name in another case")
         elif name.lower() in MORE_FILES or _MORE_RE.search(p.lower()) or npm_file(p) and name not in FOREIGN_MANIFESTS:
             out.append(f"{p}: declares dependencies, or where they come from, for a tool the controller does not mediate")
+        elif name not in _READ and not FOREIGN_RE.search(name) and p in lists:
+            out.append(f"{p}: {lists[p]} takes dependencies from it")
     if not changed and len(after) == len(before):
         return out
     old, new = _Tree(before, read), _Tree(after, read)
