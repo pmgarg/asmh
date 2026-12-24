@@ -172,6 +172,7 @@ class ApiApp:
     (asmh.policy.api.ApprovalService), requirements (asmh.req.api.RequirementsService), run_endpoints
     (asmh.adapters.api.RunEndpoints), verification (callable job_id, verdict, rationale, actor -> dict; WS-D),
     threat_models (asmh.verify threat_model.ThreatModelDesk; CR-0040 overlay operations),
+    statements (asmh.sched phase2_statements.Statements; phase 2),
     intents (callable intent_id, body, actor -> dict; WS-A), evidence (callable project_id, id -> dict; WS-B),
     trace (callable project_id, query -> dict), trace_validation (callable project_id -> dict).
     """
@@ -362,6 +363,9 @@ class ApiApp:
         r = self._get("record:project_request", req.params["id"], req.project_id)
         if r.data.get("status") != "SUBMITTED":
             raise Conflict(f"request {r.entity_id} is {r.data.get('status')}")
+        said = self.c.get("statements")                 # phase 2: a statement is applied by the plane, never built
+        if said is not None and said.owns(r.data.get("change_of")):
+            raise Conflict(f"request {r.entity_id} is a statement about {r.data['change_of']}, not a product request")
         proj = self._get("project", req.project_id, None)
         tid = {"INTAKE": "P01", "OPERATIONS": "P15"}.get(proj.state)
         if tid is None:
@@ -500,6 +504,10 @@ class ApiApp:
                 owner = None if p is None else self._project_of(u, p)
             if p is not None and owner == req.project_id:
                 return Response(200, _view(p))
+        said = self.c.get("statements")                 # S2.8.3: the regression scenario a reviewer decides
+        view = None if said is None else said.scenario(req.project_id, aid, req.actor)
+        if view is not None:
+            return Response(200, view)
         raise NotFound(f"artifact {aid} not found in this project")
 
     def h_get_v1_projects_projectid_trace(self, req: Request) -> Response:

@@ -329,6 +329,11 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/phase2_reviews.py::standing": (
         "AUTHORITY", "the one reader of phase 2 REVIEW decisions: same project and subject, the asked role, a registered "
         "human approver, binds_digest == digest of the subject's current binds and of the recorded binds, unexpired"),
+    "asmh/sched/phase2_statements.py::_decider": (
+        "AUTHORITY", "S2.7.2, S2.8.3: a person's statement counts when its authenticated author has the role in the directory, "
+        "else only on the decision `standing` returns for the statement's current digest, by another person"),
+    "asmh/sched/phase2_statements.py::step": (
+        "AUTHORITY", "S2.7.2, S2.8.3: applies the statement whose decision `_decider` returned in the same round"),
     "asmh/sched/phase2_constraints.py::step": (
         "AUTHORITY", "S2.2.1: a PROPOSED constraint is accepted only on the owner's decision `standing` returns (current "
         "binds digest, human, unexpired); the register re-checks conflicts and records who accepted"),

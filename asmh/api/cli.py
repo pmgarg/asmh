@@ -7,7 +7,8 @@ The CLI is a client of the HTTP API only (no direct store access), so it has exa
 URL and token default to ASMH_URL and ASMH_TOKEN. Mutating commands send an Idempotency-Key (a fresh one unless
 given, so a retried command can reuse it). Exit status: 0 for 2xx, 1 for a problem response, 2 for usage errors.
 The command table is checked against the enforced OpenAPI (frozen K4 + approved overlays) by the tests: no human
-operation without a command.
+operation without a command. `environments state <project>` and `regressions review <project> <scenario>` are shorthands
+of `requests submit`: they send their body as the statement a phase 2 plane applies (asmh.sched.phase2_statements).
 """
 from __future__ import annotations
 
@@ -61,11 +62,23 @@ COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
     ("trace", "validation"): ("GET", "/v1/projects/{projectId}/trace/validation"),
     ("events", "list"): ("GET", "/v1/projects/{projectId}/events"),
 }
+# what a person states to a phase 2 plane, as the request that carries it (asmh.sched.phase2_statements): the body is the
+# statement itself, `{id}` in change_of is the last id of the command
+STATEMENTS: dict[tuple[str, str], str] = {
+    ("environments", "state"): "environment_registry",
+    ("regressions", "review"): "regression_scenario/{id}",
+}
 PARAM = re.compile(r"\{([A-Za-z]+)\}")
 
 
 def build_request(group: str, verb: str, ids: Sequence[str], body: Any, query: Sequence[str],
                   idempotency_key: str | None) -> tuple[str, str, Any, dict[str, str]]:
+    if (group, verb) in STATEMENTS:
+        about, n = STATEMENTS[(group, verb)], 2 if "{id}" in STATEMENTS[(group, verb)] else 1
+        if len(ids) != n or body is None or (n == 2 and not re.fullmatch(r"[A-Za-z0-9_.\-]+", ids[1])):
+            raise SystemExit(f"{group} {verb} needs {n} id(s) and a body")
+        body = {"change_of": about.replace("{id}", ids[-1]), "text": json.dumps(body, sort_keys=True)}
+        group, verb, ids = "requests", "submit", ids[:1]
     if (group, verb) not in COMMANDS:
         raise SystemExit(f"unknown command: {group} {verb}")
     method, template = COMMANDS[(group, verb)]
@@ -109,7 +122,7 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="asmh", description="ASMH control-plane command line (K4 API client)")
     p.add_argument("--url", default=os.environ.get("ASMH_URL"))
     p.add_argument("--token", default=os.environ.get("ASMH_TOKEN"))
-    p.add_argument("group", choices=sorted({g for g, _ in COMMANDS}))
+    p.add_argument("group", choices=sorted({g for g, _ in [*COMMANDS, *STATEMENTS]}))
     p.add_argument("verb")
     p.add_argument("ids", nargs="*")
     p.add_argument("--body")

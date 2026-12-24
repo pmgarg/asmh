@@ -19,7 +19,7 @@ from asmh.req.api import trajectory_failures
 from asmh.sched.phase2_constraints import derived
 from asmh.sched.phase2_reviews import review, standing
 
-RECORD = "environment_registry"
+RECORD = ENVIRONMENTS = "environment_registry"
 SUBJECT = "trajectory_review"
 KINDS = ("PRODUCTION", "STAGING", "TEST", "DEVELOPMENT")
 WRITERS = frozenset({"owner", "security_approver"})
@@ -28,6 +28,14 @@ ACTIVE = frozenset({"RUNNING", "VERIFYING", "SUCCEEDED"})
 
 class RegistryMissing(ValidationError):
     """No usable environment registry: production access cannot be judged."""
+
+
+def how_to_state(project_id: str) -> str:
+    """How the owner records the registry (asmh.sched.phase2_statements)."""
+    return (f"The owner states every environment with `asmh environments state {project_id} --body '[{{\"name\": \"production\", "
+            "\"kind\": \"PRODUCTION\", \"hosts\": [\"app.example.com\"]}]'`, or, when there is no production environment, with "
+            "`[{\"name\": \"production\", \"kind\": \"PRODUCTION\", \"production\": \"NONE\"}]`. It is recorded within a minute; "
+            f"`asmh artifacts get {project_id} <request id>` shows whether it was applied or why it was refused")
 
 
 def registry_problems(environments: Any) -> list[str]:
@@ -88,11 +96,13 @@ class TrajectoryControl:
                 return self.production_hosts(project_id, ReadView(u))
         p = view.projection(f"record:{RECORD}", derived("art", RECORD, project_id))
         if p is None:
-            raise RegistryMissing("no environment registry is recorded for the project: production access cannot be judged")
+            raise RegistryMissing("no environment registry is recorded for the project: production access cannot be judged. "
+                                  + how_to_state(project_id))
         d = thaw(p.data)
         if d.get("project_id") != project_id or registry_problems(d.get("environments")) \
                 or d.get("digest") != record_digest({"project": project_id, "environments": d["environments"]}):
-            raise RegistryMissing("the project's environment registry is not intact: production access cannot be judged")
+            raise RegistryMissing("the project's environment registry is not intact: production access cannot be judged. "
+                                  + how_to_state(project_id))
         return sorted({h for e in d["environments"] if e["kind"] == "PRODUCTION" for h in e.get("hosts") or []})
 
     # ------------------------------------------------------------------------------------------- review
@@ -146,6 +156,8 @@ class TrajectoryControl:
             self.cp.waits.escalate(project_id, "environment-registry", missing, details={
                 "needed": "the project's environments and their hosts, or `production: NONE`"}, hold=False)
             out.append({"action": "ENVIRONMENTS_NEEDED", "reason": missing})
+        else:
+            self.cp.waits.settle(project_id, "environment-registry")
         for tid in failing:
             state, _ = review(self.cp, project_id, (SUBJECT, tid), role="owner")
             out.append({"action": "TRAJECTORY_REVIEW", "task": tid, "state": state})

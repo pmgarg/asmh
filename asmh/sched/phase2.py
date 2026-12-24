@@ -3,7 +3,8 @@ trajectory reviews, trace construction and validation, architecture / quality ga
 
 `ControlPlane.__post_init__` builds `Phase2(self)` when its `phase` is 2 or more; with phase 1 nothing here exists.
 
-* maintenance jobs: constraint reviews, trajectory reviews (every heartbeat);
+* maintenance jobs: constraint reviews, what people stated through K4 (environments, regression scenario reviews),
+  trajectory reviews (every heartbeat);
 * the plane's worker `phase2` (asmh.sched.integration.plane, before the integration worker): constraint checks and
   gate evidence on the exact tested tree of every open merge request, trace maintenance and validation of the latest
   integrated tree, the generated product package;
@@ -19,6 +20,7 @@ from asmh.core.api import ReadView, ValidationError
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
 from asmh.sched.phase2_gates import GateControl
 from asmh.sched.phase2_package import PackageControl
+from asmh.sched.phase2_statements import SUBJECT as STATEMENT_SUBJECT, Statements
 from asmh.sched.phase2_trace import MAPPING_SUBJECT, TraceControl
 from asmh.sched.phase2_trajectory import SUBJECT as TRAJECTORY_SUBJECT, TrajectoryControl
 
@@ -31,7 +33,8 @@ def subject_binds(cp: Any) -> dict[str, Any]:
     return {SUBJECT: lambda view, i: cp.phase2.constraints.binds(view, i),
             CHECK_SUBJECT: lambda view, i: cp.phase2.constraints.check_binds(view, i),
             MAPPING_SUBJECT: lambda view, i: cp.subject_binds["artifact"](view, i),
-            TRAJECTORY_SUBJECT: lambda view, i: cp.phase2.trajectory.binds(view, i)}
+            TRAJECTORY_SUBJECT: lambda view, i: cp.phase2.trajectory.binds(view, i),
+            STATEMENT_SUBJECT: lambda view, i: cp.phase2.statements.binds(view, i)}
 
 
 class Phase2:
@@ -41,6 +44,7 @@ class Phase2:
         self.cp = cp
         self.constraints = ConstraintControl(cp)
         self.trajectory = TrajectoryControl(cp)
+        self.statements = Statements(cp)
         self.gates = GateControl(cp)
         self.trace = TraceControl(cp)
         self.package = PackageControl(cp)
@@ -48,6 +52,7 @@ class Phase2:
 
     def register_jobs(self, jobs: Any, project_id: str, every: float) -> None:
         jobs.register("constraint_reviews", every, lambda: len(self.constraints.step(project_id)))
+        jobs.register("human_statements", every, lambda: len(self.statements.step(project_id)))
         jobs.register("trajectory_reviews", every, lambda: len(self.trajectory.step(project_id)))
 
     # ------------------------------------------------------------------------------------------- the plane

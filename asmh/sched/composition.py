@@ -4394,7 +4394,9 @@ class ControlPlane:
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
                          extra={"verification": self.verification_decision,
-                                "threat_models": self.threat_model_desk(), **dict(extra or {})})
+                                "threat_models": self.threat_model_desk(),
+                                **({"statements": self.phase2.statements} if self.phase2 is not None else {}),
+                                **dict(extra or {})})
 
     def threat_model_desk(self):
         """D's K4 threat-model component (asmh.verify threat_model.ThreatModelDesk) on this plane: records through the
