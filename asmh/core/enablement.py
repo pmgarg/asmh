@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-RUNTIME_PHASE = 1
+RUNTIME_PHASE = 2          # CR-0047: phase 2 enabled by the owner, on the phase 2 branch until phase 1 is accepted
 OPERATIONS_RUN_STATES = ("LEASED", "RUNNING", "VERIFYING", "SUSPENDED")   # an OPERATIONS task holding or past a lease
 RELEASE_INTENTS = ("DEPLOY_STAGING", "DEPLOY_CANARY", "DEPLOY_FULL", "ROLLBACK", "PUBLISH")
 DISABLED = {                       # capability -> (phase that enables it, what it is)

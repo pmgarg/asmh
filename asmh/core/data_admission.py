@@ -19,7 +19,7 @@ admission and every use of an admission is refused, and the classes fall back to
 * `admitted_classes`: the K5 data classes the phase's stores accept and its model gateway may carry. Every other K5
   class except SECRET (refused everywhere, stored only in the vault) is REFUSED in the phase on every route and by every
   store, whatever the data protection status (`refused_classes`). The code floor `_FLOOR_REFUSED` (CUSTOMER_DATA) is
-  refused in phase 1 whatever the file says, and in a phase without a profile.
+  refused in phases 1 and 2 whatever the file says, and in a phase without a profile.
 
 DATA-ADMISSION STATEMENT. A project's data are admitted to the runtime phase only by a statement the OWNER signs with
 their own OWNER_APPROVER SSH-ED25519 key (tools/reviewer_cli.py data-admission / sign-offline, on the owner's own
@@ -57,9 +57,9 @@ ADMISSION_RECORD = "data_admission"            # record:data_admission, id = the
 # ------------------------------------------------------------------------------------------- the phase profile
 PHASE_PROFILE_FORMAT = "asmh-phase-profile/1"
 PHASE_PROFILE_PATH = Path(__file__).resolve().parents[2] / "governance" / "phase-profile.json"
-# CR-0029: the sha256 of governance/phase-profile.json as the owner approved it. Changed only together with that file
-# (an owner-reviewed governance change) by a reviewed code change.
-PHASE_PROFILE_DIGEST = "sha256:4412030201aef96cf50f0a4196c43496ae4f7b462d174ea50d018919160dd1b2"
+# CR-0029, CR-0047 (phase 2 entry): the sha256 of governance/phase-profile.json as the owner approved it. Changed only
+# together with that file (an owner-reviewed governance change) by a reviewed code change.
+PHASE_PROFILE_DIGEST = "sha256:9f762ed887037b55334ffb17d1521fb170c1c62318fb5012ad3bdb8f69146df4"
 PROFILE_MAX_BYTES = 65536
 # K5 data classes (asmh/schemas/k5 common dataClass); SECRET is refused everywhere by its own rule (vault only)
 K5_DATA_CLASSES = frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET",
@@ -124,7 +124,7 @@ def data_profile(phase: int) -> DataProfile:
     if why is not None:
         return DataProfile(ph, frozenset(), _FLOOR_REFUSED, frozenset(), why)
     admitted = frozenset(entry["admitted_classes"]) - {"SECRET"}
-    refused = (K5_DATA_CLASSES - admitted - {"SECRET"}) | (_FLOOR_REFUSED if ph == 1 else frozenset())
+    refused = (K5_DATA_CLASSES - admitted - {"SECRET"}) | (_FLOOR_REFUSED if ph <= 2 else frozenset())
     return DataProfile(ph, frozenset(entry["admitted_provenance"]), frozenset(refused), admitted - refused, None)
 
 

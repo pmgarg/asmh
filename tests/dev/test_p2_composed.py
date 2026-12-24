@@ -10,6 +10,7 @@ acceptance; every ControlPlane default keeps phase 1 behaviour).
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -108,6 +109,7 @@ def test_a_malformed_registered_constraint_fails_closed(store, evidence):
 
 
 # ------------------------------------------------------------------ task_trajectory_reasons on a bare engine
+NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 GUARDS = ("approver_authorised", "separation_of_duties", "binds_digest_current", "policy_allow_current",
           "fencing_current", "no_conflicting_intent", "intent_authorization_current", "dependency_new_version")
 CTRL = {"id": "asmh-control-plane", "kind": "service"}
@@ -127,7 +129,7 @@ def test_a_granted_review_bound_to_the_result_digest_clears_it_and_events_are_re
         evs = view.project_event_envelopes(0, project_id=prj)
         with pytest.raises(TypeError):
             evs[-1]["payload"] = {}                                            # frozen: a guard cannot rewrite it
-        (why,) = task_trajectory_reasons(view, tsk, production_hosts=[PROD])
+        (why,) = task_trajectory_reasons(view, tsk, now=NOW, production_hosts=[PROD])
     digest = why.rsplit("review ", 1)[1].rstrip(")")
     apr = new_id("apr")
     eng.create("approval", apr, project_id=prj, actor=CTRL, idempotency_key="a",
@@ -135,11 +137,11 @@ def test_a_granted_review_bound_to_the_result_digest_clears_it_and_events_are_re
                                 binds={"artifact_digests": [digest]},
                                 scope={"action": "approve.REVIEW", "target": f"task/{tsk}"}))
     with s.read() as u:
-        assert task_trajectory_reasons(ReadView(u), tsk, production_hosts=[PROD]) == [why]   # requested only
+        assert task_trajectory_reasons(ReadView(u), tsk, now=NOW, production_hosts=[PROD]) == [why]   # requested only
     eng.transition(Command("approval", apr, "A01", 1, HUMAN, "grant", prj))
     with s.read() as u:
-        assert task_trajectory_reasons(ReadView(u), tsk, production_hosts=[PROD]) == []
-        assert task_trajectory_reasons(ReadView(u), new_id("tsk"), production_hosts=[PROD])[0].startswith("unknown")
+        assert task_trajectory_reasons(ReadView(u), tsk, now=NOW, production_hosts=[PROD]) == []
+        assert task_trajectory_reasons(ReadView(u), new_id("tsk"), now=NOW, production_hosts=[PROD])[0].startswith("unknown")
 
 
 # ------------------------------------------------------------------ S2.2.4 design first in planner admission

@@ -484,6 +484,11 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
     # observed black-box test only when its interface is served over the network and its trigger is a call (the K5
     # example's UI_VIEW "x" with an EVENT trigger has no phase 1 route, so its tests were refused)
     served = (lambda i: {}) if kind else (lambda i: {"signature": {"operation": f"POST /{i[3:].lower()}"}})
+    if p.cp.design_compiler is not None:          # phase 2: the signature the design compiler asks of an operation (SR-08)
+        served = lambda i: {"kind": kind or "API_OPERATION", "signature": {  # noqa: E731
+            "event_in": f"{i}.requested", "event_out": f"{i}.done",
+            "operation": "GET /add" if kind else f"POST /{i[3:].lower()}"}}
+        base["domain_profile"] = "GENERIC"
     ob = dict(ob, contract=dict(ob["contract"], trigger={"kind": "CALL", "ref": "x"}))
     base.update(project_id=p.prj, interfaces=[dict(iface, id=i, realises=crits, **served(i)) for i in interfaces],
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
@@ -538,6 +543,24 @@ def protected_tests(p, content):
                 critical=False)
 
 
+def accepted_design(p, content=None, *, interfaces=("IF-APPROVE",)):
+    """The design record P07 accepts on this plane, with its architecture checks and protected tests. Returns its id.
+    Phase 1: the reviewed manual record. Phase 2 (C10): `content` is the planner's submission; the record, its obligations
+    and its order are the design compiler's, and the design stage registers the checks and asks for the reviews."""
+    if p.cp.design_compiler is None:
+        return manual_design(p, content, interfaces=interfaces)
+    rec = p.cp.design_compiler.commit(p.prj, content or compilation(p, interfaces), by=DESIGNER,
+                                      idempotency_key=new_id("evt"))
+    p.cp.design_stage.step(p.prj)
+    for a in p.listing("approval"):
+        if a.state == "REQUESTED" and a.data["kind"] == "REVIEW" and a.data["required_role"] == "reviewer" \
+                and a.data["subject"]["id"] == rec.entity_id:
+            p.grant(a.entity_id, REVIEWER)
+    p.cp.design_stage.step(p.prj)
+    protected_tests(p, thaw(rec.data)["content"])
+    return rec.entity_id
+
+
 def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
     """Before phase 2 the design compiler is not deployed: a human writes the design-compilation record (A's
     put_record, K5 content) and a reviewer GRANTS a REVIEW approval bound to its digest (B), which C's
@@ -560,10 +583,13 @@ def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, vers
 def expert_reviewed_research(p):
     """EXPERT_REVIEW_ROUTE (research_level2 before phase 5): a human expert writes the research plan and a reviewer
     GRANTS a REVIEW bound to its digest (B binds it through A's artifact_binds)."""
-    plan = json.loads((ROOT / "asmh/schemas/examples/artifacts/research-plan/valid-min.json").read_text())
-    plan.update(project_id=p.prj, question="Which storage keeps the approval audit trail tamper-evident?")
-    rec = DS.put_artifact(p.eng, DS.RESEARCH_PLAN, plan, project_id=p.prj, actor=DESIGNER,
-                          idempotency_key=new_id("evt"))
+    plan = _research_plan(p)["plan"]
+    if p.cp.research is None:                    # phase 1: a record of its own
+        rec = DS.put_artifact(p.eng, DS.RESEARCH_PLAN, plan, project_id=p.prj, actor=DESIGNER,
+                              idempotency_key=new_id("evt"))
+    else:                                        # phase 2 (C09): the plan of the project's research task
+        rec = p.cp.research.commit_plan_update(project_id=p.prj, task_id=p.task_of("RESEARCH").entity_id, run_id="expert",
+                                               plan=plan, actor=DESIGNER, idempotency_key=new_id("evt"))
     apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
                               "target": f"artifact/{rec.entity_id}"},
                               binds={"artifact_digests": [DS.content_digest(rec.data)]},
@@ -601,7 +627,7 @@ def to_planning(p, admit=True):
     assert design.state == "LEASED" and thaw(design.data["requirement_refs"]) == [{"id": rid, "version": 1}]
     with pytest.raises(PreconditionFailed, match="P07"):                       # C: no reviewed manual design yet
         fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07-early")
-    manual_design(p)
+    accepted_design(p)
     fire_project(p.eng, p.prj, "P07", actor=SVC, key="p07")    # C MANUAL_DESIGN_RECORD + A design-stage predicates
     p.tick()
     planner = p.task_of("PLANNING")

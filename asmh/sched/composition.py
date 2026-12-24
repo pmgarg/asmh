@@ -47,7 +47,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
-from asmh.core.api import (RUNTIME_PHASE, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, thaw,
                            AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence)
@@ -2056,7 +2056,7 @@ class ControlPlane:
         pid = None if t is None else t.data.get("project_id")
         try:
             hosts, regs = self.trajectory_inputs(view, pid) if pid else ([], [])
-            return task_trajectory_reasons(view, task_id, production_hosts=hosts, registered=regs)
+            return task_trajectory_reasons(view, task_id, now=self.clock.dt(), production_hosts=hosts, registered=regs)
         except ValidationError as e:                 # a malformed registered constraint never passes silently
             return [f"trajectory constraints unreadable: {e} (fail closed)"]
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
@@ -321,11 +322,20 @@ def trajectory_failures(view: Any, task_id: str, *, production_hosts: Iterable[s
                      {r.entity_id for r in view.projections("execution_run") if r.data.get("task_id") == task_id})
 
 
-def task_trajectory_reasons(view: Any, task_id: str, *, production_hosts: Iterable[str],
+def _unexpired(approval: Mapping[str, Any], now: datetime) -> bool:
+    """The approval's `expires_at` is later than `now`; an absent or unreadable expiry counts as expired."""
+    try:
+        return datetime.fromisoformat(str(approval["expires_at"]).replace("Z", "+00:00")) > now
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def task_trajectory_reasons(view: Any, task_id: str, *, now: datetime, production_hosts: Iterable[str],
                             registered: Iterable[Mapping[str, Any]] = ()) -> list[str]:
     """`trajectory_gate` for one task over committed state (a core ReadView): the project's stored controller events,
     the tool calls of every run of the task (all attempts: a production call in an abandoned attempt still counts),
-    and the result digests bound by GRANTED REVIEW approvals of the task (`binds.artifact_digests`). The composition
+    and the result digests bound by GRANTED REVIEW approvals of the task (`binds.artifact_digests`) that are unexpired at
+    `now` (an expired grant the sweeper has not reached yet clears nothing, as for every other use of a grant). The composition
     root calls it in the T12 guard and the merge decision (S2.7.2: a MANDATORY FAIL blocks both until reviewed)."""
     t = view.projection("task", task_id)
     if t is None:
@@ -334,7 +344,7 @@ def task_trajectory_reasons(view: Any, task_id: str, *, production_hosts: Iterab
     runs = sorted(r.entity_id for r in view.projections("execution_run") if r.data.get("task_id") == task_id)
     granted = sorted({d for a in view.projections("approval")
                       if a.state == "GRANTED" and a.data.get("kind") == "REVIEW" and a.data.get("project_id") == pid
-                      and (a.data.get("subject") or {}).get("id") == task_id
+                      and (a.data.get("subject") or {}).get("id") == task_id and _unexpired(a.data, now)
                       for d in (a.data.get("binds") or {}).get("artifact_digests") or ()})
     return trajectory_gate(view.project_event_envelopes(0, project_id=pid), production_hosts, registered, run_ids=runs,
                            granted_reviews=granted)
