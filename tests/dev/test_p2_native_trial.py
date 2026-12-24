@@ -29,7 +29,6 @@ from tests.dev import test_testhost_product as TTH
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtures)
 from tests.dev.test_native_verify import CMAKE, NATIVE, RUN_TESTS, needs_native
-from tests.dev.test_p2_cxx_profile import merge_profile
 from tests.dev.test_verify_protected_store import ptest
 
 LIB = {"text": "Build a C++17 library numlib with the header numlib/numlib.hpp. The function numlib::median returns 2.0 for 3, 1, 2 "
@@ -137,10 +136,8 @@ def _manifest(criteria, *, prohibitions=(), interfaces=None):
 
 
 def choose_cxx_profile(monkeypatch):
-    """The trial project commits the C++ profile, which a C++ product needs from phase 2 on (owner decision 7), and its proposed
-    definition is in force."""
+    """The trial project commits the C++ profile, which a C++ product needs from phase 2 on (owner decision 7, CR-0056)."""
     monkeypatch.setattr(IF, "TRIAL_PROFILES", [CXX_PROFILE])
-    merge_profile(monkeypatch)
 
 
 @pytest.fixture

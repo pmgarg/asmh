@@ -1,4 +1,4 @@
-"""CR-0039..CR-0042 (owner decisions 4 to 7, approved 2026-12-23): each runtime overlay (asmh/core/overlays/) is the
+"""CR-0039..CR-0042 (owner decisions 4 to 7, approved 2026-12-23) and CR-0054 (phase 2 decisions 12 and 13): each runtime overlay (asmh/core/overlays/) is the
 approved overlay beside its CR record, byte for byte, and the APPROVED CR record names it. Same pattern as CR-0027
 (tests/dev/test_cp26_cr0027_overlay_copy.py). Builder test."""
 from pathlib import Path
@@ -7,7 +7,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAYS = ["CR-0039.k5-required-when.json", "CR-0040.k4-threat-model-operations.json",
-            "CR-0041.gate-high-residual-risk.json", "CR-0042.k2-t16-consultation-before-replan.json"]
+            "CR-0041.gate-high-residual-risk.json", "CR-0042.k2-t16-consultation-before-replan.json",
+            "CR-0054.k4-owner-operations.json"]
 
 
 @pytest.mark.parametrize("name", OVERLAYS)

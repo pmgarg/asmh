@@ -62,10 +62,8 @@ COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
     ("trace", "query"): ("GET", "/v1/projects/{projectId}/trace"),
     ("trace", "validation"): ("GET", "/v1/projects/{projectId}/trace/validation"),
     ("events", "list"): ("GET", "/v1/projects/{projectId}/events"),
-}
-# phase 2 owner decisions 12 and 13: these answer 404 until their K4 overlay is in force; the change that puts it in force
-# moves them into COMMANDS. `research set-sources` needs --if-match with the etag that `research sources` shows
-OVERLAY_COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
+    # the CR-0054 K4 overlay operations (phase 2; a phase 1 plane answers 503). `research set-sources` needs --if-match with
+    # the etag that `research sources` shows
     ("research", "sources"): ("GET", "/v1/projects/{projectId}/research/sources"),
     ("research", "set-sources"): ("PUT", "/v1/projects/{projectId}/research/sources"),
     ("research", "depth"): ("POST", "/v1/projects/{projectId}/tasks/{id}:research-depth"),
@@ -92,9 +90,9 @@ def build_request(group: str, verb: str, ids: Sequence[str], body: Any, query: S
             raise SystemExit(f"{group} {verb} needs {n} id(s) and a body")
         body = {"change_of": about.replace("{id}", ids[-1]), "text": json.dumps(body, sort_keys=True)}
         group, verb, ids = "requests", "submit", ids[:1]
-    if (group, verb) not in COMMANDS and (group, verb) not in OVERLAY_COMMANDS:
+    if (group, verb) not in COMMANDS:
         raise SystemExit(f"unknown command: {group} {verb}")
-    method, template = COMMANDS.get((group, verb)) or OVERLAY_COMMANDS[(group, verb)]
+    method, template = COMMANDS[(group, verb)]
     names = PARAM.findall(template)
     if len(ids) != len(names):
         raise SystemExit(f"{group} {verb} needs {len(names)} id(s): {' '.join(names) or '(none)'}")
@@ -137,7 +135,7 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="asmh", description="ASMH control-plane command line (K4 API client)")
     p.add_argument("--url", default=os.environ.get("ASMH_URL"))
     p.add_argument("--token", default=os.environ.get("ASMH_TOKEN"))
-    p.add_argument("group", choices=sorted({g for g, _ in [*COMMANDS, *OVERLAY_COMMANDS, *STATEMENTS]}))
+    p.add_argument("group", choices=sorted({g for g, _ in [*COMMANDS, *STATEMENTS]}))
     p.add_argument("verb")
     p.add_argument("ids", nargs="*")
     p.add_argument("--body")
