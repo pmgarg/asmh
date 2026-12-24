@@ -1,3 +1,4 @@
 # a changed line here asks for one run of .github/workflows/kvm-phase2.yml on the free KVM runner
 1: first run of the three phase 2 microVM legs (2026-12-24)
 2: the discovered commands again, after the copy-back fix and the image's back ends (2026-12-24)
+3: the C++ evaluation repository: discovered commands and index (2026-12-24)
