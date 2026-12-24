@@ -15,7 +15,7 @@ executable = /usr/bin/python3.12
 base_prefix = /usr
 root = /usr/bin/python3.12
 root = /usr/lib/python3.12
-files = 1216
-manifest_sha256 = 94b1e53580a9645c47f51a36302bdb1f0ebf1a1d30a924bfddc09c916866df33
-provenance = debian packages libpython3.12-dev=3.12.3-1ubuntu0.17, libpython3.12-minimal=3.12.3-1ubuntu0.17, libpython3.12-stdlib=3.12.3-1ubuntu0.17, libpython3.12t64=3.12.3-1ubuntu0.17, python3.12-minimal=3.12.3-1ubuntu0.17, python3.12-venv=3.12.3-1ubuntu0.17
-provenance = bytecode caches pinned as present at pin time (not from provenance; never loaded by the gate or the paid steps: -B, fresh pycache_prefix): 573 files sha256:211dae4972691a36a277f2ecd22476f877f7ed3d70ead1fe9e2b6f0192d0be0f
+files = 1217
+manifest_sha256 = 161a70b9bd28b38c1c5e7f37618fd5e792cf44b728973d4b435b419d413488a4
+provenance = debian packages libpython3.12-dev=3.12.3-1ubuntu0.19, libpython3.12-minimal=3.12.3-1ubuntu0.19, libpython3.12-stdlib=3.12.3-1ubuntu0.19, libpython3.12t64=3.12.3-1ubuntu0.19, python3-gdbm=3.12.3-0ubuntu1, python3.12-minimal=3.12.3-1ubuntu0.19, python3.12-venv=3.12.3-1ubuntu0.19
+provenance = bytecode caches pinned as present at pin time (not from provenance; never loaded by the gate or the paid steps: -B, fresh pycache_prefix): 573 files sha256:a7d126f342915420dc836c9f6804b33254d51e6b5c1f3a51395543f7b395fb4e
