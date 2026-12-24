@@ -30,6 +30,7 @@ second bind never rewrites it), ALTERED (a record naming another run is ignored)
 """
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 
 import pytest
@@ -145,9 +146,12 @@ def test_cr0027_k2_t07_names_the_rejection_limit_and_nothing_else_of_k2_changes(
         if tid == "T07":
             assert (t.from_states, t.to, t.pre, t.effects, t.couples, t.guard) == \
                 (b.from_states, b.to, b.pre, b.effects, b.couples, b.guard)
+        elif tid == "T16":       # CR-0042 (owner decision 7): only T16's guard TEXT gains the consultation clause
+            assert dataclasses.replace(t, guard=b.guard) == b and t.guard.startswith(b.guard + "; "), tid
         else:
             assert t == b, tid
-    assert _overlay()["cr"] == "CR-0027" and K2_OVERLAYS == ("CR-0027.k2-t07-rejection-limit.yaml",)
+    assert _overlay()["cr"] == "CR-0027" and K2_OVERLAYS == ("CR-0027.k2-t07-rejection-limit.yaml",
+                                                             "CR-0042.k2-t16-consultation-before-replan.json")
 
 
 @pytest.mark.parametrize("probe", ["empty", "older-version", "stale-from", "drops-a-cause", "extra-key",

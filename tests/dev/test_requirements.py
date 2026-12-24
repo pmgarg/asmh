@@ -405,7 +405,13 @@ def test_child_within_scope_waits_for_independent_review_then_q06(env):
 def test_child_within_scope_confirmed_by_qa_reaches_approved(env):
     svc, *_ = env
     pid, pdata = _approved_parent(svc)
-    child = svc.derive(DESIGN, _derive_body(pid, [pdata["criteria"][1]]), idempotency_key="c")
+    # owner decision 10 (checkpoint 30): the approve criterion cited against the parent's REJECT criterion
+    # (criteria[1]) drops REJECTED and adds APPROVED: it fails the derivation_scope rubric, so the QA PASS cannot
+    # confirm it (it stays DRAFT for Q01 + a SPEC approval)
+    wrong = svc.derive(DESIGN, _derive_body(pid, [pdata["criteria"][1]]), idempotency_key="c-wrong")
+    assert svc.record_scope_review(wrong, verdict="PASS", review_ref="r0", calibrated=False,
+                                   decided_by={"id": "qa-lead", "kind": "human"}, idempotency_key="q6-0") == "DRAFT"
+    child = svc.derive(DESIGN, _derive_body(pid, [pdata["criteria"][0]]), idempotency_key="c")
     assert svc.record_scope_review(child, verdict="PASS", review_ref="r1", calibrated=False,
                                    decided_by={"id": "qa-lead", "kind": "human"}, idempotency_key="q6") == "APPROVED"
 

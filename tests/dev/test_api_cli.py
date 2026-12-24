@@ -20,7 +20,7 @@ from asmh.api.server import ApiApp, human_operations, phase_refusal
 from asmh.core.api import InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine, new_id, record_digest, thaw
 from asmh.core.statemachines import k2
 from asmh.policy.api import (ApiAuthorizer, ApprovalGuards, ApprovalService, Directory, HumanToken, RunToken,
-                             dispatch_by_machine, make_effects, operations)
+                             dispatch_by_machine, make_effects, openapi, operations)
 from asmh.req.api import REQUIREMENT_GUARDS
 from asmh.sched.api import LeaseManager, ProjectLifecycle, SchedulerGuards
 from tests.dev.k5_fixtures import k5_run, k5_task
@@ -117,8 +117,10 @@ def test_every_human_operation_has_a_cli_command_and_every_command_an_operation(
     """Proves AT-FR-IN-03: every human-facing K4 operation has a CLI command (and every command is an operation)."""
     ops = {(o.method.upper(), o.path) for o in human_operations()}
     cmds = set(COMMANDS.values())
-    assert ops == cmds
-    assert len(ops) == 34 and len(operations()) == 39
+    assert ops == cmds  # AT-FR-IN-03: POSITIVE every-human-k4-operation-has-a-cli-command
+    # frozen K4: 34 human of 39 operations; checkpoint 30 (owner decision 5): plus the two CR-0040 overlay operations
+    assert len(ops) == 36 and len(operations()) == 41
+    assert len([o for o in operations(openapi()) if o.principal == "human"]) == 34 and len(operations(openapi())) == 39
 
 
 def test_every_operation_is_handled_or_refused_by_phase():

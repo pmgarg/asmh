@@ -165,7 +165,7 @@ def test_bundle_activation_on_the_plane_marks_bound_approvals_stale(policy_trust
     registry.load(b2)                                       # the activation hook announces the new version
     assert not [h for h in registry.history if h["result"] == "OBSERVER_FAILED"], registry.history
     states = {r[1]: r[2] for r in _approvals(store)}
-    assert states[a] == "STALE" and states[b] == "STALE", states
+    assert states[a] == "STALE" and states[b] == "STALE", states  # AT-FR-GT-05: NEGATIVE new-policy-bundle-marks-bound-approvals-stale
     with store.read() as u:
         assert any(q.data.get("type") == "POLICY" for q in u.projections.list("record:dependency_version"))
     assert "policy_version" in p.cp.maintenance(pid).jobs and "approval_restale" in p.cp.maintenance(pid).jobs

@@ -321,6 +321,24 @@ def test_the_production_start_trusts_only_a_current_verified_baseline(ppl, probe
         return
     setup, why = PROBES[probe]
     setup(pl, b1, producer, verifier, tmp_path)
+    if probe == "older-copy":
+        # Checkpoint 30 (CP26-05): B depends on A, so the scheduler now holds B before any lease (A's merge is not
+        # reconciled into a baseline the integration controller wrote once); the production start port's own refusal
+        # of the same rewritten record (ControlPlane.increment_workspace) is still checked directly.
+        from tests.dev.test_cp30_dag_regression import refusal_of
+        for _ in range(2):
+            pl.sched.tick()
+            assert pl.state(pl.b) in ("BLOCKED", "PENDING") and pl.start_tree(pl.b) is None
+        held = refusal_of(pl, pl.b)
+        assert "is MERGED but no verified baseline written once by the integration controller" in held, held  # AT-FR-VR-09: NEGATIVE production-start-older-copy-dependant-held-before-lease
+        with pytest.raises(PreconditionFailed) as e:
+            pl.p.cp.increment_workspace(pl.b, repo=pl.host.repo, workspace=pl.ws(pl.b))
+        assert why in str(e.value), e.value  # AT-FR-VR-09: NEGATIVE production-start-older-copy-start-port-refused
+        assert pl.increment(pl.b) is None and not pl.ws(pl.b).exists()
+        for _ in range(2):
+            pl.sched.tick()
+            assert pl.state(pl.c) in ("BLOCKED", "PENDING") and pl.state(pl.d) in ("BLOCKED", "PENDING")
+        return
     pl.lease(pl.b)
     assert pl.start_tree(pl.b) is None                       # the lease step recorded no start tree
     with pytest.raises(PreconditionFailed) as e:

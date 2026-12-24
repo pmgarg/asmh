@@ -588,11 +588,16 @@ def test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_v
     # CR-0026 and its start-baseline addendum (owner decision card 2026-12-21 01:25 UTC); builder verdicts only.
     # Checkpoint 27 (CP26-05): FR-VR-09 back to PARTIAL (multi-dependency and divergent starts have no start baseline;
     # integration-baseline CR draft open), so 29.
-    assert len(proves) == 29, proves
-    assert rows["FR-VR-09"]["acceptance_tests"][0]["builder_verdict"] == "PARTIAL"
-    # strict re-read: no assertion proves it all
+    # Checkpoint 30: FR-VR-09 PROVES on the real Pi multi-task DAG (lane V06: restore, dependant blocking, restart
+    # recomposition on the real container path) and FR-TG-02 PROVES on the composed scheduler (lane L2a: every
+    # eligible task leased, each single violated guard never leased, mutation T03 disabled -> failures); builder
+    # verdicts only, each with named positive and negative assertions (checked above), so 31.
+    assert len(proves) == 31, proves
     for rid in ("FR-TG-02", "FR-VR-09"):
-        assert rows[rid]["acceptance_tests"][0]["builder_verdict"] == "PARTIAL", rid
+        a = rows[rid]["acceptance_tests"][0]
+        assert a["builder_verdict"] == "PROVES" and a["independent_verdict"] is None, rid
+    assert "real" in rows["FR-VR-09"]["acceptance_tests"][0]["verdict_reason"].lower()
+    assert "mutation" in rows["FR-TG-02"]["acceptance_tests"][0]["verdict_reason"]
     # FR-TG-07 was PARTIAL ("and complete" unasserted); it PROVES only through the named SUCCEEDED assertion of the
     # trial conductor on a new project (CP25 row audit), never on the leasing test alone
     tg07 = rows["FR-TG-07"]["acceptance_tests"][0]

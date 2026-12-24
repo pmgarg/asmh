@@ -29,6 +29,9 @@ Per AT the entry records:
   builder_verdict   PROVES | PARTIAL | DOES_NOT_PROVE | UNREVIEWED, with `verdict_reason`
   independent_verdict   always null here: only the independent reviewer sets it (ACCEPTED is never a builder value)
   limitations, blocked_on (CODE, KVM, OWNER, CR, PHASE, REVIEW)
+  deferred_parts    optional [{clause_part, cr, owner_authorization, milestone}]: parts of the AT's clause that an
+                    APPROVED CR defers to a later milestone (verdict PARTIAL, blocked_on PHASE; checked by the checklist,
+                    which reports each part "deferred ..., not tested" and never as passed)
   unreviewed_candidates   the story's register tests that nobody has read against this AT (never counted)
   review            how the builder checked it (docstring + assertions, or the body read)
 
@@ -323,6 +326,20 @@ def validate_at(a: dict, frozen_at: dict, funcs: dict, root: Path) -> list[str]:
         e.append("independent_verdict is set by the independent reviewer only")
     if a.get("blocked_on") not in BLOCKERS + (None,):
         e.append(f"blocked_on {a.get('blocked_on')!r} not one of {BLOCKERS}")
+    # partial deferral (owner decision 2, 2026-12-23, CR-0037: release parts tested in phase 4): a named part of the
+    # AT's clause deferred by an APPROVED CR (checked by the checklist). Only on a PARTIAL verdict blocked on PHASE: a
+    # deferred part is never part of a PROVES claim and never reported as passed.
+    parts = a.get("deferred_parts")
+    if parts is not None:
+        if not isinstance(parts, list) or not parts:
+            e.append("deferred_parts must be a non-empty list when present")
+        else:
+            for x in parts:
+                if not isinstance(x, dict) or set(x) != {"clause_part", "cr", "owner_authorization", "milestone"} \
+                        or any(not isinstance(v, str) or not v.strip() for v in x.values()):
+                    e.append(f"deferred part {str(x)[:80]} needs exactly clause_part, cr, owner_authorization, milestone")
+        if a.get("builder_verdict") != "PARTIAL" or a.get("blocked_on") != "PHASE":
+            e.append("deferred_parts need builder_verdict PARTIAL and blocked_on PHASE")
     nodes = a.get("nodes")
     if not isinstance(nodes, list):
         return e + ["nodes is not a list"]

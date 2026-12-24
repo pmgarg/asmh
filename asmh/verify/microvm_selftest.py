@@ -87,7 +87,7 @@ def test_no_signer_kms_or_kvm():
 
 
 def test_read_only_root_and_no_protected_tests():
-    for p in ("/etc/x", "/opt/asmh/x", "/runner/x", "/protected/x", "/usr/local/bin/x"):
+    for p in ("/etc/x", "/opt/asmh/x", "/runner/x", "/protected/x", "/usr/local/bin/x", "/ws/x"):   # /ws: decision 8
         with pytest.raises(OSError):
             open(p, "w")
     assert os.listdir("/protected") == []

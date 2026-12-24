@@ -39,7 +39,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from asmh.core.api import (Command, Conflict, EventDraft, NotFound, PreconditionFailed, ReadView, StateStore,
                            TransitionEngine, thaw)
 from asmh.core.interfaces import PolicyDenied, ValidationError, new_id
-from asmh.adapters.conformance import ProbeLedger, effective_capabilities
+from asmh.adapters.conformance import ProbeLedger, effective_capabilities, subagents_off_problem
 from asmh.adapters.endpoints import RunView
 from asmh.adapters.middleware import sr22_problems
 from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339, same_token
@@ -62,6 +62,7 @@ def completion_gate_problem(view: Any, task: Any, run_id: str) -> str | None:
 
 
 ACK_RECORD = "proposal_ack"
+DATA_ADMISSION_REFUSED = "DATA_ADMISSION_REFUSED"   # request.rejected reason: the run's current data admission
 RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
 MODEL_RECORD = "run_model"                 # C6: what answered the run's model calls (record id = run id)
 CONTEXT_RECORD = "run_context"             # batch 22: the context bundle a run was started on (record id = run id)
@@ -174,6 +175,9 @@ class RuntimeCatalogue:
     def qualification_problem(self, decl: Mapping[str, Any] | None) -> str | None:
         if decl is None:
             return "runtime not registered in this catalogue"
+        off = subagents_off_problem(decl)            # owner decision 3: no runtime that can start a subagent
+        if off:
+            return off
         return self.qualification_of(decl) if self.qualification_of is not None else None
 
     def served_policies(self) -> dict[str, list[str]]:
@@ -420,15 +424,38 @@ class EngineRunSink:
     TTL) a heartbeat renews the task's lease in prepare(), and the heartbeat-ack carries the RENEWED expiry. A
     refusal answers 409 with reason LEASE_EXPIRED or STALE_FENCING_TOKEN like the other endpoints. A replayed
     heartbeat (same idempotency key) gets the stored reply from the endpoint and is never renewed twice. Without the
-    port a heartbeat renews nothing."""
+    port a heartbeat renews nothing.
+
+    Proposals (checkpoint 30, CP26-02 / CR-0029): every NEW proposal is first checked against the run's CURRENT data
+    admission (`admission(run_id) -> why refused or None`; the composition passes ControlPlane._run_admission_problem,
+    i.e. run_data_admission: the governance phase profile, the project's owner-signed admission, the run's committed
+    classes; the same check as the permission route, a runtime start and every model call). Refused (or the port
+    failing), the proposal is REJECTED before any committer runs and the refusal is its recorded ack. A sink given a
+    pipeline but no admission port rejects every proposal (fail closed). A retried proposal whose ack was recorded
+    gets that ack (the receipt of what was decided then) and commits nothing.
+
+    Results and heartbeats (checkpoint 30, the R1a equivalent-defect audit, CP26-02 / CR-0029): the same CURRENT
+    admission is asked before a result is recorded and before a lease is renewed. Pre-fix both committed whatever the
+    admission said (an owner key revoked, the admission record altered, the profile unusable: the run's COMPLETED
+    result was ACCEPTED, R12 and T06 committed; its heartbeat renewed the lease). Now, refused (or the port failing,
+    or no port composed: fail closed):
+    * a COMPLETED or FAILED result commits nothing of the run's (no record:run_result, no R12) and the run fails
+      closed: K2 R13 with failure class POLICY (coupled T10: the task FAILED_TERMINAL, the owner's escalation, the
+      lease revoked; stop transitions, so they commit while the profile is unusable). The ack is REJECTED naming the
+      data admission. A CANCELLED result still belongs to the cancel path (R09/R11), as before;
+    * a heartbeat renews nothing and is answered REVOKED (K1 s5: the shim stops the runtime; the lease ends at its
+      expiry, the reaper's R14); the refusal is logged (request.rejected, reason DATA_ADMISSION_REFUSED).
+    A replayed result or heartbeat gets its stored reply from the endpoint (the receipt of what was decided then) and
+    commits nothing new."""
 
     def __init__(self, engine: TransitionEngine, *, pipeline: ProposalPipeline | None = None,
                  telemetry: Any = None, log: Callable[[dict[str, Any]], None] | None = None,
                  monitor: Any = None, trajectory: TrajectoryRecorder | None = None,
                  task_context: Callable[[Mapping[str, Any]], Any] | None = None,
-                 renew: Callable[[str, Any], Any] | None = None):
+                 renew: Callable[[str, Any], Any] | None = None,
+                 admission: Callable[[str], str | None] | None = None):
         self.engine, self.pipeline, self._telemetry = engine, pipeline or RejectAllProposals(), telemetry
-        self._renew = renew
+        self._renew, self._admission = renew, admission
         self._log = log or (lambda rec: None)
         self._monitor, self._trajectory, self._task_context = monitor, trajectory, task_context
         if (monitor is None) != (trajectory is None):
@@ -440,11 +467,22 @@ class EngineRunSink:
             return self._proposal(run, body)
         if endpoint == "result":
             return self._result(run, body)
-        if endpoint == "heartbeat" and self._renew is not None:
+        if endpoint == "heartbeat" and (self._renew is not None or self._admission is not None):
             return self._heartbeat(run, body)
         return None
 
     def _heartbeat(self, run: RunView, body: Mapping[str, Any]) -> dict[str, Any]:
+        refused = self._current_admission_refusal(run, "heartbeat")
+        if refused is not None:
+            # checkpoint 30 (CP26-02): no renewal for a run whose data admission does not hold now; REVOKED stops the
+            # runtime (K1 s5), the lease is not extended and ends at its expiry
+            with self.engine.store.transaction() as uow:
+                self._rejected(uow, run, "heartbeat", {"status": 200, "reason": DATA_ADMISSION_REFUSED,
+                                                       "detail": refused[:2000]})
+            self._log({"run_id": run.run_id, "endpoint": "heartbeat", "refused": refused})
+            return {"status": "REVOKED", "reason": DATA_ADMISSION_REFUSED}
+        if self._renew is None:
+            return None                     # no renewal port: the heartbeat renews nothing (the endpoint's own ack)
         try:
             lease = self._renew(run.task_id, body["fencing_token"])
         except Conflict as e:
@@ -463,6 +501,8 @@ class EngineRunSink:
             return {"proposal_id": pid, "status": "DUPLICATE"}
         if prior is not None:
             ack = thaw(prior.data["ack"])
+        elif (refused := self._admission_refusal(run)) is not None:
+            ack = {"proposal_id": pid, "status": "REJECTED", "errors": [{"message": refused[:2000]}]}
         else:
             findings = self._submission_findings(run, p)
             ack = ({"proposal_id": pid, "status": "REJECTED", "errors": [{"message": f} for f in findings[:20]]}
@@ -476,6 +516,34 @@ class EngineRunSink:
                                                  "ack": ack},
                                project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
         return ack
+
+    def _current_admission_refusal(self, run: RunView, what: str) -> str | None:
+        """Why the run may not commit a result or renew its lease NOW (its current data admission), or None. No port
+        composed, or a port that fails: refused (fail closed)."""
+        if self._admission is None:
+            return (f"{what} refused: no data admission port is composed for the run's results and heartbeats "
+                    f"(CR-0029, fail closed)")
+        try:
+            why = self._admission(run.run_id)
+        except Exception as e:                                     # noqa: BLE001 - an unreadable admission refuses
+            why = f"the run's data admission could not be checked ({type(e).__name__})"
+        return None if why is None else (f"{what} refused: the run's current data admission does not hold "
+                                         f"(CR-0029, fail closed): {why}")
+
+    def _admission_refusal(self, run: RunView) -> str | None:
+        """Why the run may not commit a proposal NOW (its current data admission), or None. No pipeline composed: None
+        (RejectAllProposals refuses every proposal itself)."""
+        if isinstance(self.pipeline, RejectAllProposals):
+            return None
+        if self._admission is None:
+            return ("proposal refused: no data admission port is composed for the run's proposals (CR-0029, fail "
+                    "closed)")
+        try:
+            why = self._admission(run.run_id)
+        except Exception as e:                                     # noqa: BLE001 - an unreadable admission refuses
+            why = f"the run's data admission could not be checked ({type(e).__name__})"
+        return None if why is None else (f"proposal refused: the run's current data admission does not hold "
+                                         f"(CR-0029, fail closed): {why}")
 
     def _submission_findings(self, run: RunView, p: Mapping[str, Any]) -> list[str]:
         """CR-0016 revision 2 item 2: the deterministic checks the next step applies, from the stage-obligation table,
@@ -494,6 +562,9 @@ class EngineRunSink:
         status = r["status"]
         if status == "CANCELLED":
             return {"run_id": run.run_id, "status": "ACCEPTED"}     # the cancel path (R09/R11) owns this run's end
+        refused = self._current_admission_refusal(run, "result")
+        if refused is not None:
+            return self._fail_not_admitted(run, r, refused)
         tid = "R12" if status == "COMPLETED" else "R13"
         ref = self._record_result(run, r, tid)
         with self.engine.store.read() as u:
@@ -515,6 +586,31 @@ class EngineRunSink:
         self._mark_result(run, r, ref, "ACCEPTED", tid, [])
         self._audit(run)
         return {"run_id": run.run_id, "status": "ACCEPTED"}
+
+    def _fail_not_admitted(self, run: RunView, r: Mapping[str, Any], refused: str) -> dict[str, Any]:
+        """Checkpoint 30 (CP26-02 / CR-0029): the result of a run whose data admission does not hold now. Nothing the
+        run reported is stored (no record:run_result, no result_ref, no R12); the run fails closed by K2 R13 with
+        failure class POLICY (its coupled T10 ends the task FAILED_TERMINAL with the owner's escalation and revokes
+        the lease), keyed by the request's idempotency key; the event names the refusal, not the result. A run no
+        longer in an R13 source state, or an R13 the engine refuses, is left where it is (logged by the engine); the
+        result is REJECTED either way."""
+        errors = [refused[:2000]]
+        with self.engine.store.read() as u:
+            cur = u.projections.get("execution_run", run.run_id)
+        if cur is not None and cur.state in RESULT_FROM["R13"]:
+            failure = {"class": "POLICY", "detail": f"data not admitted: {refused}"[:1000]}
+            try:
+                self.engine.transition(Command("execution_run", run.run_id, "R13", cur.version, SINK_ACTOR,
+                                               r["idempotency_key"], run.project_id,
+                                               guard_inputs={"failure_class": "POLICY"},
+                                               payload={"trigger": "runtime.result", "status": "FAILED",
+                                                        "reported_status": r.get("status"), "failure": failure},
+                                               fencing_token=r["fencing_token"]))
+            except (PreconditionFailed, Conflict) as e:
+                failed = [f"{f}" for f in (e.extensions.get("failed") or ())]
+                errors += [str(e), *failed]
+        self._log({"run_id": run.run_id, "transition": "R13", "refused": refused})
+        return {"run_id": run.run_id, "status": "REJECTED", "errors": errors}
 
     def _record_result(self, run: RunView, r: Mapping[str, Any], tid: str) -> str | None:
         """Durable K1 result (S1.6.1; D's build jobs read it): `record:run_result` <run id> holds the result AS
@@ -653,6 +749,18 @@ def trajectory_event(seq: int, tool: str, params: Mapping[str, Any]) -> dict[str
     return {"seq": seq, "kind": "COMMAND", "value": f"{tool} {json.dumps(p, sort_keys=True)}", "content": ""}
 
 
+def stored_trajectory_event(event: Mapping[str, Any]) -> dict[str, Any]:
+    """Checkpoint 30 (NFR-PR-05, AT-NFR-PR-05 on the composed plane): the trajectory is a stored trace of the run, so
+    its command text, paths and written content pass B's shared telemetry redaction pipeline (asmh.security
+    telemetry: secret shapes, registered secret values, personal data) BEFORE storage. Pre-fix the raw tool
+    parameters were stored, so a canary key in a shell command or PII in a written file reached record:run_trajectory.
+    The monitor's shortcut patterns (URLs, git commands, paths, skip markers, test names, grader hints) do not depend
+    on secret or personal-data text."""
+    from asmh.security.api import TELEMETRY_REDACTOR
+    return {**dict(event), "value": TELEMETRY_REDACTOR.text(str(event.get("value", "")))[0],
+            "content": TELEMETRY_REDACTOR.text(str(event.get("content", "")))[0]}
+
+
 class TrajectoryRecorder:
     """Durable record of every tool call a run REQUESTED (allowed or not), as seen on the B2 permission path:
     `record:run_trajectory` keyed by run, one versioned event per call (idempotent per request key). This is what the
@@ -665,7 +773,7 @@ class TrajectoryRecorder:
         with self.engine.store.read() as u:
             cur = u.projections.get(f"record:{TRAJECTORY_RECORD}", run.run_id)
         events = list(thaw(cur.data.get("events") or ())) if cur is not None else []
-        events.append(trajectory_event(len(events) + 1, request["tool"], request["params"]))
+        events.append(stored_trajectory_event(trajectory_event(len(events) + 1, request["tool"], request["params"])))
         self.engine.put_record(TRAJECTORY_RECORD, run.run_id, {"run_id": run.run_id, "task_id": run.task_id,
                                                                "events": events},
                                project_id=run.project_id, actor=SINK_ACTOR,
@@ -857,11 +965,16 @@ class RequestBuilder:
 
 def record_run_context(engine: TransitionEngine) -> Callable[[str, Mapping[str, Any]], Any]:
     """RequestBuilder `started` port: record:run_context <run id> = the context bundle {ref, digest} the run's start
-    request names. A redelivered start with the same bundle writes nothing; a rebuilt one adds a version."""
+    request names, with the start request's model and policy bundle (owner decision 4, CR-0039 item 1: the run's R04
+    recorder takes a started run's context_bundle_digest, and its model and policy bundle when the run has none, from
+    this record). A redelivered start with the same request writes nothing; a rebuilt one adds a version."""
     def started(run_id: str, start: Mapping[str, Any]) -> Any:
         bundle = start.get("context_bundle") or {}
         data = {"run_id": run_id, "task_id": start.get("task_id"), "mode": start.get("mode"),
                 "context_bundle": {"ref": bundle.get("ref"), "digest": bundle.get("digest")}}
+        for k in ("model", "policy_bundle"):
+            if isinstance(start.get(k), Mapping):
+                data[k] = thaw(start[k])
         with engine.store.read() as u:
             run = u.projections.get("execution_run", run_id)
             p = u.projections.get(f"record:{CONTEXT_RECORD}", run_id)

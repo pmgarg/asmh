@@ -162,10 +162,10 @@ def test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane(compos
     assert h["ack"]["committed"]["entity"] == "record:merge_request"
     mr = h["ack"]["committed"]["id"]
     assert ctl.requests[mr].status == "AWAITING_VERIFICATION" and ctl.requests[mr].requested_commit == s.sha
-    assert h["intents"] == 0 and h["head_before"] == h["head_after"] == s.base
+    assert h["intents"] == 0 and h["head_before"] == h["head_after"] == s.base  # AT-FR-TG-12: NEGATIVE h08n-builder-merge-request-creates-no-intent
     # ---- AU7-H08n2: the controller authorising the unverified candidate (task VERIFYING, no evidence) is refused
     assert p.state("task", s.task) != "SUCCEEDED"
-    with pytest.raises(PolicyDenied) as e:
+    with pytest.raises(PolicyDenied) as e:  # AT-FR-TG-12: NEGATIVE h08n2-unverified-candidate-authorisation-refused
         ctl.authorise(mr)
     issues = e.value.extensions["issues"]
     assert any("not SUCCEEDED" in i for i in issues), issues
@@ -179,7 +179,7 @@ def test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane(compos
     fid = submit_intent(p.eng, "MERGE", "main", forged, project_id=p.prj, actor=BUILDER, origin="agent",
                         idempotency_key="forged-1")
     drain(s)
-    assert intents(s) == {fid: ("MERGE", "ABORTED")} and s.host.head("main") == s.base
+    assert intents(s) == {fid: ("MERGE", "ABORTED")} and s.host.head("main") == s.base  # AT-FR-TG-12: NEGATIVE h08n3-intent-created-outside-the-controller-aborted
     # ---- D verifies the candidate (real Docker executor, B's signed evidence) -> SUCCEEDED
     comp = compilation(p.prj, s.b.rid, [("TO-ADD", 2, [s.b.crit])])
     comp["interfaces"] = [dict(i, kind="LIBRARY_API") for i in comp["interfaces"]]
@@ -193,10 +193,10 @@ def test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane(compos
     (a,) = worker.work(p.prj)
     assert a["action"] == "AUTHORISED", a
     r = ctl.requests[mr]
-    assert r.binding["commit"] == s.sha and r.binding["target_revision"] == s.base and r.binding["evidence"]
+    assert r.binding["commit"] == s.sha and r.binding["target_revision"] == s.base and r.binding["evidence"]  # AT-FR-TG-12: POSITIVE binding-names-frozen-commit-target-revision-and-evidence
     assert s.host.head("main") == s.base                          # nothing moves before the executor's I01 call
     drain(s)
-    assert intents(s)[r.intent] == ("MERGE", "CONFIRMED")
+    assert intents(s)[r.intent] == ("MERGE", "CONFIRMED")  # AT-FR-TG-12: POSITIVE merge-positive-authorised-merge-confirmed
     head = s.host.head("main")
     assert head != s.base and s.host.parents_of(head) == [s.base, s.sha]
     assert s.host.tree_of(head) == r.integration.record["tree"] == r.binding["tree"]
@@ -225,7 +225,7 @@ def test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane(compos
     mr2 = ctl.request(s.task, {"source_branch": "other", "target_branch": "main", "commit": sha2}, requester=BUILDER)
     with pytest.raises(PolicyDenied):
         ctl.authorise(mr2)
-    assert ctl.requests[mr2].intent is None and ctl.requests[mr2].status in ("SUPERSEDED", "REFUSED")
+    assert ctl.requests[mr2].intent is None and ctl.requests[mr2].status in ("SUPERSEDED", "REFUSED")  # AT-FR-TG-12: NEGATIVE h08n2-other-commit-gets-no-intent
     assert s.host.head("main") == head and thaw(p.proj("task", s.task).data).get("verification_job")
 
 

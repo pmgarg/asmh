@@ -76,6 +76,33 @@ Checkpoint 29 (CP27-03 R2, review of checkpoint 28: a late-committed ALLOW was r
   settled non-DENY written before the release mechanism (no release row) is superseded on its request's next access
   (cause `unreleased`) and never answered; until then the index leaves it out (pending).
 
+Checkpoint 30 (CP27-03 R2a, review of checkpoint 29: a release fact cannot prove that its COMMIT was timely when its
+writer dies right after the COMMIT; readers granted until deadline + a 20 ms grace, the replay and `_prior_outcome`
+answered a released ALLOW with an expired bound, and a restart folded it into the run's history, resetting the CR-0033
+sequence). Within K1 s2 / K6 s4-s5 / CR-0033, no semantics changed:
+* ONE BOUND. The release fact's `deadline_at` is the request's whole authorization bound: its decision deadline plus
+  the settlement bound ANSWER_GRACE_S (the B2 server's PERMISSION_SETTLE_WAIT_S), folded in ONCE by the writer and
+  never past the engine's own deadline. The record's COMMIT is still bounded by the decision deadline; the release is
+  checked against the bound strictly by the writer (before its COMMIT and after it) and by every reader
+  (`answer_refusal`, the `decide` replay, `_prior_outcome`); no reader adds a grace (`grace_s` is accepted and ignored).
+* AUTHORITY comes only from a reader that observes the release at a time <= the bound on its own clock (read after the
+  release row: a release observed before the bound was necessarily committed before it): `_release_state` LIVE. Past
+  the bound nothing is answered for the request (Conflict REQUEST_REFUSED / 409), whatever its history.
+* HISTORY. A released non-DENY is a decision of the run (index, counts, CR-0033 sequence) only while its timeliness
+  is established: observed LIVE (by this engine), or, past the bound, FINAL: its delivery record exists (the B2
+  endpoints' delivery record of exactly that decision, written only after their last answer checks passed inside the
+  bound, never their reply cache, which precedes those checks: cold review finding 3; `b2_delivered`, the `delivered`
+  port). One function decides this (`release_state`) for the engine and the shared resolver asmh.policy.settled.
+  Without one it is OPEN (left out of the run's decisions; a delivery may still be committing) and, CLASSIFY_AFTER_S
+  past the bound, DUE: superseded by ONE logged platform DENY ["fail_closed", "decision_deadline"] (cause
+  `unconfirmed_release`) by whichever engine meets it first (a catch-up, a restart, an access), so a release nobody
+  was answered never resets the run's consecutive platform DENYs, and the run's history shows what the runtime got.
+  A record folded LIVE and never delivered is folded out again at that point.
+* TRUSTED CLOCK: writers check `time.perf_counter()` and persist the same instant in wall-clock seconds; readers in
+  other processes compare `time.time()`. Assumed: one host's wall clock for every process sharing the store, not
+  stepped by more than CLASSIFY_AFTER_S while a request is open (named residual otherwise). Trust anchor of the
+  delivery record: written by the run endpoints only; a holder of the store's write access can forge it (CP22-03).
+
 The decision log is the hash-chained event log of the core state store (S1.1.1), so it shares its tamper evidence.
 If the log write fails the decision is not returned (the enforcement point raises; nothing executes).
 """
@@ -248,6 +275,106 @@ def release_fact(event: Any, deadline_at: float | None = None) -> dict[str, Any]
     return fact
 
 
+# Checkpoint 30 (CP27-03 R2a): the settlement bound folded ONCE into a release's persisted bound (`deadline_at` = the
+# request's decision deadline + this, never past the engine's own deadline): the B2 server answers a decision up to its
+# window plus its settlement bound (asmh.adapters.sdk PERMISSION_SETTLE_WAIT_S, the same 20 ms), so the release and
+# every answer of it are checked strictly against that one bound and no reader adds a grace of its own.
+ANSWER_GRACE_S = 0.02
+# Checkpoint 30: how long past a release's bound its timeliness may still be unknown to a reader (a delivery, i.e. the
+# B2 stored reply, may still be committing): one K1 permission timeout (250 ms). Past it no K1 caller of any valid
+# endpoint configuration (window + settlement bound + transport margin <= 250 ms from the first send) can still be
+# answered, so a release with no delivery record is classified fail closed (superseded).
+CLASSIFY_AFTER_S = DEFAULT_DEADLINE_S
+# Checkpoint 30: what a reader can establish about a release (PolicyEngine._release_state)
+LIVE, FINAL, OPEN, DUE = "live", "final", "open", "due"
+_B2_KEY = re.compile(r"^b2:([^:]+):permission:(.+)$", re.S)
+
+
+# Checkpoint 30 cold review (finding 3): the B2 run endpoints' DELIVERY record of a non-DENY permission answer, apart
+# from their reply cache: scope `b2:<run>:permission:delivered`, key = the request's idempotency key, written ONLY after
+# the endpoint's last checks passed (the final authorization check and the budget, after the reply cache's COMMIT), as
+# the last step before the answer leaves; one whose own COMMIT ended past the budget is RETRACTED (scope
+# `b2:<run>:permission:undelivered`, same key) and not answered (asmh.adapters RunEndpoints._mark_delivered, which
+# writes these exact scopes).
+DELIVERED_SCOPE, UNDELIVERED_SCOPE = "b2:{run}:permission:delivered", "b2:{run}:permission:undelivered"
+_DELIVERY_KEYS = frozenset({"status", "decision_id", "decision", "decision_digest"})
+
+
+def b2_delivered(u: Any, request_key: str, payload: Mapping[str, Any]) -> bool:
+    """Checkpoint 30 (CP27-03 R2a): the DELIVERY record of the settled request `request_key`'s non-DENY record
+    `payload`. Cold review (finding 3): the B2 run endpoints' delivery record (DELIVERED_SCOPE of the request's run,
+    key = the request's idempotency key), NOT their reply cache: the reply is cached BEFORE the endpoint's last checks (the final
+    authorization check, 409 when the admission was revoked after the cache commit; the budget, 503), so a cached reply
+    may never have been answered; the delivery record is written only after both passed, as the last step before the
+    answer leaves, and is retracted (UNDELIVERED_SCOPE) when its own COMMIT ended past the budget (not answered). It
+    must hold exactly {status 200, the logged decision id, decision and the record's settlement digest of the whole
+    answer} under that record's digest, with no retraction. So a delivered answer always has one, and a release with
+    one was timely (the endpoint's answer check observed it inside its bound). Trust anchor: written by the run
+    endpoints only (their own transaction); a holder of the store's write access can forge it (named residual, the
+    CP22-03 whole-store class). Absent, empty, another request's, altered with its own digest, under another scope or
+    key (the reply cache's, another run's), or retracted: no delivery. Named residual: a reader in the interval between
+    a delivery COMMIT that ended past the budget and its retraction COMMIT (one transaction of the same thread) reads a
+    delivery. `u`: a unit of work or a ReadView. Never raises."""
+    m = _B2_KEY.match(request_key) if isinstance(request_key, str) else None
+    if m is None or payload.get("run_id") != m.group(1):
+        return False
+    try:
+        run, key = m.group(1), m.group(2)
+        if _idem(u, UNDELIVERED_SCOPE.format(run=run), key) is not None:
+            return False
+        rec = _idem(u, DELIVERED_SCOPE.format(run=run), key)
+        resp = thaw(rec.response) if rec is not None else None
+        st = payload.get("settlement")
+        return (isinstance(resp, Mapping) and set(resp) == _DELIVERY_KEYS and resp.get("status") == 200
+                and isinstance(st, Mapping) and resp.get("decision_id") == payload.get("decision_id")
+                and resp.get("decision") == payload.get("decision")
+                and resp.get("decision_digest") == st.get("decision_digest")
+                and rec.request_digest == record_digest(resp))
+    except Exception:  # noqa: BLE001 - a record that cannot be read as one is no delivery (fail closed)
+        return False
+
+
+def release_state(u: Any, ev: Any, now: float | None = None, *,
+                  delivered: Callable[[Any, str, Mapping[str, Any]], bool] = b2_delivered
+                  ) -> tuple[str | None, float | None]:
+    """Checkpoint 29/30: THE release state of the settled request's non-DENY record `ev`, as (state, the release's
+    persisted bound `deadline_at`); (None, None) when it has no release: superseded, no request key, or no release row
+    holding exactly its release fact (bound to the record: decision id, request key, seq, event hash, decision digest;
+    and its bound) under that fact's digest. `u`: a unit of work or a ReadView; `delivered`: the delivery-record port
+    (b2_delivered). One function for the engine (PolicyEngine._release_state) and the shared resolver
+    (asmh.policy.settled): cold review finding 2, the resolver checked the release row's structure only.
+
+    Checkpoint 30 (CP27-03 R2a): the release row cannot say when its COMMIT happened, only a reader's own clock
+    can: `now` (wall clock, read AFTER the release row was read: the row was committed before it) <= the bound ->
+    LIVE (the release was committed inside its bound; the request's decision is answerable now); past the bound,
+    with the request's delivery record (`delivered`: an answer of it was handed out after a reader observed it inside
+    the bound) -> FINAL (a timely decision of the run's history, answerable never again); with none -> OPEN while one
+    may still be committing (up to CLASSIFY_AFTER_S past the bound), then DUE (its timeliness can no longer be
+    established: superseded fail closed, never a decision of the run). Only LIVE and FINAL are decisions. `now`: for a
+    probe only."""
+    key = settled_key(ev.payload)
+    if key is None or _find(u, superseding_decision_id(key), key) is not None:
+        return None, None
+    rec = _idem(u, RELEASE_SCOPE, str(ev.payload.get("decision_id")))
+    if rec is None:
+        return None, None
+    try:
+        resp, fact = thaw(rec.response), release_fact(ev)
+        if not (isinstance(resp, Mapping) and set(resp) == set(fact) | {"deadline_at"}
+                and all(resp.get(k) == v for k, v in fact.items()) and _deadline_at(resp) is not None
+                and rec.request_digest == record_digest(resp)):
+            return None, None
+        end = float(_deadline_at(resp))
+        t = time.time() if now is None else float(now)
+        if t <= end:
+            return LIVE, end
+        if delivered(u, key, ev.payload):
+            return FINAL, end
+        return (DUE if t > end + CLASSIFY_AFTER_S else OPEN), end
+    except Exception:  # noqa: BLE001 - a release that cannot be read as one is no release (fail closed)
+        return None, None
+
+
 def _wall(deadline: float | None) -> float:
     """The wall-clock instant of the `time.perf_counter()` instant `deadline` (now, when there is none)."""
     now = time.time()
@@ -257,6 +384,15 @@ def _wall(deadline: float | None) -> float:
 def _deadline_at(fact: Any) -> float | None:
     v = fact.get("deadline_at") if isinstance(fact, Mapping) else None
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _past_bound(state: str) -> str:
+    """Checkpoint 30: why a released non-DENY past its persisted bound is not answered (Conflict REQUEST_REFUSED)."""
+    if state == FINAL:
+        return ("its persisted bound has passed: the decision is the run's history (it was delivered in time), not an "
+                "authority to act now (K1 s2, fail closed)")
+    return ("its persisted bound has passed and its timeliness is not established (no reader saw its release inside "
+            "the bound that left a delivery record): no authority to act (K1 s2, fail closed)")
 
 
 def settled_key(payload: Mapping[str, Any]) -> str | None:
@@ -335,8 +471,19 @@ class PolicyEngine:
         # checkpoint 29: settled requests' non-DENY records folded past while not (yet) released: decision id -> event;
         # each is folded when its release appears, dropped when its superseding DENY does
         self._pending: dict[str, Any] = {}
+        # checkpoint 30 (CP27-03 R2a): released records folded on an observation inside their bound but with no
+        # delivery record yet: decision id -> (event, bound); each is re-classified once its bound + CLASSIFY_AFTER_S
+        # has passed (its delivery record found: final; none: folded out and superseded)
+        self._unconfirmed: dict[str, tuple[Any, float | None]] = {}
+        # checkpoint 30: released records whose timeliness can no longer be established (no delivery record, past
+        # bound + CLASSIFY_AFTER_S): decision id -> event, each superseded once by `_resolve_due` (a write)
+        self._due: dict[str, Any] = {}
+        # checkpoint 30: the delivery record of a released non-DENY (see b2_delivered; the B2 endpoints are the only
+        # callers that settle requests). A port: (unit of work or ReadView, request key, record payload) -> bool
+        self.delivered: Callable[[Any, str, Mapping[str, Any]], bool] = b2_delivered
         with self._lock, store.read() as u:                # build the no-retry index from the durable log
-            self._catch_up(u)
+            self._catch_up(u)                              # checkpoint 30: a DUE release found here is superseded at
+                                                           # the first refresh / decision (the barrier is composed then)
 
     # ------------------------------------------------------------------ index of prior denials (FR-POL-08)
     def _note(self, payload: Mapping[str, Any], seq: int = 0, *, platform: bool = False) -> None:
@@ -369,28 +516,57 @@ class PolicyEngine:
                 self._streak[run] = streak
                 self._platform_max[run] = max(self._platform_max.get(run, 0), longest)
 
-    def _released(self, u: Any, ev: Any) -> bool:
+    def _release_state(self, u: Any, ev: Any, now: float | None = None) -> tuple[str | None, float | None]:
+        """Checkpoint 29/30: what a reader can establish about the settled request's non-DENY record `ev` (LIVE, FINAL,
+        OPEN, DUE, or None: no release), with this engine's delivery-record port: the module's `release_state`, the
+        one rule the shared resolver (asmh.policy.settled) applies too. `now`: for a probe only."""
+        return release_state(u, ev, now, delivered=self.delivered)
+
+    def _released(self, u: Any, ev: Any, now: float | None = None) -> bool:
         """Checkpoint 29: the settled request's non-DENY record `ev` is its authoritative decision: not superseded, and
         its release row (RELEASE_SCOPE, its decision id) holds exactly its release fact under that fact's digest.
-        `u`: a unit of work or a ReadView. A record without a request key has no release (False)."""
-        key = settled_key(ev.payload)
-        if key is None or _find(u, superseding_decision_id(key), key) is not None:
-            return False
-        rec = _idem(u, RELEASE_SCOPE, str(ev.payload.get("decision_id")))
-        if rec is None:
-            return False
-        try:
-            resp, bound = thaw(rec.response), release_fact(ev)
-            return (isinstance(resp, Mapping) and set(resp) == set(bound) | {"deadline_at"}
-                    and all(resp.get(k) == v for k, v in bound.items()) and _deadline_at(resp) is not None
-                    and rec.request_digest == record_digest(resp))
-        except Exception:  # noqa: BLE001 - a release that cannot be read as one is no release (fail closed)
-            return False
+        Checkpoint 30 (R2a): and the release is established as timely (`_release_state` LIVE or FINAL): a release
+        that no reader saw inside its bound and that no delivery record cites is no decision (it may have committed
+        after its bound). `u`: a unit of work or a ReadView. A record without a request key has no release (False)."""
+        return self._release_state(u, ev, now)[0] in (LIVE, FINAL)
 
     def _unreleased(self, u: Any, ev: Any) -> bool:
-        """Checkpoint 29: a settled request's non-DENY record that is not (or not yet) its decision: no run decision."""
+        """Checkpoint 29: a settled request's non-DENY record that is not (or not yet) its decision: no run decision.
+        Checkpoint 30: also a released one whose timeliness is not established (`_released`)."""
         return ev.payload.get("decision") != "DENY" and settled_key(ev.payload) is not None \
             and not self._released(u, ev)
+
+    def _unfold(self, run: Any, decision_id: str) -> None:
+        """Checkpoint 30: the released non-DENY `decision_id` is no decision of the run after all (folded on an
+        observation inside its bound, never delivered): out of the run's decisions, its platform DENY sequences
+        recounted (the longest never decreases). Caller holds self._lock."""
+        decisions = self._runs.get(run) if isinstance(run, str) else None
+        if not decisions:
+            return
+        decisions[:] = [d for d in decisions if d.decision_id != decision_id or d.decision == "DENY"]
+        streak = longest = 0
+        for d in decisions:
+            streak = streak + 1 if d.platform else 0
+            longest = max(longest, streak)
+        self._streak[run] = streak
+        self._platform_max[run] = max(self._platform_max.get(run, 0), longest)
+
+    def _fold_settled(self, u: Any, ev: Any) -> None:
+        """Checkpoint 29/30: fold a settled request's non-DENY record by what can be established about its release:
+        LIVE or FINAL -> a decision of the run (LIVE: re-classified once its bound has passed), else pending (no
+        decision of the run; DUE: superseded by `_resolve_due`). Caller holds self._lock."""
+        did = str(ev.payload.get("decision_id"))
+        st, end = self._release_state(u, ev)
+        if st in (LIVE, FINAL):
+            self._pending.pop(did, None)
+            self._due.pop(did, None)
+            self._note(ev.payload, ev.seq)
+            if st == LIVE:
+                self._unconfirmed[did] = (ev, end)
+            return
+        self._pending[did] = ev
+        if st == DUE:
+            self._due[did] = ev
 
     def _trusted_platform(self, u: Any, ev: Any) -> bool:
         """CR-0033 trust anchor: the event is a platform fail-closed DENY as THIS engine writes it (`platform_cause`)
@@ -408,11 +584,15 @@ class PolicyEngine:
 
     def _catch_up(self, u: Any) -> None:
         """cp22 Fpolicy-03 (b): fold every policy.decided event the durable log gained since the last fold, whoever
-        wrote it (another engine object or process on the same store), into the index. Caller holds self._lock."""
+        wrote it (another engine object or process on the same store), into the index. Caller holds self._lock.
+        Checkpoint 30 (R2a): a settled request's released non-DENY is folded only while its timeliness is established
+        (`_fold_settled`); one folded on an observation inside its bound is re-classified once no endpoint can still
+        deliver it: with its delivery record it stays a decision of the run (history), without one it is folded out
+        again and superseded (`_resolve_due`), so an undelivered release never resets the run's CR-0033 sequence."""
         for ev in u.events.since(self._seq):
             if ev.type == "policy.decided":
-                if self._unreleased(u, ev):                # checkpoint 29: no decision of the run (yet)
-                    self._pending[str(ev.payload.get("decision_id"))] = ev
+                if ev.payload.get("decision") != "DENY" and settled_key(ev.payload) is not None:
+                    self._fold_settled(u, ev)              # checkpoint 29/30: a decision of the run only if released
                 else:
                     self._note(ev.payload, ev.seq, platform=self._trusted_platform(u, ev))
             self._seq = max(self._seq, ev.seq)
@@ -420,14 +600,58 @@ class PolicyEngine:
             key = settled_key(ev.payload)
             if key is None or _find(u, superseding_decision_id(key), key) is not None:
                 self._pending.pop(did, None)
-            elif self._released(u, ev):
-                self._pending.pop(did, None)
-                self._note(ev.payload, ev.seq)
+                self._due.pop(did, None)
+            else:
+                self._fold_settled(u, ev)
+        if self._unconfirmed:
+            now = time.time()
+            for did, (ev, end) in list(self._unconfirmed.items()):
+                if end is not None and now <= end + CLASSIFY_AFTER_S:
+                    continue
+                self._unconfirmed.pop(did, None)
+                key = settled_key(ev.payload)
+                if key is None or _find(u, superseding_decision_id(key), key) is not None \
+                        or self.delivered(u, key, ev.payload):
+                    continue                               # superseded (its DENY folds it out), or delivered: final
+                self._unfold(ev.payload.get("run_id"), did)
+                self._pending[did], self._due[did] = ev, ev
+                _LOG.error("decision %s (%s): released but never delivered (no delivery record past its bound): "
+                           "no decision of the run; superseded", did, ev.payload.get("decision"))
+
+    def _resolve_due(self) -> None:
+        """Checkpoint 30 (R2a): supersede every released non-DENY whose timeliness can no longer be established (DUE:
+        past its bound + CLASSIFY_AFTER_S, no delivery record) with ONE logged platform DENY ["fail_closed",
+        "decision_deadline"] (cause `unconfirmed_release`; the store's unique key lets only the first writer of any
+        engine write it). Caller holds self._lock and no store transaction of this thread is open (a write). A failure
+        leaves it pending (still no decision of the run) for the next access."""
+        for did, ev in list(self._due.items()):
+            key = settled_key(ev.payload)
+            if key is None:
+                self._due.pop(did, None)
+                continue
+            try:
+                self._resolve_locked(key, str(ev.payload.get("params_digest")),
+                                     str(ev.payload.get("action_type") or "") or None)
+            except Conflict as e:
+                if e.extensions.get("reason") not in (REQUEST_REFUSED, "IDEMPOTENCY_KEY_REUSED"):
+                    return                                 # e.g. a store transaction of the caller is open: later
+                self._due.pop(did, None)                   # final after all (a delivery record), or not this request
+                _LOG.warning("decision %s: not superseded (%s)", did, e.detail)
+            except Exception as e:  # noqa: BLE001 - the log is down: pending (no decision), retried at the next access
+                _LOG.error("decision %s: its unconfirmed release could not be superseded now: %s", did, e)
+                return
+            else:
+                self._due.pop(did, None)
 
     def refresh(self) -> None:
-        """Bring the no-retry index and the per-run rejection counts up to the durable log."""
-        with self._lock, self.store.read() as u:
-            self._catch_up(u)
+        """Bring the no-retry index and the per-run rejection counts up to the durable log. Checkpoint 30 (R2a): and
+        supersede the released non-DENYs the fold found DUE (`_resolve_due`: a write, skipped and retried later when
+        the caller holds a store transaction), so a restarted plane's first access classifies them."""
+        with self._lock:
+            with self.store.read() as u:
+                self._catch_up(u)
+            if self._due:
+                self._resolve_due()
 
     def prior_denials(self, run_id: str | None, action_type: str, params_digest: str) -> int:
         return self._denied.get((run_id, action_type, params_digest), 0) if run_id else 0
@@ -533,13 +757,20 @@ class PolicyEngine:
         """Checkpoint 29 cold review (P2-1, P1-1, P1-2): why the non-DENY `answered` may not be ANSWERED now for the
         request `request_key` (a B2 reply replayed, or the decision the engine replays for a re-send), or None. It is
         answerable only as the request's AUTHORITATIVE outcome inside its answer window: the policy.decided record the
-        engine settled under the key is exactly this answer (decision id, decision, params digest; and `run_id`), it is
-        NOT superseded, it IS released (`_released`: its release row, bound to the record and to the request's
-        deadline), and the release's bound deadline plus `grace_s` (the caller's settlement bound) has not passed
-        (wall clock; `now` for a probe). Past it no K1 caller can act on any answer (K1 s2: 250 ms from the first send,
-        fail closed), so none is handed out. Reads only (lock-free); nothing is logged, settled or superseded here.
-        Was (P2-1): the replay compared the stored answer with the record only, so a superseded or unreleased ALLOW
-        (also one written before the release mechanism existed) was replayed."""
+        engine settled under the key is exactly this answer, it is NOT superseded, it IS released, and its release is
+        observed by THIS read at a time <= the release's persisted bound. Past it no K1 caller can act on any answer
+        (K1 s2: 250 ms from the first send, fail closed), so none is handed out. Reads only (lock-free); nothing is
+        logged, settled or superseded here. Was (P2-1): the replay compared the stored answer with the record only, so
+        a superseded or unreleased ALLOW (also one written before the release mechanism existed) was replayed.
+
+        Checkpoint 30 (CP27-03 R2a): STRICT against the persisted bound, which already holds the settlement bound
+        (ANSWER_GRACE_S, folded in once by the writer): `grace_s` (the caller's settlement bound) no longer extends it.
+        Was: bound + grace_s, so a release committed up to 20 ms past its writer's own deadline (a writer that died
+        before its post-COMMIT check) was answered as timely; a reader cannot tell when a release COMMIT happened,
+        only that it happened before its own read (`_release_state`). The clock is the wall clock read after the
+        release row was read (`now`: a probe's). R3 residual (E02): the WHOLE answer must be the logged decision: its
+        digest is the record's settlement digest (was: decision id, decision and parameters only, so an answer with
+        other reasons or obligations under the same identity was accepted)."""
         did = settled_decision_id(request_key)
         with self.store.read() as u:
             ev = _find(u, did, request_key)
@@ -551,17 +782,26 @@ class PolicyEngine:
                 return "the answer is not the request's logged decision"
             if logged.get("decision") == "DENY":
                 return None                                # a DENY authorizes nothing
+            rec = logged.get("settlement") if isinstance(logged.get("settlement"), Mapping) else {}
+            try:
+                same = isinstance(ans, Mapping) and record_digest(ans) == rec.get("decision_digest")
+            except Exception:  # noqa: BLE001 - an answer that cannot be digested is not the logged one
+                same = False
+            if not same:
+                return ("the answer is not the request's logged decision as settled (its digest differs from the "
+                        "record's settlement digest: other reasons, obligations or payload)")
             if _find(u, superseding_decision_id(request_key), request_key) is not None:
                 return (f"the request's {logged.get('decision')} was superseded by its DENY fail_closed "
                         f"decision_deadline (it was not final by its deadline)")
-            if not self._released(u, ev):
-                return (f"the request's {logged.get('decision')} was never released (no proof that it was final by "
-                        f"its deadline: written before the release mechanism, or by a writer that did not finish)")
-            end = _deadline_at(thaw(_idem(u, RELEASE_SCOPE, did).response))
-        left = float(end) + max(0.0, float(grace_s)) - (time.time() if now is None else float(now))
-        if left < 0:
-            return (f"the request's answer window ended {-left:.3f} s ago (its deadline plus the settlement bound, "
-                    f"from its first receipt): no K1 caller can act on an answer now (K1 s2, fail closed)")
+            state, end = self._release_state(u, ev, now)
+        if state is None:
+            return (f"the request's {logged.get('decision')} was never released (no proof that it was final by "
+                    f"its deadline: written before the release mechanism, or by a writer that did not finish)")
+        if state != LIVE:
+            late = (time.time() if now is None else float(now)) - float(end)
+            return (f"the request's answer window ended {late:.3f} s ago (its persisted bound: decision deadline plus "
+                    f"settlement bound, from its first receipt; no grace after it): no K1 caller can act on an answer "
+                    f"now (K1 s2, fail closed)")
         return None
 
     # ------------------------------------------------------------------ decide
@@ -588,11 +828,26 @@ class PolicyEngine:
         `label_limit` (checkpoint 29, CP27-03 R3; the run permission decider's rejection limit): a counted DENY that is
         the run's `label_limit`-th counted DENY or later carries REJECTION_LIMIT_REACHED as its last reason IN the logged
         decision (`_log_write`); a settled request is replayed exactly as logged, never relabelled."""
+        return self._decide_request(raw_input, confinement, request_key, deadline, ask_outcome, label_limit)
+
+    def _decide_request(self, raw_input: Mapping[str, Any], confinement: Confinement | None, request_key: str | None,
+                        deadline: float | None, ask_outcome: Any, label_limit: int | None) -> dict[str, Any]:
+        """`decide`'s body. Checkpoint 30: a release found DUE by the fold is superseded first (its platform DENY counts
+        toward the run's CR-0033 sequence before this decision is made).
+
+        Checkpoint 30 (CP27-03 R2a), the replay of a settled request's released non-DENY: answered only while this
+        read observes its release inside the persisted bound (LIVE). Past the bound it is no executable authority:
+        delivered (FINAL: a decision of the run's history) or still unclassified (OPEN), the replay raises Conflict
+        REQUEST_REFUSED (no decision is answered; nothing is logged); DUE (no delivery record, no longer deliverable) is
+        superseded now and its DENY answered. Was: the replay answered the released ALLOW whenever asked. The bound a
+        release is written under (`release_by`) is the decision deadline plus ANSWER_GRACE_S, never past the engine's
+        own deadline (NFR-PF-01): one bound for the writer and every reader."""
         start = time.perf_counter()
         own = start + self.deadline_s()
         deadline = own if deadline is None else min(own, deadline)
+        release_by = min(own, deadline + ANSWER_GRACE_S)
         decision_id = settled_decision_id(request_key) if request_key is not None else None
-        stopped = None
+        stopped = expired = None
         unresolved = False
         with self._lock, self.store.read() as u:           # history from the durable log, not this object's memory
             self._catch_up(u)
@@ -601,21 +856,28 @@ class PolicyEngine:
                 sup = u.events.find(superseding_decision_id(request_key), request_key)
                 if sup is not None:                        # checkpoint 29: superseded: its DENY is the answer
                     prior = sup
-                elif self._released(u, prior):
-                    stopped = self._stop_of(ReadView(u), prior.payload.get("run_id"))
-                else:                                      # checkpoint 29: neither released nor superseded
-                    unresolved = True
+                else:
+                    state, _ = self._release_state(u, prior)
+                    if state == LIVE:
+                        stopped = self._stop_of(ReadView(u), prior.payload.get("run_id"))
+                    elif state in (FINAL, OPEN):           # checkpoint 30: past its bound: no authority now
+                        expired = _past_bound(state)
+                    else:                                  # checkpoint 29: neither released nor superseded (30: DUE)
+                        unresolved = True
+        if self._due:                                      # checkpoint 30: unconfirmed releases met by the fold
+            with self._lock:
+                self._resolve_due()
         if prior is not None:                               # settled already (a re-send, or a thread woken up late)
             act = raw_input.get("action") if isinstance(raw_input, Mapping) else None
             pd = self._params_digest(raw_input if isinstance(raw_input, Mapping) else {})
             atype = act.get("type") if isinstance(act, Mapping) else None
             if unresolved:
                 return self._resolve(request_key, pd, atype)
-            return self._settled(prior.payload, pd, atype, stopped=stopped)
+            return self._settled(prior.payload, pd, atype, stopped=stopped, expired=expired)
         inp, out, stage, audit = self._evaluate_audited(raw_input, confinement, deadline, decision_id, ask_outcome)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
         return self._log(inp, out, latency_ms, confinement, stage, request_key=request_key, deadline=deadline,
-                         started=start, audit=audit, label_limit=label_limit)
+                         started=start, audit=audit, label_limit=label_limit, release_by=release_by)
 
     def settle_fail_closed(self, raw_input: Mapping[str, Any], *, request_key: str, cause: str,
                            latency_ms: float = 0.0, wait_s: float | None = None,
@@ -867,7 +1129,8 @@ class PolicyEngine:
     def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float,
              confinement: Confinement | None = None, stage: str = "unknown", *, request_key: str | None = None,
              deadline: float | None = None, started: float | None = None, audit: Mapping[str, Any] | None = None,
-             wait_s: float | None = None, label_limit: int | None = None) -> dict[str, Any]:
+             wait_s: float | None = None, label_limit: int | None = None,
+             release_by: float | None = None) -> dict[str, Any]:
         """Log the decision (K6 section 5) and return it. Checkpoint 28 cold review D3, the decision's deadline bounds
         its WRITE, not only its evaluation: (1) a non-DENY waits for the decision log's lock only until its deadline
         (then it is logged as DENY fail_closed decision_deadline instead); (2) inside the log transaction the deadline
@@ -880,7 +1143,9 @@ class PolicyEngine:
         request key whose COMMIT ended late is superseded the same way (`_supersede_late`). `started`: the decision's
         start; the logged latency_ms is measured through the append (evaluation, lock waits, BEGIN), the commit itself
         by (3) (a superseding DENY logs the whole latency). `wait_s` (a settlement): the bound on the wait for the lock,
-        else Unavailable."""
+        else Unavailable. Checkpoint 30 (CP27-03 R2a): `release_by` (a `time.perf_counter()` instant, default the deadline):
+        the persisted bound a settled request's non-DENY is released under (the decision deadline plus ANSWER_GRACE_S,
+        from `decide`); the record's own COMMIT is still bounded by `deadline`."""
         subj = inp.get("subject") if isinstance(inp.get("subject"), Mapping) else {}
         proj = inp.get("project") if isinstance(inp.get("project"), Mapping) else {}
         action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
@@ -950,7 +1215,8 @@ class PolicyEngine:
                 if request_key is not None and deadline is not None and out["decision"] != "DENY":
                     # checkpoint 29: the write failed, but its COMMIT may have landed (a lost acknowledgement): our
                     # record, found and still inside its deadline, is released and answered; otherwise nothing is
-                    landed = self._release_landed(request_key, out, payload, deadline, started)
+                    landed = self._release_landed(request_key, out, payload,
+                                                  deadline if release_by is None else release_by, started)
                     if landed is not None:
                         return landed
                 raise Unavailable(f"decision log write failed: {e}") from e
@@ -960,7 +1226,8 @@ class PolicyEngine:
                     and payload.get("decision_id") == settled_decision_id(request_key)):
                 # checkpoint 29 (CP27-03 R2): the request's non-DENY record is in the log; it becomes the request's
                 # decision only by its release before the deadline, else it is superseded (never answered)
-                return self._finalize(ev, out, payload, request_key, deadline, started)
+                return self._finalize(ev, out, payload, request_key, deadline if release_by is None else release_by,
+                                      started)
             if deadline is not None and out["decision"] != "DENY" and time.perf_counter() > deadline:
                 # (3) its COMMIT finished after the deadline: logged, never answered (NFR-PF-01); checkpoint 29: and
                 # durably superseded by a platform DENY, so the index and the audit never see it as an ALLOW
@@ -984,7 +1251,17 @@ class PolicyEngine:
         at the last step before that transaction's COMMIT and nothing superseded it, makes it the request's decision
         (returned); otherwise the request's superseding DENY is written (or was) and NOTHING is answered
         (Unavailable: the runtime fails closed). A failure of that transaction answers nothing either; the record then
-        has no release, so the request's next access supersedes it (crash between: fail closed)."""
+        has no release, so the request's next access supersedes it (crash between: fail closed).
+
+        Checkpoint 30 (CP27-03 R2a): `deadline` is the release's bound (`release_by`: the decision deadline plus
+        ANSWER_GRACE_S), persisted in the release fact and checked STRICTLY by the writer before and after the
+        release COMMIT exactly as by every reader (`_release_state`), so a release this writer answers is one any
+        reader observing it at the same instant would answer too. Trusted clock: the writer checks its own monotonic
+        clock (`time.perf_counter`) and persists the same instant as wall-clock seconds (`_wall`); a reader in
+        another process compares its wall clock (`time.time`, read after the release row) with it. Assumed: every
+        process sharing the store reads one host's wall clock, which is not stepped by more than CLASSIFY_AFTER_S
+        while a request is open (NTP slew only); a clock stepped backwards past that could let a reader take a late
+        release for a timely one (named residual: single-host SQLite deployment, the frozen K1 / C04 design)."""
         try:
             fev, _, fpayload, settled = self._write(None, out, dict(payload), request_key, None, started,
                                                     release=(int(ev.seq), deadline))
@@ -1003,6 +1280,8 @@ class PolicyEngine:
                                   "request's DENY fail_closed decision_deadline and not answered (the runtime fails "
                                   "closed; NFR-PF-01)", decision_id=out["decision_id"])
             self._note(payload, ev.seq)
+            if deadline is not None:                   # checkpoint 30: re-classified once its bound has passed
+                self._unconfirmed[str(out["decision_id"])] = (ev, _wall(deadline))
             return dict(out)
         if settled is None:                            # the superseding DENY was written now
             self._note(fpayload, fev.seq, platform=platform_cause(fpayload) is not None)
@@ -1017,7 +1296,20 @@ class PolicyEngine:
                                 started: float | None) -> None:
         """Cold review P1-2: the request's record `ev` was released by a transaction whose COMMIT ended after the
         deadline: write the request's superseding DENY (cause `late_release`; caller holds self._lock). Its failure
-        leaves the late release in the log (named residual: no B2 reader answers it past its bound deadline)."""
+        leaves the late release in the log (named residual: no B2 reader answers it past its bound deadline).
+        Checkpoint 30: the writer's clock past the bound says only that IT cannot tell; a release already cited by a
+        delivery record (another process observed it inside its bound and answered it) was timely and is kept as the
+        request's decision (nothing is answered here). Checkpoint 30 (R2a): a writer that dies before this point leaves
+        the release unconfirmed: no reader answers it, no index counts it, and it is superseded once it can no longer
+        be delivered (`_resolve_due`)."""
+        try:
+            with self.store.read() as u:
+                if self.delivered(u, request_key, ev.payload):
+                    _LOG.warning("decision %s: its release committed after this writer's bound check but was "
+                                 "delivered in time by another reader: kept", out["decision_id"])
+                    return
+        except Exception:  # noqa: BLE001 - unknown: supersede (fail closed)
+            pass
         try:
             fev, _, fpayload, settled = self._write(None, out, dict(payload), request_key, None, started,
                                                     supersede_cause="late_release")
@@ -1053,6 +1345,7 @@ class PolicyEngine:
             self._supersede_late_release(ev, out, payload, request_key, started)
             return None
         self._note(ev.payload, ev.seq)
+        self._unconfirmed[str(ev.payload.get("decision_id"))] = (ev, _wall(deadline))
         return self._settled(ev.payload, out["params_digest"], payload.get("action_type"))
 
     def _supersede_late(self, ev: Any, started: float | None) -> None:
@@ -1095,6 +1388,10 @@ class PolicyEngine:
             return settled
         self._note(payload, ev.seq, platform=platform_cause(payload) is not None)
         self._seq = max(self._seq, ev.seq)
+        sup = payload.get("supersedes") if isinstance(payload.get("supersedes"), Mapping) else None
+        if sup is not None:                            # logged once: only the writer of the superseding DENY gets here
+            _LOG.error("decision %s (%s) of request %s superseded by its DENY fail_closed decision_deadline (cause %s)",
+                       sup.get("decision_id"), sup.get("decision"), request_key, sup.get("cause"))
         return self._settled(payload, params_digest, action_type)
 
     def _acquire(self, out: Mapping[str, Any], deadline: float | None, wait_s: float | None) -> bool:
@@ -1142,10 +1439,12 @@ class PolicyEngine:
                                    deadline=deadline, started=started, label_limit=label_limit, **more)
 
     def _settled(self, logged: Mapping[str, Any], params_digest: str, action_type: str | None, *,
-                 stopped: str | None = None) -> dict[str, Any]:
+                 stopped: str | None = None, expired: str | None = None) -> dict[str, Any]:
         """Checkpoint 28 (CP27-03): the K6 decision a settled request was answered with, rebuilt from its log record
         and checked against the digest logged with it (a payload the log keeps redacted cannot be replayed: refused,
-        nothing is answered). The same key for other parameters is not this request (Conflict)."""
+        nothing is answered). The same key for other parameters is not this request (Conflict). Checkpoint 30 (R2a):
+        `expired` (why its release's persisted bound has passed): a non-DENY is not answered (Conflict REQUEST_REFUSED;
+        the log keeps it as it is: history, never authority)."""
         logged = thaw(logged)
         if logged.get("params_digest") != params_digest or (action_type is not None
                                                             and logged.get("action_type") != action_type):
@@ -1167,6 +1466,9 @@ class PolicyEngine:
                 raise Conflict(f"the request was settled as {out['decision']} but its run is stopped ({stopped}): "
                                f"no settled non-DENY is answered for it", reason=REQUEST_REFUSED,
                                decision_id=out["decision_id"])
+            if expired is not None:                            # checkpoint 30: past its persisted bound
+                raise Conflict(f"the request was settled as {out['decision']} but {expired}", reason=REQUEST_REFUSED,
+                               decision_id=out["decision_id"])
         return out
 
     def _prior_outcome(self, uow: Any, prior: Any, request_key: str, params_digest: str, action_type: str | None,
@@ -1176,16 +1478,24 @@ class PolicyEngine:
         release) or its released record; _RELEASED when this call releases the writer's own record (`release`, still
         inside its deadline: the release row is the last write before COMMIT); None when it must be superseded.
         `ignore_release` (cold review P1-2): the record's release committed after its deadline: it is superseded
-        whether or not its release row is there. The release row binds the request's absolute deadline."""
+        whether or not its release row is there. The release row binds the request's absolute deadline.
+        Checkpoint 30 (CP27-03 R2a): strictly. A release observed in this transaction inside its persisted bound (LIVE)
+        is answered; past it, delivered (FINAL) or not yet classified (OPEN), the request is answered with no decision
+        (Conflict REQUEST_REFUSED from `_settled`; nothing is written); DUE (no delivery record, no longer deliverable)
+        returns None: superseded now (cause `unconfirmed_release`). Was: any structurally valid release was answered
+        whenever met. The writer's own `release` is written only while `time.perf_counter()` <= its bound."""
         p = prior.payload
         if p.get("decision") == "DENY":
             return prior, self._settled(p, params_digest, action_type)
         sup = uow.events.find(superseding_decision_id(request_key), request_key)
         if sup is not None:
             return sup, self._settled(sup.payload, params_digest, action_type)
-        if not ignore_release and self._released(uow, prior):
+        state = None if ignore_release else self._release_state(uow, prior)[0]
+        if state == LIVE:
             stopped = self._stop_of(ReadView(uow), p.get("run_id"))
             return prior, self._settled(p, params_digest, action_type, stopped=stopped)
+        if state in (FINAL, OPEN):
+            return prior, self._settled(p, params_digest, action_type, expired=_past_bound(state))
         st = p.get("settlement") if isinstance(p.get("settlement"), Mapping) else {}
         if release is not None and settled_key(p) == request_key \
                 and (release[0] is None or int(prior.seq) == int(release[0])) \
@@ -1202,7 +1512,9 @@ class PolicyEngine:
         supersedes the non-DENY record `prior`: its own decision id derived from `key` (the request key, or the
         superseded decision's id), the superseded record's input, parameters, bundle and run, and `supersedes` naming
         that record (decision id, decision, seq, event hash) and why (`late`: its writer saw the deadline pass;
-        `unreleased`: found without a release, its writer did not finish). The caller's transaction adds the
+        `unreleased`: found without a release, its writer did not finish; `late_release`: its release committed after
+        its bound; checkpoint 30 `unconfirmed_release`: released, but neither observed inside its bound nor delivered
+        by the time no endpoint could deliver it). The caller's transaction adds the
         settlement (`keyed`: under the request key) and the full latency (its writer)."""
         p = thaw(prior.payload)
         sid = superseding_decision_id(key)
@@ -1298,7 +1610,8 @@ class PolicyEngine:
                     # checkpoint 29: neither released nor superseded (late, or its writer died): superseded now
                     draft, out, payload = self._superseding(
                         prior, request_key, keyed=True,
-                        cause=supersede_cause or ("late" if release is not None else "unreleased"))
+                        cause=supersede_cause or ("late" if release is not None else (
+                            "unconfirmed_release" if self._release_state(uow, prior)[0] == DUE else "unreleased")))
             if draft is None:
                 raise Unavailable("the request's decision record is not in the log (nothing is answered)")
             run_id = payload["run_id"]

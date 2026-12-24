@@ -101,15 +101,15 @@ def test_at_fr_gt_05_new_packet_evidence_marks_the_bound_qualification_review_st
 
     rec = p.cp.record_qualification_evidence(p.prj, h, [E["03"]], candidate="c2", evidence_problems=OK)
     assert rec == [E["03"]] and ps.qualification_evidence(h) == [E["03"]]
-    assert p.state("approval", apr) == "STALE"
-    assert p.state("approval", apr_other) == "GRANTED"                   # ABSENT: no approval of this handle moved
+    assert p.state("approval", apr) == "STALE"  # AT-FR-GT-05: NEGATIVE changed-evidence-marks-review-stale
+    assert p.state("approval", apr_other) == "GRANTED"                   # ABSENT: no approval of this handle moved  # AT-FR-GT-05: POSITIVE unchanged-evidence-approval-stays-granted
     with p.store.read() as u:
         evs = list(u.events.since(0))
     ref = ps.reference(h)
     (change,) = [e for e in evs if e.envelope["subject"]["id"] == ref
                  and (e.payload.get("projection") or {}).get("version") == 2]
     (stale,) = [e for e in evs if e.envelope["subject"]["id"] == apr and e.envelope.get("transition_id") == "A04"]
-    assert stale.envelope.get("causation_id") == change.id                       # caused by the evidence change ...
+    assert stale.envelope.get("causation_id") == change.id                       # caused by the evidence change ...  # AT-FR-GT-05: NEGATIVE stale-caused-by-the-evidence-change
     seqs = [e.seq for e in evs]
     assert seqs.index(stale.seq) == seqs.index(change.seq) + 1                   # ... committed with it
     assert _qualifies(p, h, [E["03"]])[0] is False

@@ -26,48 +26,32 @@
       "reason": "host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); the microVM scan (scan_microvm: the VMM's memory with the guest's, environments, drive images, mounts) is built and composed into the adapter's secret_scan and live_scan (host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm-eval-trial, kvm-role-sandbox; cells per AT in candidates/integration/cp24-kvm-cells.md)"
     },
     "FR-RT-12": {
-      "blocked_on": "CR",
-      "reason": "subagent support needs an owner CR"
+      "blocked_on": "REVIEW",
+      "reason": "owner decision 3 (2026-12-23), CR-0038: no subagent start request exists in phase 1; tool count: a builder run offers 7 tools (5 harness + 2 proposal tools), reviewer reading needed; CR-0038 merged by the owner 2026-12-24, the reviewer must accept it"
     },
     "FR-RT-13": {
-      "blocked_on": "CR",
-      "reason": "subagent support needs an owner CR"
+      "blocked_on": "REVIEW",
+      "reason": "owner decision 3 (2026-12-23), CR-0038: 'no subagent can start' proven on the composed plane (test_cp30_at_d1.py); CR-0038 (merged by the owner 2026-12-24) replaces the inheritance/limit probes for phase 1; the reviewer must accept that phase 1 proof (mandatory row)"
     },
     "FR-AD-03": {
-      "blocked_on": "OWNER",
-      "reason": "scope of the clause needs an owner decision"
+      "blocked_on": "PHASE",
+      "reason": "owner decision 11 (2026-12-23), CR-0046: deployment target chosen in phase 4; GitHub API repository host is phase 4 work (phase 1 uses a Git repository on the controller's host)"
     },
     "FR-VR-14": {
       "blocked_on": "OWNER",
       "reason": "writable candidate mounts need an owner decision"
     },
-    "FR-VR-17": {
-      "blocked_on": "OWNER",
-      "reason": "composed (cp24 round 3, tests/dev/test_at_rubric_composed.py): per-project RubricScorer over StoreHeldEvidence (B's signed store), rubric_score.submit routed through ControlPlane.proposal_pipeline (scorer_of/judge_job_of), K4 verification-jobs/{id}:human-decision -> human_decide -> record_scope_review; the evidence-less score is refused by schema and a failed mandatory item fails the score and the derived child on the composed plane. Left: OWNER decides the derivation_scope rubric items (ControlPlane.rubric_of hook; none composed = every score refused); CR: 'fails the gate' of a release is release-bound (cp23-CR-DRAFT-D-release-bound-gate-items)"
-    },
     "FR-VR-21": {
       "blocked_on": "CR",
       "reason": "K2 T16 change request (known item K2)"
     },
-    "FR-VR-05": {
-      "blocked_on": "OWNER",
-      "reason": "owner-held clause (human/owner input)"
-    },
     "FR-VR-08": {
       "blocked_on": "OWNER",
-      "reason": "owner threshold not set"
-    },
-    "FR-VR-11": {
-      "blocked_on": "OWNER",
-      "reason": "owner-held clause (human/owner input)"
+      "reason": "needs >= 20 real failures labelled blind by the owner (decision 9); acceptance tooling tools/classifier_accuracy.py ready (export blind packet, owner-signed labels, sealed answers, verdict)"
     },
     "FR-VR-19": {
       "blocked_on": "OWNER",
       "reason": "owner-held clause (human/owner input)"
-    },
-    "FR-DT-01": {
-      "blocked_on": "CR",
-      "reason": "every core-entity write is validated against its K5 schema (fail closed, logged, nothing committed) and StateStore.entity_history/entity_version return every prior version from the event log (tests/dev/test_at_fr_dt_01.py); two frozen-schema conflicts are exempted only pending the owner's decision on cp24/CR-DRAFT-DT-01.md: execution_run's runtime/model/policy_bundle/config_digest/context_bundle_digest are required from creation though K2 creates the run REQUESTED before they are known, and a rule-denied (W02 non_waivable) waiver has no human approver"
     },
     "FR-CP-14": {
       "blocked_on": "PHASE",
@@ -85,33 +69,13 @@
       "blocked_on": "OWNER",
       "reason": "independent human REQUIREMENT_REVIEW and stakeholder map need the owner key (owner decision 2026-12-18 item 2)"
     },
-    "FR-VR-29": {
-      "blocked_on": "CR",
-      "reason": "phase 1 part composed and proven (test plan from risks, NFRs, active profile, reported environments in the release-scope system verification); the WEB-* gate-item clause is release-bound and waits on cp23-CR-DRAFT-D-release-bound-gate-items"
-    },
-    "FR-VR-37": {
-      "blocked_on": "CR",
-      "reason": "K-10 canary moves by the phase 1 scope CR (draft)"
-    },
     "FR-SM-04": {
       "blocked_on": "OWNER",
-      "reason": "S1.9.5: human labels of real failures and the FR-VR-08 accuracy threshold (FR-SM-04 clauses themselves proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*)"
+      "reason": "S1.9.5: needs >= 20 real failures labelled blind by the owner (decision 9) (FR-SM-04 clauses themselves proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*)"
     },
     "FR-SM-16": {
       "blocked_on": "REVIEW",
       "reason": "S1.17.14: the AT is a static check of the code registers (proven by tests); composed evidence cannot exist, so whether component evidence suffices is the independent reviewer's decision"
-    },
-    "FR-VR-01": {
-      "blocked_on": "OWNER",
-      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests"
-    },
-    "FR-VR-07": {
-      "blocked_on": "OWNER",
-      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; the AT is proven by test_at_verify_compose.py::test_at_fr_vr_07_*"
-    },
-    "FR-VR-15": {
-      "blocked_on": "OWNER",
-      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests"
     },
     "FR-VR-28": {
       "blocked_on": "CR",
@@ -135,23 +99,43 @@
     },
     "NFR-PR-01": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.1: production root composes data protection and fails closed (test_at_production_root.py); the owner's encrypted volumes, KMS custody volume and custodian key are not provisioned; whole-state rollback needs the external-anchor CR"
+      "reason": "S1.13.1: production root composes data protection and fails closed (test_at_production_root.py); the owner's encrypted volumes, KMS custody volume and custodian key are not provisioned; whole-state rollback needs the external-anchor CR; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-02": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.1: as NFR-PR-01"
+      "reason": "S1.13.1: as NFR-PR-01; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-03": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.2: production root runs legal holds and deletion proofs (test_at_production_root.py); owner volumes/custodian not provisioned"
+      "reason": "S1.13.2: production root runs legal holds and deletion proofs (test_at_production_root.py); owner volumes/custodian not provisioned; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-04": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.1: TLS 1.3 proven on the composed API (test_at_data_protection_composed.py::test_at_nfr_pr_04_*); story waits on the owner's data-protection deployment"
+      "reason": "S1.13.1: TLS 1.3 proven on the composed API (test_at_data_protection_composed.py::test_at_nfr_pr_04_*); story waits on the owner's data-protection deployment; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
     },
     "NFR-PR-07": {
       "blocked_on": "OWNER",
-      "reason": "S1.13.4: production root registers backups and the drill (test_at_production_root.py); owner custodian and volumes not provisioned"
+      "reason": "S1.13.4: production root registers backups and the drill (test_at_production_root.py); owner custodian and volumes not provisioned; Setup A script ready for the owner (tools/setup_data_protection.sh, cp30 D6), not yet run on pmgarg"
+    },
+    "FR-CP-07": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR-0036, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "FR-RT-09": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR-0036, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "FR-DT-02": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR-0036, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "NFR-PF-02": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR-0036, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
+    },
+    "NFR-OB-01": {
+      "blocked_on": "OWNER",
+      "reason": "owner decision 1 (2026-12-23, CR-0036, reviewer must accept): phase 1 evaluation suite = the $0 scripted runs plus one small owner-authorised paid run; baseline comparison moved to a later milestone. $0 scripted part marked on test_at_eval_suite.py; the paid-run part waits for that run"
     }
   }
 }

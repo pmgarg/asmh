@@ -5,7 +5,8 @@ A candidate declares its third-party dependencies only in ``asmh.deps.json`` (B'
 B's controller to install each named admission (``DependencyController.install(admission_id, target, subject=,
 purpose="product")``, which re-establishes the admission's current authority and installs exactly its hash-pinned
 closure from the controller's wheelhouse), on the controller's host, into a directory outside the candidate. Every
-step's workspace then gets a copy of those directories under ``.asmh-deps/<n>`` and they join the test pythonpath.
+step's read-only tree then gets a copy of those directories under ``.asmh-deps/<n>`` (placed by the controller before
+the job; owner decision 8: the tree is read-only and mounted read-only) and they join the test pythonpath.
 
 The rebuild and the black-box service get them too (B's section 9 scenario; before, only the candidate's own tests and
 in-process protected tests saw them, so a service importing an admitted package failed level 2 on every executor):
@@ -75,13 +76,15 @@ class InstalledDependencies:
         dst = Path(workspace) / DEPS_DIR
         for n in range(len(self.admissions)):
             shutil.copytree(self.root / str(n), dst / str(n), symlinks=True)
-        # same modes as the rest of the step's workspace (the step runs as an unprivileged user: bytecode, builds)
+        # owner decision 8 (FR-VR-14): readable by the step's unprivileged user and writable by no other uid (before,
+        # 0o777/0o666 so the step could write bytecode into it); the verifier then makes the whole tree read-only and
+        # every container mounts it read-only. Bytecode and build output go to the build's own output folder.
         for dirpath, dirnames, filenames in os.walk(dst):
             for x in dirnames + filenames:
                 q = Path(dirpath) / x
                 if not q.is_symlink():
-                    q.chmod(0o777 if q.is_dir() else 0o666)
-        dst.chmod(0o777)
+                    q.chmod(0o755 if q.is_dir() or q.stat().st_mode & 0o111 else 0o644)
+        dst.chmod(0o755)
 
 
 NONE = InstalledDependencies(Path("/nonexistent"), (), ())

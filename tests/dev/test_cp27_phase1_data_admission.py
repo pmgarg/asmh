@@ -258,6 +258,10 @@ class _Adapter:
         self.calls.append(("resume", req))
         return {}
 
+    def declare(self):
+        # owner decision 3 (CR-0038): the manager reads the runtime's own declaration before any start/resume
+        return {"subagents": {"supported": False}, "capabilities": [], "policy_hooks": []}
+
     def now(self):
         return 0.0
 

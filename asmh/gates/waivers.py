@@ -20,6 +20,9 @@ from asmh.core.api import ValidationError, record_digest
 from asmh.gates.catalogue import GateCatalogue
 from asmh.gates.evaluator import WaiverView, parse_time
 from asmh.schemas import k5
+from asmh.schemas.overlays import k5_with_overlays
+
+APPROVAL_SCHEMA = "entities/approval.cr-0039.schema.json"
 
 # K3 section 6 classes -> core items that carry them. Profile-added mandatory items are non-waivable by construction
 # (apply_profiles). Changing this table is a contract change (K3), not a configuration change.
@@ -126,7 +129,9 @@ def validate_waiver_record(record: Mapping) -> None:
     """K5 approval record of record_type WAIVER, with the waiver fields FR-GT-04 requires (schema-enforced)."""
     if record.get("record_type") != "WAIVER":
         raise ValidationError("not a waiver record")
-    k5().validate("entities/approval.schema.json", dict(record))
+    # owner decision 4 (CR-0039 item 2): the K5 approval schema with the overlay applied (a rule-denied waiver records
+    # its denial_rule instead of an approver); every other record validates exactly as against the frozen schema
+    k5_with_overlays().validate(APPROVAL_SCHEMA, dict(record))
 
 
 def tighten_waivability(catalogue: GateCatalogue, non_waivable_items: Iterable[str]) -> GateCatalogue:

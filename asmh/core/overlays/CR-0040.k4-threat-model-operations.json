@@ -1,0 +1,190 @@
+{
+  "cr": "CR-0040",
+  "status": "owner-APPROVED direction: owner decision 5 of the list 'Phase 1: your decisions and setup steps' (2026-12-23 04:33:54 UTC, decision card 'Approve my recommendations for decisions 2 to 11 in the list', option 'Approve all ten'); the CR wording is merged by the owner in ONE governance PR (CR number assigned by that PR)",
+  "decision": "5. Sending in a security threat model. Add two API actions, submit and review. Today only internal code can do this. It needs building after you approve. Covers FR-VR-28.",
+  "contract": "K4 control-plane API (openapi.yaml)",
+  "base": "asmh/policy/contracts/openapi.yaml",
+  "base_version": "1.0.0-draft.3",
+  "base_sha256": "a701381cf34b639c4b13c6838d8e3f27024ff4b0afeda12f9fe30b57c6fa8ff0",
+  "add_paths": {
+    "/v1/projects/{projectId}/threat-models": {
+      "post": {
+        "summary": "Submit the product threat model (FR-VR-28; CR-0008 ThreatModel artifact; produced_by.principal is the caller; not usable until reviewed; refused when bound to requirements that are no longer current)",
+        "tags": [
+          "verification"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "owner",
+            "product_owner",
+            "contributor",
+            "reviewer",
+            "security_approver"
+          ],
+          "scope": "project",
+          "mutating": true
+        },
+        "responses": {
+          "201": {
+            "description": "Recorded threat model submission {id, seq, digest, author, reviewed_by: null, requirements_digest}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/threat-model-submit.cr-0040.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/threat-models/{id}:review": {
+      "post": {
+        "summary": "Review a submitted threat model (FR-VR-28): a registered human with a review role who is not its author; binds the model digest (stale digest, replaced or stale model -> 409)",
+        "tags": [
+          "verification"
+        ],
+        "security": [
+          {
+            "humanAuth": []
+          }
+        ],
+        "x-asmh-permission": {
+          "principal": "human",
+          "roles": [
+            "security_approver",
+            "reviewer",
+            "owner"
+          ],
+          "scope": "project",
+          "mutating": true,
+          "separation_of_duties": true
+        },
+        "responses": {
+          "202": {
+            "description": "Recorded review {id, seq, digest, author, reviewed_by}"
+          },
+          "400": {
+            "$ref": "#/components/responses/P400"
+          },
+          "401": {
+            "$ref": "#/components/responses/P401"
+          },
+          "403": {
+            "$ref": "#/components/responses/P403"
+          },
+          "404": {
+            "$ref": "#/components/responses/P404"
+          },
+          "409": {
+            "$ref": "#/components/responses/P409"
+          },
+          "412": {
+            "$ref": "#/components/responses/P412"
+          },
+          "503": {
+            "$ref": "#/components/responses/P503"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/projectId"
+          },
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schemas/api/threat-model-review.cr-0040.schema.json"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "add_request_schemas": {
+    "api/threat-model-submit.cr-0040.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/threat-model-submit.cr-0040.schema.json",
+      "title": "API request: threat-model-submit (CR-0040 overlay)",
+      "type": "object",
+      "properties": {
+        "threat_model": {
+          "type": "object",
+          "description": "the K5 ThreatModel artifact (CR-0008 schema, artifacts/threat-model.cr-0008.schema.json), validated in full with its semantic rules by the verification component (asmh.verify.threat_model)"
+        },
+        "comment": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "threat_model"
+      ]
+    },
+    "api/threat-model-review.cr-0040.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://schemas.asmh.local/v1/api/threat-model-review.cr-0040.schema.json",
+      "title": "API request: threat-model-review (CR-0040 overlay)",
+      "type": "object",
+      "properties": {
+        "expected_digest": {
+          "$ref": "../common.schema.json#/$defs/digest"
+        },
+        "comment": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "expected_digest"
+      ]
+    }
+  }
+}

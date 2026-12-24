@@ -71,9 +71,16 @@ def test_an_at_named_only_in_a_file_header_or_comment_maps_no_function():
     at = "AT-NFR-" + "SE-02"                            # spelled apart: this function must not reference it itself
     assert at in (ROOT / "tests/dev/test_identity_tools.py").read_text()
     funcs = M.test_functions(ROOT)
-    assert not [n for n, f in funcs.items() if at in f["ats"]]
+    header_file = "tests/dev/test_identity_tools.py::"
+    assert not [n for n, f in funcs.items() if n.startswith(header_file) and at in f["ats"]]
+    # checkpoint 30 (L2b) added a composed test that names the AT in its own function: only that one references it
+    assert {n for n, f in funcs.items() if at in f["ats"]} == {
+        "tests/dev/test_cp30_at_l2b.py::test_at_nfr_se_02_cross_project_access_fails_for_the_planes_identities_and_stores"}
     row = {r["requirement"]: r for r in M.load(M.MAP)["rows"]}["NFR-SE-02"]
-    assert all(n["basis"] == "HAND_CHECKED" and n["reason"] for n in row["acceptance_tests"][0]["nodes"])
+    nodes = row["acceptance_tests"][0]["nodes"]
+    header_nodes = [n for n in nodes if n["id"].startswith(header_file)]
+    assert header_nodes and all(n["basis"] == "HAND_CHECKED" and n["reason"] for n in header_nodes)
+    assert all(n["basis"] == "HAND_CHECKED" and n["reason"] for n in nodes if n["basis"] != "REFERENCES_AT")
     src = (ROOT / "tools/requirement_checklist.py").read_text()
     assert '"grep"' not in src and "DEFERRED_STORIES" not in src
 

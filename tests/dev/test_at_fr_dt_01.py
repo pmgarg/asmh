@@ -31,10 +31,10 @@ rewritten together with its payload_digest: the event no longer matches its hash
 to the altered data too still fails), ALTERNATE PATH (a second TransitionEngine on the same store validates exactly
 the same way; a projection written around the engine is not a version the log holds: Conflict).
 
-Pending owner decision (listed, not silent): K5 execution-run requires runtime, model, policy_bundle, config_digest and
-context_bundle_digest in every state, but K2 creates the run in REQUESTED before negotiation and start; those five
-`required` failures are not enforced for a run until CR-DRAFT-DT-01 is decided (asmh.core.entities.PENDING_CR_REQUIRED).
-The test asserts that exactly those five and nothing else are what the run lacks.
+Owner decision 4 (2026-12-23, the drafted fix CR-DRAFT-DT-01 item 1 option A plus item 2; CR-0039 overlay): a run's
+runtime, model, policy_bundle, config_digest and context_bundle_digest are required once the run has started
+(RUNNING and later), not in REQUESTED; nothing is left unenforced any more (the checkpoint 24 interim is gone). The
+composed flow's started run carries all five (tests/dev/test_cp30_dt01_required_when.py proves the refusals).
 """
 from __future__ import annotations
 
@@ -44,8 +44,7 @@ import sqlite3
 import pytest
 
 from asmh.core.api import Conflict, InMemoryStateStore, NotFound, SqliteStateStore, new_id, thaw
-from asmh.core.entities import (CORE_ENTITY_SCHEMAS, PENDING_CR_REQUIRED, EntitySchemaViolation, is_core_entity,
-                                k5_record, pending_decision, problems)
+from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, is_core_entity, k5_record, problems)
 from asmh.core.transitions import TransitionEngine
 from asmh.policy.api import approval_operator_overlay
 from asmh.sched.api import fire_project
@@ -95,7 +94,6 @@ def test_at_fr_dt_01_every_version_the_composed_flow_commits_conforms_to_k5(stor
     p.cp.lifecycle.hold(p.prj, "owner review of scope", actor=SVC, expected_version=prj.version)
     p.cp.lifecycle.release_hold(p.prj, actor=SVC, expected_version=p.proj("project", p.prj).version)
     seen: dict[str, int] = {}
-    pending: dict[str, set] = {}
     for ev, after in _after_states(store):
         et = after["entity_type"]
         if not is_core_entity(et):
@@ -103,8 +101,6 @@ def test_at_fr_dt_01_every_version_the_composed_flow_commits_conforms_to_k5(stor
         rec = k5_record(et, after["entity_id"], after["state"], after["version"], after["data"])
         assert problems(et, rec, overlays=OVERLAYS) == [], (et, after["entity_id"], after["version"])
         seen[et] = seen.get(et, 0) + 1
-        if et in PENDING_CR_REQUIRED:
-            pending.setdefault(after["entity_id"], set()).update(pending_decision(et, rec))
     assert {"project", "task", "requirement", "approval", "execution_run"} <= set(seen), seen
     # the requirement reached APPROVED through Q02 and records the approver of its current SPEC approval
     req = p.proj("requirement", rid)
@@ -120,8 +116,10 @@ def test_at_fr_dt_01_every_version_the_composed_flow_commits_conforms_to_k5(stor
     assert p.proj("task", impl).data["created_by"]["kind"] == "agent_role"
     assert all(t.data["authorization_basis"].get("request_ref") for t in planning
                if t.data["authorization_basis"]["kind"] == "PROJECT_REQUEST")
-    # what a run lacks is exactly what CR-DRAFT-DT-01 asks the owner about, and nothing else
-    assert pending and all(v <= PENDING_CR_REQUIRED["execution_run"][None] for v in pending.values())
+    # owner decision 4: the started run records its model and settings (the five K5 requires once RUNNING)
+    run = p.proj("execution_run", p.proj("task", impl).data["current_run_id"])
+    assert run.state == "RUNNING" and {"runtime", "model", "policy_bundle", "config_digest",
+                                       "context_bundle_digest"} <= set(run.data)
 
 
 # ------------------------------------------------------------------------------------------- clause 2 (negative)

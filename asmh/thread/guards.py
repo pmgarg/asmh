@@ -36,6 +36,34 @@ from asmh.thread.evidence import (CONTROLLER, CurrentVersions, disk_coverage_pro
                                   stale_reasons)
 
 BUILD_KINDS = ("IMPLEMENTATION", "REPAIR")
+CONTROLLER_ACTOR = {"id": CONTROLLER, "kind": "service"}     # D's verification controller identity (asmh.verify.jobs)
+
+
+def obligation_set_problem(view: Any, task_id: Any) -> str | None:
+    """Checkpoint 30 (E02/E04, the T19 provenance finding's equivalent for K2 T12): why the task's
+    ``obligation_set`` is NOT the verification controller's own record (None: it is). The ``by`` field alone is no
+    proof. Trust anchor: the task's committed events read through the guard's view (ReadView.field_writer over
+    record_provenance: each event against its own hash, payload digest and the next event's link); the event that
+    last CHANGED the field must carry the controller's service identity (only the controller writes a set: verify_task,
+    settle_empty, its reverify/failure routes, product validation's observations, the environment re-pin) and the
+    projection must hold exactly what that event recorded. Another writer's set (inserted, altered, restored byte for
+    byte, copied from another task), a foreign set an unrelated controller write merely carried forward, a rewritten
+    event, a projection written around the engine, and a view that cannot show provenance are refused (fail closed).
+    The T20 invalidation effect also changes the field, under its caller's identity, but only on a task leaving for
+    INVALIDATED, from which T12 is not enabled."""
+    writer = getattr(view, "field_writer", None)
+    if not callable(writer) or not isinstance(task_id, str):
+        return "the guard's view shows no provenance of the obligation set (fail closed)"
+    try:
+        value, actor = writer("task", task_id, "obligation_set")
+    except Exception as e:  # noqa: BLE001 - a set whose events cannot be trusted is no controller record
+        return (f"obligation set refused: the task's events are not trusted ({type(e).__name__}: "
+                f"{getattr(e, 'detail', e)}) (fail closed)")
+    if not isinstance(value, Mapping) or value.get("by") != CONTROLLER:
+        return "no obligation set recorded by the verification controller"
+    if actor != CONTROLLER_ACTOR:
+        return f"the obligation set was written by {actor}, not by the verification controller (fail closed)"
+    return None
 
 
 def evidence_current_signed(task: Mapping[str, Any], store: Any, current: CurrentVersions) -> tuple[bool, str]:
@@ -94,6 +122,9 @@ def evidence_guards(store_of: Callable[[str], Any],
     """Guard registry entry for the composition root. store_of(project_id) -> EvidenceStore | None;
     current_of(project_id, task data) -> the CurrentVersions in force for that task."""
     def guard(ctx):
+        why = obligation_set_problem(ctx.view, ctx.entity.entity_id)   # checkpoint 30: the controller's own record
+        if why:
+            return False, why
         d = thaw(ctx.entity.data)
         pid = d.get("project_id") or ctx.command.project_id
         return evidence_current_signed(d, store_of(pid), current_of(pid, d))

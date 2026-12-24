@@ -20,7 +20,12 @@ permission, proposals and result. For every request, in this order:
     answer, a replay or the decision the engine replays for a re-send, is answered only as the request's authoritative
     outcome (not superseded, released) and only inside the request's answer window counted from its FIRST receipt
     (the window plus the settlement bound: K1 s2, 250 ms from the first send, fail closed); past it 409
-    REQUEST_REFUSED, no decision (`_answer_window_refusal`);
+    REQUEST_REFUSED, no decision. Checkpoint 30 (review R1a): these are ONE final authorization check
+    (`_authorization_refusal`: the run's current lease, data admission and run barrier, then the decision log), made
+    for every non-DENY on every path (fresh decision, `settle`'s fallback, stored reply) before it is cached and once
+    more as the last step before it is released (`_release_check`). Checkpoint 30 cold review (finding 3): only
+    after that check and the budget check pass is the answer's DELIVERY record written (`_mark_delivered`), the
+    policy engine's only evidence that it went out (never the reply cache, which precedes those checks);
  7. the endpoint's effect is recorded through the `RunSink` port inside one state-store transaction together with
     the idempotency record, so a crash cannot record the effect without the replayable answer or the reverse.
     A sink whose heartbeat (lease renewal) / proposal / result effect is a write of the core engine (which opens its
@@ -33,6 +38,7 @@ module reaches it only through `RunSink`, so the B2 surface holds no state of it
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -46,7 +52,11 @@ from asmh.adapters.sdk import (OP_BY_ENDPOINT, PERMISSION_DECISION_WINDOW_S, PER
                               PERMISSION_TIMEOUT_S, PERMISSION_TRANSPORT_MARGIN_S, message_issues,
                               proposal_message_issues, rfc3339, utcnow, validate_message, same_token, warm_validators)
 
+_LOG = logging.getLogger(__name__)
 REQUEST_REFUSED = "REQUEST_REFUSED"       # asmh.policy engine: a refusal whose key a non-DENY settled (no decision)
+# checkpoint 30 cold review (finding 3): the delivery record of a non-DENY permission answer and its retraction, the
+# scopes the policy engine reads (asmh.policy.engine DELIVERED_SCOPE / UNDELIVERED_SCOPE, b2_delivered)
+DELIVERED_SCOPE, UNDELIVERED_SCOPE = "b2:{run}:permission:delivered", "b2:{run}:permission:undelivered"
 
 
 class Unauthenticated(AsmhError):
@@ -156,13 +166,30 @@ class RunEndpoints:
         try:
             reply = self._handle(endpoint, run_id, token, idempotency_key, body)
             if endpoint == "permission" and outer is None:
+                self._release_check(run_id, body, reply)
                 self._in_budget_reply(reply)
+                self._mark_delivered(run_id, body, reply)
             return reply
         except AsmhError as e:
             return Reply(e.status, e.problem())
         finally:
             if outer is None:
                 self._received.t = self._received.wall = None
+
+    def _release_check(self, run_id: str, body: Any, reply: Reply) -> None:
+        """Checkpoint 30 (review R1a): the final authorization check (`_authorization_refusal`) once more as the last
+        step before a non-DENY permission answer is released, after the reply cache's COMMIT and every post-check of a
+        composed endpoint: a revocation committed after the decision (or after the cache commit) is not answered (409
+        REQUEST_REFUSED, no decision; the stored reply stays as the request's receipt and is re-checked on any
+        re-send). Was: the answer was released on the strength of the checks made before the decision."""
+        answer = reply.body if isinstance(reply.body, Mapping) else None
+        if reply.status != 200 or answer is None or answer.get("decision") in (None, "DENY") \
+                or not isinstance(body, Mapping):
+            return
+        why = self._authorization_refusal(run_id, body, answer)
+        if why is not None:
+            raise Conflict(f"permission: the request's {answer.get('decision')} is not answered: {why}",
+                           reason=REQUEST_REFUSED, decision_id=answer.get("decision_id"))
 
     def _in_budget_reply(self, reply: Reply) -> None:
         """Checkpoint 29 (CP27-03 R2): the LAST check before a permission answer leaves the server, after the reply
@@ -179,6 +206,64 @@ class RunEndpoints:
             raise Unavailable("the permission answer was ready only after the server's budget: it is not answered "
                               "(the runtime fails closed and re-sends; NFR-PF-01, K1 s2)",
                               decision_id=body.get("decision_id"))
+
+    def _mark_delivered(self, run_id: str, body: Any, reply: Reply) -> None:
+        """Checkpoint 30 cold review (finding 3): the DELIVERY record of a non-DENY permission answer, the policy
+        engine's only evidence that the answer went out (asmh.policy.engine b2_delivered: a release past its bound is a
+        decision of the run only with it). Written here, after the final authorization check (`_release_check`) and
+        the budget check (`_in_budget_reply`) passed, as the last step before the answer leaves: scope
+        DELIVERED_SCOPE of the run, key = the request's idempotency key, exactly {status, decision id, decision, digest
+        of the whole answer}. Was: the engine read the reply cache, committed BEFORE those checks, so an answer refused
+        by them (409 admission revoked after the cache commit, 503 past the budget) counted as delivered: it folded
+        into the run's decisions, reset the CR-0033 platform-DENY sequence and was never superseded.
+
+        The budget is checked again inside the record's transaction (before its COMMIT) and after it: a record whose
+        COMMIT ended past the budget is RETRACTED (UNDELIVERED_SCOPE, same key) and the answer is not released (503);
+        a retracted request is never answered. A record already there (an earlier delivery of the same answer: a
+        same-key re-send) is kept; one for another answer refuses (409, no decision). A store failure answers nothing
+        (503). Crash between the record and the answer: the record stands (an answer handed to the transport can be
+        lost too); crash before it: no record, the release is superseded once DUE (fail closed)."""
+        answer = reply.body if isinstance(reply.body, Mapping) else None
+        if reply.status != 200 or answer is None or answer.get("decision") in (None, "DENY") \
+                or not isinstance(body, Mapping) or not isinstance(body.get("idempotency_key"), str):
+            return
+        key = body["idempotency_key"]
+        record = {"status": 200, "decision_id": answer.get("decision_id"), "decision": answer.get("decision"),
+                  "decision_digest": record_digest(answer)}
+        digest = record_digest(record)
+        try:
+            with self._store.transaction() as uow:
+                if uow.idempotency.get(UNDELIVERED_SCOPE.format(run=run_id), key) is not None:
+                    raise Unavailable("the request's answer was retracted (its delivery record committed past the "
+                                      "server's budget): it is never answered (K1 s2, fail closed)",
+                                      decision_id=answer.get("decision_id"))
+                prior = uow.idempotency.get(DELIVERED_SCOPE.format(run=run_id), key)
+                if prior is not None:
+                    if prior.request_digest != digest:
+                        raise Conflict("permission: another answer of the request was delivered: this one is not "
+                                       "answered", reason=REQUEST_REFUSED, decision_id=answer.get("decision_id"))
+                    return                          # delivered before (a same-key re-send of the same answer)
+                self._in_budget_reply(reply)        # the last step before the record's COMMIT
+                uow.idempotency.put(DELIVERED_SCOPE.format(run=run_id), key, digest, record)
+        except AsmhError:
+            raise
+        except Exception as e:                      # noqa: BLE001 - no delivery record: nothing is answered
+            raise Unavailable(f"the answer's delivery record could not be written ({type(e).__name__}): it is not "
+                              f"answered (the runtime fails closed)", decision_id=answer.get("decision_id")) from e
+        try:
+            self._in_budget_reply(reply)
+        except Unavailable:
+            retraction = {"decision_id": answer.get("decision_id"), "decision_digest": record["decision_digest"],
+                          "reason": "delivery record committed past the server's budget"}
+            try:
+                with self._store.transaction() as uow:
+                    uow.idempotency.put(UNDELIVERED_SCOPE.format(run=run_id), key, record_digest(retraction),
+                                        retraction)
+            except Exception as e:                  # noqa: BLE001 - named residual: the record stands unretracted
+                _LOG.error("permission %s: the delivery record committed past the budget could not be retracted "
+                           "(%s): the engine may take the unanswered %s for a delivered one", key, e,
+                           answer.get("decision"))
+            raise
 
     def _handle(self, endpoint, run_id, token, idem_header, body) -> Reply:
         op = OP_BY_ENDPOINT.get(endpoint)
@@ -303,14 +388,14 @@ class RunEndpoints:
         """The stored answer of an already applied delivery (step 6). Checkpoint 29 (review R1, CP27-01 class): a
         stored permission answer that AUTHORIZES something (200 with a decision other than DENY: ALLOW, MODIFY, ASK,
         DEFER) is replayed only when the run's CURRENT admission still holds and the decision log settled exactly that
-        decision for the request (`_replay_refusal`); otherwise the request gets NO decision (409 REQUEST_REFUSED, the
+        decision for the request (`_authorization_refusal`); otherwise the request gets NO decision (409 REQUEST_REFUSED, the
         shim fails closed: K1 s2) and nothing is logged, settled or executed for it. Was: replayed before anything was
         checked, so an ALLOW whose answer was lost was answered again after the data admission was revoked."""
         reply = Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
         if endpoint != "permission" or reply.status != 200 or not isinstance(reply.body, Mapping) \
                 or reply.body.get("decision") == "DENY":
             return reply                    # a DENY or a refusal authorizes nothing; other endpoints: no authority
-        why = self._replay_refusal(run, body, reply.body) or self._stored_window_refusal(prior.response)
+        why = self._stored_window_refusal(prior.response) or self._authorization_refusal(run.run_id, body, reply.body)
         if why is not None:
             raise Conflict(f"permission: the request's stored {reply.body.get('decision')} is not answered: {why}",
                            reason=REQUEST_REFUSED, decision_id=reply.body.get("decision_id"))
@@ -336,38 +421,68 @@ class RunEndpoints:
                     f"receipt): no K1 caller can act on an answer now (K1 s2, fail closed)")
         return None
 
-    def _answer_window_refusal(self, run: RunView, body: Mapping[str, Any], decision: Mapping[str, Any]) -> str | None:
-        """Why the settling decider's non-DENY `decision` may not be answered now (it is not the request's
-        authoritative outcome, or the request's answer window counted from its first receipt has passed: the engine
-        replays an earlier delivery's released decision for a re-send), or None. A settling decider without the
-        check refuses (fail closed); a failing check refuses."""
-        if decision.get("decision") == "DENY" or getattr(self._policy, "settles", False) is not True:
-            return None
-        check = getattr(self._policy, "answer_refusal", None)
-        if not callable(check):
-            return "the decider offers no answer check (fail closed)"
-        key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
-        try:
-            why = check(run, dict(body), request_key=key, answered=dict(decision), grace_s=self._settle_wait)
-        except Exception as e:                      # noqa: BLE001 - a check that cannot be made refuses the answer
-            return f"the answer check failed ({type(e).__name__}: {e})"
-        return None if why is None else str(why)
+    def _budget_end(self) -> float:
+        """The end of this request's server budget (D3): its receipt plus the window and the settlement bound."""
+        start = getattr(self._received, "t", None) or time.perf_counter()
+        return start + self._permission_timeout + self._settle_wait
 
-    def _replay_refusal(self, run: RunView, body: Mapping[str, Any], answered: Mapping[str, Any]) -> str | None:
-        """Why a stored affirmative permission answer may not be replayed now, or None. A settling decider (one with
-        the decision log) must offer `replay_refusal(run, request, request_key=..., answered=...)`; one that does not
-        refuses every replay (fail closed). A decider without a log has no admission to re-check (as before)."""
-        check = getattr(self._policy, "replay_refusal", None)
-        if not callable(check):
-            if getattr(self._policy, "settles", False) is True:
-                return "the decider offers no replay check (fail closed)"
+    def _authorization_refusal(self, run_id: str, body: Mapping[str, Any], decision: Mapping[str, Any], *,
+                               budget_end: float | None = None) -> str | None:
+        """Checkpoint 30 (review R1a, CP27-03 / CP26-02 class): THE final authorization check of a non-DENY permission
+        answer (ALLOW, MODIFY, ASK, DEFER), used by EVERY path that delivers one to the run: the fresh decision, the
+        decision `settle` returns after the window passed or the decision failed (the cache-loss / log-settlement
+        fallback), a stored reply (cache hit, a lost transaction race, Conflict recovery: `_replay`), each before the
+        reply is cached, and once more after the cache commit as the last step before the answer leaves
+        (`_release_check`). Why `decision` may not be answered now, or None (a DENY authorizes nothing: None).
+
+        Checked NOW, against committed state, never against what was true when the decision was taken: (1) the run's
+        CURRENT lease (the run directory's view re-read: the lease id and fencing token the request names, not revoked,
+        not expired); (2) the decider's `replay_refusal` (RunPermissionDecider: the run's current data admission,
+        CR-0029; its run admission barrier, stop record and rejection limit; and the decision log: the request's
+        settled, released, not superseded decision inside its answer window). A settling decider without the check
+        refuses (fail closed); a decider without a log has none (lease only, as before). Was (R1a): the first-response
+        and fallback paths asked the decision log only (`answer_refusal`), so `settle`'s logged ALLOW of a re-send whose
+        reply was lost was answered after the run's admission was revoked.
+
+        Bounded by the server's budget (D3: a hung port must not hang the answer): the check runs on the endpoint's
+        pool and one not finished by `budget_end` (or with no budget left) raises Unavailable (503, nothing answered:
+        the runtime fails closed and re-sends the same key), as `_in_budget` does; a check that fails refuses."""
+        if not isinstance(decision, Mapping) or decision.get("decision") == "DENY":
             return None
-        key = f"b2:{run.run_id}:permission:{body['idempotency_key']}"
+        check = getattr(self._policy, "replay_refusal", None)
+        if not callable(check) and getattr(self._policy, "settles", False) is True:
+            return "the decider offers no authorization check (fail closed)"
+        key = f"b2:{run_id}:permission:{body['idempotency_key']}"
+        answered, request = dict(decision), dict(body)
+
+        def final() -> str | None:
+            current = self._runs.view(run_id)
+            if current is None:
+                return "the run is no longer known (fail closed)"
+            problem = self._lease_problem(current, request)
+            if problem is not None:
+                return f"the run's lease is no longer current ({problem})"
+            if not callable(check):
+                return None
+            why = check(current, request, request_key=key, answered=answered, grace_s=self._settle_wait)
+            return None if why is None else str(why)
+
+        end = self._budget_end() if budget_end is None else budget_end
+        left = end - time.perf_counter()
+        if left <= 0:
+            raise Unavailable("the request's answer was ready only after the server's permission budget: it is not "
+                              "answered (the runtime fails closed; NFR-PF-01, K1 s2)",
+                              decision_id=decision.get("decision_id"))
+        fut = self._pool.submit(final)
         try:
-            why = check(run, dict(body), request_key=key, answered=dict(answered), grace_s=self._settle_wait)
-        except Exception as e:                      # noqa: BLE001 - a check that cannot be made refuses the replay
-            return f"the replay check failed ({type(e).__name__}: {e})"
-        return None if why is None else str(why)
+            return fut.result(timeout=left)
+        except concurrent.futures.TimeoutError:
+            fut.cancel()
+            raise Unavailable("the final authorization check did not finish inside the server's permission budget: "
+                              "nothing is answered (the runtime fails closed; K1 s2)",
+                              decision_id=decision.get("decision_id")) from None
+        except Exception as e:                      # noqa: BLE001 - a check that cannot be made refuses the answer
+            return f"the authorization check failed ({type(e).__name__}: {e})"
 
     # -------------------------------------------------------------------------------------------------- checks
     @staticmethod
@@ -386,6 +501,12 @@ class RunEndpoints:
     # ------------------------------------------------------------------------------------------------- effects
     def _effect(self, endpoint, uow, run: RunView, body, decision, pre=None) -> Reply:
         if endpoint == "heartbeat":
+            if isinstance(pre, Mapping) and pre.get("status") == "REVOKED":
+                # checkpoint 30 (CP26-02 / CR-0029): the sink refused the renewal (the run's current data admission
+                # does not hold): REVOKED, K1 s5, the shim stops the runtime; nothing was renewed
+                ack = {"run_id": run.run_id, "status": "REVOKED"}
+                validate_message("runtime/heartbeat-ack", ack)
+                return Reply(200, ack)
             self._sink.heartbeat(uow, run, body)
             expires = pre["expires_at"] if isinstance(pre, Mapping) and "expires_at" in pre else run.expires_at
             ack = {"run_id": run.run_id, "status": "OK", "expires_at": rfc3339(expires)}   # the renewed expiry
@@ -476,20 +597,23 @@ class RunEndpoints:
             elif decision["params_digest"] != body["params_digest"]:
                 cause = "endpoint_decision_for_other_params"
             else:
-                return self._in_budget(self._answerable(run, body, decision), budget_end)
+                return self._in_budget(self._answerable(run, body, decision, budget_end=budget_end), budget_end)
         settled = dict(self._policy.settle(run, dict(body), request_key=key, cause=cause,
                                            latency_ms=(time.perf_counter() - start) * 1000,
                                            wait_s=max(0.0, budget_end - time.perf_counter())))
         if message_issues("policy/decision", settled) or settled["params_digest"] != body["params_digest"]:
             raise Unavailable("the request's settled decision is not a decision for it (nothing is answered)")
-        return self._in_budget(self._answerable(run, body, settled), budget_end)
+        return self._in_budget(self._answerable(run, body, settled, budget_end=budget_end), budget_end)
 
-    def _answerable(self, run: RunView, body: Mapping[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
+    def _answerable(self, run: RunView, body: Mapping[str, Any], decision: dict[str, Any], *,
+                    budget_end: float | None = None) -> dict[str, Any]:
         """Checkpoint 29 cold review P1-1: a non-DENY is answered only as the request's authoritative outcome inside
-        its answer window from its FIRST receipt (`_answer_window_refusal`); otherwise 409 REQUEST_REFUSED, no
-        decision. Was: a re-send after the window (the reply lost, or answered 503 past the budget) got the request's
-        released ALLOW replayed by the engine inside the re-send's own budget."""
-        why = self._answer_window_refusal(run, body, decision)
+        its answer window from its FIRST receipt; otherwise 409 REQUEST_REFUSED, no decision. Was: a re-send after the
+        window (the reply lost, or answered 503 past the budget) got the request's released ALLOW replayed by the
+        engine inside the re-send's own budget. Checkpoint 30 (review R1a): the check is THE final authorization check
+        (`_authorization_refusal`: the run's current lease, data admission and run barrier, then the decision log), for
+        the fresh decision and for `settle`'s alike. Was: the decision log only."""
+        why = self._authorization_refusal(run.run_id, body, decision, budget_end=budget_end)
         if why is not None:
             raise Conflict(f"permission: the request's {decision.get('decision')} is not answered: {why}",
                            reason=REQUEST_REFUSED, decision_id=decision.get("decision_id"))

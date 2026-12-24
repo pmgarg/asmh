@@ -1,6 +1,6 @@
 """K2 state-machine model (S0.1.3). Loads the normative K2 YAML (verbatim copy of the baseline in
 asmh/core/contracts/state-machines.yaml) with the owner-approved change-request overlays (K2_OVERLAYS: CR-0027, the
-rejection limit named as a T07 cause) into immutable typed records and answers the structural question the
+rejection limit named as a T07 cause; CR-0042, owner decision 7, the T16 consultation clause) into immutable typed records and answers the structural question the
 transition algorithm asks first (LLD C02.2: `cur.state not in t.from -> Conflict`).
 
 Guards, couplings, effects and the atomic transition algorithm are phase 1 work (E1.1, E1.16); this module never
@@ -130,7 +130,9 @@ def parse(doc: dict) -> K2Model:
 # Approved change-request overlays on K2 (normative copies beside their CR records in governance/change-requests/;
 # runtime copies in asmh/core/overlays/, byte-identical, checked by tests). The
 # baseline copy asmh/core/contracts/state-machines.yaml stays byte-identical to design/baseline/05-contracts/.
-K2_OVERLAYS = ("CR-0027.k2-t07-rejection-limit.yaml",)
+K2_OVERLAYS = ("CR-0027.k2-t07-rejection-limit.yaml",
+               # owner decision 7 (2026-12-23): T16 replans a requirement misunderstanding only after its consultation
+               "CR-0042.k2-t16-consultation-before-replan.json")
 
 
 def _alternatives(trigger: str) -> list[str]:
@@ -141,26 +143,47 @@ def _alternatives(trigger: str) -> list[str]:
     return [p for p in parts + [a.strip() for a in body.split("|")] if p]
 
 
+def _one_row(doc: dict, entry: dict, name: str) -> dict:
+    spec = doc.get(entry["machine"])
+    rows = [t for t in (spec or {}).get("transitions", []) if t.get("id") == entry["id"]]
+    if len(rows) != 1:
+        raise ValueError(f"{name}: {entry['machine']}.{entry['id']} is not a K2 transition")
+    return rows[0]
+
+
 def apply_overlay(doc: dict, overlay: dict, *, name: str = "overlay") -> dict:
     """Apply one approved K2 overlay to the raw K2 document `doc` (in place; returned). Fail closed (ValueError): the
     overlay must name the K2 version it applies to; each `replace_trigger` entry names an existing transition of its
     machine whose CURRENT trigger text equals `from` exactly, and `to` keeps every alternative of `from` in order
-    (it may only add causes). Nothing else of K2 can be changed by an overlay."""
+    (it may only add causes); each `narrow_guard` entry (CR-0042) names an existing transition whose CURRENT guard
+    text equals `from` exactly and appends a non-empty clause starting with "; " to it (text only: it may only state a
+    further condition; the predicates in `pre` stay as they are). An optional `note` documents the overlay. Nothing
+    else of K2 can be changed by an overlay."""
     if not isinstance(overlay, dict) or not isinstance(overlay.get("cr"), str):
         raise ValueError(f"{name}: not a K2 change-request overlay")
     if overlay.get("applies_to") != f"state-machines.yaml {doc.get('version')}":
         raise ValueError(f"{name}: applies to {overlay.get('applies_to')!r}, not state-machines.yaml "
                          f"{doc.get('version')}")
-    if set(overlay) - {"cr", "applies_to", "replace_trigger"} or not overlay.get("replace_trigger"):
-        raise ValueError(f"{name}: an overlay may only replace trigger texts")
-    for entry in overlay["replace_trigger"]:
+    if set(overlay) - {"cr", "applies_to", "replace_trigger", "narrow_guard", "note"} or not (
+            overlay.get("replace_trigger") or overlay.get("narrow_guard")):
+        raise ValueError(f"{name}: an overlay may only replace trigger texts or narrow guard texts")
+    if "note" in overlay and not isinstance(overlay["note"], str):
+        raise ValueError(f"{name}: malformed note")
+    for entry in overlay.get("narrow_guard") or []:
+        if not isinstance(entry, dict) or set(entry) != {"machine", "id", "from", "append"} or \
+                not all(isinstance(entry[k], str) and entry[k] for k in entry) or \
+                not entry["append"].startswith("; ") or len(entry["append"].strip("; ")) == 0:
+            raise ValueError(f"{name}: malformed narrow_guard entry {entry!r}")
+        row = _one_row(doc, entry, name)
+        if row.get("guard") != entry["from"]:
+            raise ValueError(f"{name}: {entry['id']} guard is {row.get('guard')!r}, not the overlay's `from` (stale or "
+                             f"misapplied overlay)")
+        row["guard"] = entry["from"] + entry["append"]
+    for entry in overlay.get("replace_trigger") or []:
         if not isinstance(entry, dict) or set(entry) != {"machine", "id", "from", "to"} or \
                 not all(isinstance(entry[k], str) and entry[k] for k in entry):
             raise ValueError(f"{name}: malformed replace_trigger entry {entry!r}")
-        spec = doc.get(entry["machine"])
-        rows = [t for t in (spec or {}).get("transitions", []) if t.get("id") == entry["id"]]
-        if len(rows) != 1:
-            raise ValueError(f"{name}: {entry['machine']}.{entry['id']} is not a K2 transition")
+        rows = [_one_row(doc, entry, name)]
         if rows[0].get("trigger") != entry["from"]:
             raise ValueError(f"{name}: {entry['id']} trigger is {rows[0].get('trigger')!r}, not the overlay's "
                              f"`from` (stale or misapplied overlay)")

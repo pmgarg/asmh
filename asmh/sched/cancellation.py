@@ -19,7 +19,8 @@ its run, never around it (INV-05, INV-12):
   recorded once whoever wins). T19 couples. A failing port leaves the run CANCELLING with the lease already revoked
   and is retried on the next tick.
 * VERIFYING: the COMPLETED run stays; `stop_verification(task_id, run_id)` (D's VerificationController.stop) records
-  the stop of this run's verification job, then T19 (guard run_cancelled checks the stop).
+  the stop of this run's verification job, then T19 (guard run_cancelled checks the stop and, since checkpoint 30, its
+  provenance: a stop on the task that is not the controller's own record of the current run is never relied on).
 
 * a run left CANCELLING by its task's own exit (K2 R09 coupled to T10 or T20: the task is FAILED_TERMINAL or
   INVALIDATED and no longer holds the run; checkpoint 26, CR-0027 T10 fail-safe of the rejection limit): normally the
@@ -37,7 +38,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Callable
 
-from asmh.core.api import Command, Conflict, PreconditionFailed, TransitionEngine, thaw
+from asmh.core.api import Command, Conflict, PreconditionFailed, ReadView, TransitionEngine, thaw
+from asmh.sched.task_effects import verification_stop_problem
 
 RUN_CANCEL_RECORD = "run_cancel"     # record:run_cancel, id = run id: the deadline of a run its task no longer holds
 
@@ -148,8 +150,13 @@ class CancellationController:
         if t is None or t.state not in HOLDS_LEASE:
             return
         if t.state == "VERIFYING":
-            stop = t.data.get("verification_stop")
-            if not stop and self._stop_verification is not None and r is not None:
+            # checkpoint 30 (E02/E04): a stop already on the task is relied on only when it is the verification
+            # controller's own record of the current run (the T19 guard's own check); any other value (another
+            # writer's, a stale run's, an altered one) never short-cuts the stop: the controller stops the job and
+            # records its own stop first
+            with self.engine.store.read() as u:
+                why = verification_stop_problem(ReadView(u), u.projections.get("task", task_id))
+            if why and self._stop_verification is not None and r is not None:
                 self._stop_verification(task_id, r.entity_id)
             if self._task_t19(task_id):
                 out["T19"].append(task_id)

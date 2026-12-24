@@ -8,7 +8,14 @@ the committed, hash-chained records that the enforcing components wrote while th
   carry the ``enforcement`` block the engine logs (deny floor ``passed``/``denied``/``not_reached``); every decision
   that let an action through (anything but DENY) must have passed the deny floor and been answered by a bundle that
   was activated in the durable bundle high water (``record:policy_bundle_high_water``, i.e. signature-verified and
-  mandatory-suite-checked at load). A run with no decision shows no enforcement.
+  mandatory-suite-checked at load). A run with no decision shows no enforcement. Checkpoint 30 (checkpoint 29 review
+  R2b, K6 s4/s5, CR-0033): the raw records are read through the policy module's shared semantic resolver
+  (asmh.policy.settled): a record superseded by its platform DENY (or never released) is a provisional record, not a
+  decision; only FINAL decisions are counted (`decisions`, `let_through`), platform fail-closed DENYs separately from
+  counted DENYs, and the raw records stay listed as diagnostics (`events`). Every non-DENY record that is not
+  superseded by the engine's TRUSTED platform DENY is still checked against the floor, the decision point and the
+  activated bundles (a forged or unverifiable supersession never hides an ALLOW from the audit), and an unverifiable
+  supersession is itself a problem (the control is not observed).
 * ``sandbox``: the run's ``record:run_isolation`` written by ``asmh-sandbox-manager`` (B's microVM runtime),
   ``EXITED``, pinned Firecracker and kernel, identity digest recomputing, no network device
   (``agent_vm.isolation_problems``).
@@ -75,21 +82,42 @@ def _isolation(engine: Any, run_ids: set[str]) -> dict[str, tuple[dict | None, l
     return out
 
 
-def _policy(decisions: list[Any], activated: set[str]) -> tuple[dict, list[str]]:
+def _policy(decisions: list[Any], activated: set[str], view: Any = None,
+            settled: list[Any] | None = None) -> tuple[dict, list[str]]:
+    """The run's policy-floor evidence from its raw `policy.decided` records `decisions`, read as settled decisions
+    (`settled`: their labels from asmh.policy.settled, made from `view`, the reader's store transaction, when not
+    given; without a view nothing is proven: no release, no trusted supersession)."""
     probs: list[str] = []
     if not decisions:
         return {"decisions": 0}, ["no policy decision was logged for the run"]
+    if settled is None:
+        from asmh.policy.api import settle_decisions      # asmh.policy imports asmh.security.api: import late
+        settled = settle_decisions(view, decisions)
+    by_event = {d.event_id: d for d in settled}
     digests: set[str] = set()
-    let_through = 0
+    let_through = denials = platform = 0
     for ev in decisions:
         p = ev.payload or {}
+        d = by_event.get(str(getattr(ev, "id", "")))
         enf = p.get("enforcement")
         if not isinstance(enf, Mapping):
             probs.append(f"decision {ev.subject_id} records no enforcement")
             continue
-        if p.get("decision") == "DENY":
+        if d is None or (d.final and p.get("decision") == "DENY"):
+            if d is not None:
+                platform, denials = platform + int(d.platform), denials + int(d.counted)
+                if "supersedes" in p and d.supersedes is None:
+                    probs.append(f"decision {ev.subject_id} claims to supersede a decision but is not the engine's "
+                                 "trusted platform DENY bound to it (unverifiable supersession)")
             continue
-        let_through += 1
+        if p.get("decision") == "DENY" or (d.status == "superseded" and d.by_trusted):
+            continue                                       # superseded by the engine's platform DENY: no decision
+        if d.claimed_by is not None or d.status == "superseded":
+            probs.append(f"decision {ev.subject_id} has a record under its superseding decision id that is not the "
+                         "engine's trusted platform DENY bound to it (unverifiable supersession)")
+        if d.let_through:
+            let_through += 1
+            digests.add(str(p.get("bundle_digest")))
         if enf.get("deny_floor") != "passed":
             probs.append(f"decision {ev.subject_id} let an action through without passing the deny floor")
         if not enf.get("pdp"):
@@ -97,8 +125,14 @@ def _policy(decisions: list[Any], activated: set[str]) -> tuple[dict, list[str]]
         if p.get("bundle_digest") not in activated:
             probs.append(f"decision {ev.subject_id} was answered by bundle {p.get('bundle_digest')} that was never "
                          "activated over the durable high water")
-        digests.add(str(p.get("bundle_digest")))
-    return {"decisions": len(decisions), "let_through": let_through, "bundle_digests": sorted(digests),
+    final = [d for d in settled if d.final]
+    if not final:
+        probs.append("no policy decision of the run is final (every record is superseded or unresolved)")
+    return {"decisions": len(final), "let_through": let_through, "denials": denials, "platform_denials": platform,
+            "bundle_digests": sorted(digests), "final_events": [d.event_id for d in final],
+            "platform_decisions": [d.decision_id for d in final if d.platform],
+            "superseded": [d.decision_id for d in settled if d.status == "superseded"],
+            "unresolved": [d.decision_id for d in settled if d.status == "unresolved"],
             "events": [ev.id for ev in decisions]}, probs
 
 
@@ -111,11 +145,17 @@ def observed_controls(engine: Any, run_ids: Iterable[str], *, protected_roots: I
     protected, secrets = sorted(set(protected_roots)), sorted(set(secret_paths))
     activated = activated_bundles(engine)
     decisions: dict[str, list[Any]] = {r: [] for r in runs}
-    for ev in _events(engine):
-        if ev.type == "policy.decided":
-            rid = (ev.payload or {}).get("run_id")
-            if rid in decisions:
-                decisions[rid].append(ev)
+    settled: dict[str, list[Any]] = {}
+    from asmh.policy.api import settle_decisions          # asmh.policy imports asmh.security.api: import late
+    store = getattr(engine, "store", engine)
+    with store.read() as u:                                # one snapshot: the records and their settlement
+        for ev in u.events.since(0):
+            if ev.type == "policy.decided":
+                rid = (ev.payload or {}).get("run_id")
+                if rid in decisions:
+                    decisions[rid].append(ev)
+        for r in runs:
+            settled[r] = settle_decisions(u, decisions[r])
     iso = _isolation(engine, set(runs))
     out: dict[str, dict[str, Any]] = {}
     for r in runs:
@@ -132,7 +172,7 @@ def observed_controls(engine: Any, run_ids: Iterable[str], *, protected_roots: I
             if not roots:
                 return [f"no {what} inventory was given (fail closed)"]
             return base + [x for root in roots for x in exposure_problems(exposed, root)]
-        pol_ev, pol_probs = _policy(decisions[r], activated)
+        pol_ev, pol_probs = _policy(decisions[r], activated, settled=settled[r])
         iso_ev = {"record": f"{ISOLATION_TYPE}/{r}", "identity_digest": (rec or {}).get("identity_digest"),
                   "exposed_host_paths": exposed}
         out[r] = {"policy_floor": {"evidence": pol_ev, "problems": pol_probs},

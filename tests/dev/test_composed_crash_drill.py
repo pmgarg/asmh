@@ -255,7 +255,7 @@ def test_composed_kill_9_drill_recovers_without_divergence(tmp_path):
         results = list(pool.map(lambda k: drill(tmp_path, k), points))
     report = [{**r, "point": names[r["kill_at"] - 1]} for r in results]
     bad = [r for r in report if r["problems"]]
-    assert not bad, json.dumps(bad, indent=1)
+    assert not bad, json.dumps(bad, indent=1)  # AT-FR-CP-05: POSITIVE composed-kill-9-drill-no-divergence-and-nothing-stuck
     assert {"txn.before_commit", "txn.after_commit"} <= {r["point"] for r in report}
     if os.environ.get("ASMH_CRASH_REPORT"):
         with open(os.environ["ASMH_CRASH_REPORT"], "a") as f:

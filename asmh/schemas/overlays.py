@@ -1,4 +1,4 @@
-"""Approved K5 schema overlays (CR-0005; CR-0028 patch overlay, below). The frozen K5 files are never edited: an overlay derives a new, separately
+"""Approved K5 schema overlays (CR-0005; CR-0028 patch overlay and the owner decision 4 patch-overlay set, below). The frozen K5 files are never edited: an overlay derives a new, separately
 versioned schema (its own $id and schema_version) from a frozen base schema, so a document is valid either against the
 frozen schema or against the overlay, never ambiguously against both. The overlay descriptor in
 asmh/schemas/overlays/ is a byte-identical copy of design/overlays/ (checked by tests)."""
@@ -19,6 +19,15 @@ APPROVED_SCHEMA_OVERLAYS = ("CR-0005.eval-manifest-public-dev.json",)
 # text it changes (`replace` carries the exact `from`; `add` never overwrites; `append` never repeats), so an overlay
 # applied to a base that has moved fails closed instead of silently deriving another schema.
 APPROVED_PATCH_OVERLAYS = ("CR-0028.usage-record-settlement.overlay.json",)
+# Owner decision 4 (2026-12-23, decision list 1-11: approve cp24-CR-DRAFT-DT-01 item 1 option A plus item 2; CR record
+# CR-0039 on the governance branch): a patch-overlay SET, one file with two patches on frozen K5 entities, each applied
+# exactly like a single patch overlay. 1. entities/execution-run: runtime, model, policy_bundle, config_digest and
+# context_bundle_digest are required once the run has started (RUNNING, SUSPENDED, RESUMING, COMPLETED), not before.
+# 2. entities/approval: a waiver DENIED by the fixed rule (K2 W02 rule.non_waivable) records `denial_rule` instead of a
+# human approver. The engine validates execution runs, approvals and waivers against the derived schemas
+# (asmh.core.entities ENTITY_OVERLAY_SCHEMAS).
+APPROVED_PATCH_OVERLAY_SETS = ("CR-0039.k5-required-when.json",)
+SET_FIELDS = {"cr", "status", "patches"}
 PATCH_FIELDS = {"cr", "status", "base_schema", "base_id", "overlay_key", "overlay_id", "operations"}
 FIELDS = {"cr", "status", "base_schema", "overlay_key", "overlay_id", "schema_version", "add_set_values",
           "add_properties", "rules"}
@@ -51,6 +60,21 @@ def derive(base: dict, ov: dict) -> dict:
 def read_core_overlay(name: str) -> dict:
     """An approved patch overlay's runtime copy (asmh/core/overlays/<name>)."""
     return json.loads(resources.files("asmh.core").joinpath("overlays", name).read_text(encoding="utf-8"))
+
+
+def core_overlay_patches(name: str) -> list[dict]:
+    """The patches of an approved patch-overlay set (asmh/core/overlays/<name>), each a single patch overlay (its
+    set's `cr` and `status` with its own base, key, id and operations). Fail closed on any other shape."""
+    ov = read_core_overlay(name)
+    if not isinstance(ov, dict) or set(ov) != SET_FIELDS or not isinstance(ov.get("patches"), list) \
+            or not ov["patches"]:
+        raise ValidationError(f"overlay set {name}: not a K5 patch-overlay set")
+    out = []
+    for p in ov["patches"]:
+        if not isinstance(p, dict) or set(p) != PATCH_FIELDS - {"cr", "status"}:
+            raise ValidationError(f"overlay set {ov.get('cr')}: a patch with unexpected or missing fields")
+        out.append({"cr": ov["cr"], "status": ov["status"], **p})
+    return out
 
 
 def _pointer(path: str) -> list[str]:
@@ -119,4 +143,9 @@ def k5_with_overlays() -> SchemaSet:
         if ov["overlay_key"] in files:
             raise ValidationError(f"overlay {ov['cr']}: key {ov['overlay_key']} collides with a K5 schema")
         files[ov["overlay_key"]] = apply_schema_patch(files[ov["base_schema"]], ov)
+    for name in APPROVED_PATCH_OVERLAY_SETS:
+        for ov in core_overlay_patches(name):
+            if ov["overlay_key"] in files:
+                raise ValidationError(f"overlay {ov['cr']}: key {ov['overlay_key']} collides with a K5 schema")
+            files[ov["overlay_key"]] = apply_schema_patch(files[ov["base_schema"]], ov)
     return SchemaSet(files)

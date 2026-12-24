@@ -8,16 +8,16 @@
  "bad_holds": [],
  "classes": {
   "BLOCKED_ON_OWNER": 1,
-  "CANDIDATE_READY": 92,
-  "INCOMPLETE": 8,
+  "CANDIDATE_READY": 93,
+  "INCOMPLETE": 7,
   "UNVERIFIED": 4
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 3,
-  "COMPOSED_EVIDENCED": 62,
+  "COMPOSED_EVIDENCED": 64,
   "EXECUTION_EVIDENCED": 23,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 15
+  "OPEN_INTEGRATION": 13
  },
  "rows": [
   {
@@ -4769,7 +4769,10 @@
     "asmh/sched/integration/plane.py"
    ],
    "production_path": [
-    "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
+    "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']",
+    "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12"
    ],
    "tests": [
     "tests/dev/test_verify_mutation.py::test_strong_suite_passes_level_3_and_level_4_routes_to_human_review",
@@ -4780,24 +4783,28 @@
     "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed",
     "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates",
     "tests/dev/test_cp19_level1_own_tests.py::test_every_level_1_check_that_does_not_pass_is_a_gap_and_only_fail_or_error_routes_to_repair",
-    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair"
+    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+    "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12"
    ],
-   "evidence_scope": null,
-   "ledger_status": "IN_PROGRESS",
+   "evidence_scope": "INTEGRATED",
+   "ledger_status": "CANDIDATE_READY",
    "builder_holds": [],
    "candidate": {
-    "branch": "phase1/ws-d-batch-17"
+    "branch": "phase1/ws-d-batch-17",
+    "commit": "0ae55d65455aa42d72394506cffd8f6e5c4e3de9",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/51508850031"
    },
    "open_integration": [],
    "limitations": null,
-   "class": "INCOMPLETE",
-   "class_reasons": [
-    "ledger status IN_PROGRESS; depends on a phase 4 capability (read the note)"
-   ],
+   "class": "CANDIDATE_READY",
+   "class_reasons": [],
    "evidence_kinds": {
     "COMPONENT": [
      "tests/dev/test_cp19_level1_own_tests.py::test_every_level_1_check_that_does_not_pass_is_a_gap_and_only_fail_or_error_routes_to_repair",
      "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12",
      "tests/dev/test_verify_mutation.py::test_data_can_only_raise_the_mutation_threshold",
      "tests/dev/test_verify_mutation.py::test_every_operator_is_generated_and_each_mutant_changes_one_site",
      "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed",
@@ -4807,7 +4814,10 @@
      "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates"
     ],
     "COMPOSED": [
-     "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
+     "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']",
+     "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_07_a_low_risk_build_task_shows_levels_1_and_2_and_its_affected_set_run",
+     "tests/dev/test_cp30_at_d1.py::test_at_fr_vr_05_a_high_risk_task_selects_levels_3_and_4_and_a_failing_level_3_refuses_t12"
     ]
    },
    "evidence_readiness": "COMPOSED_EVIDENCED"
@@ -4950,6 +4960,7 @@
     "asmh/gates/evaluator.py"
    ],
    "production_path": [
+    "['tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes']",
     "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (ControlPlane.rubric_scorer over StoreHeldEvidence on B's signed evidence store)",
     "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (proposal_pipeline scorer_of/judge_job_of; API verification_decision -> human_decide -> record_scope_review)",
     "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
@@ -4981,13 +4992,10 @@
     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
    },
-   "open_integration": [
-    "derivation_scope rubric items are an owner decision (ControlPlane.rubric_of refuses every rubric_score.submit until set); the 'fails the gate' clause is release-bound (cp23-CR-DRAFT-D-release-bound-gate-items)"
-   ],
+   "open_integration": [],
    "limitations": "Component evidence only. Not on a production path in phase 1: StoreHeldEvidence is not composed into a rubric scorer and rubric_score.submit is not routed to RubricScorer.submit by A's proposal pipeline; every phase 1 score routes to HUMAN_REVIEW because calibrated_judge is a phase 4 capability (S1.17.13). Both integration items stay open.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -5009,6 +5017,7 @@
      "tests/dev/test_rubrics.py::test_wrong_candidate_evidence_sharing_the_criterion_is_not_citable"
     ],
     "COMPOSED": [
+     "['tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_passing_all_four_items_goes_to_its_scope_review', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_a_derived_requirement_failing_one_item_is_refused', 'tests/dev/test_cp30_vr17_rubric.py::test_at_fr_vr_17_no_review_can_pass_a_failed_item_and_q06_recomputes']",
      "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (ControlPlane.rubric_scorer over StoreHeldEvidence on B's signed evidence store)",
      "cp24 round 3 (y3): tests/dev/test_at_rubric_composed.py (proposal_pipeline scorer_of/judge_job_of; API verification_decision -> human_decide -> record_scope_review)",
      "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
@@ -5016,7 +5025,7 @@
      "tests/dev/test_at_rubric_composed.py::test_fr_vr_17_without_the_owner_rubric_every_score_is_refused"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.9.9",
@@ -7937,6 +7946,7 @@
     "asmh/verify/test_plan.py"
    ],
    "production_path": [
+    "['tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped']",
     "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
     "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24, ea53945: the verification plane builds the release-scope test plan from B's RiskRegister entries)",
     "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24: APPROVED NON_FUNCTIONAL requirements from asmh.req with their ISO/IEC 25010 characteristic and measurable target; an unmeasurable NFR refuses the plan)"
@@ -7959,13 +7969,10 @@
     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
    },
-   "open_integration": [
-    "profile gate items fed by profile_gate_evidence_outcomes in gate.evaluate; browser/load environments reported by the runner"
-   ],
+   "open_integration": [],
    "limitations": "cp24: the test plan is built on the composed path (risks, NFRs, active profile, reported environments); the profile gate items stay open (release-bound CR).",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -7980,12 +7987,13 @@
      "tests/dev/test_test_plan.py::test_risk_based_levels_techniques_and_exit_criteria"
     ],
     "COMPOSED": [
+     "['tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped']",
      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24, ea53945: the verification plane builds the release-scope test plan from B's RiskRegister entries)",
      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped, tests/dev/test_at_verify_compose.py::test_fr_vr_29_plan_inputs_trust_anchors (cp24: APPROVED NON_FUNCTIONAL requirements from asmh.req with their ISO/IEC 25010 characteristic and measurable target; an unmeasurable NFR refuses the plan)"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.17.7",

@@ -151,10 +151,49 @@ class ContainerAdapter(AdapterBase):
         name = self.rt.name_for(rid)
         if self.rt.exists(name):                   # a previous delivery already started it: the ack is the same
             return
+        if store is None and request.get("mode") == "RESTART" and request.get("checkpoint") is not None:
+            # K1 s4: a RESTART with a checkpoint boots on that checkpoint's work tree (a RESTART without one, seq 0,
+            # starts on the task's tree as it is)
+            self._restore_checkpoint(self.workspace(wsreq["ref"]), (request["checkpoint"] or {}).get("workspace_commit"))
         self._prepare_run(request, bundle)
         ok, err = self.rt.start_detached(name, image, argv, flags)
         if not ok:
             raise LaunchRefused(f"{self.isolation} start failed: {err}")
+
+    @staticmethod
+    def _restore_checkpoint(ws: Path, commit: Any) -> None:
+        """K1 s4 (AdapterBase._launch: "restart from request['checkpoint']"; FR-VR-09 "restore the last checkpoint whose
+        evidence was all PASS"): before a RESTART boots, the run's work tree holds exactly the checkpoint's tree (C02's
+        snapshot commit `workspace_commit`, a commit of THIS work tree's repository): index and files reset to it,
+        files outside it removed (ignored files kept, as the snapshot leaves them out). HEAD and the branch are kept,
+        so the restarted run commits on top. Checkpoint 30 (CP26-05): before, the container and Pi adapters ignored the
+        checkpoint and a regression's repair booted on the regressed work tree. A commit the work tree does not hold, or
+        a tree that does not come out equal, refuses the launch (fail closed: never a restart on unrestored work)."""
+        # the work tree is the agent's (rw mount): its repository configuration never runs anything on this host
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_TERMINAL_PROMPT": "0"}
+
+        def git(*a: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                                   "-c", "core.untrackedCache=false", "-C", str(ws), *a],
+                                  capture_output=True, text=True, env=env, timeout=120)
+        if not (ws / ".git").exists():
+            raise LaunchRefused(f"RESTART: the work tree {ws.name} is no Git work tree: checkpoint not restored")
+        if not isinstance(commit, str) or not commit:
+            raise LaunchRefused("RESTART: the checkpoint names no work-tree commit (fail closed: never a restart on "
+                                "unrestored work)")
+        kind = git("cat-file", "-t", commit)
+        if kind.returncode != 0 or kind.stdout.strip() != "commit":
+            raise LaunchRefused(f"RESTART: checkpoint commit {commit[:12]} is not a commit of the run's work tree "
+                                "(fail closed: never a restart on unrestored work)")
+        for argv in (("read-tree", "--reset", "-u", commit), ("clean", "-f", "-d", "-q")):
+            r = git(*argv)
+            if r.returncode != 0:
+                raise LaunchRefused(f"RESTART: checkpoint {commit[:12]} not restored ({r.stderr.strip()[:200]})")
+        want = git("rev-parse", f"{commit}^{{tree}}").stdout.strip()
+        if git("write-tree").stdout.strip() != want or git("diff", "--quiet").returncode != 0 \
+                or git("ls-files", "--others", "--exclude-standard").stdout.strip():
+            raise LaunchRefused(f"RESTART: the work tree does not equal checkpoint {commit[:12]} after the restore")
 
     def _run_mount_flags(self, request: Mapping[str, Any]) -> list[str]:
         """Extra container flags for one run (mounts, environment), computed without side effects; none for the plain

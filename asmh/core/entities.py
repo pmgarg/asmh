@@ -5,7 +5,8 @@ update creates a new version and keeps prior versions.
 
 * **Validation on write.** Every write of a core entity goes through the transition engine (`TransitionEngine.
   _write_entity` and `_apply`, the only writers of projections). Before the event is appended, the engine maps the
-  after-state to its K5 record (`k5_record`) and validates it against the entity's frozen K5 schema (`problems`). A
+  after-state to its K5 record (`k5_record`) and validates it against the entity's K5 schema (`problems`: the frozen
+  schema, or the owner-approved overlay derived from it for execution runs, approvals and waivers). A
   record that does not conform is refused with `EntitySchemaViolation` (400): the transaction rolls back (nothing is
   committed) and the refusal is logged as a `request.rejected` event in a separate transaction.
 * **The K5 record of a projection.** A projection is `(entity_type, entity_id, state, version, data)`. Its K5 record is
@@ -64,22 +65,24 @@ DEFAULT_DATA_CLASS: Mapping[str, str] = {"project": "SPEC", "task": "SPEC", "req
 # The K5 property that carries the projection's lifecycle state, per K2 machine.
 STATE_FIELD: Mapping[str, str] = {"project": "lifecycle_state"}
 
-# Pending owner decision (CR-DRAFT-DT-01, checkpoint 24), by entity type and state (None: every state): `required`
-# K5 properties that the frozen K2 lifecycle cannot provide, left unenforced until the owner decides the CR. Every other
-# K5 rule of such a record is enforced, and `pending_decision` lists what was not (never silent); FR-DT-01 stays held
-# in candidates/integration/phase1-requirement-open.json meanwhile.
-# 1. execution_run: K5 requires runtime, model, policy_bundle, config_digest and context_bundle_digest in EVERY state,
-#    but K2 creates the run in REQUESTED when the lease is granted (T04 run.create_or_resume), before negotiation
-#    selects the runtime (R01/R02) and before the start request builds the context bundle and routes the model (K1).
-# 2. waiver in DENIED: K5 requires a human `approver` of every DENIED record, but K2 W02's rule branch
-#    (rule.non_waivable, round 6) denies a waiver that names a non-waivable item with no human decision; the rule
-#    denial records decided_at and its rule (`denial_rule`).
-PENDING_CR_REQUIRED: Mapping[str, Mapping[str | None, frozenset[str]]] = {
-    "execution_run": {None: frozenset({"runtime", "model", "policy_bundle", "config_digest",
-                                       "context_bundle_digest"})},
-    "waiver": {"DENIED": frozenset({"approver"})},
+# Owner decision 4 (2026-12-23; the drafted fix cp24-CR-DRAFT-DT-01 item 1 option A plus item 2, CR record CR-0039 on
+# the governance branch): the K5 patch-overlay set asmh/core/overlays/CR-0039.k5-required-when.json, applied by the
+# schema loader (asmh.schemas.overlays.k5_with_overlays), replaces the checkpoint 24 interim (PENDING_CR_REQUIRED: five
+# run fields and a DENIED waiver's approver left unenforced). The engine validates these entity types against the
+# derived schema, never against the frozen one:
+# 1. execution_run: runtime, model, policy_bundle, config_digest and context_bundle_digest are required once the run
+#    has started (RUNNING, SUSPENDED, RESUMING, COMPLETED: reachable only through R04, the runtime's start
+#    acknowledgement), not in REQUESTED/NEGOTIATING/STARTING/REJECTED or a CANCELLED/EXPIRED run that never started.
+#    The control plane's R04 state recorder records them (ControlPlane._run_start_fields).
+# 2. approval / waiver (one K5 table): a waiver DENIED by the fixed rule (K2 W02 rule.non_waivable) records
+#    `denial_rule` (enum [non_waivable]) and decided_at instead of a human approver; a rule never stands beside an
+#    approver, on an approval or in another state.
+ENTITY_OVERLAY_SCHEMAS: Mapping[str, str] = {
+    "execution_run": "entities/execution-run.cr-0039.schema.json",
+    "approval": "entities/approval.cr-0039.schema.json",
+    "waiver": "entities/approval.cr-0039.schema.json",
 }
-PENDING_CR = "CR-DRAFT-DT-01"
+ENTITY_OVERLAY_DECISION = "owner decision 4 (2026-12-23), CR-0039"
 
 Overlay = Callable[[str, Mapping[str, Any]], "list[str] | None"]
 
@@ -89,14 +92,20 @@ class EntitySchemaViolation(ValidationError):
 
 
 def _schemas():
-    from asmh.schemas import k5            # K5 schema registry (the shared `schemas` package, LLD-0.1)
-    return k5()
+    # K5 schema registry with the owner-approved overlays (the shared `schemas` package, LLD-0.1): the frozen schemas
+    # unchanged under their own keys, each derived schema under its overlay key
+    from asmh.schemas.overlays import k5_with_overlays
+    return k5_with_overlays()
+
+
+def schema_key(entity_type: str) -> str:
+    """The K5 schema an entity type's records are validated against: its approved overlay, else its frozen schema."""
+    return ENTITY_OVERLAY_SCHEMAS.get(entity_type) or CORE_ENTITY_SCHEMAS[entity_type]
 
 
 @lru_cache(maxsize=None)
 def k5_properties(entity_type: str) -> frozenset[str]:
-    key = CORE_ENTITY_SCHEMAS[entity_type]
-    return frozenset(_schemas().schema(key)["properties"])
+    return frozenset(_schemas().schema(schema_key(entity_type))["properties"])
 
 
 def is_core_entity(entity_type: str) -> bool:
@@ -142,30 +151,7 @@ def problems(entity_type: str, record: Mapping[str, Any], *, overlays: Mapping[s
         found = ov(entity_type, record)
         if found is not None:
             return list(found)
-    issues = _schemas().issues(CORE_ENTITY_SCHEMAS[entity_type], dict(record))
-    waived = _waived(entity_type, record)
-    out = []
-    for i in issues:
-        if i.keyword == "required" and i.pointer == "" and _required_name(i.message) in waived:
-            continue
-        out.append(f"{i.pointer or '/'}: {i.message}")
-    return out
-
-
-def _waived(entity_type: str, record: Mapping[str, Any]) -> frozenset[str]:
-    by_state = PENDING_CR_REQUIRED.get(entity_type) or {}
-    state = record.get(STATE_FIELD.get(entity_type, "state"))
-    return frozenset(by_state.get(None, frozenset())) | frozenset(by_state.get(state, frozenset()))
-
-
-def pending_decision(entity_type: str, record: Mapping[str, Any]) -> list[str]:
-    """The `required` K5 properties of `record` left unenforced pending CR-DRAFT-DT-01 (listed, never silent)."""
-    return sorted(n for n in _waived(entity_type, record) if n not in record)
-
-
-def _required_name(message: str) -> str:
-    # jsonschema: "'model' is a required property"
-    return message.split("'")[1] if message.count("'") >= 2 else ""
+    return [f"{i.pointer or '/'}: {i.message}" for i in _schemas().issues(schema_key(entity_type), dict(record))]
 
 
 def check_write(entity_type: str, entity_id: str, state: str, version: int, data: Mapping[str, Any], *,
@@ -177,9 +163,9 @@ def check_write(entity_type: str, entity_id: str, state: str, version: int, data
     found = problems(entity_type, rec, overlays=overlays)
     if found:
         raise EntitySchemaViolation(
-            f"{entity_type} {entity_id} v{version} does not conform to K5 {CORE_ENTITY_SCHEMAS[entity_type]} "
+            f"{entity_type} {entity_id} v{version} does not conform to K5 {schema_key(entity_type)} "
             f"({len(found)} issue(s): {'; '.join(found[:3])}): nothing committed (FR-DT-01)", entity_type=entity_type, entity_id=entity_id,
-            version=version, schema=CORE_ENTITY_SCHEMAS[entity_type], issues=found[:20])
+            version=version, schema=schema_key(entity_type), issues=found[:20])
 
 
 @dataclass(frozen=True)
@@ -206,6 +192,6 @@ class EntityVersion:
         return k5_record(self.entity_type, self.entity_id, self.state, self.version, self.data)
 
 
-__all__ = ["CORE_ENTITY_SCHEMAS", "DEFAULT_DATA_CLASS", "EntitySchemaViolation", "EntityVersion", "PENDING_CR", "PENDING_CR_REQUIRED",
-           "STATE_FIELD", "check_write", "is_core_entity", "k5_properties", "k5_record", "pending_decision",
-           "problems"]
+__all__ = ["CORE_ENTITY_SCHEMAS", "DEFAULT_DATA_CLASS", "ENTITY_OVERLAY_DECISION", "ENTITY_OVERLAY_SCHEMAS",
+           "EntitySchemaViolation", "EntityVersion", "STATE_FIELD", "check_write", "is_core_entity", "k5_properties",
+           "k5_record", "problems", "schema_key"]

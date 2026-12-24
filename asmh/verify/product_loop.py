@@ -406,9 +406,14 @@ class ProductValidation:
         from asmh.verify.jobs import CONTROLLER
         p = self._view(lambda v: v.projection("task", task_id))
         os_ = thaw((p.data if p is not None else {}).get("obligation_set"))
-        if not isinstance(os_, dict) or os_.get("by") != CONTROLLER["id"]:
+        # checkpoint 30 cold review C1 (finding 5, equivalent): the controller's OWN set (obligation_set_problem, as
+        # the T12 guard). Was: `by` alone, so a foreign set was rewritten here under the controller's identity and the
+        # controller's write took it over (ReadView.field_writer then named the controller)
+        from asmh.thread.api import obligation_set_problem
+        why = self._view(lambda v: obligation_set_problem(v, task_id))
+        if not isinstance(os_, dict) or os_.get("by") != CONTROLLER["id"] or why:
             return [f"task {task_id} has no obligation set recorded by the verification controller: CLI-only evidence "
-                    "is not observed"]
+                    f"is not observed{f' ({why})' if why else ''}"]
         seen = {o.get("evidence_id") for o in os_.get("observed") or [] if isinstance(o, Mapping)}
         new = [{"obligation_id": ob, "evidence_id": eid, "outcome": "PASS", "current": True,
                 "channel": "CONTROLLER_OBSERVED", "candidate": candidate} for ob, eid in pairs if eid not in seen]

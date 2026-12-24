@@ -125,7 +125,7 @@ def test_state_store_content_is_sealed_per_project_and_the_chain_covers_the_ciph
     for pid in (w.a, w.b):
         assert f"REQ-TEXT managers approve {pid}".encode() not in raw
         assert f"owner-{pid}".encode() not in raw
-        assert _note(w, pid).data["text"] == f"REQ-TEXT managers approve {pid}"          # opened on read
+        assert _note(w, pid).data["text"] == f"REQ-TEXT managers approve {pid}"  # opened on read | AT-NFR-SE-02: POSITIVE own-project-content-opens-under-its-own-key
     evs = list(w.p.store.iter_events())
     assert evs and all(ev.sealed for ev in evs)
     assert all("sealed" in ev.envelope["payload"] and "data_class" in ev.envelope["payload"] for ev in evs)
@@ -159,7 +159,7 @@ def test_ciphertext_swapped_between_projects_is_refused(world):
     b_data = c.execute("SELECT data FROM projections WHERE entity_type='record:note' AND entity_id=?",
                        (w.notes[w.b],)).fetchone()[0]
     c.execute("UPDATE projections SET data=? WHERE entity_type='record:note' AND entity_id=?", (b_data, w.notes[w.a]))
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-NFR-SE-02: NEGATIVE state-store-content-under-another-projects-key-refused
         _note(w, w.a)
     # evidence row of B's store copied into A's store, and an artifact object of B over A's
     ea, eb = w.dp.evidence_store(w.a, _V()), w.dp.evidence_store(w.b, _V())
@@ -168,7 +168,7 @@ def test_ciphertext_swapped_between_projects_is_refused(world):
     ca = _attacker(w.tmp / "evidence" / f"{w.a}.sqlite")
     env_b = sqlite3.connect(w.tmp / "evidence" / f"{w.b}.sqlite").execute("SELECT envelope FROM evidence").fetchone()[0]
     ca.execute("UPDATE evidence SET envelope=?", (env_b,))
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-NFR-SE-02: NEGATIVE evidence-under-another-projects-key-refused
         ea.get("evd_01J00000000000000000000001")
     aa, ab = w.dp.artifact_store(w.a), w.dp.artifact_store(w.b)
     d = aa.put(b"same bytes", data_class="SPEC")
@@ -177,7 +177,7 @@ def test_ciphertext_swapped_between_projects_is_refused(world):
     pa = w.tmp / "artifacts" / w.a / h[:2] / h
     os.chmod(pa, 0o600)
     pa.write_bytes((w.tmp / "artifacts" / w.b / h[:2] / h).read_bytes())
-    with pytest.raises(PolicyDenied, match="sealed for project"):
+    with pytest.raises(PolicyDenied, match="sealed for project"):  # AT-NFR-SE-02: NEGATIVE artifact-under-another-projects-key-refused
         aa.get(d)
 
 

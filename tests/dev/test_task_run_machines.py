@@ -14,7 +14,7 @@ from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, TransitionEngine, pair_consistent, rebuild
 from asmh.sched.leases import LeaseManager
-from asmh.sched.task_effects import TaskRunEffects, resumable
+from asmh.sched.task_effects import VERIFICATION_CONTROLLER_ACTOR, TaskRunEffects, resumable
 from tests.dev.k5_fixtures import k5_entity
 
 K2 = k2()
@@ -58,15 +58,16 @@ class World:
         with self.store.read() as u:
             return u.projections.get(machine, eid)
 
-    def put(self, machine, eid, state, data, project=PRJ):
-        """Fixture write (creation events only, never a transition)."""
+    def put(self, machine, eid, state, data, project=PRJ, actor=ACTOR):
+        """Fixture write (creation events only, never a transition), by `actor` (checkpoint 30: a verification stop
+        counts for T19 only when the verification controller's identity wrote it)."""
         cur = self.get(machine, eid)
         if cur is None:
             self.eng.create(machine, eid, project_id=project, actor=ACTOR, idempotency_key="c",
                             data=k5_entity(machine, {"project_id": project, **data}))
             cur = self.get(machine, eid)
         with self.store.transaction() as u:
-            self.eng._write_entity(u, Command(machine, eid, "", 0, ACTOR, "", project), machine, eid, state,
+            self.eng._write_entity(u, Command(machine, eid, "", 0, actor, "", project), machine, eid, state,
                                    k5_entity(machine, {**dict(cur.data), **data}, state), cur.version, causation_id=None, note="fixture")
         return eid
 
@@ -105,7 +106,8 @@ def _fire_listed(src, tid):
                    **({"suspended_from": SUSPENDED_FROM[tid]} if tid in SUSPENDED_FROM else {}))
         if tid == "T19" and src == "VERIFYING":
             w.put("task", t, src, {"verification_stop": {"by": "asmh-verification-controller",
-                                                         "run_id": w.get("task", t).data.get("current_run_id")}})
+                                                         "run_id": w.get("task", t).data.get("current_run_id")}},
+                  actor=VERIFICATION_CONTROLLER_ACTOR)
         if not pair_consistent("task", w.get("task", t), "execution_run",
                                w.get("execution_run", w.get("task", t).data.get("current_run_id", "")) if rs else None):
             continue
@@ -531,13 +533,16 @@ def test_cancel_while_verifying_needs_the_controller_to_stop_this_runs_verificat
     w = World(store)
     t = w.task("VERIFYING", "COMPLETED", lease_token=1)
     r = w.get("task", t).data["current_run_id"]
-    for stop in (None, {"by": "builder-1", "run_id": r}, {"by": "asmh-verification-controller", "run_id": "run_x"}):
+    good = {"by": "asmh-verification-controller", "run_id": r, "stopped_at": "2026-12-12T20:00:00Z"}
+    # checkpoint 30: the controller's exact field written by ANOTHER writer (the scheduler's identity) is refused too
+    for stop in (None, {"by": "builder-1", "run_id": r}, {"by": "asmh-verification-controller", "run_id": "run_x"},
+                 good):
         if stop is not None:
             w.put("task", t, "VERIFYING", {"verification_stop": stop})
         with pytest.raises(PreconditionFailed, match="T19"):
             w.fire("task", t, "T19")
-    w.put("task", t, "VERIFYING", {"verification_stop": {"by": "asmh-verification-controller", "run_id": r,
-                                                         "stopped_at": "2026-12-12T20:00:00Z"}})
+    w.put("task", t, "VERIFYING", {"verification_stop": dict(good, stopped_at="2026-12-12T20:00:01Z")},
+          actor=VERIFICATION_CONTROLLER_ACTOR)
     w.fire("task", t, "T19")
     assert w.get("task", t).state == "CANCELLED" and w.get("execution_run", r).state == "COMPLETED"
 

@@ -197,9 +197,9 @@ def test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_ru
     rec = _system(s, "art_01J00000000000000000000102")
     tp = rec["test_plan"]
     assert rec["outcome"] == "FAIL", rec
-    assert tp["profile"] == "web-saas" and tp["digest"].startswith("sha256:")
-    assert {"TP-R-R-TENANT", f"TP-N-{s.rid}", "TP-P-browser-e2e"} <= set(tp["obligations"])
-    assert tp["checks"]["browser-e2e"] == {"outcome": "FAIL", "failure_class": "ENVIRONMENT_UNAVAILABLE"}
+    assert tp["profile"] == "web-saas" and tp["digest"].startswith("sha256:")  # AT-FR-VR-29: POSITIVE web-saas-executable-profile-active-in-the-release-scope-run
+    assert {"TP-R-R-TENANT", f"TP-N-{s.rid}", "TP-P-browser-e2e"} <= set(tp["obligations"])  # AT-FR-VR-29: POSITIVE web-saas-test-plan-derived-from-risk-nfr-and-profile
+    assert tp["checks"]["browser-e2e"] == {"outcome": "FAIL", "failure_class": "ENVIRONMENT_UNAVAILABLE"}  # AT-FR-VR-29: NEGATIVE missing-e2e-environment-fails-never-skipped
     assert all(c["outcome"] == "FAIL" for c in tp["checks"].values()) and set(tp["checks"]) == {
         "browser-e2e", "accessibility-scan-wcag-2.2-aa", "api-contract-tests", "multi-tenancy-isolation",
         "load-and-resilience", "asvs-derived-security-requirements"}
@@ -211,7 +211,7 @@ def test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_ru
                            environment_digest_of=s.versions_env)
     with s.p.store.read() as u:
         outs = read(ReadView(u), s.p.prj)
-    assert "FAIL" in outs and set(outs) != {"PASS"}                               # P12 cannot hold
+    assert "FAIL" in outs and set(outs) != {"PASS"}                               # P12 cannot hold  AT-FR-VR-29: NEGATIVE missing-environment-system-evidence-cannot-pass
     # (2) the runner reports every environment but no check result exists: UNVERIFIABLE, never PASS
     s.sys.environments_of = lambda: {"browser": True, "product_runtime": True, "load_generator": True}
     rec = _system(s, "art_01J00000000000000000000103")
@@ -221,7 +221,7 @@ def test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_ru
     _make_nfr(s, target="fast")
     rec = _system(s, "art_01J00000000000000000000104")
     assert rec["outcome"] == "UNVERIFIABLE" and "test plan refused" in " ".join(rec["problems"])
-    assert "no metric" in rec["test_plan"]["problem"]
+    assert "no metric" in rec["test_plan"]["problem"]  # AT-FR-VR-29: NEGATIVE nfr-without-measurable-acceptance-refuses-the-plan
     # ALTERNATE PATH: a plane on a control plane without the profile reader is refused at composition (fail closed)
     s.p.cp.active_profiles = None
     (tmp_path / "again").mkdir()

@@ -54,7 +54,7 @@ from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, record_d
 from asmh.core.claims import CLAIM_CONTROLS, CONTROL_KINDS, GRANTED_USES, agent_claim_fields
 from asmh.core.transitions import rebuild
 from asmh.policy.api import HumanToken
-from asmh.policy.authz import openapi, operations
+from asmh.policy.authz import enforced_openapi, openapi, operations
 from asmh.sched.leases import lease_of
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import Platform, run_task, to_implementation
@@ -223,9 +223,10 @@ def classify(doc) -> dict[str, str]:
 
 
 def test_str01_every_operation_is_classified_and_the_runtime_class_is_exactly_b2():
-    cls = classify(openapi())
+    cls = classify(enforced_openapi())          # checkpoint 30: the frozen K4 document plus the approved overlays
+    assert set(classify(openapi())) <= set(cls)
     runtime = sorted(k for k, v in cls.items() if v == "RUNTIME")
-    assert runtime == sorted(f"POST /v1/runs/{{runId}}/{e}" for e in RUN_ENDPOINTS)
+    assert runtime == sorted(f"POST /v1/runs/{{runId}}/{e}" for e in RUN_ENDPOINTS)  # AT-FR-SM-15: POSITIVE str01-runtime-class-is-exactly-the-b2-endpoints
     assert len(cls) == len(operations())                    # the authorizer reads the same classification
 
 
@@ -240,7 +241,7 @@ def test_str01_every_operation_is_classified_and_the_runtime_class_is_exactly_b2
 def test_str01_an_unclassified_or_misclassified_operation_fails_the_build(mutate, why):
     doc = copy.deepcopy(thaw(openapi()))
     mutate(doc)
-    with pytest.raises(AssertionError, match=why):
+    with pytest.raises(AssertionError, match=why):  # AT-FR-SM-15: NEGATIVE str01-unclassified-operation-fails-the-build
         classify(doc)
 
 
@@ -331,7 +332,7 @@ def test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effe
     assert resp.status == 400 and state_digest(store) == before
     for x in fresh:
         x.close()
-    assert not bad, bad
+    assert not bad, bad  # AT-FR-SM-15: NEGATIVE str02-mistyped-or-absent-field-refused-with-no-effect
 
 
 # ------------------------------------------------------------------------------------------------ STR-03
@@ -349,7 +350,7 @@ def test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token(store, endpoin
     before = Snapshot(store)
     resp = r.call(endpoint, r.body(endpoint, fencing_token=TOKENS[label](r.token)))
     assert resp.status in (400, 409), resp.status
-    assert refused_with_only_its_log(before, r.run, endpoint, resp) is None, refused_with_only_its_log(before, r.run, endpoint, resp)
+    assert refused_with_only_its_log(before, r.run, endpoint, resp) is None, refused_with_only_its_log(before, r.run, endpoint, resp)  # AT-FR-SM-15: NEGATIVE str03-bad-fencing-token-refused-with-no-effect
 
 
 @pytest.mark.parametrize("label", list(TOKENS) + ["other lease", "expired"])
@@ -408,12 +409,12 @@ def test_str03_every_runtime_endpoint_refuses_other_leases_bearers_and_expiry(st
     if (resp.status, (resp.body or {}).get("reason")) != (409, "LEASE_EXPIRED") or \
             refused_with_only_its_log(before, r.run, endpoint, resp):
         bad.append(("at lease expiry", resp.status, resp.body, refused_with_only_its_log(before, r.run, endpoint, resp)))
-    assert not bad, bad
+    assert not bad, bad  # AT-FR-SM-15: NEGATIVE str03-other-lease-bearer-or-expiry-refused-with-no-effect
 
 
 def test_str03_positive_control_the_current_holder_passes_the_gate(store):
     r = Running(store)
-    assert r.call("heartbeat", r.body("heartbeat")).status == 200
+    assert r.call("heartbeat", r.body("heartbeat")).status == 200  # AT-FR-SM-15: POSITIVE str03-current-lease-holder-passes-the-gate
     assert r.call("events", r.body("events")).status == 204
     assert r.call("permission", r.body("permission")).status == 200
     assert r.call("proposals", r.body("proposals")).status == 202
@@ -459,7 +460,7 @@ def test_str04_every_query_leaves_the_state_unchanged(store):
         before = state_digest(store)
         app.handle("GET", _concrete(op.path, r), headers={"Authorization": "Bearer t-owner"})
         n += 1
-        assert state_digest(store) == before, op.path
+        assert state_digest(store) == before, op.path  # AT-FR-SM-15: POSITIVE str04-every-query-leaves-the-state-unchanged
     assert n == sum(1 for op in operations() if op.method == "GET" and op.principal == "human") >= 14
 
 
@@ -479,7 +480,7 @@ def test_str05_every_human_operation_refuses_forged_or_unentitled_callers_with_n
         resp = app.handle(op.method, _concrete(op.path, r), headers=headers, body={} if op.mutating else None)
         if resp.status not in statuses or state_digest(store) != before:
             bad.append((op.method, op.path, resp.status))
-    assert not bad, bad
+    assert not bad, bad  # AT-FR-SM-15: NEGATIVE str05-forged-or-unentitled-caller-refused-with-no-effect
 
 
 # ------------------------------------------------------------------------------------------------ STR-06
@@ -502,7 +503,7 @@ def test_str06_spelling_variants_of_a_run_id_never_reach_the_run(data):
         r.tokens["wl-v"] = v
         before = state_digest(s)
         resp = r.call("heartbeat", r.body("heartbeat"), bearer="wl-v", run=v)
-        assert resp.status in (400, 401, 403, 404, 409) and state_digest(s) == before
+        assert resp.status in (400, 401, 403, 404, 409) and state_digest(s) == before  # AT-FR-SM-15: NEGATIVE str06-run-id-spelling-variant-never-reaches-the-run
     finally:
         s.close()
 
@@ -549,7 +550,7 @@ def test_str07_every_agent_writable_claim_field_is_registered_with_its_control()
     missing = sorted(f for f in found if f not in CLAIM_CONTROLS)
     stale = sorted(f for f in CLAIM_CONTROLS if f not in found)
     badkind = sorted(f for f, (kind, why) in CLAIM_CONTROLS.items() if kind not in CONTROL_KINDS or not why)
-    assert not missing and not stale and not badkind, {"unregistered": missing, "stale": stale, "bad": badkind}
+    assert not missing and not stale and not badkind, {"unregistered": missing, "stale": stale, "bad": badkind}  # AT-FR-SM-15: POSITIVE str07-every-agent-claim-field-registered-with-its-control
 
 
 def test_str07_the_field_names_include_the_reference_kernel_oracle():
@@ -593,7 +594,7 @@ def test_str07_an_unregistered_agent_status_field_fails_the_build(monkeypatch):
                 doc["properties"]["verified"] = {"type": "boolean"}
             yield name, doc
     monkeypatch.setattr(claims, "_schemas", with_extra)
-    assert "runtime/run-result.verified" in claims.agent_claim_fields()
+    assert "runtime/run-result.verified" in claims.agent_claim_fields()  # AT-FR-SM-15: NEGATIVE str07-unregistered-agent-status-field-is-found
     assert "runtime/run-result.verified" not in CLAIM_CONTROLS
 
 
@@ -630,7 +631,7 @@ def test_str08_authority_uses_compare_the_binding():
         fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                   and n.name == name)
         text = ast.get_source_segment(src, fn) or ""
-        assert "bind" in text or "digest" in text, f"{site} reads GRANTED without comparing the binding"
+        assert "bind" in text or "digest" in text, f"{site} reads GRANTED without comparing the binding"  # AT-FR-SM-15: POSITIVE str08-authority-uses-compare-the-binding
 
 
 # ------------------------------------------------------------------------------------------------ STR-09
@@ -659,7 +660,7 @@ def test_str09_an_approval_bound_to_one_version_does_not_authorise_the_next(stor
                         note="escalation")
     with store.read() as u:
         after = view_digest(ReadView(u), ("task", r.task))
-    assert before is not None and after is not None and before != after
+    assert before is not None and after is not None and before != after  # AT-FR-SM-15: NEGATIVE str09-old-binding-does-not-authorise-the-next-version
 
 
 # ------------------------------------------------------------------------------------------------ STR-10
@@ -709,7 +710,7 @@ def test_str10_generated_runtime_sequences_keep_the_invariants(steps):
                 valid_lease = (lease is not None and tok == "current" and t.state == "RUNNING"
                                and r.p.clock.ts() < lease.expires)
                 if resp.status < 400:
-                    assert valid_lease, ("accepted outside the current lease", endpoint, tok, resp.status)
+                    assert valid_lease, ("accepted outside the current lease", endpoint, tok, resp.status)  # AT-FR-SM-15: NEGATIVE str10-no-call-accepted-outside-the-current-lease
                 else:
                     problem = refused_with_only_its_log(before, r.run, endpoint, resp)
                     assert problem is None, ("refusal had an effect", endpoint, tok, resp.status, problem)
@@ -717,6 +718,6 @@ def test_str10_generated_runtime_sequences_keep_the_invariants(steps):
                     return                                  # the run has ended; the sequence is over
             assert s.verify_chain().ok
             live = state_digest(s)[2]
-            assert rebuild(s) == live
+            assert rebuild(s) == live  # AT-FR-SM-15: POSITIVE str10-chain-verifies-and-rebuild-equals-live
     finally:
         s.close()

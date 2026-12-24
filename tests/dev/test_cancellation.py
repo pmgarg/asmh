@@ -12,6 +12,7 @@ import pytest
 
 from asmh.core.api import Command, InMemoryStateStore, OutboxDispatcher, SqliteStateStore
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
+from asmh.sched.task_effects import VERIFICATION_CONTROLLER_ACTOR
 from asmh.security.identity import WorkloadIdentityIssuer
 from tests.dev.test_task_run_machines import PRJ, World
 
@@ -167,8 +168,8 @@ def test_verifying_task_waits_for_the_verification_stop(store):
         cur = rig.w.get("task", task_id)
         rig.w.eng.record_data("task", task_id, {"verification_stop": {"by": "asmh-verification-controller",
                                                                       "run_id": run_id, "stopped_at": "x"}},
-                              expected_version=cur.version, project_id=PRJ, actor={"id": "v", "kind": "service"},
-                              note="stop")
+                              expected_version=cur.version, project_id=PRJ, actor=VERIFICATION_CONTROLLER_ACTOR,
+                              note="stop")             # checkpoint 30: the controller's identity writes its stop
     rig.c._stop_verification = stop
     assert rig.c.tick()["T19"] == [t] and stops == [(t, r)] and state(rig, "task", t) == "CANCELLED"
     assert state(rig, "execution_run", r) == "COMPLETED"                   # INV-01..06: the completed run stays

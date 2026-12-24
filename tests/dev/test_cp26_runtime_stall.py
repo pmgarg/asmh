@@ -32,7 +32,7 @@ from asmh.core.api import InMemoryStateStore
 from asmh.evals.conductor import Conductor
 from asmh.sched.leases import EXPIRY_LIMIT, LEASE_TTL, lease_of
 from asmh.sched.maintenance import MaintenanceJobs
-from tests.dev.test_integration_flow import RUNTIME, SVC, Clock, Platform, run_task, to_implementation
+from tests.dev.test_integration_flow import RUNTIME, SVC, Clock, Platform, run_task, standin_start, to_implementation
 
 POLL = 30.0
 
@@ -76,6 +76,7 @@ class LossyRuntime:
             self.p.fire("execution_run", rid, "R01", RUNTIME)
             if mode == "before_handoff":
                 continue
+            standin_start(self.p, rid)        # owner decision 4: what the runtime path records of the start
             self.p.fire("execution_run", rid, "R03", RUNTIME)
             self.p.fire("task", task, "T04", RUNTIME, token=tok)
             if mode in ("between_heartbeats", "before_result"):

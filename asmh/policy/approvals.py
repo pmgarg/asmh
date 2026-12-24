@@ -82,8 +82,11 @@ TEST_REVIEW_QUALIFICATION_SUBJECT = "protected_test_qualification"
 TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
-INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
-                 "denial_rule")       # FR-DT-01: the rule of a W02 rule-branch denial (CR-DRAFT-DT-01 item 2)
+INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding")
+# FR-DT-01, owner decision 4 (2026-12-23, CR-0039 item 2): a waiver DENIED by the fixed rule (W02 rule.non_waivable)
+# records the rule as the K5 property `denial_rule` (no longer a controller-internal key) instead of a human approver
+DENIAL_RULE = "non_waivable"
+APPROVAL_SCHEMA = "entities/approval.cr-0039.schema.json"     # the K5 approval schema with that overlay applied
 # CP21-01: the verdict each decision transition records, and the K2 transitions that decide a request
 DECISION_VERDICT = {"A01": "APPROVE", "W01": "APPROVE", "A02": "DENY", "W02": "DENY"}
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
@@ -226,12 +229,12 @@ def _operator_validator():
 
 
 def _check_k5(rec: Mapping[str, Any]) -> None:
-    from asmh.schemas import k5
     ap = rec.get("approver")
     if isinstance(ap, Mapping) and ap.get("id") == EVAL_OPERATOR_ID:
         validator = _operator_validator()
     else:
-        validator = k5().validator("entities/approval.schema.json")
+        from asmh.schemas.overlays import k5_with_overlays
+        validator = k5_with_overlays().validator(APPROVAL_SCHEMA)
     errors = sorted(e.message for e in validator.iter_errors(dict(rec)))
     if errors:
         raise ValidationError(f"approval record violates K5: {errors[:3]}")
@@ -562,8 +565,17 @@ class ApprovalGuards:
         return _r(bool(w.get("items")) and not bad, f"non-waivable items {bad}")
 
     def deny_authorised_or_rule(self, ctx: GuardContext):
+        # owner decision 4 (CR-0039 item 2): the human branch records the person and never a rule; the rule branch
+        # records the rule and never a person (a rule denial naming a human approver would forge an attribution)
+        patch = thaw(ctx.command.data_patch or {})
         if (ctx.command.guard_inputs or {}).get("session"):
+            if "denial_rule" in patch:
+                return False, "a human deny records its approver, never a denial rule (W02 human branch)"
             return self.approver_authorised(ctx)
+        if "approver" in patch:
+            return False, "a rule denial records its rule, never a person as approver (W02 rule branch)"
+        if patch.get("denial_rule", DENIAL_RULE) != DENIAL_RULE:
+            return False, f"a W02 rule denial records the rule {DENIAL_RULE}, not {patch.get('denial_rule')!r}"
         ok, _ = self.items_waivable(ctx)
         return _r(not ok, "no authorised human deny and every item is waivable")
 
@@ -931,10 +943,10 @@ class ApprovalService:
         self.engine.create(machine, rid, project_id=project_id, actor=requested_by,
                            idempotency_key=idempotency_key or rid, data=data)
         if waiver is not None and non_waivable(waiver["gate"], waiver["items"]):
-            # rule branch: no human decides it; the denial records when and by which rule (FR-DT-01: the K5
-            # approver of a rule denial is the open question of CR-DRAFT-DT-01 item 2)
-            self._transition(machine, rid, "W02", CONTROL_PLANE, {}, {"rule": "non_waivable"},
-                             data_patch={"decided_at": _ts(self.clock()), "denial_rule": "non_waivable"})
+            # rule branch: no human decides it; the denial records when and by which rule, the K5 `denial_rule`
+            # in place of an approver (FR-DT-01, owner decision 4, CR-0039 item 2)
+            self._transition(machine, rid, "W02", CONTROL_PLANE, {}, {"rule": DENIAL_RULE},
+                             data_patch={"decided_at": _ts(self.clock()), "denial_rule": DENIAL_RULE})
         return rid
 
     def _transition(self, machine: str, rid: str, tid: str, actor: Mapping[str, str], guard_inputs: Mapping[str, Any],

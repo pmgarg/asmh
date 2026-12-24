@@ -87,7 +87,7 @@ def test_at_nfr_se_04_a_run_offered_an_unadmitted_tool_never_starts(tmp_path, pi
             doc = PROBES[probe](_packaged_doc())
             t.adapter.tool_registry = ToolRegistry.from_records(doc["entries"], doc["version"])
         run = _launch(t, p)
-        assert p.state("execution_run", run) != "RUNNING" and not t.live() and not agent.requests
+        assert p.state("execution_run", run) != "RUNNING" and not t.live() and not agent.requests  # AT-NFR-SE-04: NEGATIVE unadmitted-tool-run-never-starts
         assert run not in t.adapter.tool_admissions
     finally:
         next(gen, None)
@@ -102,9 +102,9 @@ def test_at_nfr_se_04_the_packaged_registry_admits_exactly_the_offered_definitio
         assert t.adapter.tool_registry is None                      # nothing injected: the packaged registry
         run = _launch(t, p)
         assert run in t.adapter.tool_admissions
-        assert t.adapter.tool_admissions[run] == {n: T.definition_digest(n) for names in T.REGISTERED_AS.values()
+        assert t.adapter.tool_admissions[run] == {n: T.definition_digest(n) for names in T.REGISTERED_AS.values()  # AT-NFR-SE-04: POSITIVE registered-definitions-admitted-at-load
                                                    for n in names}
         assert all(ToolRegistry.packaged().admit(n, d) for n, d in t.adapter.tool_admissions[run].items())
-        assert wait_for(lambda: p.state("execution_run", run) in ("RUNNING", "COMPLETED", "FAILED"), timeout=60)
+        assert wait_for(lambda: p.state("execution_run", run) in ("RUNNING", "COMPLETED", "FAILED"), timeout=60)  # AT-NFR-SE-04: POSITIVE admitted-run-starts
     finally:
         next(gen, None)

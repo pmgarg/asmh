@@ -84,13 +84,32 @@ def test_candidate_reported_and_not_current_observations_are_left_to_obligation_
                                          ob("evd_01J000000000000000000000ZY", current=False)]), store, CURRENT)[0]
 
 
+class _Provenance:
+    """The guard's view as ReadView.field_writer answers it (checkpoint 30: T12 asks who last changed the task's
+    obligation set): the set on the task, written by `actor`."""
+
+    def __init__(self, data, actor):
+        self.data, self.actor = data, actor
+
+    def field_writer(self, entity_type, entity_id, key):
+        return self.data[key], self.actor
+
+
 def test_guard_registry_entry(store):
     g = evidence_guards(lambda pid: store, lambda pid, d: CURRENT)["evidence_current_signed"]
-    ctx = type("C", (), {"entity": type("E", (), {"data": task([ob(E1)])})(),
-                         "command": type("K", (), {"project_id": None})()})()
-    assert g(ctx)[0]
+    data = task([ob(E1)])
+
+    def ctx(view):
+        return type("C", (), {"entity": type("E", (), {"data": data, "entity_id": "tsk_01J00000000000000000000001"})(),
+                              "command": type("K", (), {"project_id": None})(), "view": view})()
+    assert g(ctx(_Provenance(data, {"id": CTRL, "kind": "service"})))[0]
     g2 = evidence_guards(lambda pid: None, lambda pid, d: CURRENT)["evidence_current_signed"]
-    assert not g2(ctx)[0]
+    assert not g2(ctx(_Provenance(data, {"id": CTRL, "kind": "service"})))[0]
+    # checkpoint 30: the set must be the controller's own record (another writer, or no provenance: refused)
+    ok, why = g(ctx(_Provenance(data, {"id": "asmh-control-plane", "kind": "service"})))
+    assert not ok and "not by the verification controller" in why
+    ok, why = g(ctx(None))
+    assert not ok and "provenance" in why
 
 
 def test_producer_is_only_the_controller(signer):  # noqa: F811

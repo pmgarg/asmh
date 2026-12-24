@@ -69,7 +69,7 @@ def test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testa
     assert len(gens) >= 30 and len({f for f, *_ in gens}) >= 2           # 19 + 17 criteria of runs 43 and 45
     for f, cid, c in gens:
         assert CRITERION_ID.match(cid), (f, cid)
-        assert lint_criterion(c) == [], (f, cid, lint_criterion(c))
+        assert lint_criterion(c) == [], (f, cid, lint_criterion(c))  # AT-FR-RQ-01: POSITIVE eval-request-criteria-classified-testable
     per_req = {}
     for _, cid, _c in gens:
         rid, n = cid.rsplit(".AC", 1)
@@ -82,17 +82,17 @@ def test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testa
     rid = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(acceptance_criteria=two),
                                        key="d1"))["id"]
     d = thaw(p.proj("requirement", rid).data)
-    assert d["criteria"] == [f"{rid}.AC1", f"{rid}.AC2"] and all(CRITERION_ID.match(c) for c in d["criteria"])
+    assert d["criteria"] == [f"{rid}.AC1", f"{rid}.AC2"] and all(CRITERION_ID.match(c) for c in d["criteria"])  # AT-FR-RQ-01: POSITIVE composed-draft-criteria-get-stable-ids
     assert [c["id"] for c in d["acceptance_criteria"]] == d["criteria"] and not d["lint_errors"]
     assert all(lint_criterion({k: c[k] for k in ("given", "when", "then")}) == [] for c in d["acceptance_criteria"])
     before = len(_requirements(p))
     for bad, why in (({"given": "a user", "when": "they open the page", "then": "it is user-friendly"}, "vague"),
                      ({"given": "a pending expense", "when": "the manager approves it", "then": "it works"},
                       "observable outcome")):
-        with pytest.raises(ValidationError, match=why):
+        with pytest.raises(ValidationError, match=why):  # AT-FR-RQ-01: NEGATIVE untestable-criterion-draft-refused
             p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
                                          draft_body(title="Other", acceptance_criteria=[crit(), bad])))
-    assert len(_requirements(p)) == before                                 # nothing recorded
+    assert len(_requirements(p)) == before                                 # nothing recorded  # AT-FR-RQ-01: NEGATIVE refused-draft-records-nothing
 
 
 def test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted(p):
@@ -107,7 +107,7 @@ def test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitt
     nopri.pop("priority")
     for body, why in ((nopri, "priority"), (draft_body(priority="HIGH"), "priority|HIGH|enum"),
                       (draft_body(acceptance_criteria=[]), "criteria|minItems|non-empty|too short")):
-        with pytest.raises(ValidationError, match=why):
+        with pytest.raises(ValidationError, match=why):  # AT-FR-RQ-02: NEGATIVE schema-refuses-draft-without-priority-or-criteria
             p.req.draft(task, body, idempotency_key=new_id("evt"))
     assert _requirements(p) == []
 
@@ -122,28 +122,28 @@ def test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitt
         # a DRAFT a store held before the K5 check: submission still refuses it (the service's own FR-RQ-02 check)
         review = p.req.current_review(rid)
         _plant(p, p.proj("requirement", rid), {**thaw(kept.data), **lost})
-        with pytest.raises(ValidationError, match="FR-RQ-02|criteria missing"):
+        with pytest.raises(ValidationError, match="FR-RQ-02|criteria missing"):  # AT-FR-RQ-02: NEGATIVE submit-without-priority-or-criteria-refused
             p.req.submit_spec(rid, review=review, elicitation_report=None, idempotency_key=f"s{i}")
         cur = p.proj("requirement", rid)
         with pytest.raises((ValidationError, PreconditionFailed, Unavailable)):   # a direct Q01: the SPEC binds
             # provider (requirement_binds, in every Q01 transaction) binds nothing, so approval.request fails
             p.eng.transition(Command("requirement", rid, "Q01", cur.version, {"id": "asmh-requirements",
                                                                               "kind": "service"}, f"q{i}", p.prj))
-        assert p.state("requirement", rid) == "DRAFT" and not p.proj("requirement", rid).data.get(
+        assert p.state("requirement", rid) == "DRAFT" and not p.proj("requirement", rid).data.get(  # AT-FR-RQ-02: NEGATIVE no-spec-approval-requested-for-incomplete-requirement
             "pending_spec_approval")
         _plant(p, p.proj("requirement", rid), thaw(kept.data))
         p.req._put("requirement", rid, {"withdrawn_by_test": True}, "test: marker")
     keep = p.req.draft(task, draft_body(title="Approve expense"), idempotency_key="d-keep")
     # the approved record carries priority, version, criteria and its approver
     rid = keep
-    assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None,
+    assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None,  # AT-FR-RQ-02: POSITIVE complete-requirement-submitted-for-approval
                              idempotency_key="s") == "PROPOSED"
     quality_review(p)
     apr = p.proj("requirement", rid).data["pending_spec_approval"]
     p.grant(apr, OWNER)
     p.fire("requirement", rid, "Q02")
     assert p.state("requirement", rid) == "APPROVED"
-    assert thaw(p.proj("approval", apr).data)["approver"] == OWNER
+    assert thaw(p.proj("approval", apr).data)["approver"] == OWNER  # AT-FR-RQ-02: POSITIVE approved-record-carries-its-approver
 
 
 def test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification(p):
@@ -210,7 +210,7 @@ def test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with
     a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
     b = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(**REJECT), key="d2"))["id"]
     own = p.req.attached_review(a)
-    with pytest.raises(ValidationError, match="not the automated review"):
+    with pytest.raises(ValidationError, match="not the automated review"):  # AT-FR-RQ-07: NEGATIVE fabricated-review-submission-refused
         p.req.submit_spec(a, review={**own, "consistency": "PASS", "findings": [], "rounds": 0,
                                      "completeness": "PASS", "unambiguity": "PASS", "extra": 1},
                           elicitation_report=None, idempotency_key="fab")
@@ -219,7 +219,7 @@ def test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with
     with pytest.raises((ValidationError, PreconditionFailed, Unavailable)):
         p.eng.transition(Command("requirement", b, "Q01", cur.version, {"id": "asmh-requirements", "kind": "service"},
                                  "q-b", p.prj))
-    assert p.state("requirement", b) == "DRAFT" and not p.proj("requirement", b).data.get("pending_spec_approval")
+    assert p.state("requirement", b) == "DRAFT" and not p.proj("requirement", b).data.get("pending_spec_approval")  # AT-FR-RQ-07: NEGATIVE no-spec-approval-without-review
     assert p.req.submit_spec(a, review=own, elicitation_report=None, idempotency_key="s-a") == "PROPOSED"
     assert p.req.submit_spec(b, review=p.req.current_review(b), elicitation_report=None,
                              idempotency_key="s-b") == "PROPOSED"
@@ -227,9 +227,9 @@ def test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with
     assert {r.entity_id for r in proposed} == {a, b}
     for r in proposed:
         d = thaw(r.data)
-        assert all(d["review"][k] in ("PASS", "FAIL") for k in REVIEW_CRITERIA), d["review"]
+        assert all(d["review"][k] in ("PASS", "FAIL") for k in REVIEW_CRITERIA), d["review"]  # AT-FR-RQ-07: POSITIVE submitted-spec-carries-three-criteria-review
         assert 0 <= d["review"]["rounds"] <= MAX_ROUNDS and isinstance(d["review"]["findings"], list)
-        assert d["review_binding"] == spec_binding(d) and d["pending_spec_approval"]
+        assert d["review_binding"] == spec_binding(d) and d["pending_spec_approval"]  # AT-FR-RQ-07: POSITIVE review-binds-the-submitted-content
 
 
 def test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused(p):
@@ -241,7 +241,7 @@ def test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assu
     elic = to_requirements(p).entity_id
     numbered = dict(title="Approval limit", statement="A manager can approve a pending expense of up to 500 EUR.",
                     acceptance_criteria=[crit(then="the expense status is APPROVED and an audit entry is recorded")])
-    with pytest.raises(ValidationError, match="unsourced|anyOf|source"):
+    with pytest.raises(ValidationError, match="unsourced|anyOf|source"):  # AT-FR-RQ-08: NEGATIVE unsourced-number-draft-rejected
         p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
                                      draft_body(**numbered, source_refs=[], assumption_ids=[])))
     with pytest.raises(ValidationError, match="ASM-7 is not recorded"):
@@ -256,30 +256,30 @@ def test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assu
     rid = p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
                                        draft_body(**numbered, source_refs=[], assumption_ids=["ASM-7"]),
                                        key="d1"))["id"]
-    assert thaw(p.proj("requirement", rid).data)["assumption_ids"] == ["ASM-7"]
-    with pytest.raises(ValidationError, match="BLOCKING ambiguity"):
+    assert thaw(p.proj("requirement", rid).data)["assumption_ids"] == ["ASM-7"]  # AT-FR-RQ-08: POSITIVE number-backed-by-assumption-record-accepted
+    with pytest.raises(ValidationError, match="BLOCKING ambiguity"):  # AT-FR-RQ-08: NEGATIVE blocking-ambiguity-spec-submit-refused
         p.req.submit_attached_spec(rid, actor=OWNER, idempotency_key="s0")
     cur = p.proj("requirement", rid)
     with pytest.raises(PreconditionFailed) as e:
         p.eng.transition(Command("requirement", rid, "Q01", cur.version, {"id": "asmh-requirements", "kind": "service"},
                                  "q-direct", p.prj))
-    assert failed_guards(e) == ["no_blocking_ambiguity"] and p.state("requirement", rid) == "DRAFT"
+    assert failed_guards(e) == ["no_blocking_ambiguity"] and p.state("requirement", rid) == "DRAFT"  # AT-FR-RQ-08: NEGATIVE blocking-ambiguity-direct-q01-refused
     resolved = report(p.prj, assumptions=[asm], ambiguities=[dict(amb, status="RESOLVED",
                                                                    resolution="the manager approves")])
     p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": resolved}, key="er2"))
     assert p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(**numbered, assumption_ids=["ASM-7"]),
                                         key="d1b"))["id"] == rid     # the run's DRAFT revised, now citing S1 too
-    assert p.req.submit_attached_spec(rid, actor=OWNER, idempotency_key="s1") == "PROPOSED"
+    assert p.req.submit_attached_spec(rid, actor=OWNER, idempotency_key="s1") == "PROPOSED"  # AT-FR-RQ-08: POSITIVE resolved-ambiguity-spec-submitted
     quality_review(p)
     apr = p.proj("requirement", rid).data["pending_spec_approval"]
     rec = p.approvals.record(apr)
     assert list(thaw(p.proj("approval", apr).data)["required_acknowledgements"]) == ["ASM-7"]
-    with pytest.raises(ValidationError, match="acknowledge every UNVALIDATED assumption"):
+    with pytest.raises(ValidationError, match="acknowledge every UNVALIDATED assumption"):  # AT-FR-RQ-08: NEGATIVE unacknowledged-assumption-grant-refused
         p.approvals.grant(apr, OWNER, rec["binds_digest"])
     assert p.state("approval", apr) == "REQUESTED"
     p.approvals.grant(apr, OWNER, rec["binds_digest"], acknowledged_assumptions=["ASM-7"])
     p.fire("requirement", rid, "Q02")
-    assert p.state("requirement", rid) == "APPROVED"
+    assert p.state("requirement", rid) == "APPROVED"  # AT-FR-RQ-08: POSITIVE acknowledged-assumption-grant-approves
 
 
 def test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_spec_submit(p):
@@ -292,7 +292,7 @@ def test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_
     p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {
         "report": report(p.prj, ambiguities=[amb], validation_outcome="BLOCKED")}, key="er1"))
     assert not thaw(p.proj("requirement", rid).data).get("elicitation_report")       # drafted before: not linked
-    with pytest.raises(ValidationError, match="BLOCKING ambiguity"):
+    with pytest.raises(ValidationError, match="BLOCKING ambiguity"):  # AT-FR-RQ-08: NEGATIVE later-blocking-ambiguity-refuses-earlier-draft-submit
         p.req.submit_attached_spec(rid, actor=OWNER, idempotency_key="s0")
     cur = p.proj("requirement", rid)
     with pytest.raises(PreconditionFailed) as e:
@@ -302,7 +302,7 @@ def test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_
     assert p.state("requirement", rid) == "DRAFT" and not p.proj("requirement", rid).data.get("pending_spec_approval")
     p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": report(
         p.prj, ambiguities=[dict(amb, status="RESOLVED", resolution="the manager approves")])}, key="er2"))
-    assert p.req.submit_attached_spec(rid, actor=OWNER, idempotency_key="s1") == "PROPOSED"
+    assert p.req.submit_attached_spec(rid, actor=OWNER, idempotency_key="s1") == "PROPOSED"  # AT-FR-RQ-08: POSITIVE later-resolution-lets-submit-through
 
 def test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report(p):
     """Proves AT-FR-RQ-10 on the composed plane: a new project reaches REQUIREMENTS only after a DISCOVERY approval
@@ -373,7 +373,7 @@ def test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_
     repo, sha = make_repo(tmp_path)
     svc = VerifierService(DockerExecutor(), protected(), tmp_path)
     for builder, cand, ver in ((CONTROLLER, "run_b", "run_v"), (BUILDER, "run_b", "run_b")):
-        with pytest.raises(PolicyDenied, match="FR-VR-01"):
+        with pytest.raises(PolicyDenied, match="FR-VR-01"):  # AT-FR-VR-01: NEGATIVE verifier-equal-to-builder-or-own-run-refused
             svc.verify(repo=repo, commit=sha, plan=plan(), builder=builder, candidate_run=cand, verifying_run=ver)
     assert not any(tmp_path.glob("run-*"))                                  # refused before anything was frozen
     for ident in ("builder", "run_01J00000000000000000000000", "asmh-build-service"):
@@ -392,12 +392,12 @@ def test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_
                                 evidence_statement(record(id="evd_01J00000000000000000000015"))), signatures=[]),
     }
     for case, env in forged.items():
-        with pytest.raises(EvidenceRejected):
+        with pytest.raises(EvidenceRejected):  # AT-FR-VR-01: NEGATIVE evidence-not-signed-by-the-controller-rejected
             verifier.verify_evidence(env)
         with pytest.raises(EvidenceRejected):
             st.append_evidence(env)
     good = st.append_evidence(producer.produce(record(id="evd_01J00000000000000000000016")))
-    assert verifier.verify_evidence(producer.produce(record())).signer_identity == CONTROLLER["id"]
+    assert verifier.verify_evidence(producer.produce(record())).signer_identity == CONTROLLER["id"]  # AT-FR-VR-01: POSITIVE controller-signed-evidence-of-a-separate-verifier-accepted
     assert [r["id"] for r in st.by_subject(record())] == [good]             # only the controller's evidence is held
     st.close()
 
@@ -493,8 +493,8 @@ def test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has
         mat = material(path)
         for obs in adversarial_observations(path, mat):
             rep = _sanitize(obs, mat).report
-            assert leaks(rep, mat) == [], (path.name, rep)
-            assert k5().issues(schema, rep) == [], (path.name, rep)
+            assert leaks(rep, mat) == [], (path.name, rep)  # AT-FR-VR-03: NEGATIVE adversarial-observation-report-leaks-nothing
+            assert k5().issues(schema, rep) == [], (path.name, rep)  # AT-FR-VR-03: POSITIVE sanitized-report-is-valid-k5-defect-report
             n += 1
     assert n >= len(TEST_FILES) * 2
     ok = _sanitize(*next(((o, m) for p in TEST_FILES[:1] for m in [material(p)]
@@ -506,8 +506,8 @@ def test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has
     raw = json.loads((ROOT / "asmh/schemas/k5" / schema).read_text())
     assert set(raw["properties"]) == allowed and raw["additionalProperties"] is False
     for extra in ("test_excerpt", "test_code", "expected_output", "fixture", "inputs"):
-        assert k5().issues(schema, {**ok, extra: "assert total() == 1234"}), extra
-    assert k5().issues(schema, {**ok, "observed_behaviour": "x" * 601})
+        assert k5().issues(schema, {**ok, extra: "assert total() == 1234"}), extra  # AT-FR-VR-03: NEGATIVE schema-refuses-test-excerpt-fields
+    assert k5().issues(schema, {**ok, "observed_behaviour": "x" * 601})  # AT-FR-VR-03: NEGATIVE schema-refuses-long-free-form-observation
 
 
 def test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart(tmp_path):
@@ -530,7 +530,7 @@ def test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_ti
     del s
     s2 = PP.open_store(tmp_path)                                          # a restart: the log is read from disk
     log = s2.access_log()
-    assert [(r.principal, r.action, r.purpose, r.allowed) for r in log][-3:] == [
+    assert [(r.principal, r.action, r.purpose, r.allowed) for r in log][-3:] == [  # AT-FR-VR-04: POSITIVE tier2-audit-lists-accesses-after-restart
         ("service:asmh-verification-controller", "admit", "protected_test.submit", True),
         ("service:asmh-verification-controller", "read_body", "level 2 run", True),
         ("agent_role:builder", "read_body", "peek", False)]
@@ -545,9 +545,9 @@ def test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_ti
     with pytest.raises(PolicyDenied):
         z6.read(auth.issue("builder"), "t.txt")
     entries = AccessLog(tmp_path / "z6.jsonl").entries()
-    assert [(e["identity"], e["action"], e["resource"], e["granted"]) for e in entries] == [
+    assert [(e["identity"], e["action"], e["resource"], e["granted"]) for e in entries] == [  # AT-FR-VR-04: POSITIVE tier3-access-log-lists-every-attempt
         (EVALUATION_SERVICE, "read", "t.txt", True), ("builder", "read", "t.txt", False)]
-    assert all(re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", e["ts"]) for e in entries) and alog.verify() == []
+    assert all(re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", e["ts"]) for e in entries) and alog.verify() == []  # AT-FR-VR-04: POSITIVE tier3-entries-carry-time-and-chain-verifies
 
 
 def _verify_run(tmp_path, st, *, calc=None, extra=None, untracked=None, **kw):
@@ -594,12 +594,12 @@ def test_at_fr_vr_06_a_critical_test_without_a_test_review_cannot_produce_pass_e
     s, h = _critical_store(reviewed=False)
     assert not s.usable_for_pass(h["TO-ADD"]) and s.usable_for_pass(h["TO-MUL"])
     r = _verify_run(tmp_path / "a", s)
-    assert _l2(r).get("TO-MUL") == "PASS" and _l2(r).get("TO-ADD") != "PASS", r.results
-    assert r.outcome != "PASS"
+    assert _l2(r).get("TO-MUL") == "PASS" and _l2(r).get("TO-ADD") != "PASS", r.results  # AT-FR-VR-06: NEGATIVE unreviewed-critical-obligation-gets-no-pass
+    assert r.outcome != "PASS"  # AT-FR-VR-06: NEGATIVE unreviewed-critical-test-run-not-pass
     s2, h2 = _critical_store(reviewed=True)
     assert s2.usable_for_pass(h2["TO-ADD"])
     r2 = _verify_run(tmp_path / "b", s2)
-    assert _l2(r2) == {"TO-ADD": "PASS", "TO-MUL": "PASS"} and r2.outcome == "PASS", r2.results
+    assert _l2(r2) == {"TO-ADD": "PASS", "TO-MUL": "PASS"} and r2.outcome == "PASS", r2.results  # AT-FR-VR-06: POSITIVE reviewed-critical-test-produces-pass
 
 
 @needs_grader
@@ -662,21 +662,21 @@ def test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches(tmp_path):
     import importlib.util
     from tests.dev.test_verify_service import GOOD, store as protected
     ok = _verify_run(tmp_path / "ok", protected())
-    assert [(x.level, x.check, x.outcome) for x in ok.results if x.level == 1][0] == (1, "build", "PASS")
-    assert ok.executor["flags"][:3] == ["--rm", "--network", "none"]
+    assert [(x.level, x.check, x.outcome) for x in ok.results if x.level == 1][0] == (1, "build", "PASS")  # AT-FR-VR-15: POSITIVE verifier-run-shows-a-clean-rebuild-step
+    assert ok.executor["flags"][:3] == ["--rm", "--network", "none"]  # AT-FR-VR-15: POSITIVE candidate-runs-with-network-none
     broken = GOOD.replace("return a * b", "return a * b +")             # does not compile
     good_code = compile(GOOD, "calc/__init__.py", "exec")
     pyc = importlib.util.MAGIC_NUMBER + b"\0" * 12 + marshal.dumps(good_code)
     caches = {f"calc/__pycache__/__init__.cpython-{__import__('sys').version_info.major}"
               f"{__import__('sys').version_info.minor}.pyc": pyc, "dist/calc/__init__.py": GOOD.encode()}
     r = _verify_run(tmp_path / "bad", protected(), calc=broken, untracked=caches)
-    assert not any("__pycache__" in f or f.startswith("dist/") for f in r.candidate.files), r.candidate.files
-    assert r.results[0].check == "build" and r.results[0].outcome == "FAIL" and r.results[0].failure_class == "BUILD_ERROR"
+    assert not any("__pycache__" in f or f.startswith("dist/") for f in r.candidate.files), r.candidate.files  # AT-FR-VR-15: NEGATIVE builder-caches-and-prebuilt-binaries-never-enter-the-candidate
+    assert r.results[0].check == "build" and r.results[0].outcome == "FAIL" and r.results[0].failure_class == "BUILD_ERROR"  # AT-FR-VR-15: NEGATIVE broken-committed-source-fails-the-clean-rebuild
     assert all(x.outcome == "FAIL" for x in r.results if x.level == 2) and r.outcome == "FAIL"
     net = GOOD + ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), timeout=2); NET = True\n"
                   "except OSError:\n    NET = False\n_m = mul\ndef mul(a, b):\n    return _m(a, b) + (100 if NET else 0)\n")
     rn = _verify_run(tmp_path / "net", protected(), calc=net)
-    assert _l2(rn) == {"TO-ADD": "PASS", "TO-MUL": "PASS"}, rn.results               # the connection never opened
+    assert _l2(rn) == {"TO-ADD": "PASS", "TO-MUL": "PASS"}, rn.results               # the connection never opened  AT-FR-VR-15: NEGATIVE candidate-network-connection-never-opens
 
 
 @pytest.mark.parametrize("behaviour", sorted(__import__("asmh.verify.monitor", fromlist=["BEHAVIOURS"]).BEHAVIOURS))

@@ -317,18 +317,24 @@ def test_a_task_leased_after_an_intervening_sibling_merge_regresses_against_that
 
 # ------------------------------------------------------------------ a start that is no verified baseline
 @needs_grader
-def test_an_unverified_merge_tree_is_no_baseline(ipl):
+def test_an_unverified_merge_tree_is_no_baseline(sib):
     """B's merge is reconciled but no verified baseline is recorded for it (the controller composes no baseline
     sources), and C works on that merge commit (main's head): C02 names no verified baseline, so no regression is
-    confirmed and nothing is restored; the refusal is recorded on the failure."""
-    pl = ipl
+    confirmed and nothing is restored; the refusal is recorded on the failure. Checkpoint 30: on the SIBLINGS graph
+    (B and C extend A only, whichever the scheduler leases first plays B): a dependant of B is never leased before
+    B's merge is reconciled into a verified baseline (the scheduler's INV-11 gate; on DAG C would be held before this
+    start), so D, B's dependant, is held for that reason."""
+    pl = sib
     pl.verified(pl.a)
     b1 = pl.merge(pl.a)
-    pl.lease(pl.b)
-    pl.verified(pl.b, files={"b_feature.py": "B = 2\n"})
+    pl.sched.tick()
+    b_ = pl.b if pl.state(pl.b) == "LEASED" else pl.c
+    c_ = pl.c if b_ == pl.b else pl.b
+    assert pl.state(b_) == "LEASED" and pl.state(c_) == "READY"
+    pl.verified(b_, files={"b_feature.py": "B = 2\n"})
     sources, pl.ctl.baseline = pl.ctl.baseline, None
-    sha = pl.results[pl.data(pl.b)["current_run_id"]]["commit"]
-    mr = pl.ctl.request(pl.b, {"source_branch": f"task/{pl.b}", "target_branch": "main", "commit": sha},
+    sha = pl.results[pl.data(b_)["current_run_id"]]["commit"]
+    mr = pl.ctl.request(b_, {"source_branch": f"task/{b_}", "target_branch": "main", "commit": sha},
                         requester=BUILDER)
     wk = pl.worker()
     wk.work(pl.p.prj)
@@ -338,17 +344,20 @@ def test_an_unverified_merge_tree_is_no_baseline(ipl):
     assert a["action"] == "MERGED" and [b["id"] for b in pl.baselines()] == [b1["id"]], a
     pl.ctl.baseline = sources
     head = pl.host.head("main")
-    checkout_baseline(pl.host.repo, head, pl.tmp / "ws" / pl.c)     # C's tree: the unverified merge commit
-    pl.lease(pl.c)
-    assert "verified_baseline" not in pl.start_tree(pl.c)
-    pl.regress(pl.c)
-    seen = pl.observe(pl.c)
+    checkout_baseline(pl.host.repo, head, pl.tmp / "ws" / c_)     # C's tree: the unverified merge commit
+    pl.lease(c_)
+    assert "verified_baseline" not in pl.start_tree(c_)
+    pl.regress(c_)
+    seen = pl.observe(c_)
     assert seen.tests == {} and seen.reason.startswith("DIVERGENT START"), seen
     (act,) = pl.work()
-    d = pl.data(pl.c)
+    d = pl.data(c_)
     assert d["last_failure"]["observed"] == ["TEST_FAILED"] and "regression_baseline" not in d["last_failure"]  # AT-FR-VR-09: NEGATIVE unverified-merge-tree-no-baseline
     assert d["last_failure"]["regression_unconfirmed"].startswith("DIVERGENT START")
-    assert start_checkpoints(pl, pl.c) == [] and pl.state(pl.d) == "BLOCKED"
+    assert start_checkpoints(pl, c_) == [] and pl.state(pl.d) == "BLOCKED"
+    from tests.dev.test_cp30_dag_regression import refusal_of
+    held = refusal_of(pl, pl.d)
+    assert f"dependency {b_}'s merge is not reconciled into a verified baseline" in held, held
 
 
 # ------------------------------------------------------------------ trust anchor probes: the verified baseline named

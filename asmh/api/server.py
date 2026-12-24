@@ -171,6 +171,7 @@ class ApiApp:
     engine (TransitionEngine, required), lifecycle (asmh.sched.api.ProjectLifecycle), approvals
     (asmh.policy.api.ApprovalService), requirements (asmh.req.api.RequirementsService), run_endpoints
     (asmh.adapters.api.RunEndpoints), verification (callable job_id, verdict, rationale, actor -> dict; WS-D),
+    threat_models (asmh.verify threat_model.ThreatModelDesk; CR-0040 overlay operations),
     intents (callable intent_id, body, actor -> dict; WS-A), evidence (callable project_id, id -> dict; WS-B),
     trace (callable project_id, query -> dict), trace_validation (callable project_id -> dict).
     """
@@ -468,6 +469,21 @@ class ApiApp:
         decide = self._need("verification")                      # unwired: 503 (fail closed)
         self._get("task", req.params["id"], req.project_id)     # the job of THIS project (404 otherwise)
         return Response(202, decide(req.params["id"], req.body["verdict"], req.body["rationale"], req.actor))
+
+    # ------------------------------------------------------------------ threat models (CR-0040 K4 overlay)
+    def h_post_v1_projects_projectid_threat_models(self, req: Request) -> Response:
+        """Owner decision 5 (FR-VR-28): a human sends in the project's threat model (D's ThreatModelDesk: registered
+        human, produced_by is the caller, bound to the CURRENT requirements; not usable until reviewed)."""
+        desk = self._need("threat_models")                     # unwired: 503 (fail closed)
+        self._get("project", req.project_id, None)
+        return Response(201, desk.submit(req.project_id, req.body["threat_model"], req.actor))
+
+    def h_post_v1_projects_projectid_threat_models_id_review(self, req: Request) -> Response:
+        """Owner decision 5 (FR-VR-28): a human with a review role who is not the author reviews the model whose digest
+        the request names (stale digest, replaced or stale model: 409)."""
+        desk = self._need("threat_models")
+        self._get("project", req.project_id, None)
+        return Response(202, desk.review(req.project_id, req.params["id"], req.body["expected_digest"], req.actor))
 
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
         return Response(202, self._need("intents")(req.params["id"], dict(req.body), req.actor))

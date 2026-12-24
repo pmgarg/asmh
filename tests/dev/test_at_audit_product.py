@@ -197,7 +197,7 @@ def test_at_fr_vr_33_apv17_k_p06_and_apv19():
     s = TPV.service()
     s.runner = drops_journey
     sess = s.validate(TPV.Snap("rel"), "RELEASE_CANDIDATE", REQV, environment=ENV)
-    assert sess.verdict == "UNVERIFIABLE" and any("J-add: MISSING" in x for x in sess.record["reasons"])
+    assert sess.verdict == "UNVERIFIABLE" and any("J-add: MISSING" in x for x in sess.record["reasons"])  # AT-FR-VR-33: NEGATIVE apv19-missing-journey-evidence-unverifiable
     assert C1 not in sess.record["claims"]["verified"]
     assert s.apv_items("rel", REQV, ENV)["APV-1"]["outcome"] != "PASS"
 
@@ -235,11 +235,11 @@ def test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles(
     store = ProductEvidenceStore(PROJECT, CLOCK, human_roles=lambda i: ROLES.get(i, ()))
     s = ProductValidationService(PROJECT, CLOCK, reg, store, {}, human_roles=lambda i: ROLES.get(i, ()), runner=runner(()))
     good = s.validate(TPV.Snap("lib-ok"), "INCREMENT", REQV, environment=ENV)
-    assert good.verdict == "PASS", good.record["reasons"]
+    assert good.verdict == "PASS", good.record["reasons"]  # AT-FR-VR-33: POSITIVE k02-correct-non-crud-library-accepted
     assert good.record["claims"]["verified"] == [C1]
     s.runner = runner({"WRONG_RESULT:sqrt"})
     bad = s.validate(TPV.Snap("lib-bad"), "INCREMENT", REQV, environment=ENV)
-    assert bad.verdict == "FAIL" and "CHECK_FAILED" in {s.tickets[t].record["class"] for t in bad.record["defect_tickets"]}
+    assert bad.verdict == "FAIL" and "CHECK_FAILED" in {s.tickets[t].record["class"] for t in bad.record["defect_tickets"]}  # AT-FR-VR-33: NEGATIVE k02-wrong-non-crud-result-check-failed
     # K-01 oracle units, production evaluator
     O = lambda xs: [{"observation": o, "t_ms": o.get("t"), "latency_ms": o.get("lat"), "unauthenticated": o.get("u", False)}  # noqa: E731
                     for o in xs]
@@ -424,11 +424,11 @@ def test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_
     mr = w.request(t, ca, "a")
     w.facts.ok(t, ca)
     (a,) = wk.work(TPL.TIC.PRJ)
-    assert a["action"] == "WAITING", a                                  # K-04: no manifest, no merge
-    with pytest.raises(PolicyDenied):
+    assert a["action"] == "WAITING", a                                  # K-04: no manifest, no merge  AT-FR-VR-37: NEGATIVE k04-runnable-increment-without-manifest-waits
+    with pytest.raises(PolicyDenied):  # AT-FR-VR-37: NEGATIVE k04-authorise-refused-without-manifest
         w.ctl.authorise(mr)
     TPL.register(pv)
-    with pytest.raises(PolicyDenied) as e:                                # APV-09n: manifest exists, merge tree not validated
+    with pytest.raises(PolicyDenied) as e:                                # APV-09n: manifest exists, merge tree not validated  AT-FR-VR-37: NEGATIVE apv09n-authorise-refused-without-merge-tree-validation
         w.ctl.authorise(mr)
     assert any("K04" in x or "product validation" in x.lower() for x in e.value.extensions["issues"]), e.value.extensions
     assert w.repo.host.head("main") == w.repo.main
@@ -439,7 +439,7 @@ def test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_
     mr2 = w2.request(t2, c2, "a")
     w2.facts.ok(t2, c2)
     (a2,) = wk2.work(TPL.TIC.PRJ)
-    assert a2["action"] == "REFUSED" and w2.repo.host.head("main") == w2.repo.main
+    assert a2["action"] == "REFUSED" and w2.repo.host.head("main") == w2.repo.main  # AT-FR-VR-37: NEGATIVE apv09-regressing-merge-tree-refused
     tree = w2.ctl.requests[mr2].integration.record["tree"]
     s = pv2.current_merge_session(TPL.TIC.PRJ, tree)
     assert "REGRESSION_AFTER_INTEGRATION" in {pv2.service(TPL.TIC.PRJ).tickets[x].record["class"]
@@ -544,11 +544,11 @@ def test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_
     assert forwarded == []
     inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-10-01",
                 evidence=["conformance-probe:sha256:" + "a" * 64], actor=owner, at=at)
-    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 1
-    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):
+    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 1  # AT-FR-POL-12: POSITIVE qualified-model-forwarded
+    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):  # AT-FR-POL-12: NEGATIVE uninventoried-model-refused
         call("claude-opus-5-5")                                  # uninventoried
     served["version"] = "2026-12-01"                             # the provider changed the model behind the name
-    with pytest.raises(PolicyDenied, match="requalification"):
+    with pytest.raises(PolicyDenied, match="requalification"):  # AT-FR-POL-12: NEGATIVE model-change-refused-until-requalified
         call("claude-haiku-5-5")
     assert inv.entry(PROVIDER, "claude-haiku-5-5")["qualification"]["status"] == "REQUALIFICATION_REQUIRED"
     with pytest.raises(PolicyDenied):
@@ -556,7 +556,7 @@ def test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_
                     evidence=["probe-2"], actor={"id": "asmh-router", "kind": "service"}, at=at)
     inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-12-01",
                 evidence=["probe-2"], actor=owner, at=at)
-    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 2
+    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 2  # AT-FR-POL-12: POSITIVE requalified-model-forwarded
 
 
 # ================================================================== AT-FR-VR-28 (S1.17.4) on the composed plane

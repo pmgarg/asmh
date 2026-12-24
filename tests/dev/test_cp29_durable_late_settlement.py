@@ -37,7 +37,7 @@ from typing import Any
 import pytest
 
 from asmh.adapters.api import Shim, ShimConfig
-from asmh.core.api import Unavailable, record_digest, thaw
+from asmh.core.api import Conflict, Unavailable, record_digest, thaw
 from asmh.policy.api import PolicyEngine, settled_decision_id
 from tests.dev.test_cp26_pol08_suspension import ALLOWED, settle
 from tests.dev.test_cp27_run_admission import Run, _endpoints, _plane
@@ -143,7 +143,17 @@ def hold_store_lock(store: Any, seconds: float) -> threading.Thread:
 # ------------------------------------------------------------------------------------------------------ the world
 def world(tmp_path, registry) -> tuple[Run, Paced]:
     w = Run(tmp_path, registry)
-    assert w.allow(99).body["decision"] == "ALLOW"          # warm: the run's limit bound, validators, the decision point
+    # warm: the run's limit bound, validators, the decision point. The first decision of a fresh plane also loads them,
+    # and on a slow CI runner it can miss the 0.25 s decision deadline (precheck CI 51504193197 shard 16): that is the
+    # engine's fail-closed platform DENY (CR-0033: not counted, reset by the next decision), never an ALLOW. Up to three
+    # distinct warm-up requests (below the five-platform-DENY run limit); every one that is not ALLOW must be exactly
+    # that fail-closed DENY, and the run must reach an ALLOW before the test itself starts.
+    for i in (99, 98, 97):
+        body = w.allow(i).body
+        if body["decision"] == "ALLOW":
+            break
+        assert body["decision"] == "DENY" and list(body.get("reasons") or [])[:1] == ["fail_closed"], body
+    assert body["decision"] == "ALLOW", body
     eng = w.p.cp.policy_engine
     paced = Paced(eng.store)
     eng.store = paced
@@ -241,7 +251,14 @@ def test_control_a_timely_allow_is_answered_and_replays_identically_after_every_
     time.sleep(0.3)                                     # past the request's answer window (cold review P1-1)
     for x in (send(w, "k-timely"), send(w, "k-timely", p=q, b2=b2)):
         assert x.status == 409 and "decision" not in x.body and x.body["reason"] == "REQUEST_REFUSED", x
-    assert probe(base_registry, q.store, w, "k-timely") == r.body and len(records(q.store, w, "k-timely")) == 1
+    # checkpoint 30 (CP27-03 R2a): past its bound the request's decision is history, not executable authority: the
+    # engine's replay answers no decision (was: ALLOW); the log keeps the one timely ALLOW as the run's decision
+    with pytest.raises(Conflict) as e:
+        probe(base_registry, q.store, w, "k-timely")
+    assert e.value.extensions.get("reason") == "REQUEST_REFUSED", e.value
+    assert len(records(q.store, w, "k-timely")) == 1
+    assert (r.body["decision_id"], "ALLOW") in [(d.decision_id, d.decision)
+                                                for d in PolicyEngine(base_registry, q.store).run_decisions(w.run)]
 
 
 def test_control_a_late_evaluation_is_one_platform_deny_before_and_after_restart(tmp_path, base_registry):
@@ -350,14 +367,30 @@ def test_late_reply_commit_is_never_answered_past_the_budget(tmp_path, base_regi
     took = time.perf_counter() - t0
     late_allow = first.status == 200 and first.body.get("decision") != "DENY" and took > BUDGET_S
     assert not late_allow, (first, took)  # AT-NFR-PF-01: NEGATIVE late-reply-commit-no-allow-past-budget
-    (rec,) = records(w.p.store, w, "k-late-reply")
+    (rec,) = [r for r in records(w.p.store, w, "k-late-reply") if r["decision"] != "DENY"]
     assert rec["decision"] == "ALLOW"                                  # decided and released in time
     again = send(w, "k-late-reply")
-    assert again.status == 409 and "decision" not in again.body and again.body["reason"] == "REQUEST_REFUSED", again
+    assert _no_decision_or_its_supersession(w, "k-late-reply", again), again
     assert executed(first) + executed(again) == 0                      # at most once: its answer was never in time
     q, b2 = restarted(w, base_registry)
-    assert send(w, "k-late-reply", p=q, b2=b2).status == 409
-    assert len(records(q.store, w, "k-late-reply")) == 1
+    assert _no_decision_or_its_supersession(w, "k-late-reply", send(w, "k-late-reply", p=q, b2=b2), q.store)
+    # checkpoint 30 cold review (finding 3): the 503 answer was never delivered (the reply cache is no delivery
+    # record): once no endpoint can deliver it, the ALLOW is superseded ONCE (was: kept as delivered, 1 record)
+    time.sleep(0.3)
+    PolicyEngine(base_registry, q.store).refresh()
+    recs = records(q.store, w, "k-late-reply")
+    assert len(recs) == 2 and recs[1]["decision"] == "DENY" and recs[1]["supersedes"]["cause"] == "unconfirmed_release"
+
+
+def _no_decision_or_its_supersession(w: Run, key: str, reply: Any, store: Any = None) -> bool:
+    """A re-send past the bound of a released ALLOW nobody was answered: no decision (409 REQUEST_REFUSED) while a
+    delivery could still be committing, then the request's ONE superseding platform DENY; never the ALLOW."""
+    if reply.status == 409 and "decision" not in reply.body and reply.body.get("reason") == "REQUEST_REFUSED":
+        return True
+    deny = [r for r in records(store or w.p.store, w, key) if r["decision"] == "DENY"]
+    return (reply.status == 200 and executed(reply) == 0 and len(deny) == 1
+            and reply.body["decision_id"] == deny[0]["decision_id"]
+            and deny[0]["supersedes"]["cause"] == "unconfirmed_release")
 
 
 @pytest.mark.parametrize("late", [True, False])
@@ -625,3 +658,21 @@ def test_a_decision_without_a_request_key_committed_late_is_superseded_in_the_lo
     assert logged[1]["supersedes"]["decision_id"] == logged[0]["decision_id"]
     assert eng.run_decisions(run) == fresh.run_decisions(run)
     db.close()
+
+
+def test_composing_the_run_endpoints_folds_the_decision_log_before_any_request(tmp_path, base_registry):
+    """Checkpoint 30 (precheck CI 51504193197): the plane folds its durable decision log into the decision point when
+    it composes the run endpoints, so a fresh or restarted plane's first permission request does not also pay for the
+    decisions logged since inside its 0.25 s decision deadline. A second plane on the same store (a restart) whose
+    decision point is behind the log has folded every logged decision once its run endpoints are composed, before it
+    answers anything."""
+    w = Run(tmp_path, base_registry)
+    p2 = _plane(tmp_path / "plane.db", w.clock, base_registry)
+    eng = p2.cp.policy_engine
+    for i in (11, 12, 13):                                  # logged by the first plane after the second one started
+        assert w.allow(i).body["decision"] in ("ALLOW", "DENY")
+    with w.p.store.read() as u:
+        last = max(ev.seq for ev in u.events.since(0) if ev.type == "policy.decided")
+    assert eng._seq < last                                  # the second plane's decision point is behind the log
+    _endpoints(p2)
+    assert eng._seq >= last                                 # folded at composition, before any request

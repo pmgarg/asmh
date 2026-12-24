@@ -42,6 +42,7 @@ def plane(base_registry):
     sessions = ArmSessions(p.cp.engine, clock=p.cp.clock.ts)
     issuer = WorkloadIdentityIssuer(RUN_KEYS, "k1", sessions, clock=p.cp.clock.ts)   # even the same keys never cross
     arms = ArmSessionPolicy(sessions, arm_session_permissions(p.cp.policy_engine, sessions, project_part_of=part,
+                                                              data_admission_of=p.cp.data_admission,
                                                               approvals=p.cp.approvals), issuer)
     return p, rid, k2_bearer, b2, sessions, arms
 

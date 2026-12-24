@@ -42,7 +42,11 @@ def test_packaged_openapi_is_the_frozen_k4_contract():
     packaged = (ROOT / "asmh/policy/contracts/openapi.yaml").read_bytes()
     frozen = (ROOT / "design/baseline/05-contracts/openapi.yaml").read_bytes()
     assert hashlib.sha256(packaged).hexdigest() == hashlib.sha256(frozen).hexdigest()
-    assert len(OPS) == 39 and len(RUN_OPS) == 5          # K4: 38 paths, 39 operations
+    assert len(operations(openapi())) == 39 and len(RUN_OPS) == 5     # frozen K4: 38 paths, 39 operations
+    # checkpoint 30 (owner decision 5): the enforced table is the frozen one plus exactly the two CR-0040 overlay operations
+    assert len(OPS) == 41 and {(o.method, o.path) for o in OPS} - {(o.method, o.path) for o in operations(openapi())} \
+        == {("POST", "/v1/projects/{projectId}/threat-models"),
+            ("POST", "/v1/projects/{projectId}/threat-models/{id}:review")}
 
 
 def test_chk03_green_on_the_packaged_document_and_live():
@@ -51,6 +55,11 @@ def test_chk03_green_on_the_packaged_document_and_live():
     M = V.load_model(str(ROOT / "design/baseline"))
     M["openapi"] = copy.deepcopy(openapi())
     assert V.chk03(M) == []
+    # checkpoint 30 (owner decision 5): the document the authorizer ENFORCES (frozen + CR-0040 overlay) passes it too
+    from asmh.policy.authz import api_request_schema_files, enforced_openapi
+    E = {**M, "openapi": copy.deepcopy(enforced_openapi()),
+         "schemas": {**M["schemas"], **copy.deepcopy(api_request_schema_files())}}
+    assert V.chk03(E) == []
     M["openapi"]["paths"]["/v1/projects/{projectId}/approvals/{id}:grant"]["post"]["x-asmh-permission"].pop(
         "separation_of_duties")
     assert V.chk03(M)                                                  # the check is live, not vacuous
@@ -59,14 +68,14 @@ def test_chk03_green_on_the_packaged_document_and_live():
 @pytest.mark.parametrize("op", HUMAN_OPS, ids=lambda o: f"{o.method} {o.path}")
 def test_at_fr_pol_10_run_token_refused_on_every_human_endpoint(op):
     """Proves AT-FR-SM-03: an adapter (run) credential is refused on every K4 endpoint that is not run-scoped."""
-    with pytest.raises(Forbidden, match="run token"):  # AT-FR-SM-03: NEGATIVE run-token-refused-on-human-endpoint
+    with pytest.raises(Forbidden, match="run token"):  # AT-FR-SM-03: NEGATIVE run-token-refused-on-human-endpoint | AT-FR-POL-10: NEGATIVE run-token-refused-on-every-human-endpoint
         authorizer().authorize(op.method, concrete(op), RunToken(RUN_A, "prj_01J00000000000000000000000", 7),
                                headers=KEY, body={})
 
 
 @pytest.mark.parametrize("op", RUN_OPS, ids=lambda o: f"{o.method} {o.path}")
 def test_at_fr_pol_10_human_token_refused_on_run_endpoints(op):
-    with pytest.raises(Forbidden, match="human tokens are refused"):
+    with pytest.raises(Forbidden, match="human tokens are refused"):  # AT-FR-POL-10: NEGATIVE human-token-refused-on-run-endpoint
         authorizer().authorize(op.method, concrete(op), owner_everywhere(), headers=KEY, body={})
 
 
@@ -155,9 +164,9 @@ def test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409(store):
     assert ok.operation.separation_of_duties
     with pytest.raises(Conflict) as e:
         w.svc.grant(rid, H(ok.principal["id"]), stale["expected_binds_digest"])
-    assert e.value.status == 409
+    assert e.value.status == 409  # AT-FR-POL-10: NEGATIVE grant-with-stale-binds-digest-refused-409
     w.svc.grant(rid, H(ok.principal["id"]), rec["binds_digest"])
-    assert w.svc.record(rid)["state"] == "GRANTED"
+    assert w.svc.record(rid)["state"] == "GRANTED"  # AT-FR-POL-10: POSITIVE grant-with-current-binds-digest-commits
 
 
 def test_project_list_is_open_to_any_project_role_but_not_to_nobody():

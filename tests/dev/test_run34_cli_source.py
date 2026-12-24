@@ -43,7 +43,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
 '''
-BUILD = "set -eu\nmkdir -p dist\ntar -czf dist/product.tar.gz server.py\n"
+BUILD = "set -eu\nmkdir -p \"$ASMH_BUILD_OUT/dist\"\ntar -czf \"$ASMH_BUILD_OUT/dist/product.tar.gz\" server.py\n"   # decision 8
 INSTALL = ('set -eu\nmkdir -p "$2"\nif [ -d "$1" ]; then cp "$1/server.py" "$2/server.py"; '
            'else tar -xzf "$1" -C "$2" server.py; fi\n')
 

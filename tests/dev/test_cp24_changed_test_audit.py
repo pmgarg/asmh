@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -119,7 +120,15 @@ def test_w3_the_report_never_says_complete_in_any_form():
     import requirement_checklist as RC
     text = RC.render(RC.checklist("1"), "1")
     assert "DONE" in text and "PARTIAL" in text                       # positive control: the report has its rows
-    assert "complete" not in text.lower()                             # the removed line, restored unchanged
+    # the removed line: the report never says "complete" in any form (complete, completed, completes, completion...)
+    # as its own word. Checkpoint 30: a test node id the report cites may contain it inside an identifier (for example
+    # tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run, cited by
+    # the protected ledger, so it cannot be renamed); an identifier is not a claim, so letters, digits or "_" before it
+    # exclude it, exactly as test_requirement_checklist.py::test_the_report_never_says_complete does
+    low = text.lower()
+    assert not re.search(r"(?<![a-z0-9_])complet", low), re.search(r".{80}(?<![a-z0-9_])complet.{40}", low)
+    # and the prose word "incomplete" is no exemption either: only an identifier (letters, digits or "_" around it)
+    assert not re.search(r"(?<![a-z0-9_])incomplet", low), re.search(r".{80}(?<![a-z0-9_])incomplet.{40}", low)
 
 
 # ------------------------------------------------------------------------------- W4: the lost-key retirement step

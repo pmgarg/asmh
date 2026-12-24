@@ -104,7 +104,7 @@ def test_cancel_result_cannot_say_not_terminated():
 def test_start_launches_a_real_runtime_and_acks(adapter, clock, runs):
     v = runs.add()
     ack = adapter.start(start_request(v.run_id, v.task_id, clock=clock))
-    assert ack == {"run_id": v.run_id, "idempotency_key": f"{v.run_id}:1", "fencing_token": 1, "status": "STARTED"}
+    assert ack == {"run_id": v.run_id, "idempotency_key": f"{v.run_id}:1", "fencing_token": 1, "status": "STARTED"}  # AT-FR-RT-04: POSITIVE complete-start-request-accepted-and-acknowledged
     assert adapter.procs[v.run_id].poll() is None
 
 
@@ -114,9 +114,9 @@ def test_start_request_missing_any_field_is_refused(adapter, clock, runs, field)
     v = runs.add()
     req = start_request(v.run_id, v.task_id, clock=clock)
     req.pop(field)
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError):  # AT-FR-RT-04: NEGATIVE start-request-missing-a-field-refused
         adapter.start(req)
-    assert adapter.launches == 0
+    assert adapter.launches == 0  # AT-FR-RT-04: NEGATIVE nothing-launched-for-an-incomplete-start-request
 
 
 def test_restart_without_checkpoint_and_rw_pre_spec_workspace_are_refused(adapter, clock, runs):
@@ -379,8 +379,8 @@ def test_valid_result_is_accepted_once(clock, runs):
     ep = endpoints(runs, clock)
     r1 = call(ep, "result", v, run_result(v))
     r2 = call(ep, "result", v, run_result(v))
-    assert r1.status == r2.status == 202 and r1.body == {"run_id": v.run_id, "status": "ACCEPTED"}
-    assert ep._sink.kinds() == ["result"]
+    assert r1.status == r2.status == 202 and r1.body == {"run_id": v.run_id, "status": "ACCEPTED"}  # AT-FR-RT-07: POSITIVE schema-valid-result-accepted; AT-FR-RT-08: POSITIVE well-formed-output-accepted
+    assert ep._sink.kinds() == ["result"]  # AT-FR-RT-07: POSITIVE valid-result-recorded-once; AT-FR-RT-08: POSITIVE well-formed-output-committed-once
 
 
 @pytest.mark.parametrize("mutate", [
@@ -402,8 +402,8 @@ def test_malformed_result_is_rejected_recorded_output_invalid_and_never_committe
     body = run_result(v)
     mutate(body)
     r = call(ep, "result", v, body)
-    assert r.status == 400 and r.body["failure_class"] == "OUTPUT_INVALID"
-    assert ep._sink.kinds() == ["output_invalid"]
+    assert r.status == 400 and r.body["failure_class"] == "OUTPUT_INVALID"  # AT-FR-RT-07: NEGATIVE invalid-result-rejected-output-invalid; AT-FR-RT-08: NEGATIVE malformed-output-rejected-output-invalid
+    assert ep._sink.kinds() == ["output_invalid"]  # AT-FR-RT-07: NEGATIVE invalid-result-recorded-never-committed; AT-FR-RT-08: NEGATIVE malformed-output-recorded-never-repaired-or-committed
 
 
 def test_result_for_another_task_is_output_invalid(clock, runs):
@@ -436,7 +436,7 @@ def test_fuzzed_results_are_never_committed(field, value):
     if valid:
         assert r.status in (202, 400)
     else:
-        assert r.status == 400 and ep._sink.kinds() == ["output_invalid"]
+        assert r.status == 400 and ep._sink.kinds() == ["output_invalid"]  # AT-FR-RT-07: NEGATIVE fuzzed-invalid-result-rejected; AT-FR-RT-08: NEGATIVE fuzzed-output-rejected-never-committed
 
 
 def test_events_need_the_run_attributes(clock, runs):

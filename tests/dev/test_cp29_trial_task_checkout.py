@@ -374,6 +374,29 @@ def test_the_trial_checkout_trusts_only_a_current_verified_baseline(tdag, probe)
         return
     setup, why = PROBES[probe]
     setup(pl, b1)
+    if probe == "older-copy":
+        # Checkpoint 30 (CP26-05): B depends on A, so the scheduler now holds B before any lease (A's merge is not
+        # reconciled into a baseline the integration controller wrote once); the trial's own refusal of the same
+        # rewritten record (ControlPlane.increment_workspace, C's checkout port) is still checked directly.
+        from asmh.core.api import Command
+        from asmh.sched.scheduler import SCHEDULER
+        for _ in range(2):
+            pl.sched.tick()
+            assert pl.state(pl.b) in ("BLOCKED", "PENDING") and pl.start_tree(pl.b) is None
+        t = pl.p.proj("task", pl.b)
+        held = "; ".join(pl.p.eng.check(Command(                # the engine's dry run of B's own T01 guards
+            machine="task", subject_id=pl.b, transition_id="T01", expected_version=t.version, actor=SCHEDULER,
+            idempotency_key="probe-older-copy", project_id=pl.p.prj)))
+        assert "is MERGED but no verified baseline written once by the integration controller" in held, held  # AT-FR-VR-09: NEGATIVE trial-checkout-older-copy-dependant-held-before-lease
+        with pytest.raises(PreconditionFailed) as e:
+            pl.p.cp.increment_workspace(pl.b, repo=pl.host.repo, workspace=pl.trial.root / "inc" / "probe-older")
+        assert why in str(e.value), e.value  # AT-FR-VR-09: NEGATIVE trial-checkout-older-copy-start-port-refused
+        assert pl.increment(pl.b) is None and not (shared / ".git").exists()      # never the shared tree instead
+        assert not (pl.trial.root / "inc" / "probe-older").exists()
+        for _ in range(2):
+            pl.sched.tick()
+            assert pl.state(pl.c) in ("BLOCKED", "PENDING") and pl.state(pl.d) in ("BLOCKED", "PENDING")
+        return
     pl.lease(pl.b)
     assert pl.start_tree(pl.b) is None                       # the lease step recorded no start tree
     with pytest.raises(PreconditionFailed) as e:

@@ -22,7 +22,9 @@
   the ports it was given (``build_job`` for build kinds), then K2 T12 (trigger verifier.done) as the controller; the
   composed guards decide, and a refused T12 is reported, never forced.
 * `VerificationController.stop` (review A02): signals the running job, waits until it has ended, then records
-  `verification_stop` {by, run_id, stopped_at} as the controller; A's T19 guard `run_cancelled` accepts exactly that.
+  `verification_stop` {by, run_id, stopped_at} as the controller; A's T19 guard `run_cancelled` accepts exactly that,
+  and (checkpoint 30) only when the committed event that last changed the field is this controller's own.
+  After the owner's cancel request (`cancel_requested`) no result of a job is recorded or decided for the task.
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
 from asmh.verify.service import LEVEL4_PENDING, own_test_failures
+from asmh.thread.api import obligation_set_problem
 
 MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job before T10 (run 31)
 
@@ -121,6 +124,9 @@ def task_verification_guards(*, evidence_store_of: Callable[[str], Any], current
         obs = d.get("obligation_set")
         if not isinstance(obs, Mapping) or obs.get("by") != CONTROLLER["id"]:
             return False, "no obligation set recorded by the verification controller"
+        why = obligation_set_problem(ctx.view, ctx.entity.entity_id)   # checkpoint 30: the controller's own record
+        if why:
+            return False, why
         if obs.get("gaps"):
             return False, f"unresolved gaps in the verification run: {list(obs['gaps'])[:5]}"
         pid = d.get("project_id") or ctx.command.project_id
@@ -223,8 +229,12 @@ class VerificationController:
         if p.data.get("current_run_id") != run_id:
             return f"the task's current run is {p.data.get('current_run_id')}, not {run_id}"
         stop = p.data.get("verification_stop")
-        if stop is not None and stop.get("run_id") == run_id:
+        if isinstance(stop, Mapping) and stop.get("run_id") == run_id:
             return f"the verification job of run {run_id} was stopped"
+        if p.data.get("cancel_requested"):
+            # checkpoint 30 (E04): after the owner's cancel request no job result is recorded for the task (the
+            # cancellation job stops the job, then T19); nothing a completed or late job produced advances it
+            return "a cancel of the task was requested"
         return None
 
     def verify_task(self, task_id: str, *, candidate: str, repo: Any, plan: Any, builder: Mapping,
@@ -377,13 +387,32 @@ class VerificationController:
                 raise Unavailable(f"the verification job of task {task_id} has not terminated; stop not recorded")
         p = self._task(task_id)
         prior = thaw(p.data.get("verification_stop"))
-        if isinstance(prior, dict) and prior.get("run_id") == run_id and prior.get("by") == CONTROLLER["id"]:
+        if isinstance(prior, dict) and prior.get("run_id") == run_id and prior.get("by") == CONTROLLER["id"] \
+                and self._own_stop(task_id):
             return prior
+        # checkpoint 30 (E02/E04): a stop on the task that is not this controller's own record (another writer's,
+        # even with the very same value) is never returned as "already stopped": the controller records its own
         rec = {"by": CONTROLLER["id"], "run_id": run_id, "stopped_at": self.clock()}
+        if prior == rec:
+            # the same bytes written by another writer: the controller's write must CHANGE the field to own it
+            # (ReadView.field_writer); the interim value still stops this run (no late result counts meanwhile)
+            p = self.engine.record_data("task", task_id, {"verification_stop": {**rec, "stopped_at": None}},
+                                        expected_version=p.version, project_id=p.data["project_id"],
+                                        actor=dict(CONTROLLER), note="verification controller: verification job stopped")
         self.engine.record_data("task", task_id, {"verification_stop": rec}, expected_version=p.version,
                                 project_id=p.data["project_id"], actor=dict(CONTROLLER),
                                 note="verification controller: verification job stopped")
         return rec
+
+    def _own_stop(self, task_id: str) -> bool:
+        """The task's verification_stop was last changed by a committed event of this controller's identity, whose
+        events are intact (ReadView.field_writer): the same provenance K2 T19's guard run_cancelled requires."""
+        with self.engine.store.read() as u:
+            try:
+                _, actor = ReadView(u).field_writer("task", task_id, "verification_stop")
+            except AsmhError:
+                return False
+        return actor == dict(CONTROLLER)
 
     def enqueue(self, item: Any) -> Mapping[str, Any] | None:
         """K2 outbox effect ``verification.enqueue`` (owner C13.controller; T06, T22, P10, L02/L06): record the durable
@@ -617,9 +646,12 @@ class VerificationController:
 
     def settled_unfinished(self, project_id: str) -> list[str]:
         """Build tasks of the project still VERIFYING whose current run already has the controller's obligation set
-        (and was not stopped): T12 must be decided for them, then the failure route if refused."""
+        (and was not stopped): T12 must be decided for them, then the failure route if refused. Checkpoint 30 cold
+        review C1 (finding 5): the controller's OWN record (obligation_set_problem, as the T12 guard), not a set whose
+        `by` merely names it."""
         out = []
         with self.engine.store.read() as u:
+            view = ReadView(u)
             for t in u.projections.list("task"):
                 d = t.data
                 if t.state != "VERIFYING" or d.get("project_id") != project_id or d.get("kind") not in BUILD_TASK_KINDS:
@@ -627,7 +659,9 @@ class VerificationController:
                 obs, stop = d.get("obligation_set"), d.get("verification_stop")
                 run_id = d.get("current_run_id")
                 if isinstance(obs, Mapping) and obs.get("by") == CONTROLLER["id"] and obs.get("run_id") == run_id \
-                        and not (isinstance(stop, Mapping) and stop.get("run_id") == run_id):
+                        and not (isinstance(stop, Mapping) and stop.get("run_id") == run_id) \
+                        and not d.get("cancel_requested") \
+                        and obligation_set_problem(view, t.entity_id) is None:   # checkpoint 30: T19 decides a cancel
                     out.append(t.entity_id)
         return sorted(out)
 

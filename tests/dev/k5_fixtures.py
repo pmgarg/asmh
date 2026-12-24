@@ -118,6 +118,15 @@ def k5_release(**data: Any) -> dict[str, Any]:
     return out
 
 
+# owner decision 4 (2026-12-23, CR-0039 item 1): the run states reachable only after a start, and the fixture values of
+# the five fields K5 requires there (a fixture run placed in such a state records them, as R04 does on the plane)
+RUN_STARTED = frozenset({"RUNNING", "SUSPENDED", "RESUMING", "COMPLETED"})
+K5_RUN_STARTED = {"runtime": {"name": "fixture-runtime", "version": "1", "adapter_digest": "sha256:" + "f1" * 32},
+                  "model": {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version": "2026-10-01"},
+                  "policy_bundle": {"version": "1.0.0", "digest": "sha256:" + "ab" * 32},
+                  "config_digest": "sha256:" + "f2" * 32, "context_bundle_digest": "sha256:" + "f3" * 32}
+
+
 def k5_entity(machine: str, data: Any, state: str | None = None) -> dict[str, Any]:
     """The test's `data` for an entity of `machine` placed in `state`, completed with the K5 fields its schema requires
     there (only fields the test did not give). Other entity types are returned unchanged."""
@@ -138,6 +147,12 @@ def k5_entity(machine: str, data: Any, state: str | None = None) -> dict[str, An
         if out.get("mode") == "RESTART":
             out.setdefault("restart_of", "run_" + "0" * 26)
             out.setdefault("checkpoint_seq", 0)
+        if state in RUN_STARTED or state == "STARTING":
+            # owner decision 4 (CR-0039): a started run records its model and settings; a fixture run placed in
+            # STARTING stands for one whose start request was built (its R04 in an engine without the plane's R04
+            # recorder then commits, as on the plane)
+            for k, v in K5_RUN_STARTED.items():
+                out.setdefault(k, v)
         return out
     if machine == "requirement":
         out = k5_requirement(**d)

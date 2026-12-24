@@ -151,10 +151,10 @@ def test_mismatched_feature_routing_is_refused_at_negotiation():
            "required_model_features": ["IMAGES", "LONG_CONTEXT"], "min_context_tokens": 500_000, "model_profile": "art_p"}
     text_only = dict(PROFILE, inputs=["TEXT"], context_window=200_000)
     res = negotiate(a, req, led, now=clock(), profile=text_only)
-    assert res["outcome"] == "REJECTED" and res["missing_model_features"] == ["IMAGES", "LONG_CONTEXT"]
+    assert res["outcome"] == "REJECTED" and res["missing_model_features"] == ["IMAGES", "LONG_CONTEXT"]  # AT-FR-MR-04: NEGATIVE images-and-long-context-refused-by-text-profile
     assert negotiate(a, req, led, now=clock(), profile=None)["outcome"] == "REJECTED"        # unresolved: closed
     ok = dict(PROFILE, inputs=["TEXT", "IMAGE"], context_window=1_000_000)
-    assert negotiate(a, req, led, now=clock(), profile=ok)["outcome"] == "ACCEPTED"
+    assert negotiate(a, req, led, now=clock(), profile=ok)["outcome"] == "ACCEPTED"  # AT-FR-MR-04: POSITIVE capable-profile-accepted-at-negotiation
 
 
 def test_cost_estimate_uses_profile_pricing():

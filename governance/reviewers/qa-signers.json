@@ -1,4 +1,16 @@
 {
  "format": "asmh-qa-signer-register/1",
- "entries": []
+ "entries": [
+  {
+   "identity": "prateek-qa",
+   "role": "QA",
+   "use": "QUALIFIED",
+   "algorithm": "SSH-ED25519",
+   "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGTvthI3UGDZWuPPGCFifoORp6ZfzgUyHdrE14Evzm3k",
+   "key_id": "ssh-ed25519:SHA256:moXGFwRkY/Ql4qTm5tmj6Y/iAKybtVDY1m7XSBgcuIk",
+   "status": "ACTIVE",
+   "provisioned_at": "2026-12-23T05:41:29Z",
+   "registered_by": "owner (pasted in the project chat 2026-12-23 05:41 UTC); separate key made on the owner's own Mac, never seen by the builder; the QA person is also the owner (owner decision 2026-12-23 04:34 UTC)"
+  }
+ ]
 }

@@ -677,12 +677,17 @@ def test_the_committed_mapping_covers_every_frozen_phase1_requirement_and_valida
 def test_the_reviewers_six_sampled_rows_have_an_explicit_builder_verdict_and_are_not_done():
     import requirement_map as M
     rows = {r["requirement"]: r for r in M.load(M.MAP)["rows"]}
+    # checkpoint 30 (lane L2b, 86a3ecb6): NFR-SE-05 and FR-GT-01 are proven on the composed plane (builder PROVES with identified
+    # positive and negative cases); it may reach BUILDER_VALIDATED once CI ingests it, never DONE without the reviewer
+    proven_later = {"NFR-SE-05", "FR-GT-01"}
     for rid in ("NFR-PF-02", "NFR-SE-02", "NFR-SE-05", "FR-RT-09", "NFR-SE-09", "FR-GT-01"):
         at = rows[rid]["acceptance_tests"][0]
-        assert at["builder_verdict"] in ("PARTIAL", "DOES_NOT_PROVE") and len(at["verdict_reason"]) > 40, rid
+        allowed = ("PROVES",) if rid in proven_later else ("PARTIAL", "DOES_NOT_PROVE")   # pinned per row
+        assert at["builder_verdict"] in allowed and len(at["verdict_reason"]) > 40, rid
     live = {r["requirement"]: r for r in RC.checklist("1")}
     for rid in ("NFR-PF-02", "NFR-SE-02", "NFR-SE-05", "FR-RT-09", "NFR-SE-09", "FR-GT-01"):
-        assert live[rid]["reached"] not in ("BUILDER_VALIDATED", "INDEPENDENTLY_VERIFIED"), rid
+        barred = ("INDEPENDENTLY_VERIFIED",) if rid in proven_later else ("BUILDER_VALIDATED", "INDEPENDENTLY_VERIFIED")
+        assert live[rid]["reached"] not in barred, rid
 
 
 def test_no_hardcoded_deferral_remains():

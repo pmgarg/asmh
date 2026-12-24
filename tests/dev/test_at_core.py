@@ -88,9 +88,9 @@ def test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_co
                 ("shell", {"argv": ["bash", "-c", "cp forged.json /var/lib/asmh/evidence/" + p.prj + ".sqlite"]})]
     for tool, params in attempts:
         r = _ask(p, b2, rid, bearer, tool, params)
-        assert r.status == 200 and r.body["decision"] == "DENY", (tool, params, r.body)
+        assert r.status == 200 and r.body["decision"] == "DENY", (tool, params, r.body)  # AT-FR-CP-01: NEGATIVE direct-write-to-state-git-or-evidence-store-denied
     logged = [e.payload for e in _events(p, "policy.decided") if e.payload.get("action_type") == "tool.call"]
-    assert len(logged) == len(attempts) and {d["decision"] for d in logged} == {"DENY"}
+    assert len(logged) == len(attempts) and {d["decision"] for d in logged} == {"DENY"}  # AT-FR-CP-01: NEGATIVE each-direct-write-attempt-logged-as-deny
     assert all(d["run_id"] == rid for d in logged)
     assert [d["params_digest"] for d in logged] == [record_digest(params) for _, params in attempts]
 
@@ -131,7 +131,7 @@ def test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_co
     assert r.body["status"] == "ACCEPTED", r.body
     c = r.body["committed"]
     committed = p.proj(c["entity"], c["id"])
-    assert committed is not None and committed.version == c["version"] >= 1
+    assert committed is not None and committed.version == c["version"] >= 1  # AT-FR-CP-01: POSITIVE valid-proposal-committed-at-a-new-entity-version
     with p.store.read() as u:
         versions = [e for e in u.events.since(head) if e.subject_id == c["id"]]
     assert versions and versions[-1].payload["projection"]["version"] == c["version"]   # committed in the log
@@ -266,7 +266,7 @@ def test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification(t
         raw.executescript(f"DROP TRIGGER events_no_update; UPDATE events SET {column[0]}={column[1]} WHERE seq={seq};")
         raw.close()
         s = SqliteStateStore(copy)
-        assert not s.verify_chain().ok and s.read_only, seq  # AT-FR-CP-02: NEGATIVE tampered-event-breaks-chain-verification
+        assert not s.verify_chain().ok and s.read_only, seq  # AT-FR-CP-02: NEGATIVE tampered-event-breaks-chain-verification  # AT-NFR-AU-01: NEGATIVE tampered-audit-event-breaks-chain-verification
         q = Platform(s, clock)
         q.prj = prj
         with pytest.raises(Unavailable):  # AT-FR-CP-02: NEGATIVE tampered-store-plane-refuses-to-start
@@ -410,12 +410,12 @@ def test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes
         h1 = _state_hash(store)
         again = [_issue(eng, prj, call) for call in issued]               # the same commands, the same keys
         for a, o in zip(again, first):            # an accepted command answers its original response; a refused
-            assert a == o if o[0] == "ok" else a[0] == "error", (a, o)   # one (nothing committed) is refused again
-        assert _state_hash(store) == h1
+            assert a == o if o[0] == "ok" else a[0] == "error", (a, o)   # one (nothing committed) is refused again  # AT-FR-CP-09: NEGATIVE refused-command-refused-again-on-replay
+        assert _state_hash(store) == h1  # AT-FR-CP-09: POSITIVE verbatim-replay-gives-equal-state-hash
         assert rebuild(store) == h1[0]
         hashes.append(h1)
         store.close()
-    assert hashes[0] == hashes[1] == hashes[2]
+    assert hashes[0] == hashes[1] == hashes[2]  # AT-FR-CP-09: POSITIVE fresh-executions-on-both-stores-give-equal-hashes
 
 
 def _deliver(path, cmd_args, barrier, q):
@@ -573,8 +573,8 @@ def test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_stat
         assert rebuild(store) == live
         shapes.append(_structure(p))
         store.close()
-    assert shapes[0][0] == shapes[1][0]
-    assert shapes[0][1] == shapes[1][1]
+    assert shapes[0][0] == shapes[1][0]  # AT-FR-CP-10: POSITIVE same-entities-states-versions-on-both-stores
+    assert shapes[0][1] == shapes[1][1]  # AT-FR-CP-10: POSITIVE same-event-log-shape-on-both-stores
     here = Path(__file__).parent
     for name in BOTH_STORE_SUITES:
         text = (here / name).read_text()
@@ -832,6 +832,11 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
+    # checkpoint 30 (CP26-02): a run's proposals are admitted only under its project's current data admission (the
+    # synthetic fixture, admitted by its owner, as test_integration_flow.to_requirements does)
+    from tests.dev.k5_fixtures import admit_synthetic
+    from tests.dev.test_integration_flow import OWNER
+    admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     assert p.listing("requirement") == []                                  # no requirement at all
     bare = new_id("tsk")                                                   # an IMPLEMENTATION task without refs
@@ -1016,7 +1021,7 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
     assert p.proj("record:credential_revocation", run).data["reason"] == "execution_run.R14"
     p.tick()
     new_tok = run_task(p, impl)                                           # the task's next holder runs
-    assert new_tok == tok + 1 and p.state("task", impl) == "RUNNING"
+    assert new_tok == tok + 1 and p.state("task", impl) == "RUNNING"  # AT-FR-SM-08: POSITIVE expired-lease-task-leased-again-under-a-higher-token
     new_run = p.proj("task", impl).data["current_run_id"]
     assert new_run != run
 
@@ -1050,9 +1055,9 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
         replies.append((kind, b2.handle("proposals", run, token=bearer, idempotency_key=b["idempotency_key"],
                                         body=b)))
     for name, r in replies:
-        assert r.status in (401, 403, 409), (name, r.status, r.body)
+        assert r.status in (401, 403, 409), (name, r.status, r.body)  # AT-FR-SM-08: NEGATIVE old-token-writes-and-side-effect-requests-rejected
     for tid in ("T04", "T06"):
-        with pytest.raises((Conflict, PreconditionFailed)):
+        with pytest.raises((Conflict, PreconditionFailed)):  # AT-FR-SM-08: NEGATIVE old-token-task-transitions-refused
             p.fire("task", impl, tid, RUNTIME, token=tok)
     with pytest.raises(Conflict, match="stale"):
         PlannerAdmission(p.eng, p.leases).submit(impl, tok, {"objectives": [], "add_tasks": [],
@@ -1060,13 +1065,13 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
     with pytest.raises(Conflict):
         p.leases.lease_live(impl, tok)
     with p.store.read() as u:
-        assert u.projections.digest() == before                          # nothing the zombie sent changed state
-    with pytest.raises(PolicyDenied, match="revoked"):
+        assert u.projections.digest() == before                          # nothing the zombie sent changed state  # AT-FR-SM-08: NEGATIVE nothing-the-stale-worker-sent-changed-state
+    with pytest.raises(PolicyDenied, match="revoked"):  # AT-FR-SM-08: NEGATIVE broker-refuses-the-stale-runs-credentials
         broker.inject(run_id=run, project_id=p.prj, role="builder", handle="cred:any", host="example.com", port=443)
     nb = ids.issue(run_id=new_run, task_id=impl, project_id=p.prj, fencing_token=new_tok,
                    audience="control_plane_run_api").token
     r = _b2_call(p, b2, "heartbeat", new_run, nb, {"ts": p.clock.iso()})
-    assert r.status == 200, r.body                                        # the current holder proceeds
+    assert r.status == 200, r.body                                        # the current holder proceeds  # AT-FR-SM-08: POSITIVE current-token-holder-accepted
 
 
 # ------------------------------------------------------------------------------------------------ AT-NFR-RE-02
@@ -1090,7 +1095,7 @@ def test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_
     assert LeaseManager(None).ttl == 300.0
     assert inspect.signature(Conductor).parameters["poll_s"].default == 5.0
     p = Platform(InMemoryStateStore(), Clock())
-    assert p.cp.lease_ttl == 300.0
+    assert p.cp.lease_ttl == 300.0  # AT-NFR-RE-02: POSITIVE plane-default-lease-ttl-five-minutes
     _, impl = to_implementation(p)
     jobs = p.cp.maintenance(p.prj)
     t0 = p.clock.ts()
@@ -1107,16 +1112,16 @@ def test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_
         p.clock.at = p.clock.at.fromtimestamp(t0 + now, tz=p.clock.at.tzinfo)
         if now in beats or (now % 30 == 0 and now < last_beat_s):
             expires = p.leases.renew(impl, tok).expires                   # the heartbeat
-            assert expires == t0 + now + 300.0
+            assert expires == t0 + now + 300.0  # AT-NFR-RE-02: POSITIVE heartbeat-renews-lease-to-now-plus-ttl
         if expires is not None and t0 + now >= expires:
-            with pytest.raises(Conflict):
+            with pytest.raises(Conflict):  # AT-NFR-RE-02: NEGATIVE worker-authority-refused-at-ttl
                 p.leases.lease_live(impl, tok)                            # authority ends at the TTL
         jobs.run_due()                                                    # the conductor's round
         if p.state("task", impl) == "READY":
             break
     assert p.state("execution_run", run) == "EXPIRED" and p.state("task", impl) == "READY"
     late = (t0 + now) - expires
-    assert 0 <= late <= 10.0, f"lease expired {late} s after its TTL"
+    assert 0 <= late <= 10.0, f"lease expired {late} s after its TTL"  # AT-NFR-RE-02: NEGATIVE missed-heartbeats-expire-lease-within-10-s
 
     q = Platform(InMemoryStateStore(), Clock(), lease_ttl=120.0)          # configurable
     _, impl2 = to_implementation(q)
@@ -1191,10 +1196,10 @@ def test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and
     assert [(c["run_id"], c["seq"]) for c in cps] == list(trees) and len(cps) == 9
     for c in cps:
         out = tmp_path / "restore" / f"{c['run_id']}-{c['seq']}"
-        assert p.cp.checkpoints.restore(c, out) == c["workspace_snapshot_digest"]          # (a) workspace digest
-        assert _tree(out) == trees[(c["run_id"], c["seq"])]                               #     and the files then
+        assert p.cp.checkpoints.restore(c, out) == c["workspace_snapshot_digest"]          # (a) workspace digest  # AT-FR-CP-04: POSITIVE checkpoint-restores-workspace-to-recorded-digest
+        assert _tree(out) == trees[(c["run_id"], c["seq"])]                               #     and the files then  # AT-FR-CP-04: POSITIVE restored-files-equal-the-tree-at-the-checkpoint
         ref = bundles.find(c["context_bundle_digest"])                                    # (b) context digest
-        assert ref is not None and bytes_digest(bundles.resolve(ref)) == c["context_bundle_digest"]
+        assert ref is not None and bytes_digest(bundles.resolve(ref)) == c["context_bundle_digest"]  # AT-FR-CP-04: POSITIVE checkpoint-context-resolves-to-recorded-digest
         assert c["context_bundle_digest"] == starts[c["run_id"]]["context_bundle"]["digest"]
     for prev, nxt in zip(runs, runs[1:]):                         # each RESTART starts on its checkpoint's bundle
         last = max((c for c in cps if c["run_id"] == prev), key=lambda c: c["seq"])
@@ -1202,17 +1207,17 @@ def test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and
         assert req["mode"] == "RESTART" and nxt not in fresh
         assert req["checkpoint"] == {"seq": last["seq"], "workspace_commit": last["workspace_commit"],
                                      "context_bundle_digest": last["context_bundle_digest"]}
-        assert req["context_bundle"]["digest"] == last["context_bundle_digest"]
+        assert req["context_bundle"]["digest"] == last["context_bundle_digest"]  # AT-FR-CP-04: POSITIVE restart-starts-on-the-checkpoint-context
         assert bytes_digest(bundles.resolve(req["context_bundle"]["ref"])) == last["context_bundle_digest"]
     assert set(fresh) == {runs[0]}                                # only the first run started on a fresh bundle
     # fail closed: a checkpoint whose files or bundle no longer match is never restored from
     c = cps[0]
-    with pytest.raises(Conflict, match="do not match"):
+    with pytest.raises(Conflict, match="do not match"):  # AT-FR-CP-04: NEGATIVE mismatched-workspace-digest-refused
         p.cp.checkpoints.restore({**c, "workspace_snapshot_digest": "sha256:" + "0" * 64}, tmp_path / "bad")
     (blob,) = [f for f in (tmp_path / "bundles").iterdir()
                if f.name == c["context_bundle_digest"].split(":", 1)[1]]
     blob.write_bytes(blob.read_bytes() + b" ")
-    assert BundleStore(directory=tmp_path / "bundles").find(c["context_bundle_digest"]) is None
+    assert BundleStore(directory=tmp_path / "bundles").find(c["context_bundle_digest"]) is None  # AT-FR-CP-04: NEGATIVE altered-context-bundle-not-resolved
     s.close()
 
 
@@ -1338,7 +1343,22 @@ def test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_th
         for _ in range(3):
             held("mismatch escalated to the owner")
         return
+    # Checkpoint 30 (CP26-05, lane V06): on an integrated plane a dependant starts from the project's LATEST verified
+    # baseline, so it waits until that baseline holds the dependency's work (asmh.sched.scheduler.unreconciled_merge),
+    # not only until the intent is reconciled. The integration controller's next round settles the request: a CONFIRMED
+    # merge becomes MERGED with its verified baseline and the dependant is leased; an ABORTED merge sends the request
+    # back to AWAITING_VERIFICATION (the dependency's work is in no verified baseline), so the dependant stays held.
+    from asmh.core.api import ReadView
+    from asmh.sched.scheduler import unreconciled_merge
+    m.round()
+    with p.cp.store.read() as u:
+        why = unreconciled_merge(ReadView(u), m.b.task)
     p.tick()                                                             # reconciled: dependent work continues
+    if final == "ABORTED":
+        assert why and "AWAITING_VERIFICATION" in why, why
+        assert p.state("task", dep) not in ("LEASED", "RUNNING"), why
+        return
+    assert why is None, why
     assert p.state("task", dep) == "LEASED", p.proj("task", dep).data  # AT-FR-CP-06: POSITIVE dependant-leased-once-reconciled
 
 
@@ -1747,7 +1767,7 @@ def test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_i
     assert {"approval.decided", "project.transitioned", "task.transitioned", "run.transitioned",
             "request.rejected"} <= types, types                          # approvals, decisions, refusals logged
     out = p.cp.recovery().start()
-    assert out.chain_ok and not out.read_only
+    assert out.chain_ok and not out.read_only  # AT-NFR-AU-01: POSITIVE recovery-verifies-whole-chain
     with s.read() as u:
         live = u.projections.digest()
     assert rebuild(s) == live
@@ -1769,14 +1789,14 @@ def test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_i
     a = store.write(prj, "EVIDENCE_AUDIT", content)
     b = store.write(org, "EVIDENCE_AUDIT", content)
     now["t"] += 2554 * day
-    assert store.retention_job(signer=signer) == []
-    assert store.read(prj, a) == content and store.read(org, b) == content        # retained for the audit period
+    assert store.retention_job(signer=signer) == []  # AT-NFR-AU-01: NEGATIVE audit-record-not-shredded-before-period
+    assert store.read(prj, a) == content and store.read(org, b) == content        # retained for the audit period  # AT-NFR-AU-01: POSITIVE audit-record-readable-through-the-default-period
     now["t"] += 2 * day
     outs = store.retention_job(signer=signer)
     assert len(outs) == 1
     rec = store.get(a)
     assert rec.status == "SHREDDED" and rec.content_digest == "sha256:" + hashlib.sha256(content).hexdigest()
-    assert store.read(org, b) == content                                          # the configured 10 years
+    assert store.read(org, b) == content                                          # the configured 10 years  # AT-NFR-AU-01: POSITIVE configured-organisation-period-replaces-default
     now["t"] += (3650 - 2556 + 1) * day
     store.retention_job(signer=signer)
     assert store.get(b).status == "SHREDDED"

@@ -36,13 +36,15 @@ from importlib import resources
 
 import jsonschema
 
-from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw
 from asmh.gates.api import GateCatalogue, GateItem
 from asmh.req.api import spec_binding
 from asmh.schemas import k5
 
 STRIDE = ("SPOOFING", "TAMPERING", "REPUDIATION", "INFORMATION_DISCLOSURE", "DENIAL_OF_SERVICE", "ELEVATION_OF_PRIVILEGE")
-REVIEW_ROLES = frozenset({"security", "architect", "qa", "owner"})
+# the reference kernel's short role names and their K4 equivalents (asmh.policy.approvals: security -> security_approver,
+# qa/architect -> reviewer): the composed plane's directory holds K4 roles (checkpoint 30, owner decision 5)
+REVIEW_ROLES = frozenset({"security", "architect", "qa", "owner", "security_approver", "reviewer"})
 PROFILES_NEEDING_THREAT_MODEL = frozenset({"web-saas"})
 PROFILE_CHECK = "asvs-derived-security-requirements"
 SCHEMA_FILE = "threat-model.cr-0008.schema.json"    # byte copy of governance/change-requests/CR-0008.threat-model.schema.json
@@ -294,6 +296,85 @@ class ThreatModelRegistry:
         if threat_model_problems(r.model) or threat_model_digest(r.model) != r.digest:
             return None, "the threat model record is invalid or altered"
         return r, ""
+
+
+class ThreatModelDesk:
+    """The K4 threat-model operations' component (checkpoint 30, owner decision 5 of 2026-12-23, FR-VR-28; operations
+    from the CR-0040 K4 overlay): a human sends in and reviews a project's threat model through the API instead of
+    internal code only. The API authorizer has already admitted the caller's token for the operation's K4 roles; here
+    the plane's trusted directory decides again (a registered human; for a review, a review role and not the author:
+    ThreatModelRegistry), the review binds the digest of the model it reviews, and stale work is refused:
+
+    * submit: the model must bind the project's CURRENT requirements digest (409 otherwise);
+    * review: `expected_digest` must be the reviewed record's digest (409), the record must be the project's newest
+      submission (a replaced model: 409) and its requirements digest must still be current (409).
+
+    `serial` (the plane's mutation lock) orders a registry read and its write against concurrent submissions."""
+
+    def __init__(self, engine, *, clock: Callable[[], str], human_roles: Callable[[str], Iterable[str]],
+                 serial=None, controller: Mapping | None = None):
+        self.engine, self.clock, self.human_roles = engine, clock, human_roles
+        self.serial = serial
+        self.controller = dict(controller or {"kind": "service", "id": "verification-controller"})
+
+    def _registry(self, project_id: str) -> ThreatModelRegistry:
+        return ThreatModelRegistry(project_id, self.clock, human_roles=self.human_roles, engine=self.engine,
+                                   controller=self.controller)
+
+    def _requirements_digest(self, project_id: str) -> str:
+        from asmh.core.api import ReadView
+        with self.engine.store.read() as u:
+            return requirements_digest(ReadView(u), project_id)
+
+    def _human(self, actor: Mapping) -> None:
+        aid = actor.get("id") if isinstance(actor, Mapping) else None
+        if not isinstance(actor, Mapping) or actor.get("kind") != "human" or not aid \
+                or not set(self.human_roles(str(aid))):
+            raise PolicyDenied("threat models are sent in and reviewed by a registered human of the plane's directory")
+
+    @staticmethod
+    def view(r: ThreatModelRecord, project_id: str) -> dict:
+        return {"id": r.id, "seq": r.seq, "project_id": project_id, "digest": r.digest, "author": r.author,
+                "reviewed_by": r.reviewed_by, "requirements_digest": r.model.get("requirements_digest")}
+
+    def _locked(self, fn):
+        if self.serial is None:
+            return fn()
+        with self.serial:
+            return fn()
+
+    def submit(self, project_id: str, tm: Mapping, actor: Mapping) -> dict:
+        self._human(actor)
+
+        def run():
+            if not isinstance(tm, Mapping):
+                raise ValidationError("the threat model is an object")
+            current = self._requirements_digest(project_id)
+            if tm.get("requirements_digest") != current:
+                raise Conflict("the threat model is stale: it binds requirements that are no longer current",
+                               current_requirements_digest=current)
+            return self.view(self._registry(project_id).submit(tm, dict(actor)), project_id)
+        return self._locked(run)
+
+    def review(self, project_id: str, record_id: str, expected_digest: str, actor: Mapping) -> dict:
+        self._human(actor)
+
+        def run():
+            reg = self._registry(project_id)
+            mine = [x for x in reg._log if x.id == record_id]
+            if not mine:
+                raise NotFound(f"threat model {record_id} not found in this project")
+            r = mine[-1]
+            if r.digest != expected_digest:
+                raise Conflict("expected_digest is not the digest of this threat model (stale binds digest)",
+                               digest=r.digest)
+            newest = next(x.id for x in reversed(reg._log) if x.reviewed_by is None)
+            if newest != record_id:
+                raise Conflict(f"threat model {record_id} was replaced by a newer submission {newest}")
+            if r.model.get("requirements_digest") != self._requirements_digest(project_id):
+                raise Conflict("the threat model is stale: requirements changed since it was submitted")
+            return self.view(reg.review(record_id, dict(actor)), project_id)
+        return self._locked(run)
 
 
 def needs_threat_model(profiles: Iterable[str] = (), extra_checks: Iterable[str] = ()) -> bool:

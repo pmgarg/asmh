@@ -294,6 +294,31 @@ def check_spec_errors(check, profile_oracles) -> list[str]:
     return E
 
 
+AWAITING_REVIEW = "awaiting_review"
+
+
+def awaiting_review_of(result) -> str | None:
+    """The approval id of the open human REVIEW request a JUDGED check waits on, from the judge port's own answer
+    (HumanJudgedReview: unqualified, with the REVIEW approval it asked for), else None. Only the controller-composed judge
+    answers here; nothing the product returns reaches it."""
+    if isinstance(result, dict) and not result.get("qualified") and isinstance(result.get("approval"), str) \
+            and result["approval"]:
+        return result["approval"]
+    return None
+
+
+def pending_review_reasons(checks, reasons) -> list[str]:
+    """cp30 (V06): the verdict reasons that come ONLY from a mandatory check that is UNVERIFIABLE because its human review is
+    still requested (AWAITING_REVIEW). Such a session is not yet decided; it is not a regression (compare_sessions)."""
+    out = []
+    for c in checks or []:
+        if isinstance(c, dict) and c.get("mandatory", True) and c.get("verdict") == "UNVERIFIABLE" and c.get(AWAITING_REVIEW):
+            r = f"check {c.get('id')}: NOT_RUN (UNVERIFIABLE) {c.get('reason', '')}"
+            if r in reasons:
+                out.append(r)
+    return out
+
+
 def judged_verdict(oracle: Mapping, result) -> tuple[str, str]:
     """Deterministic decision over a judge's item verdicts (P06 §3.2): no qualified judge -> UNVERIFIABLE; a critical item FAIL ->
     FAIL; a critical item not PASS -> UNVERIFIABLE; detail items never decide."""
@@ -356,11 +381,13 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
         for a in c.get("corroborate") or []:
             if isinstance(a, dict) and a.get("op") in WHITE_BOX_OPS:
                 wb.append({"action": dict(a), "observation": act(dict(a)), "t_ms": None, "latency_ms": None, "unauthenticated": False})
-        cls = None
+        cls, awaiting = None, None
         if nonpublic:
             v, why = "UNVERIFIABLE", f"trace has non-public actions {nonpublic} and is not reproducible through the public interface"
         elif (c.get("oracle") or {}).get("type") == "JUDGED":
-            v, why = judged_verdict(c["oracle"], judge(c, observations + wb) if judge is not None else None)
+            res = judge(c, observations + wb) if judge is not None else None
+            v, why = judged_verdict(c["oracle"], res)
+            awaiting = awaiting_review_of(res) if v == "UNVERIFIABLE" else None
         else:
             v, why = evaluate(c.get("oracle"), observations)
         lim = dict(env_limits, **(c.get("limits") or {})) if isinstance(c.get("limits") or {}, dict) else env_limits
@@ -377,6 +404,8 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
                 v, why = "FAIL", f"white-box inspection contradicts the observed behaviour: {wwhy}"
         out.append({"id": c.get("id"), "criteria": list(c.get("criteria") or []), "mandatory": c.get("mandatory", True),
                     "oracle": (c.get("oracle") or {}).get("type"), "verdict": v, "reason": why,
+                    # cp30 (V06): the open human REVIEW request this UNVERIFIABLE check waits on (None: not waiting on one)
+                    **({AWAITING_REVIEW: awaiting} if awaiting and v == "UNVERIFIABLE" else {}),
                     "white_box": {"inspections": len(wb), "verdict": wv}, "source": c.get("source", "QA_AUTHORED"),
                     "weight": c.get("weight", 1), "failure_class": cls or failure_class(v, observations),
                     "trace": [{"action": x["action"], "code": x["observation"].get("code"), "status": x["observation"].get("status")}

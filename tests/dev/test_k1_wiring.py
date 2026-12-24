@@ -9,7 +9,7 @@ from asmh.adapters.wiring import EngineRuns, register_runtime_effects, trigger_t
 from asmh.core.api import Command, Conflict, InMemoryStateStore, OutboxDispatcher, SqliteStateStore, TransitionEngine
 from asmh.core.interfaces import new_id
 from tests.dev.k1_support import Clock, ProcessAdapter, Sandbox, start_request
-from tests.dev.k5_fixtures import k5_entity, k5_run, k5_task
+from tests.dev.k5_fixtures import K5_RUN_STARTED, k5_entity, k5_run, k5_task
 
 ACTOR = {"id": "scheduler", "kind": "service"}
 PRJ = new_id("prj")
@@ -36,7 +36,8 @@ def _seed(eng, adapter, token=1):
     eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c",
                data=k5_task(**{"current_run_id": r, "lease_token": token}))
     eng.create("execution_run", r, project_id=PRJ, actor=ACTOR, idempotency_key="c",
-               data=k5_run(t, **{"task_id": t, "fencing_token": token,
+               data=k5_run(t, **{**K5_RUN_STARTED,      # owner decision 4: the start facts a plane's R04 records
+                                 "task_id": t, "fencing_token": token,
                      "runtime": {"name": "proc-loop", "version": "1.0", "adapter_digest": adapter.digest}}))
     with eng.store.transaction() as u:
         cur = u.projections.get("task", t)

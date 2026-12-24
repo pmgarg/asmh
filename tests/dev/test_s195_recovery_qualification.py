@@ -88,7 +88,9 @@ def test_the_report_is_descriptive_without_an_owner_threshold_and_never_qualifie
     assert r["corpus"]["digest"] == corpus_digest(corpus) and r["classifier_version"].startswith("asmh-failure-")
     assert "owner decision" in r["problems"][0]
     t = accuracy_report(corpus, threshold_decision=OWNER_T)
-    assert (t["verdict"], t["qualifying"], t["problems"]) == ("FAIL", True, [])         # 0.5 < 0.8, a real result
+    # owner decision 9 (cp30 D6): 0.5 < 0.8 is a FAIL, but 2 real cases are below the 20 the decision needs: never
+    # qualifying (before: ("FAIL", True, []))
+    assert (t["verdict"], t["qualifying"]) == ("FAIL", False) and "at least 20" in t["problems"][0], t["problems"]
     assert accuracy_report(corpus, threshold_decision=dict(OWNER_T, threshold=0.5))["verdict"] == "PASS"
     for bad in ({**OWNER_T, "approved_by": {"id": "builder", "kind": "agent_role"}}, {**OWNER_T, "decision_ref": ""},
                 {**OWNER_T, "threshold": 1.5}):

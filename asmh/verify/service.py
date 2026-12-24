@@ -158,15 +158,49 @@ def snapshot_problems(fc: FrozenCandidate) -> list[str]:
     return [f"FR-VR-14: frozen candidate changed: {', '.join(changed[:10])}"]
 
 
-def _copy(fc: FrozenCandidate, to: Path) -> Path:
-    shutil.copytree(fc.root, to, symlinks=True)          # a candidate symlink is copied, never followed
-    for dirpath, dirnames, filenames in os.walk(to):
+def committed_modes(root: Path) -> None:
+    """The modes a checkout of the commit has (directories 0755, files 0644, or 0755 where executable; symlinks
+    untouched, never followed), for the tree a verifier job mounts read-only (owner decision 8). Only the controller's
+    own uid could write it on the host; every container mounts it read-only (EROFS for any uid) and runs as another uid,
+    and the controller re-hashes it after the job. The frozen snapshot itself keeps no write bit at all."""
+    for dirpath, dirnames, filenames in os.walk(root):
         for n in dirnames + filenames:
             p = Path(dirpath) / n
             if not p.is_symlink():
-                p.chmod(0o777 if p.is_dir() else 0o666)
-    to.chmod(0o777)
-    return to
+                p.chmod(0o755 if p.is_dir() or p.stat().st_mode & 0o111 else 0o644)
+    Path(root).chmod(0o755)
+
+
+def candidate_view(fc: FrozenCandidate, to: Path, *, deps: Any = None, mutant: Any = None) -> tuple[Path, dict]:
+    """A fresh tree for ONE verifier job to mount READ-ONLY (owner decision 8, FR-VR-14): the frozen candidate, plus the
+    controller-installed dependencies under .asmh-deps and, for a level 3 run, the controller's one mutated file, all
+    written by the controller BEFORE any container sees it; checked against the frozen candidate's digests. Returns
+    (tree, its digests) for the after-job check (:func:`tree_view_problems`). Before decision 8 this was a writable
+    throwaway copy (0o777/0o666) mounted read-write."""
+    shutil.copytree(fc.root, to, symlinks=True)          # a candidate symlink is copied, never followed
+    committed_modes(to)
+    if deps is not None:
+        deps.place(to)
+    if mutant is not None:
+        (to / mutant.path).write_text(mutant.source)
+    got = _hash_tree(to)
+    own = {k: v for k, v in got.items() if not k.startswith(PD.DEPS_DIR + "/")}
+    want = dict(fc.files)
+    if mutant is not None:
+        want[mutant.path] = own.get(mutant.path, "")
+    if own != want:
+        raise ValidationError("FR-VR-14: a job's tree is not the frozen candidate")
+    return to, got
+
+
+def tree_view_problems(root: Path, expected: Mapping[str, str]) -> list[str]:
+    """FR-VR-14 (owner decision 8): the tree a verifier job was given still holds exactly ``expected`` (path -> digest,
+    as :func:`_hash_tree`): nothing added, removed or changed by the job."""
+    now = _hash_tree(Path(root))
+    if now == dict(expected):
+        return []
+    changed = sorted(set(now) ^ set(expected) | {k for k in now if k in expected and now[k] != expected[k]})
+    return [f"FR-VR-14: the read-only candidate tree of a verifier job changed: {', '.join(changed[:10])}"]
 
 
 # ------------------------------------------------------------------ identity separation (FR-VR-01)
@@ -258,7 +292,9 @@ class ExecResult:
 
 
 class Executor(Protocol):
-    def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult: ...
+    # owner decision 8: ``workspace`` is mounted read-only; the build writes only into ``out`` (its separate output
+    # folder, the build's ASMH_BUILD_OUT; a temporary one when None)
+    def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult: ...
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None) -> ExecResult: ...
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
@@ -318,8 +354,21 @@ class DockerExecutor:
         tail = (r.stdout + r.stderr).decode(errors="replace")[-2000:]
         return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
 
-    def build(self, workspace: Path, command: list[str], timeout_s: int) -> ExecResult:
-        return self._run(["-v", f"{workspace}:/ws"], command, timeout_s, None, "candidate_build")
+    def build(self, workspace: Path, command: list[str], timeout_s: int, out: Path | None = None) -> ExecResult:
+        """candidate_build (owner decision 8): the candidate read-only at /ws, the build's own output folder at /out
+        (ASMH_BUILD_OUT=/out; Python's bytecode cache goes to /out/pycache through PYTHONPYCACHEPREFIX, so a
+        ``compileall`` rebuild of a read-only tree works). ``out``: the controller's (empty) output folder, kept for
+        it to read; None: a temporary one, removed after the build."""
+        tmp = out is None
+        out = Path(tempfile.mkdtemp(prefix="asmh-bout-")) if tmp else Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+        out.chmod(0o777)
+        try:
+            return self._run(["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out", "-e", "ASMH_BUILD_OUT=/out",
+                              "-e", "PYTHONPYCACHEPREFIX=/out/pycache"], command, timeout_s, None, "candidate_build")
+        finally:
+            if tmp:
+                shutil.rmtree(out, ignore_errors=True)
 
     def release(self, root: Path) -> None:
         """Hand back what the sandbox identity (uid 10001) wrote under ``root`` (e.g. a build's __pycache__) so the
@@ -413,8 +462,11 @@ class DockerExecutor:
                                check=True, capture_output=True, env=env, timeout=60)
                 # the volume's root is world-writable and sticky (the sandbox uid is the only other user that mounts it)
                 if DISK.disk_expectation({"disk": disk}).get("start") == "candidate":
+                    # the CR-0022 working directory is the product's own writable data directory: its copy of the
+                    # (read-only, decision 8) candidate gets owner write back; the code still runs from /ws (read-only)
                     r = self._disk_tool(vol, ["sh", "-c", "cd /src && find . -mindepth 1 -maxdepth 1 -exec "
-                                                   "cp -R --preserve=mode,timestamps,links -t /work {} +"],
+                                                   "cp -R --preserve=mode,timestamps,links -t /work {} + && "
+                                                   "find /work -mindepth 1 ! -type l -exec chmod u+w {} +"],
                                         ["-v", f"{workspace}:/src:ro"], env, role="populate")
                     if r.returncode != 0:
                             raise ExecutorUnavailable("could not prepare the candidate's working directory: "
@@ -463,7 +515,7 @@ class DockerExecutor:
         out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
         out.chmod(0o777)
         try:
-            mounts = ["-v", f"{workspace}:/ws", "-v", f"{out}:/out"]
+            mounts = ["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out"]          # decision 8: candidate read-only
             args = ["-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--import-mode=importlib",
                     "--rootdir", "/ws"]
             if protected is None:            # the candidate's own tests (level 1): candidate code throughout
@@ -800,6 +852,66 @@ class _StoppableExecutor:
         return self.inner.blackbox(*a, **kw)
 
 
+BUILD_OUTPUT_MAX = 500          # build output files whose digests the build result records (the rest are counted)
+
+
+@dataclass
+class _ReadOnlyJobs:
+    """Owner decision 8 (FR-VR-14): every verifier job (build, own tests, in-process, black-box, mutation run) is given
+    a tree the controller made and recorded (``trees``: path -> digests, held here in the controller's memory, never in
+    the tree; :meth:`VerifierService._ws`); the job's container mounts it read-only. Before the job the tree must still
+    be what was recorded; after it the
+    controller re-hashes that exact tree AND the frozen candidate, and a job that changed either ends the verification
+    (ValidationError, never a result). A tree the controller did not record is refused (PolicyDenied)."""
+    inner: Any
+    fc: FrozenCandidate
+    trees: dict = field(default_factory=dict)
+
+    def identity(self) -> dict:
+        return self.inner.identity()
+
+    def __getattr__(self, name):                 # release, ready_s, ... of the wrapped executor
+        if name in ("inner", "fc", "trees"):
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+    def _job(self, kind: str, workspace, *a, **kw):
+        want = self.trees.get(str(workspace))
+        if want is None:
+            raise PolicyDenied(f"FR-VR-14: a verifier {kind} job is given only a read-only tree the controller recorded")
+        why = tree_view_problems(Path(workspace), want)
+        if why:
+            raise ValidationError(why[0])
+        try:
+            return getattr(self.inner, kind)(workspace, *a, **kw)
+        finally:
+            why = tree_view_problems(Path(workspace), want) + snapshot_problems(self.fc)
+            if why:
+                raise ValidationError(why[0])
+
+    def build(self, workspace, *a, **kw):
+        return self._job("build", workspace, *a, **kw)
+
+    def pytest(self, workspace, *a, **kw):
+        return self._job("pytest", workspace, *a, **kw)
+
+    def blackbox(self, workspace, *a, **kw):
+        return self._job("blackbox", workspace, *a, **kw)
+
+
+def build_output(out: Path) -> dict[str, str]:
+    """The digests of what a build wrote into its output folder (trust-zones candidate_build: "output is the build log
+    and artifact digests, collected by the controller"); at most BUILD_OUTPUT_MAX entries plus a count."""
+    try:
+        got = _hash_tree(Path(out))
+    except OSError as e:
+        return {"(unreadable)": f"{type(e).__name__}"}
+    keep = dict(sorted(got.items())[:BUILD_OUTPUT_MAX])
+    if len(got) > len(keep):
+        keep["(more)"] = str(len(got) - len(keep))
+    return keep
+
+
 @dataclass
 class VerifierService:
     executor: Executor
@@ -848,17 +960,20 @@ class VerifierService:
             results.append(CheckResult(1, "build", "FAIL", PD.FAILURE, str(e)[-300:]))
         if deps is not None and deps.admissions:
             plan = replace(plan, pythonpath=tuple(plan.pythonpath) + deps.pythonpath)
-        me = replace(self, _deps=deps)     # per verification: a shared service holds no run state
+        # per verification: a shared service holds no run state; owner decision 8: every job runs on a recorded
+        # read-only tree and is re-checked after it (_ReadOnlyJobs)
+        me = replace(self, _deps=deps, executor=_ReadOnlyJobs(self.executor, fc))
         if deps is None:
             build_ok = False
         else:
-            # clean rebuild from source (FR-VR-15)
+            # clean rebuild from source (FR-VR-15) of the read-only candidate into its separate output folder
+            out = base / "build-out"
             b = me.executor.build(me._ws(fc, base / "build"), PD.with_dependencies(plan.build_command, deps),
-                                  plan.timeout_s)
+                                  plan.timeout_s, out=out)
             build_ok = not b.timed_out and b.exit_code == 0
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
-                                       b.log_tail[-300:]))
+                                       b.log_tail[-300:], facts={"build_output": build_output(out)}))
         all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
                                 release=release_scope)
@@ -910,11 +1025,13 @@ class VerifierService:
         return CheckResult(4, "semantic", "UNVERIFIABLE", LEVEL4_PENDING if pending else "HUMAN_REVIEW", why[:300],
                            facts={"review": str(res["review"]), "approval": str(res["approval"])} if pending else None)
 
-    def _ws(self, fc: FrozenCandidate, to: Path) -> Path:
-        """A fresh workspace for one isolated step: the frozen candidate plus the controller-installed dependencies."""
-        ws = _copy(fc, to)
-        if self._deps is not None:
-            self._deps.place(ws)
+    def _ws(self, fc: FrozenCandidate, to: Path, mutant=None) -> Path:
+        """A fresh tree for one isolated job, mounted READ-ONLY by its container (owner decision 8, FR-VR-14;
+        :func:`candidate_view`), recorded so the controller re-hashes it after the job (_ReadOnlyJobs). No verifier
+        job writes into it."""
+        ws, got = candidate_view(fc, to, deps=self._deps, mutant=mutant)
+        if isinstance(self.executor, _ReadOnlyJobs):
+            self.executor.trees[str(ws)] = got
         return ws
 
     def _level3(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
@@ -952,23 +1069,19 @@ class VerifierService:
         def run_bb(h: str, body: bytes, rec: Mapping, mutant=None) -> str:
             nonlocal n
             n += 1
-            ws = self._ws(fc, base / f"l3-{n}")                                  # fresh environment per run
-            if mutant is not None:
-                (ws / mutant.path).write_text(mutant.source)
             prot = base / f"prot-l3-{n}"
             prot.mkdir()
             (prot / f"test_{h}.py").write_bytes(body)
             for p in (prot, *prot.iterdir()):
                 p.chmod(0o555 if p.is_dir() else 0o444)
-            got = self._run_blackbox(fc, ws, prot, plan, h, body, rec)
+            # fresh read-only environment per run, made once the controller's launch checks passed
+            got = self._run_blackbox(fc, base / f"l3-{n}", prot, plan, h, body, rec, mutant)
             return got.outcome if isinstance(got, CheckResult) else got[0]
 
         def run(crit: str, files: Mapping[str, bytes], mutant=None) -> str:
             nonlocal n
             n += 1
-            ws = self._ws(fc, base / f"l3-{n}")                                  # fresh environment per run
-            if mutant is not None:
-                (ws / mutant.path).write_text(mutant.source)
+            ws = self._ws(fc, base / f"l3-{n}", mutant)              # fresh read-only environment per run
             prot = base / f"prot-l3-{n}"
             prot.mkdir()
             nonce, expected, declared, targets = secrets.token_hex(8), frozenset(), 0, []
@@ -1058,8 +1171,10 @@ class VerifierService:
                                        None, crit))
         return out
 
-    def _run_blackbox(self, fc, ws: Path, prot: Path, plan: VerificationPlan, h: str, body: bytes, rec: Mapping):
-        """One black-box run of one protected test against the candidate in ``ws`` (level 2, and level 3 on a mutant):
+    def _run_blackbox(self, fc, to: Path, prot: Path, plan: VerificationPlan, h: str, body: bytes, rec: Mapping,
+                      mutant=None):
+        """One black-box run of one protected test against the candidate (level 2, and level 3 on ``mutant``) in a
+        fresh read-only tree at ``to``, made (:meth:`_ws`) only once the controller's launch and disk checks passed:
         (outcome, failure class, detail, launch digest, applied settings, disk expectation digest, disk observation,
         not-ready facts), or a CheckResult when the controller refuses to run it."""
         # CR-0020: the controller re-checks the test's launch settings against the approved design's
@@ -1082,6 +1197,7 @@ class VerifierService:
         # run 38: a launch that sets the declared port setting moves the test interface; the driver's
         # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
         port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
+        ws = self._ws(fc, to, mutant)
         # the disk rewrite (relative candidate paths -> /ws) first: the dependency bootstrap carries the script path
         svc = DISK.service_command_for(plan.service_command, kw["disk"], ws) if "disk" in kw else list(plan.service_command)
         res = self.executor.blackbox(ws, PD.with_dependencies(svc, self._deps),
@@ -1140,7 +1256,7 @@ class VerifierService:
                     out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
                                            "test interface (service command)", rec["obligation_id"], crit))
                     continue
-                got = self._run_blackbox(fc, self._ws(fc, base / f"l2-{h}"), prot, plan, h, body, rec)
+                got = self._run_blackbox(fc, base / f"l2-{h}", prot, plan, h, body, rec)
                 if isinstance(got, CheckResult):
                     out.append(replace(got, obligation_id=rec["obligation_id"], criterion=crit))
                     continue

@@ -34,7 +34,9 @@ from typing import Any, Callable, Mapping
 
 import hashlib
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PreconditionFailed, ValidationError, new_id, thaw
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, ReadView, ValidationError,
+                           new_id, thaw)
+from asmh.thread.api import obligation_set_problem
 from asmh.verify.enforcement import DEFECTS, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
@@ -280,9 +282,18 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     if not isinstance(obs, dict) or obs.get("by") != CONTROLLER["id"] or obs.get("run_id") != run_id:
         return {"task": task_id, "action": "NONE", "reason": "no obligation set of the current run recorded by the "
                                                              "verification controller"}
+    # checkpoint 30 cold review C1 (finding 5): the `by` field alone is no proof (as the T12 guard): the set must be
+    # the controller's own record (the committed event that last changed it is the controller's: ReadView.field_writer)
+    with engine.store.read() as u:
+        why = obligation_set_problem(ReadView(u), task_id)
+    if why:
+        return {"task": task_id, "action": "NONE", "reason": f"the obligation set is not the verification "
+                                                             f"controller's own record: {why}"}
     stop = d.get("verification_stop")
     if isinstance(stop, Mapping) and stop.get("run_id") == run_id:
         return {"task": task_id, "action": "NONE", "reason": "the verification job of this run was stopped (T19 decides)"}
+    if d.get("cancel_requested"):           # checkpoint 30 (E04): no repair or T10 of a task the owner cancels
+        return {"task": task_id, "action": "NONE", "reason": "a cancel of the task was requested (T19 decides)"}
     failed = failed_obligations(obs)
     if not failed:
         own = own_tests_failed(obs)

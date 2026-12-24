@@ -320,7 +320,7 @@ class RecordingExecutor:
     def identity(self):
         return {"double": True}
 
-    def build(self, workspace, command, timeout_s):
+    def build(self, workspace, command, timeout_s, out=None):      # decision 8: the build's output folder
         return SV.ExecResult(0, False, None, "")
 
     def pytest(self, workspace, targets, pythonpath, timeout_s, protected=None):

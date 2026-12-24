@@ -251,7 +251,7 @@ def test_the_kvm_workflows_entry_names_steps_of_the_workflow_file():
         assert "if: always() && steps.tool.outputs.present == 'true'" in text.split(f"- name: {n}", 1)[1][:80]
     assert re.search(r"(?m)^name: kvm-pf01-reference$", text)             # provenance asmh.github_workflow == WF
     assert f"\n  {spec['job']}:\n" in text and "name: kvm-results-kvm-pf01-reference" in text
-    assert "runs-on: [self-hosted, linux, kvm, asmh-free]" in text and "if: github.repository == 'pmgarg/asmh'" in text
+    assert "runs-on: [self-hosted, linux, kvm, asmh-free, pf01-ref]" in text and "if: github.repository == 'pmgarg/asmh'" in text
     on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
     assert set(re.findall(r"(?m)^  ([a-z_]+):", on)) == {"push", "workflow_dispatch"}   # never pull_request
     assert "permissions:\n  contents: read\n" in text

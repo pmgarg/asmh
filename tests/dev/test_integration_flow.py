@@ -631,10 +631,40 @@ def to_implementation(p, budget=BUDGET, admit=True):
     return rid, impl
 
 
+# owner decision 4 (CR-0039): what the runtime path records before a run starts, as this flow's stand-in records it
+STANDIN_RUNTIME = {"name": "standin-runtime", "version": "1", "adapter_digest": "sha256:" + "5a" * 32}
+STANDIN_MODEL = {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version": "2026-10-01"}
+STANDIN_BUNDLE = {"ref": "bundle/standin", "digest": "sha256:" + "5b" * 32}
+
+
+def standin_start(p, run):
+    """The runtime path's records of a run's start, written by the production writers with stand-in values (this
+    flow composes no adapter manager): the negotiated runtime and the routed model (RunLauncher.launch writes them
+    on the run before R01), and the K1 start request's facts (the request builder's `started` port,
+    runflow.record_run_context: context bundle, model, policy bundle; left as it is when the test's own request
+    builder already recorded it). The plane's R04 recorder takes a started run's model and settings from these (owner
+    decision 4); without them R04 is refused."""
+    from asmh.adapters.api import record_run_context
+    from tests.dev.k1_support import POLICY_BUNDLE
+    r = p.proj("execution_run", run)
+    patch = {k: v for k, v in (("runtime", STANDIN_RUNTIME), ("model", STANDIN_MODEL)) if not r.data.get(k)}
+    if patch:
+        p.eng.record_data("execution_run", run, patch, expected_version=r.version, project_id=p.prj,
+                          actor=RUNTIME, note="runtime path stand-in: negotiated runtime and routed model")
+    r = p.proj("execution_run", run)
+    if p.proj("record:run_context", run) is not None:
+        return                                    # the test built the run's start request itself (its own builder)
+    record_run_context(p.eng)(run, {"task_id": r.data.get("task_id"), "mode": r.data.get("mode"),
+                                    "context_bundle": dict(STANDIN_BUNDLE), "model": thaw(r.data["model"]),
+                                    "policy_bundle": thaw(r.data.get("policy_bundle") or POLICY_BUNDLE)})
+
+
 def run_task(p, tid):
-    """LEASED -> RUNNING: the runtime transitions R01/R03 are stand-ins (adapter manager not composed yet)."""
+    """LEASED -> RUNNING: the runtime transitions R01/R03 are stand-ins (adapter manager not composed yet); so is
+    what the runtime path records of the start (standin_start)."""
     t = p.proj("task", tid)
     run, tok = t.data["current_run_id"], lease_of(t.data).token
+    standin_start(p, run)
     p.fire("execution_run", run, "R01", RUNTIME)
     p.fire("execution_run", run, "R03", RUNTIME)
     p.fire("task", tid, "T04", RUNTIME, token=tok)
@@ -710,6 +740,7 @@ def test_lease_fencing_refuses_the_old_holder_after_expiry_and_release(store):
     t = p.proj("task", impl)
     new_tok, run = lease_of(t.data).token, t.data["current_run_id"]
     assert new_tok == tok + 1 and t.state == "LEASED"
+    standin_start(p, run)                         # owner decision 4: what the runtime path records of the start
     p.fire("execution_run", run, "R01", RUNTIME)
     p.fire("execution_run", run, "R03", RUNTIME)
     with pytest.raises(PreconditionFailed, match="T04"):
@@ -808,13 +839,13 @@ def test_a_regressed_capability_is_planned_before_new_growth(store, evidence):
     sig = lambda imp, gain, sev=0.0: {"importance": imp, "severity": sev, "dependency_criticality": 0.5,
                                       "repair_cost": 0.3, "regression_history": 0.2, "budget_fit": 1,
                                       "expected_gain": gain, "evidence_uncertainty": 0.1}
-    with pytest.raises(ValidationError, match="derived REPAIR"):
+    with pytest.raises(ValidationError, match="derived REPAIR"):  # AT-FR-TG-10: NEGATIVE growth-label-on-a-regressed-capability-refused
         caps.plan_cycle(p.prj, [{"objective": "grow approvals", "class": "GROWTH", "capability": "CAP-1",
                                  "signals": sig(0.9, 0.9)}], actor=SVC, idempotency_key="plan-bad")
     sel = caps.plan_cycle(p.prj, [{"objective": "Add CSV export", "class": "GROWTH", "signals": sig(0.9, 0.9)},
                                   {"objective": "Restore approvals", "class": "REPAIR", "capability": "CAP-1",
                                    "signals": sig(0.7, 0.4, 0.6)}], actor=SVC, idempotency_key="plan-2")
-    assert sel[0] == "Restore approvals"
+    assert sel[0] == "Restore approvals"  # AT-FR-TG-10: POSITIVE regression-selected-before-the-new-feature
     planning = caps.register(p.prj)["planning"]
     assert [c["selected"] for c in planning["candidates"]] == [True, True]
 
@@ -1587,6 +1618,9 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
+    # checkpoint 30 (CP26-02): a run's proposals are admitted only under its project's current data admission (the
+    # synthetic expense-approval fixture, admitted by its owner, as to_requirements does)
+    admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -2081,21 +2115,21 @@ def test_new_increment_starts_from_the_project_verified_baseline_through_the_com
                             build_artifacts={f"candidate:{commit}": ART}, evidence=(eid,),
                             capability_register_digest="sha256:" + "4" * 64)
     s = p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws1")
-    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)
+    assert s.workspace_commit == commit and s.conversation == () and s.evidence == (eid,)  # AT-FR-CX-05: POSITIVE increment-starts-from-the-baseline-with-an-empty-conversation
     assert (tmp_path / "ws1" / "app.py").read_text().endswith("return 200\n")
     other = "prj_01J00000000000000000000009"
-    with pytest.raises(PreconditionFailed):                                      # another project's evidence
+    with pytest.raises(PreconditionFailed):                                      # another project's evidence; AT-FR-CX-05: NEGATIVE baseline-with-another-projects-evidence-refused
         p.cp.start_increment(other, dataclasses.replace(base, project_id=other), repo=tmp_path / "repo",
                              workspace=tmp_path / "ws2")
     with pytest.raises(PreconditionFailed):                                      # baseline offered for another
         p.cp.start_increment(other, base, repo=tmp_path / "repo", workspace=tmp_path / "ws3")
     evidence.current[p.prj] = {"requirements": {rid: 2}, "commit": commit}       # requirement moved on: STALE
-    with pytest.raises(PreconditionFailed):
+    with pytest.raises(PreconditionFailed):  # AT-FR-CX-05: NEGATIVE stale-baseline-evidence-refused
         p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws4")
     evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": commit}
     evidence.store(p.prj).append_revocation(sign_revocation(evidence.producer.signer, VERIFIER["id"], eid,
                                                             "SUITE_DEFECT", dict(VERIFIER)))
-    with pytest.raises(PreconditionFailed, match="does not verify"):           # revoked after the fact
+    with pytest.raises(PreconditionFailed, match="does not verify"):           # revoked after the fact; AT-FR-CX-05: NEGATIVE revoked-baseline-evidence-refused
         p.cp.start_increment(p.prj, base, repo=tmp_path / "repo", workspace=tmp_path / "ws5")
     with pytest.raises(PreconditionFailed, match="no evidence store"):
         Platform(InMemoryStateStore()).cp.start_increment(p.prj, base, repo=tmp_path / "repo",
@@ -2141,7 +2175,7 @@ def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_p
     p.cp.dispatcher.drain()
     plan = sandbox_plan(p.eng, run)
     assert plan["status"] == "ACTIVE" and plan["profile"] == "builder" and backend.created == [run]
-    assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}
+    assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}  # AT-FR-CP-03: POSITIVE builder-sandbox-gets-only-its-profiles-stores-and-the-proxy-network
     assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
     p.cp.dispatcher.drain()
     assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
@@ -2158,7 +2192,7 @@ def test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created(s
     run = p.proj("task", impl).data["current_run_id"]
     p.clock.advance(days=30)
     p.cp.dispatcher.drain()
-    assert backend.created == [] and sandbox_plan(p.eng, run) is None
+    assert backend.created == [] and sandbox_plan(p.eng, run) is None  # AT-FR-CP-03: NEGATIVE sandbox-mounting-the-state-dir-never-created
     with p.store.read() as u:
         (row,) = [o for o in u.outbox.items() if o.effect == "sandbox.create"]
     assert row.state != "DONE" and row.last_error                               # refused, retried, then parked
@@ -2824,7 +2858,9 @@ http.server.ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080")))
 '''
 TRIAL_FILES = {
     "server.py": TRIAL_SERVER,
-    "build.sh": "#!/bin/sh\nset -eu\nrm -rf dist && mkdir -p dist\ntar -czf dist/product.tar.gz server.py calc\n",
+    # owner decision 8: the verifier mounts the source read-only; the build writes into its output folder
+    "build.sh": ("#!/bin/sh\nset -eu\nout=\"${ASMH_BUILD_OUT:?}\"\nmkdir -p \"$out/dist\"\n"
+                 "tar -czf \"$out/dist/product.tar.gz\" server.py calc\n"),
     "install.sh": ("#!/bin/sh\n# install.sh ARTIFACT TARGET\nset -eu\nmkdir -p \"$2\"\n"
                    "if [ -d \"$1\" ]; then cp -R \"$1/server.py\" \"$1/calc\" \"$2/\"; else tar -xzf \"$1\" -C \"$2\"; fi\n"),
 }

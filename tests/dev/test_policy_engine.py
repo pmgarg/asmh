@@ -60,12 +60,12 @@ def test_at_fr_pol_01_decision_logged_before_every_execution(base_registry, atyp
     if outcome == "ALLOW":
         assert pep.enforce(inp, execute) == "done"
         (action, logged), = seen
-        assert action == inp["action"] and len(logged) == 1 and logged[0]["decision"] == "ALLOW"
+        assert action == inp["action"] and len(logged) == 1 and logged[0]["decision"] == "ALLOW"  # AT-FR-POL-01: POSITIVE allowed-action-executes-after-its-logged-decision
         assert logged[0]["action_type"] == atype
     else:
         with pytest.raises((PolicyDenied, ApprovalRequired, Deferred)):
             pep.enforce(inp, execute)
-        assert seen == [] and [d["decision"] for d in decisions(store)] == [outcome]
+        assert seen == [] and [d["decision"] for d in decisions(store)] == [outcome]  # AT-FR-POL-01: NEGATIVE refused-action-logged-and-never-executed
 
 
 def test_at_fr_pol_02_every_outcome_logged_with_all_fields(base_registry):
@@ -82,14 +82,14 @@ def test_at_fr_pol_02_every_outcome_logged_with_all_fields(base_registry):
     validator = k5().validator("policy/decision.schema.json")
     for want, inp in cases.items():
         d = eng.decide(inp)
-        assert d["decision"] == want, (want, d)
+        assert d["decision"] == want, (want, d)  # AT-FR-POL-02: POSITIVE every-outcome-type-decided
         assert not list(validator.iter_errors(d))
         assert d["bundle"] == base_registry.active()[0].ref()
         assert d["params_digest"] == inp["action"]["params_digest"]
     logged = decisions(store)
     assert [x["decision"] for x in logged] == list(cases)
     for x in logged:
-        assert LOG_FIELDS <= set(x) and x["bundle_digest"] == base_registry.active()[0].digest
+        assert LOG_FIELDS <= set(x) and x["bundle_digest"] == base_registry.active()[0].digest  # AT-FR-POL-02: POSITIVE every-outcome-logged-with-all-fields
         assert x["latency_ms"] >= 0 and x["input_digest"].startswith("sha256:")
     mod = eng.decide(cases["MODIFY"])
     assert mod["modified_action"]["params"]["network"] == "none"
@@ -107,7 +107,7 @@ def test_at_fr_pol_02_every_outcome_logged_with_all_fields(base_registry):
 def test_at_fr_pol_02_schema_rejects_payload_violations(base_registry, bad):
     d = {"decision_id": "pol_01J00000000000000000000000", "reasons": ["r"], "params_digest": "sha256:" + "0" * 64,
          "bundle": {"version": "v", "digest": "sha256:" + "0" * 64}, **bad}
-    assert list(k5().validator("policy/decision.schema.json").iter_errors(d))
+    assert list(k5().validator("policy/decision.schema.json").iter_errors(d))  # AT-FR-POL-02: NEGATIVE payload-violation-rejected-by-k6-schema
     # and an engine whose decision point returns such a decision turns it into DENY fail_closed
     store = InMemoryStateStore()
     eng = PolicyEngine(base_registry, store)
@@ -118,7 +118,7 @@ def test_at_fr_pol_02_schema_rejects_payload_violations(base_registry, bad):
         out = eng.decide(action_input("tool.call", "read_file", {"path": "x"}))
     finally:
         server.query = orig
-    assert out["decision"] == "DENY" and out["reasons"][0] == "fail_closed"
+    assert out["decision"] == "DENY" and out["reasons"][0] == "fail_closed"  # AT-FR-POL-02: NEGATIVE engine-turns-payload-violation-into-deny
     assert decisions(store)[-1]["decision"] == "DENY"
 
 
@@ -131,12 +131,12 @@ def test_chaos_pdp_down(base_registry):
     """Proves AT-FR-POL-03 (PDP down): a killed decision point answers DENY fail_closed and the logged decision carries that reason."""
     store = InMemoryStateStore()
     eng = PolicyEngine(base_registry, store)
-    assert eng.decide(_allowed())["decision"] == "ALLOW"
+    assert eng.decide(_allowed())["decision"] == "ALLOW"  # AT-FR-POL-03: POSITIVE healthy-decision-point-allows
     base_registry.active()[1]._proc.kill()
     base_registry.active()[1]._proc.wait()
     d = eng.decide(_allowed())
-    assert d["decision"] == "DENY" and d["reasons"][0] == "fail_closed"
-    assert decisions(store)[-1]["reasons"][0] == "fail_closed"
+    assert d["decision"] == "DENY" and d["reasons"][0] == "fail_closed"  # AT-FR-POL-03: NEGATIVE pdp-down-denies-fail-closed
+    assert decisions(store)[-1]["reasons"][0] == "fail_closed"  # AT-FR-POL-03: NEGATIVE pdp-down-reason-logged
 
 
 class _Blackhole:
@@ -176,9 +176,9 @@ def test_chaos_pdp_slow_error_corrupt(base_registry, reply):
     t = time.monotonic()
     d = eng.decide(_allowed())
     elapsed = time.monotonic() - t
-    assert d["decision"] == "DENY" and d["reasons"][0] == "fail_closed", d
+    assert d["decision"] == "DENY" and d["reasons"][0] == "fail_closed", d  # AT-FR-POL-03: NEGATIVE pdp-slow-erroring-or-corrupt-denies-fail-closed
     assert elapsed < 1.0                                    # the 250 ms deadline holds; no hang
-    assert decisions(store)[-1]["reasons"][0] == "fail_closed"
+    assert decisions(store)[-1]["reasons"][0] == "fail_closed"  # AT-FR-POL-03: NEGATIVE pdp-slow-erroring-or-corrupt-reason-logged
 
 
 def test_chaos_corrupt_bundle_and_no_bundle(policy_trust, signed_base, tmp_path):
@@ -193,8 +193,8 @@ def test_chaos_corrupt_bundle_and_no_bundle(policy_trust, signed_base, tmp_path)
             reg.load(b)
         store = InMemoryStateStore()
         d = PolicyEngine(reg, store).decide(_allowed())
-        assert d["decision"] == "DENY" and d["reasons"] == ["fail_closed", "no_verified_bundle"]
-        assert decisions(store)[-1]["decision"] == "DENY"
+        assert d["decision"] == "DENY" and d["reasons"] == ["fail_closed", "no_verified_bundle"]  # AT-FR-POL-03: NEGATIVE corrupt-or-missing-bundle-denies-fail-closed
+        assert decisions(store)[-1]["decision"] == "DENY"  # AT-FR-POL-03: NEGATIVE corrupt-bundle-deny-logged
     finally:
         reg.close()
 

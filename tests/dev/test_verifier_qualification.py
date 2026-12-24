@@ -127,10 +127,14 @@ def test_sandbox_written_files_are_released_and_the_work_tree_removed(tmp_path):
     (ws / "pkg" / "__init__.py").write_text("X = 1\n")
     os.chmod(ws, 0o777)
     os.chmod(ws / "pkg", 0o777)
-    r = ex.build(ws, ["python", "-m", "compileall", "-q", "."], 60)
-    assert r.exit_code == 0
-    made = [p for p in ws.rglob("*") if p.stat().st_uid == 10001]
+    # owner decision 8 (FR-VR-14): the build's tree is read-only; what it writes lands only in its output folder
+    out = tmp_path / "work" / "build-out"
+    before = sorted(p.relative_to(ws) for p in ws.rglob("*"))
+    r = ex.build(ws, ["python", "-m", "compileall", "-q", "."], 60, out=out)
+    assert r.exit_code == 0, r.log_tail
+    made = [p for p in out.rglob("*") if p.stat().st_uid == 10001]
     assert made, "the build wrote nothing as the sandbox uid"
+    assert sorted(p.relative_to(ws) for p in ws.rglob("*")) == before        # nothing written into the tree
     os.chmod(tmp_path / "work", 0o700)
     ex.release(tmp_path / "work")
     assert all(p.stat().st_mode & 0o002 for p in made)            # the controller's uid can now remove them

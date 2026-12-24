@@ -79,6 +79,7 @@ Run on the owner's evaluation account after the owner merges the candidate PR, a
   `reviewer_cli.py audit-resolution ...` signs one audit-disagreement resolution. The evaluation operator and service
   identities can never hold this role.
 * QA signers: `qa-signers.json` (format `asmh-qa-signer-register/1`, asmh.verify.qa_signers) lists the public
-  SSH-Ed25519 keys of human QA attesters. It is empty: no slice manifest can be pre-attested, so every slice stays
-  `AWAITING_QA_ATTESTATION` until the QA key ceremony (the QA human makes the key on their own machine; the owner adds
-  the public entry through a PR).
+  SSH-Ed25519 keys of human QA attesters (the QA human makes the key on their own machine; the owner adds the public
+  entry through a PR). `prateek-qa` (use QUALIFIED) is the owner acting as QA with a separate key (owner decision
+  2026-12-23): key separation, not two people. A slice stays `AWAITING_QA_ATTESTATION` until that key signs its
+  attestation.

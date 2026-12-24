@@ -35,7 +35,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from tests.dev.k5_fixtures import k5_project, k5_task
+from tests.dev.k5_fixtures import K5_RUN_STARTED, k5_project, k5_task
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:                                   # the child runs this file as a script
@@ -217,7 +217,10 @@ class Rig:
         elif run is not None and run.state == "NEGOTIATING":
             self.fire("execution_run", run_id, "R03")
         elif run is not None and run.state == "STARTING":
-            self.fire("execution_run", run_id, "R04", fencing_token=token)
+            # owner decision 4 (CR-0039): a started run records its model and settings in the R04 after-state; this
+            # rig composes no runtime path or R04 recorder, so the start acknowledgement carries the start facts
+            self.fire("execution_run", run_id, "R04", fencing_token=token,
+                      data_patch={k: v for k, v in K5_RUN_STARTED.items() if k not in run.data})
         elif t.state == "RUNNING" and run is not None and run.state == "RUNNING":
             self.work(kind, t, run_id, token)
         elif t.state == "VERIFYING":
@@ -433,7 +436,7 @@ def test_kill_9_at_random_points_leaves_no_divergence(tmp_path, run_type):
         results = list(pool.map(lambda k: drill(tmp_path, kind, k, reference), points))
     report = [{**r, "point": names[r["kill_at"] - 1]} for r in results]
     bad = [r for r in report if r["problems"]]
-    assert not bad, json.dumps(bad, indent=1)
+    assert not bad, json.dumps(bad, indent=1)  # AT-FR-CP-05: POSITIVE kill-9-at-random-points-no-divergence-and-nothing-stuck
     kinds_hit = {r["point"] for r in report}
     assert {"txn.before_commit", "txn.after_commit"} <= kinds_hit or len(points) < 20, kinds_hit
     if os.environ.get("ASMH_CRASH_REPORT"):
@@ -470,7 +473,7 @@ def test_a_broken_chain_stops_recovery_read_only(tmp_path):
         before = rig.store.iter_events()
         n = sum(1 for _ in before)
         out = rig.recovery.start()
-        assert out.read_only and not out.chain_ok and alerts
+        assert out.read_only and not out.chain_ok and alerts  # AT-FR-CP-05: NEGATIVE broken-chain-stops-recovery-read-only
         assert sum(1 for _ in rig.store.iter_events()) == n                 # steps 3-7 wrote nothing
     finally:
         rig.close()

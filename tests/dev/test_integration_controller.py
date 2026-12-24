@@ -160,7 +160,7 @@ def test_merge_positive_and_j03_p(w):
     assert w.integrate(mr).outcome == "PASS"
     iid = w.ctl.authorise(mr)
     w.d.drain()
-    assert w.intent_state(iid) == "CONFIRMED"
+    assert w.intent_state(iid) == "CONFIRMED"  # AT-FR-TG-12: POSITIVE authorised-merge-confirmed
     head = w.repo.host.head("main")
     assert w.repo.host.trailer(head) == iid and w.repo.host.tree_of(head) == w.ctl.requests[mr].binding["tree"]
     assert w.ctl.reconcile(mr).status == "MATCH" and w.ctl.requests[mr].status == "MERGED" and not w.incidents
@@ -182,7 +182,7 @@ def test_h08n_unverified_candidate_is_never_authorised(w, state):
     w.facts.ok(t, ca)
     w.facts.tasks[t]["state"] = state
     w.integrate(mr)
-    with pytest.raises(PolicyDenied) as e:
+    with pytest.raises(PolicyDenied) as e:  # AT-FR-TG-12: NEGATIVE unverified-candidate-authorisation-refused
         w.ctl.authorise(mr)
     assert any("not SUCCEEDED" in i for i in e.value.extensions["issues"])
     assert w.repo.host.head("main") == w.repo.main
@@ -200,7 +200,7 @@ def test_h08n2_failing_or_missing_evidence_and_other_commit_refused(tmp_path):
     w.facts.tasks[t] = {"state": "SUCCEEDED", "candidate": "f" * 40}
     E, _ = w.ctl.merge_decision(mr)
     assert any("not the frozen" in x for x in E) and any("evidence" in x for x in E) and any("J03" in x for x in E)
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-FR-TG-12: NEGATIVE other-commit-without-evidence-authorisation-refused
         w.ctl.authorise(mr)
     # cold review 4 N4-03: a request whose commit is not the task's current candidate is SUPERSEDED (closed, never a
     # refusal of the task's candidate: nothing goes back to planning)
@@ -219,7 +219,7 @@ def test_h08n3_intent_created_outside_the_controller_is_never_executed(w):
     iid = submit_intent(w.engine, "MERGE", "main", forged, project_id=PRJ, actor=BUILDER, origin="agent",
                         idempotency_key="x")
     w.d.drain()
-    assert w.intent_state(iid) == "ABORTED" and w.repo.host.head("main") == w.repo.main
+    assert w.intent_state(iid) == "ABORTED" and w.repo.host.head("main") == w.repo.main  # AT-FR-TG-12: NEGATIVE forged-intent-aborted
 
 
 @needs_grader
@@ -233,7 +233,7 @@ def test_evidence_retired_after_authorisation_is_refused_at_i01(w):
     iid = w.ctl.authorise(mr)
     w.facts.evidence[t][0]["current"] = False
     w.d.drain()
-    assert w.intent_state(iid) == "ABORTED" and w.repo.host.head("main") == w.repo.main
+    assert w.intent_state(iid) == "ABORTED" and w.repo.host.head("main") == w.repo.main  # AT-FR-TG-12: NEGATIVE retired-evidence-intent-aborted
 
 
 @needs_grader
@@ -331,7 +331,7 @@ def test_j03_d_target_moved_between_authorisation_and_execution(w):
     iid = w.ctl.authorise(mr)
     moved = w.repo.commit("main", {"README.md": "x\n"}, new=False)
     w.d.drain()
-    assert w.intent_state(iid) == "ABORTED" and w.repo.host.head("main") == moved
+    assert w.intent_state(iid) == "ABORTED" and w.repo.host.head("main") == moved  # AT-FR-TG-12: NEGATIVE moved-head-intent-aborted
 
 
 @needs_grader

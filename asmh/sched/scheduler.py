@@ -41,6 +41,7 @@ from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-ex
 _LOG = logging.getLogger(__name__)
 
 SCHEDULER = {"id": "scheduler", "kind": "service"}
+RUNTIME_REJECTION = "runtime_rejection"           # record: why no registered runtime may run a READY task (FR-RT-02)
 LIVE_INTENT = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
 
 
@@ -222,6 +223,10 @@ class SchedulerGuards:
             owner = intent_task(ctx.view, it)
             if owner in deps:
                 return False, f"INV-11: dependency {owner} has unreconciled intent {it.entity_id}"
+        for dep in sorted(deps):
+            why = unreconciled_merge(ctx.view, dep)
+            if why:
+                return False, f"INV-11: dependency {dep}'s merge is not reconciled into a verified baseline: {why}"
         return True
 
     def write_lease_free(self, ctx: GuardContext):
@@ -270,6 +275,66 @@ def backoff_cap(attempt: int, base: float = BACKOFF_BASE_S, cap: float = BACKOFF
     """Upper bound of the retry delay after `attempt` earlier retries (0 for the first failure)."""
     a = max(0, int(attempt))
     return cap if a >= 16 else min(cap, base * (2 ** a))
+
+
+MERGE_SETTLED_BY_BASELINE = "MERGED"
+# requests that ended without changing the target (superseded by a newer candidate, refused, aborted): nothing to wait
+# for; they settle nothing either (only a MERGED request with its baseline does). Any other status (AWAITING_VERIFICATION,
+# AUTHORISED, MISMATCH, or one this code does not know) holds the dependant: fail closed.
+MERGE_CLOSED = frozenset({"SUPERSEDED", "REFUSED", "EVIDENCE_NOT_CURRENT", "INTENT_ABORTED"})
+
+
+def unreconciled_merge(view, task_id: str) -> str | None:
+    """Checkpoint 30 (CP26-05, FR-CP-06 "the reconciler ... before dependent work continues", S1.17.8, CR-0030): why the
+    merge of dependency `task_id` is not yet reconciled into a verified baseline, or None. A dependant of a build task
+    whose merge goes through D's integration controller starts from the project's LATEST verified baseline (its own
+    checkout, C's IncrementWorkspaces), so it must not be leased before that baseline holds the dependency's work.
+    Before, only a LIVE MERGE intent held the dependant: while the request waited for its merge-tree verification (no
+    intent yet) or once the intent was CONFIRMED but not yet reconciled, the dependant was leased on the PREVIOUS
+    baseline, without its dependency (observed on the real Pi DAG trial: both dependants of the first build started on
+    baseline 0).
+
+    Trust anchor: the record:merge_request projections of the dependency's project that name it (written by the
+    integration controller; ANY such record that is not settled holds the dependant, whoever wrote it: fail closed) and,
+    for a MERGED request, the record:verified_baseline of that project naming it, written ONCE by the integration
+    controller (its event-log provenance, ReadView.record_provenance). Settled: at least one MERGED request with that
+    baseline and every other request closed (MERGE_CLOSED) or MERGED with its baseline; only closed requests: not
+    settled (the dependency's work is in no verified baseline). A dependency with no merge request at all is not gated
+    here (a plane without merges; the CR-0026 single-dependency start on the dependency's verified tree)."""
+    from asmh.security.api import INTEGRATION_CONTROLLER
+    task = view.projection("task", task_id)
+    if task is None:
+        return None
+    pid = task.data.get("project_id")
+    mrs = [m for m in view.projections("record:merge_request")
+           if m.data.get("task") == task_id and m.data.get("project_id") == pid]
+    if not mrs:
+        return None
+    named = {}
+    for b in view.projections("record:verified_baseline"):
+        if b.data.get("project_id") == pid and b.data.get("merge_request"):
+            named.setdefault(b.data["merge_request"], []).append(b)
+    merged = False
+    for m in sorted(mrs, key=lambda m: m.entity_id):
+        status = m.data.get("status")
+        if status in MERGE_CLOSED:
+            continue
+        if status != MERGE_SETTLED_BY_BASELINE:
+            return f"merge request {m.entity_id} is {status or 'without a status'}"
+        trusted = []
+        for b in named.get(m.entity_id, ()):
+            try:
+                evs = view.record_provenance("record:verified_baseline", b.entity_id)
+            except Conflict:
+                continue
+            if len(evs) == 1 and b.version == 1 and b.last_seq == evs[0].seq \
+                    and thaw(evs[0].envelope.get("actor") or {}).get("id") == INTEGRATION_CONTROLLER:
+                trusted.append(b.entity_id)
+        if not trusted:
+            return (f"merge request {m.entity_id} is MERGED but no verified baseline written once by the integration "
+                    f"controller names it")
+        merged = True
+    return None if merged else "no merge request of its current candidate is MERGED"
 
 
 class Scheduler:
@@ -349,11 +414,38 @@ class Scheduler:
                 if t.state != "READY":
                     continue
             lease = self._cmd(t, "T03", f"T03:{t.entity_id}:{t.version}")
-            if not self.engine.check(lease):
+            failed = self.engine.check(lease)
+            if not failed:
                 self._fire(lease, moved)
                 if t.entity_id in moved["T03"]:
                     self._port(self.on_leased, t.entity_id)
+            else:
+                self._log_runtime_rejection(t, failed)
         return moved
+
+    def _log_runtime_rejection(self, t, failed: list[str]) -> None:
+        """FR-RT-02 (checkpoint 30, AT-FR-RT-02 "reject the runtime and log the reason"): T03's runtime_negotiable is
+        the comparison of every registered runtime's probe-backed capability declaration with the task's required
+        policies; ``check`` is a dry run that logs nothing, so a READY task held because no runtime covers its policies
+        was refused silently. Its refusal reason is recorded as the task's ``record:runtime_rejection`` (one
+        hash-chained event per CHANGE of reason: a later tick with the same reason writes nothing). The record is the
+        scheduler's own (actor SCHEDULER), read by nothing as authority: the lease decision stays the guard's."""
+        why = [f for f in failed if f.split(":", 1)[0].strip() == "runtime_negotiable"]
+        if not why:
+            return
+        with self.engine.store.read() as u:
+            prev = u.projections.get(f"record:{RUNTIME_REJECTION}", t.entity_id)
+        data = {"task_id": t.entity_id, "task_version": t.version,
+                "required_policies": sorted(thaw(t.data.get("required_policies") or [])), "reason": why[0]}
+        if prev is not None and {k: thaw(prev.data).get(k) for k in ("required_policies", "reason")} == \
+                {k: data[k] for k in ("required_policies", "reason")}:
+            return
+        try:
+            self.engine.put_record(RUNTIME_REJECTION, t.entity_id, data, project_id=self.project_id,
+                                   actor=SCHEDULER, idempotency_key=f"runtime-rejection:{prev.version if prev else 0}",
+                                   expected_version=prev.version if prev is not None else 0)
+        except Conflict:
+            pass                                           # another pass recorded it first; the next tick re-checks
 
     def _recover(self, t, moved: dict[str, list[str]]) -> None:
         """C03.5: replan or escalate at once when the diagnosis says so; retry only after the backoff."""

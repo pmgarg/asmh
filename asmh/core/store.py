@@ -203,12 +203,27 @@ def _phase_class_gate(draft: EventDraft, current: Callable[[str, str], Any] | No
             et, eid = (after or {}).get("entity_type"), (after or {}).get("entity_id")
             cur = current(et, eid) if isinstance(et, str) and isinstance(eid, str) else None
             before = cur.data if cur is not None and isinstance(cur.data, Mapping) else None
-            if before is not None and before.get("data_class") == tag and rewrite_allowed(et):
+            if before is not None and before.get("data_class") == tag and rewrite_allowed(et, eid, before, data):
                 return                              # no class is added: not an admission (D1, fail-safe); a product
-                                                    # record is rewritten only in a stop scope (checkpoint 29 R1)
+                                                    # record is rewritten only in a stop scope (checkpoint 29 R1), a
+                                                    # lifecycle record only in its own fields (checkpoint 30)
             if stop_audit_allowed({tag}):
                 return                              # the stop transition's own audit record (D1, fail-safe)
         store_class_refusal(tag, RUNTIME_PHASE, f"{draft.subject_type} write")
+    elif current is not None and isinstance(after, Mapping) and after.get("version") != 1:
+        # checkpoint 30 (CP26-02): a rewrite that DROPS the record's class is checked as a rewrite of that class
+        # (pre-fix a record written without a tag was never checked, so its content was replaced unclassified)
+        et, eid = after.get("entity_type"), after.get("entity_id")
+        cur = current(et, eid) if isinstance(et, str) and isinstance(eid, str) else None
+        before = cur.data if cur is not None and isinstance(cur.data, Mapping) else None
+        was = before.get("data_class") if before is not None else None
+        if isinstance(was, str):
+            from asmh.core.data_admission import phase_profile_problem, rewrite_allowed
+            why = phase_profile_problem()
+            if why is not None and not rewrite_allowed(et, eid, before, data):
+                raise PolicyDenied(f"{draft.subject_type} write refused: an existing record classified {was} is "
+                                   f"not rewritten without its class in a phase without a usable profile "
+                                   f"(CR-0029, fail closed): {why}")
 
 
 class StateStore(ABC):
