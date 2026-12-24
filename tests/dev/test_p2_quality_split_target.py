@@ -372,7 +372,8 @@ def test_forbidden_and_independent_rules_read_the_same_and_imports_from_a_source
 
 
 def test_a_part_of_an_answers_time_is_not_its_time():
-    """The recorder in the driver: an answer that is not JSON ends with its body, not with its first line."""
+    """The recorder in the driver: an answer ends with its body, not with its first line. One of unknown length is not
+    read by the recorder: it has no time until the test read it to its end. A small one of a known length is read whole."""
     import json
     import os
     import sys
@@ -383,7 +384,7 @@ def test_a_part_of_an_answers_time_is_not_its_time():
 import http.server, os, threading, time, urllib.request
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", "4"); self.end_headers()
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.path == "/sized" and self.send_header("Content-Length", "4"); self.end_headers()
         self.wfile.write(b"ab"); self.wfile.flush(); time.sleep(0.4); self.wfile.write(b"cd")
     def log_message(self, *a): pass
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -393,11 +394,13 @@ os.environ.update(ASMH_TARGET_HOST="127.0.0.1", ASMH_TARGET_PORT=str(s.server_po
 u = "http://127.0.0.1:%%d/" %% s.server_port
 assert urllib.request.urlopen(u).read() == b"abcd"
 held = urllib.request.urlopen(u)
+sized = urllib.request.urlopen(u + "sized")
 _asmh_write()
 '''
     with tempfile.TemporaryDirectory() as d:
         subprocess.run([sys.executable, "-c", code.replace("%s/observed.json", f"{d}/observed.json").replace("%%", "%")], check=True, timeout=30, env={**os.environ})
-        whole, held = json.load(open(f"{d}/observed.json"))["exchanges"]
+        whole, held, sized = json.load(open(f"{d}/observed.json"))["exchanges"]
     assert whole["ms"] >= 400 and held["ms"] is None
+    assert sized["ms"] >= 400 and sized["whole"] is True
 
 
