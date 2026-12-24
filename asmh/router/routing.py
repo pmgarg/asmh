@@ -205,9 +205,10 @@ class RoutedModels:
                         problems.append(f"{where}: model profile {pin['ref']} is not in the profile store")
                     elif profiles.digest(pin["ref"]) != pin["digest"]:
                         problems.append(f"{where}: model profile {pin['ref']} is pinned to another digest")
-                    elif doc.get("model_id") != c["model_id"] or doc.get("provider") != c["provider"]:
+                    elif any(doc.get(k) != c[k] for k in ("provider", "model_id", "model_version")):
                         problems.append(f"{where}: model profile {pin['ref']} describes {doc.get('provider')}/"
-                                        f"{doc.get('model_id')}, not {c['provider']}/{c['model_id']}")
+                                        f"{doc.get('model_id')} {doc.get('model_version')}, not {c['provider']}/"
+                                        f"{c['model_id']} {c['model_version']}")
                 if served is not None and not served(c["provider"], c["model_id"]):
                     problems.append(f"{where}: the composed model gateway does not serve {c['provider']}/"
                                     f"{c['model_id']}")
