@@ -132,12 +132,16 @@ def test_the_full_arm_takes_the_draft_task_from_the_request_to_a_merged_incremen
         asked.append(a["id"])
         return HumanDecision(grant=True, principal=dict(IF.REVIEWER))
     monkeypatch.setattr(IF._Phase2Reviewer, "decide", architect)
-    script = {**IF.TRIAL_SCRIPT, "ELICITATION": _elicitation, "DESIGN": _design, "PLANNING": NT._planning,
+    script = {**IF.TRIAL_SCRIPT, "DISCOVERY": IF.existing_repository_discovery, "ELICITATION": _elicitation, "DESIGN": _design, "PLANNING": NT._planning,
               "VERIFICATION_JOB": _author, "IMPLEMENTATION": NT._builder(_solution)}
     p, rec, op, agents = IF.trial(store, evidence=evidence, rounds=60, work=tmp_path / "w", merges=True, policy_registry=base_registry,
                                   script=script)
     assert rec.outcome == "DONE", (rec.outcome, rec.errors, rec.blockers, [a for a in agents.acks if a[2] != "ACCEPTED"], rec.actions[-15:])
     assert len(asked) == 1
+    # the project started on the existing repository: its index came first, and what the owner accepted is baseline 0
+    from asmh.sched.phase2_repo import accepted_repository
+    at = p.cp.baseline_index(p.prj)
+    assert accepted_repository(p.eng, p.prj) == at["repo_commit"]
     from asmh.sched.integration.githost import GitHost
     assert set(P.grade(p.product_repo, GitHost(p.product_repo).head("main"))["criteria"].values()) == {"PASS"}
 

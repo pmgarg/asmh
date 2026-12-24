@@ -1421,6 +1421,11 @@ class RequirementsService:
         why = intake.accepted_request_problem(task["project_id"], pj.data, rec)
         if why:
             raise PolicyDenied(f"discovery report refused: {why}")
+        check = getattr(self, "baseline_problem", None)          # phase 2: the plane's index of the existing repository
+        rep = body.get("report") if isinstance(body, Mapping) else None
+        if brownfield and check is not None and isinstance(rep, Mapping) and (
+                why := check(task["project_id"], rep.get("brownfield_baseline"))):
+            raise ValidationError(f"discovery report refused: {why}")
         sub = intake.discovery_submission(task=task, body=body, project_state=pj.state, brownfield=brownfield,
                                           accepted_request=intake.request_ref_of(rec))
         self._put("project", task["project_id"], {"discovery_report": sub["report"],

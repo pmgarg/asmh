@@ -43,11 +43,13 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.repo.api import (WHOLE_REPOSITORY, CommandRunner, CoverageMap, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
                            discover, mutation_scope, run_order, validate)
+from asmh.req.api import is_brownfield
 from asmh.schemas.registry import k5
 from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
 from asmh.verify.api import ExecutorUnavailable
 
 INDEX_RECORD = "repository_index"
+INTAKE = "intake"                      # the "baseline" of an index made before discovery: the repository a project starts on
 IMPACT_RECORD = "impact_analysis"
 INDEXER = {"id": "asmh-repository-indexer", "kind": "service"}
 IMPACT_SCHEMA = "artifacts/impact-analysis-report.schema.json"
@@ -105,6 +107,26 @@ def brownfield_index_verified(view: ReadView, project_id: str, baseline: Mapping
 
 
 brownfield_index_verified.needs_view = True
+
+
+def intake_index(view: ReadView, project_id: str) -> dict[str, Any] | None:
+    """{"repo_commit", "index_ref"} of the existing repository a project starts on, as its discovery report has to name them: the index
+    the repository indexer made before discovery (:meth:`RepositoryUnderstanding.step`). None: there is none (yet)."""
+    for p in sorted(view.projections(f"record:{INDEX_RECORD}"), key=lambda p: p.entity_id):
+        if p.data.get("project_id") == project_id and p.data.get("status") == "INDEXED" and p.data.get("baseline") == INTAKE \
+                and provenance_problem(view, INDEX_RECORD, p.entity_id, INDEXER) is None:
+            return {"repo_commit": p.data["commit"], "index_ref": {"artifact_id": p.entity_id, "digest": p.data["index_digest"]}}
+    return None
+
+
+def intake_index_problem(view: ReadView, project_id: str, baseline: Mapping[str, Any] | None) -> str | None:
+    """Why a discovery report's ``brownfield_baseline`` is not the repository the owner will be asked to accept (None: it is)."""
+    want, got = intake_index(view, project_id), thaw(baseline or {})
+    if want is None:
+        return "the project's repository is not indexed yet: there is no repository baseline to report"
+    if (got.get("repo_commit"), got.get("index_ref")) != (want["repo_commit"], want["index_ref"]):
+        return f"brownfield_baseline must name the indexed repository of this project: {json.dumps(want)}"
+    return None
 
 
 PYTHON_PROGRAMS = frozenset({"python", "python3", "pytest", "uv", "poetry", "hatch"})
@@ -284,14 +306,15 @@ class RepositoryUnderstanding:
                  safety_critical_of: Callable[[str], Any] | None = None,
                  executed_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
                  trace_of: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
-                 marked_of: Callable[[], Iterable[str]] = tuple):
+                 marked_of: Callable[[], Iterable[str]] = tuple,
+                 accept: Callable[[str], Mapping[str, Any] | None] | None = None):
         """``marked_of()``: the components the project's active profile marks safety-critical (CR-0062). ``executed_of(baseline)`` -> {attempt, coverage {own test: definitions executed}} of the verified run of exactly
         the baseline's tree (asmh.sched.phase2_trace.TraceControl.run_of); None or an empty coverage: no map. ``trace_of(baseline)`` -> {trace,
         unknown, report} (TraceControl.links_of); None: no link is known."""
         self.engine, self.project_id, self.repo_of = engine, project_id, repo_of
         self.workdir, self.clock, self.runner = Path(workdir), clock, runner
         self.command_timeout_s = command_timeout_s
-        self.executed_of, self.trace_of = executed_of, trace_of
+        self.executed_of, self.trace_of, self.accept = executed_of, trace_of, accept
         self.safety_critical_of, self.marked_of = safety_critical_of or self._critical, marked_of
         self._loaded: tuple[str, RepoIndex] | None = None
 
@@ -322,7 +345,15 @@ class RepositoryUnderstanding:
         if project_id not in (None, pid):
             return []
         base = latest_verified_baseline(self.engine, pid)
-        if base is None or self.repo_of(pid) is None:
+        if self.repo_of(pid) is None:
+            return []
+        if base is None and self._brownfield():
+            try:
+                base = self.accept(pid) if self.accept is not None else None
+            except AsmhError as e:
+                return [{"action": "INTAKE_BASELINE_REFUSED", "reason": f"{type(e).__name__}: {e}"[:500]}]
+            base = base or self._intake()
+        if base is None:
             return []
         rec = self._record(base["commit"])
         changed = self._toolchain_changed(thaw(rec.data)) if rec is not None else None
@@ -346,6 +377,33 @@ class RepositoryUnderstanding:
                  "commit": base["commit"], **({"reason": data["reason"]} if data["status"] == "FAILED" else {}),
                  **({"discovery": why} if (why := (data.get("toolchain") or {}).get("unavailable")) else {}),
                  **({"rediscovered": changed} if changed else {})}]
+
+    def _brownfield(self) -> bool:
+        with self.engine.store.read() as u:
+            p = u.projections.get("project", self.project_id)
+        return p is not None and is_brownfield(thaw(p.data))
+
+    def waits(self, view: ReadView) -> str | None:
+        """Why the project's discovery cannot start yet: its report names the index of the repository it starts on."""
+        p = view.projection("project", self.project_id)
+        if p is None or not is_brownfield(thaw(p.data)) or self.repo_of(self.project_id) is None or intake_index(view, self.project_id):
+            return None
+        return "the existing repository is not indexed yet (S2.1.1): the discovery report has to name its index"
+
+    def _intake(self) -> dict[str, Any] | None:
+        """The repository a brownfield project starts on, while discovery has not reported it: the head of its main branch. The first one
+        indexed stays, so the report, the owner's approval and baseline 0 name one commit."""
+        with self.engine.store.read() as u:
+            v = ReadView(u)
+            p, have = v.projection("project", self.project_id), intake_index(v, self.project_id)
+        if have is not None or p.data.get("discovery_report") or p.state not in ("INTAKE", "DISCOVERY"):
+            return None
+        src = Path(self.repo_of(self.project_id))
+        try:
+            commit = _git(src, "rev-parse", "--verify", "refs/heads/main^{commit}")
+        except ValidationError:
+            commit = _git(src, "rev-parse", "--verify", "HEAD^{commit}")
+        return {"id": INTAKE, "commit": commit, "tree": _git(src, "rev-parse", f"{commit}^{{tree}}")}
 
     def _toolchain_changed(self, d: Mapping[str, Any]) -> str | None:
         """Why the recorded outcomes are not of the toolchain this deployment runs (None: they are, or nothing ran, or there is none now)."""
@@ -599,4 +657,4 @@ class RepositoryUnderstanding:
 
 
 __all__ = ["ExecutorCommandRunner", "IMPACT_RECORD", "INDEXER", "INDEX_RECORD", "RepositoryUnderstanding",
-           "brownfield_index_verified", "provenance_problem"]
+           "brownfield_index_verified", "intake_index", "intake_index_problem", "provenance_problem"]

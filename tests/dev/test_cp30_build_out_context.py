@@ -13,7 +13,7 @@ ENV = {"service_command": ["python3", "app.py"], "service_port": 8080, "host": "
 
 
 def _item(env=ENV, launch=None):
-    stub = SimpleNamespace(verification_environment=lambda task: dict(env), launch_configuration=launch)
+    stub = SimpleNamespace(verification_environment=lambda task: dict(env), launch_configuration=launch, phase=1)
     (item,) = TaskContext._verification_environment(stub, {"id": "tsk_1"})
     return item
 

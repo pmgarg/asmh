@@ -882,7 +882,8 @@ class TaskContext:
                  launch_configuration: bool = False, candidate_disk: bool = False,
                  claim_check_items: Callable[[Mapping[str, Any]], Any] | None = None,
                  research_findings: Callable[[Mapping[str, Any]], Any] | None = None,
-                 source_texts: Callable[[str], Any] | None = None, deployed_phase: int = RUNTIME_PHASE):
+                 source_texts: Callable[[str], Any] | None = None, deployed_phase: int = RUNTIME_PHASE,
+                 baseline_index: Callable[[str], Mapping[str, Any] | None] | None = None):
         self.phase = deployed_phase              # the control plane's: what its agents are told follows it, not this code's newest phase
         # phase 2: (CLAIM_CHECK job) -> [(ref, text)] of the ledger it was ordered for (asmh.sched.phase2_research)
         self.claim_check_items = claim_check_items
@@ -890,6 +891,8 @@ class TaskContext:
         self.research_findings = research_findings
         # phase 2: (project id) -> [(cited file, modality, reading: text and doubts)] (asmh.sched.phase2_design, C10.2)
         self.source_texts = source_texts
+        # phase 2: (project id) -> {repo_commit, index_ref} of the existing repository the project starts on (asmh.sched.phase2_repo)
+        self.baseline_index = baseline_index
         self.store, self.bundles, self.model_of = store, bundles, model_of
         # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
         # task's required_policies are offered from it, never from the static K5 enum
@@ -938,6 +941,10 @@ class TaskContext:
                                "SPEC", pinned=True)]
         model, profile = self.model_of(task)
         cited = self.source_texts(pid) if kind == "DESIGN" and self.source_texts is not None else ()     # reads files: no store read is open
+        index = self.baseline_index(pid) if kind == "DISCOVERY" and self.baseline_index is not None else None
+        if index is not None:
+            items.append(CandidateItem("REQUIREMENT", "project/baseline-index", "The index of the project's existing repository, for "
+                                       f"`brownfield_baseline` of the discovery report: {_json(dict(index))}", "SPEC", pinned=True))
         with self.store.read() as u:
             project = u.projections.get("project", pid)
             if project is None:
@@ -1080,7 +1087,10 @@ class TaskContext:
                 "report MUST carry `brownfield_baseline` {\"repo_commit\": <the commit your workspace is on, git "
                 "rev-parse HEAD>, \"index_ref\": <the {artifact_id, digest} of the repository baseline index>, "
                 "\"existing_capabilities\": [...]}. A report without it is refused.")
-        text += (" Phase 1 records no repository baseline index for a project: if your context names none, ask with "
+        text += (" The item project/baseline-index gives the first two values: copy them exactly, and read the repository in your workspace "
+                 "before you write `existing_capabilities`. If" if self.phase >= 2 and self.baseline_index is not None else
+                 " Phase 1 records no repository baseline index for a project: if")
+        text += (" your context names none, ask with "
                  "`consultation.request` (blocking) before you submit; never invent an index_ref.")
         return [CandidateItem("REQUIREMENT", "project/kind", text, "SPEC", pinned=True)]
 

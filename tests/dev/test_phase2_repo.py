@@ -222,3 +222,46 @@ def test_a_baseline_record_whose_tree_is_not_the_commits_is_not_indexed(world):
     assert ru.step(p.prj) == []                                              # recorded once, visible, no busy loop
 
 
+
+
+def test_an_existing_repository_is_indexed_before_discovery_and_its_report_must_name_that_index(tmp_path, producer, verifier):  # noqa: F811
+    """FR-RU-01, CR-0010 (found by SLICE-2's whole run): discovery waits for the index, a report that names another commit or index is
+    refused, and the commit the owner accepts is baseline 0. TRUST: the indexer's record; absent, made up and foreign are probed."""
+    from asmh.core.api import ValidationError
+    from asmh.sched.phase2_repo import intake_index
+    store = InMemoryStateStore()
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    try:
+        p = IF.Platform(store, evidence=ev, deployed_phase=2)
+        p.prj = p.prj or new_id("prj")
+        repo = tmp_path / "product"
+        c1 = make_repo(repo, FILES)
+        p.eng.create("project", p.prj, project_id=p.prj, actor=IF.SVC, idempotency_key="c", data=IF.k5_project(
+            project_id=p.prj, request_accepted=True, owner="olivia", risk_class="LOW", kind="BROWNFIELD", repository="https://example.invalid/r",
+            request_ref=IF.accept_request(p.eng, p.prj), budget=IF.PROJECT_BUDGET))
+        ru = RepositoryUnderstanding(p.eng, p.prj, repo_of=lambda _p: repo, workdir=tmp_path / "w", clock=p.clock.iso)
+        p.cp.register_repository(ru)
+        view = lambda f: _read(store, f)                                                           # noqa: E731
+        assert "not indexed yet" in view(ru.waits) and p.cp.baseline_index(p.prj) is None
+        assert "not indexed" in p.cp._baseline_index_problem(p.prj, {"repo_commit": c1})
+        assert [a["action"] for a in ru.step(p.prj)] == ["REPOSITORY_INDEXED"] and ru.step(p.prj) == [] and view(ru.waits) is None
+        at = p.cp.baseline_index(p.prj)
+        assert at["repo_commit"] == c1 and p.cp._baseline_index_problem(p.prj, {**at, "existing_capabilities": ["x"]}) is None
+        for bad in (None, {}, {"repo_commit": c1}, {**at, "repo_commit": "0" * 40},
+                    {**at, "index_ref": {**at["index_ref"], "digest": "sha256:" + "0" * 64}}):
+            assert "must name the indexed repository" in p.cp._baseline_index_problem(p.prj, bad), bad
+        git(repo, "commit", "-q", "--allow-empty", "-m", "later")                                  # the first one indexed stays
+        assert ru.step(p.prj) == [] and p.cp.baseline_index(p.prj) == at
+        assert view(lambda v: intake_index(v, new_id("prj"))) is None                              # FOREIGN
+        rep = IF.discovery_report(p.prj)
+        with pytest.raises(ValidationError, match="must name the indexed repository"):
+            p.req.submit_discovery({"project_id": p.prj, "id": new_id("tsk"), "kind": "DISCOVERY", "role": "planner"}, rep, brownfield=True)
+    finally:
+        ev.close()
+        store.close()
+
+
+def _read(store, f):
+    with store.read() as u:
+        return f(ReadView(u))

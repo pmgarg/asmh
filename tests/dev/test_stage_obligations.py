@@ -195,7 +195,7 @@ def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_ca
     import asmh.req.records as R
     from asmh.context.task_context import CONSTRAINT_RULE_PHASE1
     refusal = R.constraint_refusal
-    monkeypatch.setattr("asmh.req.api.constraint_refusal", lambda body: refusal(body, phase=1))      # as phase 1 runs it
+    monkeypatch.setattr("asmh.req.api.constraint_refusal", lambda body, phase=1: refusal(body, phase=1))      # as phase 1 runs it
     t = _task("ELICITATION")
     for body in ({"statement": "x", "priority": "MANDATORY", "check_kind": "RULE",
                   "checker": {"name": "path_filter", "params": {}}},

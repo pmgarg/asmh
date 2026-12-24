@@ -405,7 +405,8 @@ class PiTrial:
                                                              "claim_check_items", None),
                                    research_findings=getattr(getattr(cp, "phase2_research", None), "findings", None),
                                    source_texts=getattr(getattr(cp, "design_compiler", None),        # phase 2 (C10.2)
-                                                        "source_texts", None))
+                                                        "source_texts", None),
+                                   baseline_index=getattr(cp, "baseline_index", None))        # phase 2 (C08)
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,

@@ -85,7 +85,7 @@ from asmh.sched.phase2_owner_ops import OwnerOperations
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
 from asmh.sched.phase2_design import DesignCompiler
-from asmh.sched.phase2_repo import RepositoryUnderstanding, accepted_repository, brownfield_index_verified
+from asmh.sched.phase2_repo import RepositoryUnderstanding, accepted_repository, brownfield_index_verified, intake_index, intake_index_problem
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
@@ -937,8 +937,8 @@ class ControlPlane:
         # build run's verified candidate from its tree when the run ended between two checkpoint rounds
         self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of or self._run_tree_of_run,
                                        clock=self.clock.ts)
-        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", (SchedulerGuards(design_waits=self._design_waits) if self.phase2_research is None
-                        else self.phase2_research.dependency_guards(self._design_waits)).predicates()), ("A", self.lifecycle.predicates()),
+        parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", (SchedulerGuards(design_waits=self._design_waits, discovery_waits=self._discovery_waits) if self.phase2_research is None
+                        else self.phase2_research.dependency_guards(self._design_waits, self._discovery_waits)).predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
                                          brownfield_verified=self.brownfield_verified or (
@@ -1074,6 +1074,7 @@ class ControlPlane:
             from asmh.sched.phase2 import Phase2
             self.phase2 = Phase2(self)
             self.requirements.constraint_intake = self.phase2.constraints.propose
+            self.requirements.baseline_problem = self._baseline_index_problem
             self.requirements.criterion_check = status_only_problem      # one obligation per criterion (C10.6)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
@@ -2094,6 +2095,21 @@ class ControlPlane:
 
     def _design_waits(self, view: Any, project_id: str) -> str | None:
         return self.design_compiler.review_pending(view, project_id) if self.design_compiler is not None else None
+
+    def _discovery_waits(self, view: Any, project_id: str) -> str | None:
+        repository = self.repositories.get(project_id)
+        return repository.waits(view) if repository is not None else None
+
+    def baseline_index(self, project_id: str) -> dict | None:
+        """What a discovery report on an existing repository has to name (phase 2; the index job's record)."""
+        with self.store.read() as u:
+            return intake_index(ReadView(u), project_id)
+
+    def _baseline_index_problem(self, project_id: str, baseline: Mapping[str, Any] | None) -> str | None:
+        if project_id not in self.repositories:
+            return None
+        with self.store.read() as u:
+            return intake_index_problem(ReadView(u), project_id, baseline)
 
     def _design_first(self, view: Any, project_id: str, task: Mapping[str, Any]) -> list[str]:
         """Planner admission check 10 (S2.2.4, FR-AC-04): w2's planning_refusals over the current design record. The

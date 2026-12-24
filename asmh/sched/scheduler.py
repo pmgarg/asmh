@@ -100,8 +100,10 @@ def criterion_requirement(criterion) -> str | None:
 class SchedulerGuards:
     """The C03-owned guard predicates used by T01, T02 and T03."""
 
-    def __init__(self, enabled_phase: int = RUNTIME_PHASE, design_waits: Callable[[Any, str], str | None] | None = None):
+    def __init__(self, enabled_phase: int = RUNTIME_PHASE, design_waits: Callable[[Any, str], str | None] | None = None,
+                 discovery_waits: Callable[[Any, str], str | None] | None = None):
         self.enabled_phase = enabled_phase
+        self.discovery_waits = discovery_waits  # phase 2 (C08): why an existing repository cannot be reported on yet
         self.design_waits = design_waits        # phase 2 (C10.13): why nothing may be planned on the current design yet
         kinds = task_kinds()
         self.pre_spec = set(kinds["pre_specification"])
@@ -130,6 +132,9 @@ class SchedulerGuards:
                 bad.append(f"{dep}={p.state if p else 'missing'}")
         if not bad and self.design_waits is not None and self._data(ctx).get("kind") == "PLANNING" and (
                 why := self.design_waits(ctx.view, self._data(ctx).get("project_id", ""))):
+            return False, why
+        if not bad and self.discovery_waits is not None and self._data(ctx).get("kind") == "DISCOVERY" and (
+                why := self.discovery_waits(ctx.view, self._data(ctx).get("project_id", ""))):
             return False, why
         return (not bad), f"dependencies not SUCCEEDED: {bad}"
 

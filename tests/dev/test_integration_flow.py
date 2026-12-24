@@ -2955,6 +2955,8 @@ TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
 
 # the trial project's committed K5 profile_ids; None: the project names no profile. A C++ product needs ["cpp-native"] (phase 2)
 TRIAL_PROFILES: list | None = None
+# how the trial's project starts: on an empty repository, or (a slice on an existing one) {"kind": "BROWNFIELD", "repository": <its origin>}
+TRIAL_START: dict = {"kind": "GREENFIELD"}
 
 
 def trial_verification_environment() -> dict | None:
@@ -3019,6 +3021,13 @@ def _trial_discovery_report(pid):
     r = discovery_report(pid)
     r["report"].pop("brownfield_baseline", None)
     return r
+
+
+def existing_repository_discovery(p, t):
+    """The scripted discovery of a project on an existing repository: it names the index its context gives it (S2.1.1)."""
+    r = discovery_report(p.prj)
+    r["report"]["brownfield_baseline"] = {**p.cp.baseline_index(p.prj), "existing_capabilities": ["what the repository already does"]}
+    return [("discovery_report.submit", "artifact", r)]
 
 
 def _trial_elicitation(p, t):
@@ -3752,7 +3761,7 @@ def _new_trial_project(p, proto, runtime):
                        "request_ref": accept_request(p.eng, p.prj),
                        # the trial product starts from an empty repository (one intake commit): GREENFIELD, so the
                        # discovery report needs no brownfield baseline (real-model run 3: refused as brownfield)
-                       "kind": "GREENFIELD",
+                       **TRIAL_START,
                        **({"profile_ids": list(TRIAL_PROFILES)} if TRIAL_PROFILES is not None else {}),
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
@@ -3850,12 +3859,15 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         return [" ".join(str(x) for x in (a.get("action"), a.get("task") or a.get("obligation"),
                                           a.get("failed") or a.get("reason") or "") if x) for a in acts
                 if a.get("action") not in ("JOB_OPEN",)]
+    def repository_step(pid):                         # phase 2, as VerificationPlane.workers does: the index comes before the builds
+        job = p.cp.repositories.get(pid)
+        return job.step(pid) if job is not None else []
     workers = {"operator": lambda pid: op.submit_specs(pid, p.cp.requirements),     # CR-0012 amendment 1
                "protected_tests": lambda pid: said(jobs.order_missing(pid)),
                "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
                # CP19-01: the workers that run sandboxes take their turn without the plane's mutation lock, as the
                # production plane composes them (asmh.sched.integration.plane VerificationPlane.workers)
-               "verification": sandbox_worker(lambda pid: said(vc.work(pid, build_job=build_job)))}
+               "verification": sandbox_worker(lambda pid: said(repository_step(pid)) + said(vc.work(pid, build_job=build_job)))}
     if evidence is not None:
         tm = p.cp.trace_maintainer()
         system, system_job = plane.system, plane.system_job
