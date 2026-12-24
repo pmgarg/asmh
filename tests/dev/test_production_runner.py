@@ -8,6 +8,7 @@ test_trial_results.py, test_integration_flow.py and test_conductor_protected_inp
 so these tests can check the order of the path and what the execution record is built from."""
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +96,7 @@ class World:
                                 start=self._start, recovery_problems=lambda: [])
         self.runtime = Runtime()
         self.created, self.graded = [], []
+        self._create_lock = threading.Lock()   # trials run at once (P2-10 test): one project id each
         self.candidate, self.env = dict(HARNESS), ENV
         self.roots = thaw(PROTECTED_ROOTS)        # the deployment's inventory, as its protected file holds it
         self.grade = grade or (lambda task, cand, suite: {"grader": GRADER, "suite_digest": suite["suite_digest"],
@@ -145,6 +147,12 @@ class World:
         return self.grade(task, cand, suite)
 
     def create(self, a, registration, budget):
+        # the stand-in numbers projects in creation order; two trials creating at once took the same number (CI
+        # 51660501873 and 1 in 43 local runs: one trial's create replayed the other's idempotency key -> Conflict)
+        with self._create_lock:
+            return self._create(a, registration, budget)
+
+    def _create(self, a, registration, budget):
         pid = f"prj_{len(self.created):026d}"
         self.eng.create("project", pid, project_id=pid, actor=TRIAL_RUNNER, idempotency_key=pid,
                         data=k5_project(**{"owner": "olivia", "risk_class": "LOW", "budget": {"cost_usd": budget},
