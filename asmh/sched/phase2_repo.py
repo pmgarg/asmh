@@ -424,7 +424,8 @@ class RepositoryUnderstanding:
 
     def mutation_scope(self, task_id: str, candidate: str, repo: Any) -> dict | None:
         """Owner decision 8 of 2026-12-24: what level 3 mutates in ``candidate``; None on a repository ASMH created. It trusts this
-        controller's index and impact analysis only (:meth:`impact_of`); a refused or APPROXIMATE one narrows nothing."""
+        controller's index and impact analysis only (:meth:`impact_of`); a refused one narrows nothing, an APPROXIMATE one widens the scope by what it names
+        and the scope says so (asmh.repo.impact.mutation_scope)."""
         if not self.existing_repository():
             return None
         report, _comps, why = self.impact_of(task_id, candidate, repo)

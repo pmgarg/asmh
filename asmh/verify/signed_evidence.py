@@ -179,7 +179,10 @@ def _mutation_note(run: Any) -> str:
     if m is None:
         return ""
     s = m["scope"]
-    return f"; level 3 mutation scope {s['mode']} ({s.get('reason') or 'changed lines and the code the impact report names'}) " \
+    said = s.get("reason") or "changed lines and the code the impact report names"
+    if s.get("completeness", "COMPLETE") != "COMPLETE":
+        said += f"; the impact analysis is {s['completeness']}: {sorted({u['kind'] for u in s.get('uncertainty') or ()})}"
+    return f"; level 3 mutation scope {s['mode']} ({said}) " \
            f"{record_digest(m)}"
 
 

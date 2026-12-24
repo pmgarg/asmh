@@ -70,27 +70,85 @@ def test_the_scope_is_the_changed_lines_and_the_code_the_report_names(tmp_path):
     assert {p for p, _ in {(m.path, m.line) for m in MU.generate_mutants(files, 100)}} >= {"app/far.py"}      # what it leaves out
 
 
-def test_only_complete_information_about_exactly_this_change_narrows(tmp_path):
+def test_an_approximate_report_narrows_by_what_it_names_and_says_so(tmp_path):
+    """No coverage map yet: which tests run the change is unknown, not which code it reaches. The scope is the same code, and the record
+    keeps every uncertainty."""
     ix, root, rep, files, head = _scope(tmp_path, covered=False)
-    assert rep["completeness"] == "APPROXIMATE"
+    assert rep["completeness"] == "APPROXIMATE" and {u["kind"] for u in rep["uncertainty"]} == {"MISSING_COVERAGE"}
     s = mutation_scope(ix, root, rep)
-    assert s["mode"] == "WHOLE_REPOSITORY" and "MISSING_COVERAGE" in s["reason"] and "lines" not in s
+    ms, rec = MU.scoped_mutants(MU.generate_mutants, files, 100, s, head)
+    hit = {(m.path, m.line) for m in ms}
+    assert {("app/base.py", 4), ("app/user.py", 9)} <= hit and "app/far.py" not in {p for p, _ in hit} and ("app/base.py", 8) not in hit
+    assert rec["mode"] == "CHANGED_AND_IMPACTED" and rec["completeness"] == "APPROXIMATE"
+    assert [(u["kind"], u["location"]) for u in rec["uncertainty"]] == [(u["kind"], u["location"]) for u in rep["uncertainty"]]
+
+
+def _added(tmp_path, new, extra=None):
+    """The analysis and scope of a change that only adds the files ``new``."""
+    root = tmp_path / "r"
+    base = make_repo(root, {**FILES, **(extra or {})})
+    ix = build_index(root, base)
+    for f, text in new.items():
+        (root / f).parent.mkdir(parents=True, exist_ok=True)
+        (root / f).write_text(text)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "add")
+    head = git(root, "rev-parse", "HEAD")
+    rep = analyse(ix, diff_change(root, base, head), project_id=new_id("prj"), produced_by=WHO, root=root)
+    return rep, mutation_scope(ix, root, rep), {f: (root / f).read_text() for f in (*FILES, *(extra or {}), *new)}, head
+
+
+def test_a_change_that_only_adds_files_mutates_them_and_what_they_may_reach(tmp_path):
+    # a module of an indexed package, which nothing can be shadowed by: itself, and the file that already names it
+    rep, s, files, head = _added(tmp_path / "a", {"app/later.py": "def later(a):\n    return a - 3\n"},
+                                 {"app/plug.py": "NAMES = ['later']\nSTEP = 4\n\n\ndef pick(i):\n    return NAMES[i + 1]\n"})
+    assert rep["completeness"] == "APPROXIMATE" and "STALE_INDEX" in {u["kind"] for u in rep["uncertainty"]}
+    ms, rec = MU.scoped_mutants(MU.generate_mutants, files, 100, s, head)
+    assert {m.path for m in ms} == {"app/later.py", "app/plug.py"} and ("app/plug.py", 2) in {(m.path, m.line) for m in ms}
+    assert rec["mode"] == "CHANGED_AND_IMPACTED" and rec["completeness"] == "APPROXIMATE"
+    # a file whose reach the analysis cannot bound: its whole component too, recorded; never the unrelated component
+    rep, s, files, head = _added(tmp_path / "b", {"tools/new.py": "X = 1\n"}, {"tools/old.py": "def old(a):\n    return a + 9\n"})
+    assert rep["verification_scope"] == "FULL_SUITE"
+    ms, rec = MU.scoped_mutants(MU.generate_mutants, files, 100, s, head)
+    assert {m.path for m in ms} == {"tools/new.py", "tools/old.py"}
+    assert {"kind": "STALE_INDEX", "location": "tools/new.py", "widened_to": ["tools/old.py"]} in rec["uncertainty"]
+
+
+def test_each_uncertainty_only_widens_and_an_unplaced_one_mutates_everything(tmp_path):
+    ix, root, rep, files, head = _scope(tmp_path)
+    assert rep["completeness"] == "COMPLETE"
+    plain = mutation_scope(ix, root, rep)
+    sites = lambda s: {(m.path, m.line, m.operator, m.source) for m in MU.scoped_mutants(MU.generate_mutants, files, 100, s, head)[0]}  # noqa: E731
+    kinds = {"REFLECTION", "DYNAMIC_DISPATCH", "FUNCTION_POINTER", "MACRO_OR_TEMPLATE", "GENERATED_CODE", "UNPARSED_FILE", "STALE_INDEX",
+             "CONFIG_WIRING", "EXTERNAL_INTERFACE", "IPC_OR_PROTOCOL"}
+    unsure = lambda kind, at: dict(rep, completeness="APPROXIMATE", uncertainty=[{"kind": kind, "location": at, "expansion": "x"}])  # noqa: E731
+    for kind in sorted(kinds):
+        s = mutation_scope(ix, root, unsure(kind, "app/far.py"))
+        assert s["mode"] == "CHANGED_AND_IMPACTED" and s["completeness"] == "APPROXIMATE", kind
+        assert sites(plain) < sites(s) and s["lines"]["app/far.py"] is None and "app/far.py" in s["uncertainty"][0]["widened_to"], kind
+    assert mutation_scope(ix, root, unsure("REFLECTION", "app/far.py:2"))["lines"]["app/far.py"] is None
+    for bad in (unsure("REFLECTION", "nowhere"), unsure("NEW_KIND", "app/far.py"), dict(rep, completeness="APPROXIMATE")):
+        s = mutation_scope(ix, root, bad)
+        assert s["mode"] == "WHOLE_REPOSITORY" and "APPROXIMATE" in s["reason"] and sites(s) > sites(plain), bad["uncertainty"]
+
+
+def test_only_a_usable_report_about_exactly_this_change_narrows(tmp_path):
+    ix, root, rep, files, head = _scope(tmp_path, covered=False)
     everything = [(m.path, m.source) for m in MU.generate_mutants(files, 100)]
     good = {"mode": "CHANGED_AND_IMPACTED", "head_commit": head, "lines": {"app/base.py": [[4, 4]]}}
     assert len(MU.scoped_mutants(MU.generate_mutants, files, 100, good, head)[0]) < len(everything)
-    for bad in (s, {**good, "head_commit": "0" * 40}, {**good, "lines": {}}, {**good, "lines": None}, {**good, "mode": "X"}, {},
-                {**good, "lines": {"app/gone.py": None}}):
+    for bad in ({"mode": "WHOLE_REPOSITORY", "reason": "r"}, {**good, "head_commit": "0" * 40}, {**good, "lines": {}}, {**good, "lines": None},
+                {**good, "mode": "X"}, {}, {**good, "lines": {"app/gone.py": None}}):
         ms, rec = MU.scoped_mutants(MU.generate_mutants, files, 100, bad, head)
         assert [(m.path, m.source) for m in ms] == everything and rec["mode"] == "WHOLE_REPOSITORY" and rec["reason"], bad
     ms, rec = MU.scoped_mutants(MU.generate_mutants, files, 100, None, head)              # a repository ASMH created
     assert [(m.path, m.source) for m in ms] == everything and rec is None
-    done = dict(rep, completeness="COMPLETE", uncertainty=[])
-    assert mutation_scope(ix, root, done)["mode"] == "CHANGED_AND_IMPACTED"
     for field, value in (("index_fresh", False), ("closure", {**rep["closure"], "fixpoint": False}),
                          ("closure", {**rep["closure"], "cost_limit_hit": True}),
+                         ("affected", {**rep["affected"], "symbols": ["app/base.py::gone"]}),
                          ("change", {**rep["change"], "changed_files": ["app/far.py"]}),
                          ("change", {**rep["change"], "base_commit": head})):
-        assert mutation_scope(ix, root, {**copy.deepcopy(done), field: value})["mode"] == "WHOLE_REPOSITORY", field
+        assert mutation_scope(ix, root, {**copy.deepcopy(rep), field: value})["mode"] == "WHOLE_REPOSITORY", field
 
 
 def test_cxx_mutants_stay_in_the_scope():
@@ -160,7 +218,8 @@ def test_only_an_accepted_intake_of_an_existing_repository_has_a_scope(world, in
     assert system(req)["plan"].mutation_scope["mode"] == "WHOLE_REPOSITORY"
     ru.step(p.prj)
     s = build(req)["plan"].mutation_scope
-    assert s["mode"] == "WHOLE_REPOSITORY" and "MISSING_COVERAGE" in s["reason"] and s["head_commit"] == c2   # no coverage map yet
+    assert (s["mode"], s["completeness"], s["head_commit"]) == ("CHANGED_AND_IMPACTED", "APPROXIMATE", c2)        # no coverage map yet
+    assert "MISSING_COVERAGE" in {u["kind"] for u in s["uncertainty"]} and "app/calc.py" in s["lines"]
 
 
 def _security_relevant(job):
