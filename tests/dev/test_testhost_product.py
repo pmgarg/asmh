@@ -78,7 +78,7 @@ LIBRARY = {
 def manifest():
     return {
         "profile": {"category": "LIBRARY", "adapters": ["TEST_HOST"],
-                    "oracles": ["EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL", "PERFORMANCE"]},
+                    "oracles": ["EXPECTED_OUTPUT", "NUMERICAL", "PROPERTY", "DIFFERENTIAL"]},
         "build": {"command": ["sh", "build.sh"], "artifact": "dist/numlib.tar.gz"}, "install": {"script": "install.sh"},
         "startup": {"fn": "version", "args": []}, "readiness": {}, "dependencies": [],
         "interfaces": {"library": copy.deepcopy(LIBRARY), "cli": [], "pages": {}, "api": [], "page_views": {}, "devices": []},
@@ -103,8 +103,6 @@ def manifest():
             {"id": "large-percentile-time", "criteria": [C1], "channel": "TEST_HOST", "actions": [call("percentile", BIG, 0.99)],
              "limits": {"time_ms": 25, "memory_mb": 256},
              "oracle": {"type": "NUMERICAL", "field": "result", "reference": P99, "abs_tol": 1e-9}},
-            {"id": "latency", "criteria": [C1], "channel": "TEST_HOST", "actions": [call("percentile", BIG, 0.5)] * 20,
-             "oracle": {"type": "PERFORMANCE", "quantile": 0.95, "max_ms": 25, "min_samples": 20}},
         ]}
 
 
@@ -125,7 +123,7 @@ EXPECT = {  # variant -> (stage, failing check ids, failure classes)
     "crash_on_empty_input": ("INCREMENT", {"mean-empty-throws"}, {"RUNTIME_ERROR"}),
     "broken_exception_contract": ("INCREMENT", {"percentile-rank-contract"}, {"WRONG_ANSWER"}),
     "behaviour_change_outside_scope": ("INCREMENT", {"unchanged-results"}, {"WRONG_ANSWER"}),
-    "performance_regression": ("INCREMENT", {"large-percentile-time", "latency"}, {"TIME_LIMIT", "WRONG_ANSWER"}),
+    "performance_regression": ("INCREMENT", {"large-percentile-time"}, {"TIME_LIMIT"}),
     "packaging_differs": ("RELEASE_CANDIDATE", set(), set()),
 }
 

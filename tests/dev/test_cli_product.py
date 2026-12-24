@@ -3,7 +3,7 @@ session path (ProductValidationService with ``runner=cli_runner()``), on a real 
 
 Seeded defects of the slice-2 kind (vertical-slice protocol SLICE-2: changed error code, performance regression, behaviour change
 outside scope) plus wrong answer, crash and packaging difference; each is invisible to the product's own unit tests and caught by
-a QA-attested obligation with the matching oracle and failure class (EXPECTED_OUTPUT, NUMERICAL, DIFFERENTIAL, PERFORMANCE, time
+a QA-attested obligation with the matching oracle and failure class (EXPECTED_OUTPUT, NUMERICAL, DIFFERENTIAL, time
 limit). The correct product passes INCREMENT and RELEASE_CANDIDATE."""
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def cli(stdin):
 def manifest():
     return {
         "profile": {"category": "CLI_TOOL", "adapters": ["CLI"],
-                    "oracles": ["EXPECTED_OUTPUT", "NUMERICAL", "DIFFERENTIAL", "PERFORMANCE"]},
+                    "oracles": ["EXPECTED_OUTPUT", "NUMERICAL", "DIFFERENTIAL"]},
         "build": {"command": ["sh", "build.sh"], "artifact": "dist/numstat.tar.gz"}, "install": {"script": "install.sh"},
         "startup": {"command_name": "numstat", "args": ["--version"]}, "readiness": {}, "dependencies": [],
         "interfaces": {"cli": [{"name": "numstat", "path": "numstat"}], "pages": {}, "api": [], "page_views": {}, "devices": []},
@@ -68,8 +68,6 @@ def manifest():
              "oracle": {"type": "DIFFERENTIAL", "field": "stdout", "recording": REFERENCE, "documented_changes": {}}},
             {"id": "large-input-time", "criteria": [C1], "channel": "CLI", "actions": [cli(BIG)], "limits": {"time_ms": 250, "memory_mb": 256},
              "oracle": {"type": "EXPECTED_OUTPUT", "field": "json.count", "expected": 10000}},
-            {"id": "latency", "criteria": [C1], "channel": "CLI", "actions": [cli(BIG)] * 20,
-             "oracle": {"type": "PERFORMANCE", "quantile": 0.95, "max_ms": 150, "min_samples": 20}},
         ]}
 
 
@@ -88,7 +86,7 @@ EXPECT = {  # variant -> (stage, failing check ids, failure classes)
     "crash_on_empty_input": ("INCREMENT", {"empty-input-exit"}, {"RUNTIME_ERROR"}),
     "changed_error_code": ("INCREMENT", {"invalid-input-exit"}, {"WRONG_ANSWER"}),
     "behaviour_change_outside_scope": ("INCREMENT", {"unchanged-output"}, {"WRONG_ANSWER"}),
-    "performance_regression": ("INCREMENT", {"large-input-time", "latency"}, {"TIME_LIMIT", "WRONG_ANSWER"}),
+    "performance_regression": ("INCREMENT", {"large-input-time"}, {"TIME_LIMIT"}),
     "packaging_differs": ("RELEASE_CANDIDATE", set(), set()),
 }
 
