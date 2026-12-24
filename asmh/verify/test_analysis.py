@@ -402,7 +402,7 @@ def _value_present(v: str, raw: str, tree: ast.Module) -> bool:
 
 def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapping | None = None, *,
             criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None,
-            phase: int = 1) -> dict:
+            phase: int = 1, timing: Any = None) -> dict:
     """The deterministic CR-0024 checks of one protected test (results only). ``ok`` is True only when every applicable
     check passed; a check that cannot be applied says why and is never counted as passed. ``criteria_texts`` (required,
     cold review 4 N4-04): the approved criteria's given/when/then, routed with as at every other gate."""
@@ -410,7 +410,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     if is_testhost(record):                     # S2.7.4: the body is data, judged by its own reader
         checks = analyse_checks(body, obligation, compilation, values=values,
                                 negative=polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES)
-        return _with_route(checks, record, obligation, compilation, criteria_texts, phase)
+        return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing)
     try:
         tree = ast.parse(body.decode("utf-8"))
     except (SyntaxError, UnicodeDecodeError, ValueError) as e:
@@ -446,13 +446,13 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                                    f"criterion polarity {polarity}: no assertion of an error or refusal"}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
-    return _with_route(checks, record, obligation, compilation, criteria_texts, phase)
+    return _with_route(checks, record, obligation, compilation, criteria_texts, phase, timing)
 
 
 def _with_route(checks: dict[str, dict], record: Mapping, obligation: Mapping, compilation: Mapping | None,
-                criteria_texts: Mapping, phase: int) -> dict:
+                criteria_texts: Mapping, phase: int, timing: Any = None) -> dict:
     from asmh.verify.capabilities import route_problem_for_test
-    why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts, phase=phase)
+    why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts, phase=phase, timing=timing)
     checks["route"] = {"ok": why is None, "detail": why or ""}
     applicable = [c["ok"] for c in checks.values() if c["ok"] is not None]
     return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks}

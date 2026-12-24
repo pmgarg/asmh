@@ -150,8 +150,10 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                     raise PolicyDenied(f"SR-15: obligation {ob.get('id')} is not in the current design compilation: "
                                        "this job is superseded (the controller orders jobs for the current "
                                        "obligations). Do not resubmit; end the run.")
-                why = route_problem_for_test(test, ob, comp, criteria_texts=texts, phase=phase) or (
-                    route_problem_for_test(test, cur, comp, criteria_texts=texts, phase=phase) if thaw(cur) != thaw(ob) else None)
+                cal = calibrations_of(pid) if calibrations_of is not None else None
+                timing = cal.timing_problem if cal is not None else None
+                why = route_problem_for_test(test, ob, comp, criteria_texts=texts, phase=phase, timing=timing) or (
+                    route_problem_for_test(test, cur, comp, criteria_texts=texts, phase=phase, timing=timing) if thaw(cur) != thaw(ob) else None)
                 if why:
                     raise PolicyDenied(why)
             if is_testhost(test):
@@ -163,6 +165,10 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                 bad = parse_testhost(bytes(content), *([cal.problem] if cal is not None else []))[1]
                 if bad:
                     raise PolicyDenied("test host test refused: " + "; ".join(bad)[:1500])
+                for o in ((ob, cur) if cal is not None else ()):       # routed on a calibration: the test measures that call
+                    late = cal.test_problem(o, texts, bytes(content)) if (o.get("contract") or {}).get("timing") else None
+                    if late:
+                        raise PolicyDenied(f"test host test refused: {late}")
             elif test.get("mode") == "BLACK_BOX":
                 missing = blackbox_target_problem(bytes(content))
                 if missing:

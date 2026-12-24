@@ -3,7 +3,9 @@
 CR-0022's inventory refuses a PERFORMANCE oracle because the verifier's latencies are not calibrated. This module lifts that for ONE
 measured thing only: the wall time of one declared call of a protected test host test, taken by the controller's own measuring runner
 (process start-up included; the time the library's process states for itself is never used). The same runner measures the baseline and
-the candidate. TEMPORAL oracles, the product sandbox and design obligations with a timing contract stay refused.
+the candidate. TEMPORAL oracles, the product sandbox and a design obligation with a timing contract stay
+refused, unless a current record names that obligation (``obligation``: its digest with its criteria texts, signed by the QA person),
+its bound is not above the contract's, and the obligation's test measures the calibrated call.
 
 The record (:data:`FORMAT`) comes from ``tools/calibrate_performance.py`` on the benchmark machine: machine identity, image content
 id, harness digest, workload digest (the test's library declaration and call), baseline commit, EVERY sample of at least
@@ -69,6 +71,12 @@ def workload_digest(library: Mapping, action: Mapping) -> str:
     return record_digest(encode({"library": thaw(dict(library)), "action": thaw(dict(action))}))
 
 
+def obligation_digest(obligation: Mapping, criteria_texts: Mapping) -> str:
+    """The time-bounded obligation a calibration is for, with the approved texts of its criteria as the design is routed with."""
+    return record_digest({"obligation": thaw(dict(obligation)),
+                          "criteria": {c: thaw(criteria_texts.get(c)) for c in sorted(map(str, obligation.get("criteria") or ()))}})
+
+
 def statistics_of(runs: Sequence[Sequence[float]]) -> tuple[float, float]:
     """(median, spread) of the baseline: the spread is the larger of the pooled interquartile range and the range of the runs'
     medians, so a machine that drifts between runs is not called steady."""
@@ -87,14 +95,16 @@ def _number(x: Any) -> bool:
 
 
 def calibration_body(*, machine: Mapping, image_id: str, workload: str, baseline_commit: str, runs: Sequence[Sequence[float]],
-                     ratio: float, now: datetime, qa_identity: str, key_id: str, use: str, valid_days: int = MAX_VALID_DAYS) -> dict:
+                     ratio: float, now: datetime, qa_identity: str, key_id: str, use: str, valid_days: int = MAX_VALID_DAYS,
+                     obligation: str | None = None) -> dict:
     """The record to sign. Refused when the samples cannot carry the bound."""
     median, spread = statistics_of(runs)
     body = {"format": FORMAT, "machine": dict(machine), "image_id": image_id, "harness": harness_digest(), "workload": workload,
             "baseline_commit": baseline_commit, "runs": [list(r) for r in runs], "sample_count": sum(map(len, runs)),
             "median_ms": median, "spread_ms": spread, "bound": {"ratio_to_baseline": ratio, "max_ms": round(median * ratio, 6)},
             "calibrated_at": now.strftime(_TIME), "valid_until": (now + timedelta(days=valid_days)).strftime(_TIME),
-            "qa": {"identity": qa_identity, "kind": "human", "role": "QA", "key_id": key_id}, "use": use}
+            "qa": {"identity": qa_identity, "kind": "human", "role": "QA", "key_id": key_id}, "use": use,
+            **({"obligation": obligation} if obligation is not None else {})}
     probs = body_problems(body)
     if probs:
         raise ValidationError("calibration refused: " + "; ".join(probs))
@@ -103,13 +113,15 @@ def calibration_body(*, machine: Mapping, image_id: str, workload: str, baseline
 
 def body_problems(b: Any) -> list[str]:
     """Whether the record is complete and its derived values follow from its own samples (empty: yes)."""
-    if not isinstance(b, Mapping) or b.get("format") != FORMAT or set(b) != _KEYS:
+    if not isinstance(b, Mapping) or b.get("format") != FORMAT or set(b) - {"obligation"} != _KEYS:
         return [f"not a {FORMAT} record with exactly the keys {sorted(_KEYS)}"]
     m, runs, bound = b["machine"], b["runs"], b["bound"]
     if not isinstance(m, Mapping) or set(m) != set(_MACHINE) or not all(m[k] for k in _MACHINE):
         return [f"the machine identity needs {list(_MACHINE)}"]
     if not all(isinstance(b[k], str) and b[k] for k in ("image_id", "harness", "workload", "baseline_commit")):
         return ["the image, harness, workload and baseline commit must be named"]
+    if "obligation" in b and not (isinstance(b["obligation"], str) and b["obligation"].startswith("sha256:")):
+        return ["the obligation is named by its digest"]
     if not isinstance(runs, (list, tuple)) or len(runs) < MIN_RUNS or not all(
             isinstance(r, (list, tuple)) and len(r) >= MIN_SAMPLES and all(map(_number, r)) for r in runs):
         return [f"at least {MIN_RUNS} runs of at least {MIN_SAMPLES} positive samples each are needed"]
@@ -224,6 +236,44 @@ class PerformanceCalibrations:
         """For admission of a test (``uncalibrated`` of :func:`asmh.verify.testhost_tests.parse`)."""
         return self.current(workload_digest(library, action))[1] or None
 
+    def _for_obligation(self, obligation: Mapping, criteria_texts: Mapping) -> tuple[dict | None, str]:
+        """(the current calibration a QA person signed for exactly this obligation and its criteria texts, "") or (None, why)."""
+        digest = obligation_digest(obligation, criteria_texts)
+        try:
+            rows = [r["envelope"]["body"] for r in self._rows()]
+        except Conflict as e:
+            return None, f"a calibration record was altered: {e}"
+        named = [b for b in rows if b.get("obligation") == digest]
+        if not named:
+            return None, "no calibration of this obligation is registered"
+        env, why = self.current(named[-1]["workload"])
+        if env is None:
+            return None, why
+        body, limit = env["body"], (obligation.get("contract") or {}).get("timing") or {}
+        if body.get("obligation") != digest:
+            return None, "a newer calibration of the same call is not for this obligation"
+        if set(limit) != {"max_ms"} or not _number(limit["max_ms"]) or body["bound"]["max_ms"] > limit["max_ms"]:
+            return None, f"the calibrated bound {body['bound']['max_ms']} ms does not show the obligation's bound {dict(limit)}"
+        return env, ""
+
+    def timing_problem(self, obligation: Mapping, criteria_texts: Mapping) -> str | None:
+        """``timing`` port of the routers (asmh.verify.capabilities): None when a current calibration covers the obligation's bound."""
+        return self._for_obligation(obligation, criteria_texts)[1] or None
+
+    def test_problem(self, obligation: Mapping, criteria_texts: Mapping, body: bytes) -> str | None:
+        """Why ``body`` does not measure the call this obligation's calibration is of (a test without it would leave the bound untested)."""
+        from asmh.verify.testhost_tests import PERFORMANCE, parse
+        env, why = self._for_obligation(obligation, criteria_texts)
+        if env is None:
+            return why
+        spec, probs = parse(body, self.problem)
+        if spec is None:
+            return "; ".join(probs)
+        if not any(c["oracle"] == PERFORMANCE and workload_digest(spec["library"], c["actions"][0]) == env["body"]["workload"]
+                   for c in spec["checks"] if "library" in spec):
+            return "the obligation has a time bound: its test needs the PERFORMANCE check of the calibrated call"
+        return None
+
     def _bind(self, candidate: str, workload: str, digest: str) -> bool:
         """Whether ``candidate`` is measured under ``digest``; the first call for a candidate and workload decides it."""
         rid = environment_record_id(self.project_id, record_digest({MEASUREMENT: candidate, "workload": workload}))
@@ -267,4 +317,4 @@ class PerformanceCalibrations:
 
 
 __all__ = ["FORMAT", "MEASUREMENT", "NAMESPACE", "PerformanceCalibrations", "RECORD", "body_problems", "calibration_body",
-           "envelope_problems", "harness_digest", "machine_identity", "sign_calibration", "statistics_of", "workload_digest"]
+           "envelope_problems", "harness_digest", "machine_identity", "obligation_digest", "sign_calibration", "statistics_of", "workload_digest"]

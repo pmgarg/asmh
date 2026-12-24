@@ -432,10 +432,11 @@ class DesignStagePredicates:
 
     def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  protected_readiness: Callable[[str, list[str]], Mapping[str, bool] | None] | None = None,
-                 phase: int = RUNTIME_PHASE,
+                 phase: int = RUNTIME_PHASE, timing_of: Callable[[str], Any] = lambda _pid: None,
                  automated_research: Callable[[GuardContext], tuple[bool, str]] | None = None,
                  compiler: Any = None):
         self.clock, self.protected_readiness, self.phase = clock, protected_readiness, phase
+        self.timing_of = timing_of         # decision 9: project id -> the routers' `timing` port (None: every time bound is refused)
         # C09 pipeline (asmh.research.api.research_resolved): composed from phase 2 on; absent = fail closed
         self.automated_research = automated_research
         # C10 design compiler (asmh.sched.phase2_design.DesignCompiler; a zero-argument callable gives the one composed
@@ -530,7 +531,8 @@ class DesignStagePredicates:
         conf = configuration_problems(comp) + setting_reference_problems(ctx.view, pid, comp)
         if conf:
             return False, "startup settings not verifiable (CR-0020): " + "; ".join(conf)
-        gaps = capability_gaps(comp, criteria_texts=approved_criterion_texts(ctx.view, pid), phase=self.phase)
+        gaps = capability_gaps(comp, criteria_texts=approved_criterion_texts(ctx.view, pid), phase=self.phase,
+                               timing=self.timing_of(pid))
         if gaps:     # CR-0022 condition 12: escalated to the owner by the design stage controller, never design rework
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
@@ -736,7 +738,7 @@ CAPABILITY_GAP_RECORD = "verifier_capability_gap"   # CR-0022 condition 12: one 
 
 
 def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any],
-                    phase: int = 1) -> list[str]:
+                    phase: int = 1, timing: Any = None) -> list[str]:
     """CR-0022 condition 12 (owner, 2026-12-17): the reasons of every test obligation of the design that NO verifier
     route can observe (D's capability register), except an obligation naming no interface of the design (a design
     defect the design checks refuse; reason code ROUTE_UNRESOLVED). Each is a verifier capability gap: the design stage
@@ -751,7 +753,7 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
     # reason embeds design-authored text such as a trigger ref); a reason without a code is a gap (fail closed)
     return [str(why) for _, (route, why) in sorted(verify_api.design_routes(compilation,
                                                                             criteria_texts=criteria_texts,
-                                                                            phase=phase).items())
+                                                                            phase=phase, timing=timing).items())
             if route is None and why and not verify_api.design_defect(why)]
 
 
@@ -897,7 +899,8 @@ class DesignStageController:
     def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None,
                  escalate: Callable[[str, Mapping[str, Any]], Any] | None = None, waits: Any = None,
                  compiler: Any = None,
-                 before: Callable[[str], list[str]] | None = None, phase: int = 1):
+                 before: Callable[[str], list[str]] | None = None, phase: int = 1,
+                 timing_of: Callable[[str], Any] = lambda _pid: None):
         """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
         a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing.
         `waits` (checkpoint 23 pass 2 Fruntime-02): the plane's WaitBounds. A stage whose rework is spent, or whose
@@ -907,6 +910,7 @@ class DesignStageController:
         ESCALATED (as before: nothing asks the owner)."""
         self.engine, self.approvals, self.clock, self.escalate = engine, approvals, clock, escalate
         self.waits = waits
+        self.timing_of = timing_of         # decision 9: as DesignStagePredicates
         self.phase = phase                 # the plane's deployed phase: which verification routes exist
         self.compiler = compiler           # phase 2: C10 (asmh.sched.phase2_design.DesignCompiler); None in phase 1
         self.before = before                    # phase 2: the C09 research plane's step (asmh.sched.phase2_research)
@@ -1021,7 +1025,7 @@ class DesignStageController:
                 stale = comp_now is not None and requirement_version_problems(view, project_id, comp_now)
                 gaps = [] if stale else capability_gaps(comp_now,
                                                         criteria_texts=approved_criterion_texts(view, project_id),
-                                                        phase=self.phase)
+                                                        phase=self.phase, timing=self.timing_of(project_id))
                 gid = capability_gap_id(project_id, design_digest) if gaps else None
                 if gaps and view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,

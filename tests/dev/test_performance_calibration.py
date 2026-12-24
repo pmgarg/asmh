@@ -276,6 +276,77 @@ def test_phase_1_has_no_calibration_job(tmp_path, producer, verifier):  # noqa: 
     ev.close()
 
 
+def test_a_time_bounded_obligation_routes_only_with_its_own_current_calibration(world):
+    """Composed: every router of the plane (P07, the design stage, the compiler, submit, task, system and product qualification) asks the
+    same port. It trusts the QA signature over the digest of the obligation AND its approved criteria texts. Probes: absent, a record of no
+    or another obligation, changed text or bound, a bound the record does not show, expired, revoked, other machine or image, a newer
+    record of the call for something else, phase 1, another route, no port, and a test that leaves the bound unmeasured."""
+    from asmh.core.api import PolicyDenied
+    from asmh.sched.design_stage import capability_gaps
+    from asmh.verify import capabilities as C
+    from tests.dev import test_cp22_route_all_needs as RT
+    from tests.dev import test_verify_protected_store as PS
+    cal, sign, entry, p = world
+    lib = dict(copy.deepcopy(RT.CONVERT), name="at_path", signature={"operation": "at_path"}, binding={"language": "cpp"})
+    ob = copy.deepcopy(RT._ob(RT.composed(), "TO-CONVERT"))
+    ob["contract"]["timing"] = {"max_ms": 200}
+    comp = dict(RT.composed(), interfaces=[lib], test_obligations=[ob])
+    crit = ob["criteria"][0]
+    texts = {**RT.TEXTS, crit: {**RT.TEXTS[crit], "then": "it returns 21.1 within 200 ms"}}
+    port = p.cp.timing_of(p.prj)
+    assert port == cal.timing_problem
+    for owner in (p.cp.design_stage, p.cp.design_compiler, p.cp.verification_controller):
+        assert owner.timing_of(p.prj) == port
+
+    def code(o=ob, t=texts, phase=2, timing=port):
+        route, why = C.obligation_route(o, comp, criteria_texts=t, phase=phase, timing=timing)
+        kw = {"criteria_texts": t, "phase": phase, "timing": timing}
+        one = {**comp, "test_obligations": [o]}
+        assert (capability_gaps(one, **kw) == []) == (C.unrouted_obligations(one, [o["id"]], **kw) == []) == (route is not None)
+        return route or why.code
+
+    def named(o=ob, t=texts):
+        return lambda b: b.update(obligation=PC.obligation_digest(o, t))
+    assert code() == "NEED_TIMING"
+    cal.register(sign())                                                                            # of no obligation
+    assert code() == "NEED_TIMING"
+    cal.register(sign(now=T0 + timedelta(minutes=1), edit=named({**ob, "id": "TO-OTHER"})))
+    assert code() == "NEED_TIMING"
+    cal.register(sign(now=T0 + timedelta(minutes=2), edit=named()))
+    assert code() == C.TEST_HOST_CHECK
+    assert code(timing=None) == "NEED_TIMING" and code(phase=1) != C.TEST_HOST_CHECK
+    assert code(t={**texts, crit: {**texts[crit], "then": "it returns 21.1 within 100 ms"}}) == "NEED_TIMING"
+    assert code(o={**ob, "contract": {**ob["contract"], "timing": {"max_ms": 100}}}) == "NEED_TIMING"
+    assert not C.timing_covered(C.BLACK_BOX_TEST, ob, texts, 2, port)
+    for name, other in (("machine_of", lambda: {**MACHINE, "kernel": "6.2"}), ("now", lambda: T0 + timedelta(days=91)),
+                        ("image_of", lambda: "sha256:" + "b" * 64)):
+        was = getattr(cal, name)
+        setattr(cal, name, other)
+        assert code() == "NEED_TIMING", name
+        setattr(cal, name, was)
+
+    def send(*checks):
+        content = body(*checks)
+        t = PS.ptest(criterion=crit, mode="BLACK_BOX", oid=ob["id"], body=content)
+        t["body"]["language"] = TT.LANGUAGE
+        return RT.submit(RT.Ports(), test=t, body=content, phase=2, obligation_of=lambda pid, x: ob, compilation_of=lambda pid: comp,
+                         approved_criteria_of=lambda pid: list(texts), criteria_texts_of=lambda pid: texts, calibrations_of=lambda pid: cal)
+    values = (check("v", "number", ".a[1]", 1), check("w", "number", ".a[2]", 2))
+    with pytest.raises(PolicyDenied, match="needs the PERFORMANCE check"):
+        send(*values)
+    assert send(FAST, *values)["entity"] == "protected_test"
+
+    entry["status"] = "REVOKED"
+    assert code() == "NEED_TIMING"
+    entry["status"] = "ACTIVE"
+    assert code() == C.TEST_HOST_CHECK
+    cal.register(sign(now=T0 + timedelta(minutes=3)))                                               # the newest of the call names nothing
+    assert code() == "NEED_TIMING"
+    tight = {**ob, "contract": {**ob["contract"], "timing": {"max_ms": 5}}}
+    cal.register(sign(now=T0 + timedelta(minutes=4), edit=named(tight)))                            # signed, but its bound is 8 ms
+    assert code(o=tight) == "NEED_TIMING" and "does not show" in port(tight, texts)
+
+
 @needs_native
 def test_the_tool_measures_the_baseline_and_the_verifier_session_uses_the_record(world, tmp_path, qa, monkeypatch, capsys):
     """The tool's own logic on a tiny library, with a named TEST machine; the bound is loose, because this container is no benchmark
@@ -297,7 +368,11 @@ def test_the_tool_measures_the_baseline_and_the_verifier_session_uses_the_record
             str(tmp_path / "k.pub"), "--use", "DEVELOPMENT", "--ratio", "50", "--runs", "3", "--samples", "20", "--out",
             str(tmp_path / "body.json")]
     assert TOOL.main([*args, "--check", "valid"]) == 1 and "no PERFORMANCE check" in capsys.readouterr().err
+    ob, texts = {"id": "TO-FAST", "criteria": ["AC-1"], "contract": {"timing": {"max_ms": 60000}}}, {"AC-1": {"then": "in time"}, "AC-2": {}}
+    (tmp_path / "ob.json").write_text(json.dumps({"obligation": ob, "criteria_texts": texts}))
+    args += ["--obligation", str(tmp_path / "ob.json")]
     assert TOOL.main([*args, "--check", "fast"]) == 0, capsys.readouterr().err
+    assert json.loads((tmp_path / "body.json").read_text())["obligation"] == PC.obligation_digest(ob, texts)
     assert TOOL.main(["sign", "--body", str(tmp_path / "body.json"), "--key", str(qa), "--out", str(tmp_path / "cal.json")]) == 0
     from asmh.verify.native_verify import NativeToolchain
     from asmh.verify.service import freeze
