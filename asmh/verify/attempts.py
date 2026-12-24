@@ -111,11 +111,13 @@ def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], r
 def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *, clock: Callable[[], str],
                    reason: str | None = None, executor: Mapping | None = None, evidence_ids: Any = None,
                    outcome: str | None = None, tests: Mapping[str, Any] | None = None,
-                   regression: Mapping[str, Any] | None = None) -> dict:
+                   regression: Mapping[str, Any] | None = None,
+                   coverage: Mapping[str, Any] | None = None) -> dict:
     """The one terminal version of a STARTED attempt (Conflict if it already has one). ``tests`` (CP20-04,
     :func:`attempt_tests`): per obligation, the protected tests the run executed for it (handle, body digest, outcome).
     ``regression`` (checkpoint 24, FR-VR-07, :func:`attempt_regression`): the run's regression selection and the level 1
-    outcome of every selected candidate test."""
+    outcome of every selected candidate test. ``coverage`` (S2.5.1, asmh.verify.own_coverage): which functions each of
+    the candidate's own tests executed, a structural fact the candidate's process reported."""
     if status not in TERMINAL:
         raise ValidationError(f"terminal attempt status is one of {TERMINAL}")
     if status == "EXECUTED" and (executor is None or outcome is None or evidence_ids is None):
@@ -144,6 +146,8 @@ def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *
         data["tests"] = {str(k): [dict(t) for t in v] for k, v in sorted(dict(tests).items())}
     if regression is not None:
         data["regression"] = thaw(dict(regression))
+    if coverage is not None:
+        data["coverage"] = {str(k): [str(x) for x in v] for k, v in sorted(dict(coverage).items())}
     engine.put_record(RECORD, attempt_id, data, project_id=project_id, actor=dict(CONTROLLER),
                       idempotency_key=f"attempt:{attempt_id}:{status}", expected_version=1)
     return data
@@ -202,12 +206,15 @@ def regression_problems(attempt: Mapping[str, Any], *, release: bool | None = No
 
 def attempt_tests(run: Any) -> dict[str, list[dict]]:
     """CP20-04: {obligation id: [{handle, test_digest, outcome}]} of the level 2 protected-test results of ``run`` (the
-    exact test bodies the verifier executed for each obligation; a result without a body digest is not listed)."""
+    exact test bodies the verifier executed for each obligation; a result without a body digest is not listed). From
+    phase 2 a row also holds what the controller observed of the obligation's stated behaviour (S2.7.5, ``behaviour``)."""
     out: dict[str, list[dict]] = {}
     for r in getattr(run, "results", None) or ():
         if r.level == 2 and r.obligation_id and getattr(r, "test_digest", None):
             out.setdefault(r.obligation_id, []).append({"handle": r.check, "test_digest": r.test_digest,
-                                                        "outcome": r.outcome})
+                                                        "outcome": r.outcome,
+                                                        **({"behaviour": thaw(dict(b))} if (b := getattr(
+                                                            r, "behaviour", None)) else {})})
     return {k: sorted(v, key=lambda t: (t["handle"], t["test_digest"])) for k, v in sorted(out.items())}
 
 

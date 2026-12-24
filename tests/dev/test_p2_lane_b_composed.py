@@ -47,7 +47,8 @@ class Flow:
     """Request -> constraints -> design -> build task -> verified candidate -> merge -> trace, on one phase 2 plane."""
 
     def __init__(self, producer, verifier, tmp_path, registry, constraints=(), environments=NO_PROD, extra=None,  # noqa: F811
-                 signature=None, tool_calls=(), phase=2):
+                 signature=None, tool_calls=(), phase=2, bb_test=TVI.BB_TEST, contract=None, interface=None,
+                 message=lambda f: "candidate", before_merge=lambda f: None):
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
         store = InMemoryStateStore()
         self.p = p = IF.Platform(store, evidence=self.evidence, policy_engine=IF._policy_engine(registry, store),
@@ -79,18 +80,21 @@ class Flow:
         self.crit = f"{self.rid}.AC1"
         if environments is not None and phase:
             p.cp.phase2.trajectory.register_environments(p.prj, environments, actor=OWNER)
+        self.message = message(self)
         self.wc = self._candidate(tmp_path, extra or {})
         self.host = init_bare(tmp_path / "host.git")
         git(self.wc, "push", "-q", str(tmp_path / "host.git"), "main:main", "cand:cand")
         comp = compilation(p.prj, self.rid, [("TO-ADD", 2, [self.crit])])
         comp["interfaces"] = [dict(i, kind="LIBRARY_API", signature=signature or {
-            "symbol": "calc.add", "parameters": {"a": "integer", "b": "integer"}, "returns": "integer"})
+            "symbol": "calc.add", "parameters": {"a": "integer", "b": "integer"}, "returns": "integer"}) | (interface or {})
             for i in comp["interfaces"]]
+        for o in comp["test_obligations"]:
+            o["contract"].update(contract or {})
         self.comp, self.iface = comp, comp["interfaces"][0]["id"]
         prot = p.protected_store(p.prj)
-        rec = TVS.ptest(self.crit, TVI.BB_TEST, "TO-ADD")
+        rec = TVS.ptest(self.crit, bb_test, "TO-ADD")
         rec.update(project_id=p.prj, requirement={"id": self.rid, "version": 1}, mode="BLACK_BOX")
-        prot.admit({"id": "asmh-verification-controller", "kind": "service"}, rec, TVI.BB_TEST, critical=False,
+        prot.admit({"id": "asmh-verification-controller", "kind": "service"}, rec, bb_test, critical=False,
                    approved_criteria=[self.crit],
                    obligation={"id": "TO-ADD", "criteria": [self.crit], "contract": {"polarity": "POSITIVE"}})
         with p.store.read() as u:
@@ -113,6 +117,7 @@ class Flow:
         self.run = p.proj("task", self.task).data["current_run_id"]
         for t in tool_calls:
             self.tool_call(t)
+        before_merge(self)
         self.ack = self.propose(self.task, self.tok, "merge.request",
                                 {"source_branch": "cand", "target_branch": "main", "commit": self.sha}, "key-merge-01")
         assert self.ack["status"] == "ACCEPTED", self.ack
@@ -134,7 +139,7 @@ class Flow:
             (wc / k).write_text(v)
         git(wc, "checkout", "-qb", "cand")
         git(wc, "add", "-A")
-        git(wc, "commit", "-qm", "candidate")
+        git(wc, "commit", "-qm", self.message)
         self.sha = git(wc, "rev-parse", "HEAD")
         return wc
 

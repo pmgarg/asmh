@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import PolicyDenied, ReadView, Unavailable, new_id, thaw
+from asmh.verify.behaviour import expectations
 from asmh.verify.capabilities import unrouted_obligations
 from asmh.thread.api import CurrentVersions
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
@@ -35,6 +36,12 @@ from asmh.verify.test_jobs import _compilation
 
 SUITE_ID = "protected"
 BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
+
+
+def stated_contracts(comp: Mapping) -> tuple[tuple[str, Mapping], ...]:
+    """(obligation id, contract) of the design's tier 2 obligations that state a behaviour in executable form."""
+    return tuple(sorted(((o["id"], dict(o["contract"])) for o in comp.get("test_obligations") or []
+                         if o.get("tier") == 2 and expectations(o.get("contract"))), key=lambda x: x[0]))
 
 
 def default_run_result(view: Any, task: Mapping, run_id: str) -> Mapping | None:
@@ -289,7 +296,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
-            project_id=pid)                                                         # level 4 review binding
+            project_id=pid,                                                         # level 4 review binding
+            obligation_contracts=stated_contracts(comp))                            # S2.7.5 (used from phase 2)
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),

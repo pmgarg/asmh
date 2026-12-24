@@ -46,6 +46,7 @@ from asmh.req.api import accepted_request_text
 from asmh.sched import design_stage as DS
 from asmh.sched.phase2_repo import _stable, provenance_problem
 from asmh.schemas.registry import k5
+from asmh.verify.behaviour import stated as behaviour_stated
 
 CONTROLLER = DS.DESIGN_CONTROLLER
 VERIFICATION_CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -285,9 +286,26 @@ def compile_proposal(view: Any, project_id: str, proposal: Mapping[str, Any], ca
             o["launch_settings"] = names
         if o["tier"] == 2 and (se := sorted({x for c in o["criteria"] for x in effects.get(c, ())})):
             o["contract"]["expected"]["side_effects"] = se
+    state_behaviour(graph, comp)
     if proposal.get("configuration"):
         comp["configuration"] = copy.deepcopy(list(proposal["configuration"]))
     return res, errs
+
+
+def state_behaviour(graph: Any, comp: dict) -> None:
+    """S2.7.5 (LLD C18.6: "gets a test obligation of that kind from C10"): each tier 2 obligation states, in the form the
+    verifier can check, the state path and the time limit its criterion's text and its state machine interfaces fix."""
+    texts = {c["id"]: c for n in graph.nodes.values() for c in n.criteria}
+    ifaces = {i["id"]: i for i in comp.get("interfaces") or ()}
+    for o in comp["test_obligations"]:
+        if o["tier"] != 2:
+            continue
+        got = [behaviour_stated(texts[c], [ifaces[i] for i in o.get("interfaces") or () if i in ifaces])
+               for c in o["criteria"] if c in texts]
+        if changes := list(dict.fromkeys(x for g in got for x in g.get("state_changes") or ())):
+            o["contract"]["expected"]["state_changes"] = changes
+        if limits := [g["max_ms"] for g in got if "max_ms" in g]:
+            o["contract"]["timing"] = {"max_ms": min(limits)}
 
 
 class DesignCompiler:

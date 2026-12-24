@@ -3667,6 +3667,7 @@ class ControlPlane:
                             *((("A", research_committers(self.research, run_profile=self.research_run_profile)),)
                               if self.research is not None else ()),
                             *((("D", self.phase2_research.committers()),) if self.phase2_research is not None else ()),
+                            *((("B", self.phase2.trace.committers()),) if self.phase2 is not None else ()),     # S2.5.1
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed
                             # DependencyController (admission, never installation); none composed: fail closed

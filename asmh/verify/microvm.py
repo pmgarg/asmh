@@ -34,7 +34,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -485,12 +485,15 @@ class FirecrackerExecutor:
         shutil.rmtree(vm.dir, ignore_errors=True)
 
     def _one(self, mode: str, job: dict, workspace: Path, timeout_s: int, protected: Path | None,
-             junit_path: str | None, trusted: bool = False, collect: Path | None = None) -> ExecResult:
+             junit_path: str | None, trusted: bool = False, collect: Path | None = None,
+             executed: str | None = None) -> ExecResult:
         vm = self._boot(mode, job, workspace, protected, timeout_s)
         try:
             to = self._wait(vm, timeout_s + BOOT_MARGIN_S)
             self._end(vm)
             res = self._result(vm, to, junit_path, trusted)
+            if executed is not None:     # S2.5.1: what the own tests executed (untrusted: candidate code wrote it)
+                res = replace(res, executed=debugfs_cat(vm.job, executed))
             if collect is not None:      # decision 8: the build's output folder, read from the job drive (VM ended)
                 Path(collect).mkdir(parents=True, exist_ok=True)
                 _debugfs(vm.job, f"rdump /.asmh/out/io/build {collect}")
@@ -511,24 +514,28 @@ class FirecrackerExecutor:
         """Nothing to hand back: guests write only to their own drives, never to host directories."""
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
-               protected: Path | None = None) -> ExecResult:
+               protected: Path | None = None, record: bool = False) -> ExecResult:
+        from asmh.verify import own_coverage as COVERAGE
         from asmh.verify.service import BOOT
         args = ["-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--import-mode=importlib", "--rootdir",
                 "/ws"]
         if protected is None:
-            argv = ["python", "-P", "-s", "-c", BOOT, ":".join(f"/ws/{p}" for p in pythonpath), *args,
-                    "--junitxml=/out/junit.xml", *targets]
-            return self._one("own_tests", {"argv": argv}, workspace, timeout_s, None, "/.asmh/out/io/junit.xml")
+            argv = ["python", "-P", "-s", "-c", COVERAGE.collecting_boot(BOOT) if record else BOOT,
+                    ":".join(f"/ws/{p}" for p in pythonpath), *args, "--junitxml=/out/junit.xml", *targets]
+            return self._one("own_tests", {"argv": argv}, workspace, timeout_s, None, "/.asmh/out/io/junit.xml",
+                             executed=f"/.asmh/out/io/{COVERAGE.RECORD_FILE}" if record else None)
         argv = ["python", "-P", "-s", "/runner/inproc_runner.py", ":".join(pythonpath), *args, "--noconftest",
                 "-c", "/dev/null", *targets]
         return self._one("in_process", {"argv": argv}, workspace, timeout_s, protected, "/.asmh/out/io/res/junit.xml",
                          trusted=True)
 
+    observes_exchanges = True          # blackbox(observe=True), S2.7.5
+    records_execution = True           # pytest(record=True), S2.5.1
     ready_s = 60 + BOOT_MARGIN_S       # candidate readiness wait of the black-box run (facts of SERVICE_NOT_READY)
 
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
                  timeout_s: int, launch_env: Mapping[str, str] | None = None,
-                 disk: Mapping | None = None) -> ExecResult:
+                 disk: Mapping | None = None, observe: bool = False) -> ExecResult:
         """Candidate VM (service on vsock TEST_INTERFACE_PORT) + driver VM (protected test, no candidate code), joined
         only by the host relay. The candidate holds no test file and can open no connection anywhere.
         `launch_env` (CR-0020, run 39): the startup settings the controller validated for this test, set in the
@@ -536,6 +543,7 @@ class FirecrackerExecutor:
         `disk` (CR-0022): the service runs in a size-capped tmpfs working directory the guest agent lists before the
         start; after the driver VM ended the host asks the agent on DISK_CONTROL_PORT (never relayed) to stop the
         candidate and list it again; both listings are read from the job drive after the VM exited."""
+        from asmh.verify import behaviour as BEHAVIOUR
         from asmh.verify.service import DRIVER_BOOT
         env = guest_launch_env(launch_env)
         dreq = guest_disk(disk)
@@ -554,7 +562,8 @@ class FirecrackerExecutor:
             d = Path(tempfile.mkdtemp(prefix="vm-driver-", dir=self.work))
             (d / "empty").mkdir()
             relay = VsockRelay(str(cand.dir / "v.sock"), str(d / "v.sock"), TEST_INTERFACE_PORT).start()
-            argv = ["python", "-I", "-c", DRIVER_BOOT, "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1",
+            boot = BEHAVIOUR.observing_boot(DRIVER_BOOT) if observe else DRIVER_BOOT        # S2.7.5
+            argv = ["python", "-I", "-c", boot, "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1",
                     "--noconftest", "-c", "/dev/null", "--rootdir", "/protected", "--junitxml=/out/junit.xml",
                     *targets]
             # the driver gets NO candidate code: its frozen_candidate drive is empty
@@ -563,6 +572,7 @@ class FirecrackerExecutor:
             to = self._wait(drv, timeout_s + BOOT_MARGIN_S)
             self._end(drv)
             res = self._result(drv, to, "/.asmh/out/io/junit.xml", False)
+            seen = debugfs_cat(drv.job, f"/.asmh/out/io/{BEHAVIOUR.RECORD_FILE}") if observe else None
             listing = self._stop_and_list(cand) if dreq else None
             self._end(cand)
             with self._lock:
@@ -573,7 +583,7 @@ class FirecrackerExecutor:
             if not_ready:
                 tail = "candidate service never became ready on its test interface\n" + tail
             return ExecResult(res.exit_code, res.timed_out, res.junit, tail, not_ready, clog if not_ready else "",
-                              listing)
+                              listing, seen)
         finally:
             if relay is not None:
                 relay.close()
