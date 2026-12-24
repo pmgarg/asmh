@@ -541,6 +541,50 @@ class Scenarios:
         d["outcome"] = "SUCCESS"
 
 
+def permission_timing(monkeypatch, sink: dict) -> None:
+    """Checkpoint 32 diagnostics (test side only): the wall time, the process and the request thread's CPU time of
+    every B2 permission answer, per run in arrival order, into the report (`e05["permission_timing"]`). The KVM eval
+    trial failed twice on permission answers released past the server's budget (fail closed, unconfirmed_release):
+    this records how long each answer took on the runner, and whether the time was the request's own work or other
+    threads'. Production code is unchanged; the wrapped handler returns exactly what it returned."""
+    import threading
+    import time as _t
+    from asmh.adapters.endpoints import RunEndpoints
+    orig = RunEndpoints.handle
+    local = threading.local()
+    runs = sink.setdefault("runs", {})
+
+    def handle(self, endpoint, run_id, **kw):
+        if endpoint != "permission" or getattr(local, "on", False):
+            return orig(self, endpoint, run_id, **kw)
+        local.on = True
+        w0, p0, t0 = _t.perf_counter(), _t.process_time(), _t.thread_time()
+        reply = None
+        try:
+            reply = orig(self, endpoint, run_id, **kw)
+            return reply
+        finally:
+            local.on = False
+            calls = runs.setdefault(str(run_id), [])
+            if len(calls) < 60:
+                body = getattr(reply, "body", None)
+                calls.append({"ms": round((_t.perf_counter() - w0) * 1000, 1),
+                              "process_cpu_ms": round((_t.process_time() - p0) * 1000, 1),
+                              "thread_cpu_ms": round((_t.thread_time() - t0) * 1000, 1),
+                              "threads": threading.active_count(), "status": getattr(reply, "status", None),
+                              "decision": body.get("decision") if isinstance(body, dict) else None})
+    monkeypatch.setattr(RunEndpoints, "handle", handle)
+
+
+def timing_summary(sink: dict) -> dict:
+    """Median, slowest and count over the budget of the recorded permission answers (permission_timing)."""
+    ms = sorted(c["ms"] for calls in (sink.get("runs") or {}).values() for c in calls)
+    if not ms:
+        return {"calls": 0}
+    return {"calls": len(ms), "median_ms": ms[len(ms) // 2], "p90_ms": ms[int(len(ms) * 0.9)], "max_ms": ms[-1],
+            "over_150_ms": sum(1 for m in ms if m > 150), "over_220_ms": sum(1 for m in ms if m > 220)}
+
+
 # ------------------------------------------------------------------ the E05 run
 def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, report: dict | None = None) -> dict:
     """E05 on one composed plane (see the module docstring). `microvm` as tests/dev/kvm_eval_trial.py composes it
@@ -561,6 +605,7 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
     evd.mkdir()
     monkeypatch.setenv(RA.SEAL_KEY_ENV, str(base / "runner-config" / "asmh" / "run-archive-seal.key"))
     monkeypatch.setattr(IF, "PiRuntime", E05Runtime)
+    permission_timing(monkeypatch, e05.setdefault("permission_timing", {}))
     # F15: the conductor's record of every process (process 1's is lost with its ProcessLost otherwise)
     from asmh.evals import conductor as CONDUCTOR
     records: list = []
@@ -895,10 +940,12 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
             _close(e05, world, "process 3", ev, sstore)
         fc = e05.get("fail_closed_retries") or {}
         assert isinstance(fc.get("total"), int) and "error" not in fc, fc     # F12: counted, never left out
+        e05["permission_timing"]["summary"] = timing_summary(e05["permission_timing"])
         e05["verdict"] = "E05_OK"
         shutil.rmtree(base, ignore_errors=True)
         return e05
     except BaseException:
+        e05["permission_timing"]["summary"] = timing_summary(e05["permission_timing"])
         e05["verdict"] = "E05_UNSUCCESSFUL"
         e05["work"] = str(base)
         raise

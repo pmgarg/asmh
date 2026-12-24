@@ -235,3 +235,26 @@ def test_a_replay_refuses_an_altered_byte_and_a_replaced_policy_digest_sealed_or
     # NEGATIVE: a digest the archive does not hold is not a tamper check (never vacuous)
     with pytest.raises(AssertionError, match="policy digest"):
         E.tamper_checks(run.tmp / "archive", d, policy_digest="sha256:" + "e" * 64)
+
+
+def test_permission_timing_records_each_answer_unchanged_and_summarises(monkeypatch):
+    """Checkpoint 32 diagnostics: the wrapped permission handler returns the original reply object and records one
+    timing row per permission answer (none for other endpoints); the summary counts answers over the budget."""
+    from asmh.adapters.endpoints import RunEndpoints
+    from tests.dev.e05_sdlc import permission_timing, timing_summary
+
+    class R:
+        status, body = 200, {"decision": "ALLOW"}
+    reply = R()
+    monkeypatch.setattr(RunEndpoints, "handle", lambda self, endpoint, run_id, **kw: reply)
+    sink: dict = {}
+    permission_timing(monkeypatch, sink)
+    ep = object.__new__(RunEndpoints)
+    assert RunEndpoints.handle(ep, "permission", "run_x", token="t", idempotency_key="k", body={}) is reply
+    assert RunEndpoints.handle(ep, "heartbeat", "run_x", token="t", idempotency_key="k", body={}) is reply
+    (row,) = sink["runs"]["run_x"]
+    assert row["status"] == 200 and row["decision"] == "ALLOW" and row["ms"] >= 0
+    assert timing_summary(sink)["calls"] == 1 and timing_summary({})["calls"] == 0
+    sink["runs"]["run_y"] = [{"ms": 300.0}, {"ms": 160.0}]
+    s = timing_summary(sink)
+    assert s["over_220_ms"] == 1 and s["over_150_ms"] == 2 and s["max_ms"] == 300.0
