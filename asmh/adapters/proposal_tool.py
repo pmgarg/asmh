@@ -1,11 +1,13 @@
 """Proposal tools for agent runtimes (S1.6.2, S1.6.6; FR-RT-12, FR-RT-14; A-PRN-1; LLD C02.9, C11.2).
 
-A proposal is the only way an agent asks for a state change. The runtime offers the model two harness tools:
+A proposal is the only way an agent asks for a state change. The runtime offers the model one harness tool,
+`propose` (FR-RT-12: with the five file/shell tools, six in all):
 
-* `proposal_schema(kind)`: the K5 body schema of one kind, self-contained (every `$ref` copied into `$defs`), so the
-  model sees exactly what the control plane will validate;
+* `propose(kind, schema_only=true)`: the K5 body schema of one kind, self-contained (every `$ref` copied into
+  `$defs`), so the model sees exactly what the control plane will validate; nothing is sent;
 * `propose(kind, body, target?, rationale?)`: the runtime fills the envelope (proposal id, run, lease, fencing token,
-  task, idempotency key), posts it to the run's B2 proposals endpoint and returns the K1 proposal-ack.
+  task, idempotency key), posts it to the run's B2 proposals endpoint and returns the K1 proposal-ack. A refusal for
+  the body's schema (NOT_SENT by the shim's K5 check, or REJECTED with `schema:` errors) carries the kind's schema.
 
 Only the kinds proposal-kinds.yaml lists for the run's (role, task kind) are offered (`kinds_for`). This module
 decides nothing: the control plane's proposal pipeline validates the envelope and body, the run and its lease, the
@@ -32,7 +34,9 @@ from asmh.core.interfaces import ValidationError, new_id
 from asmh.schemas import k5
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
-TOOL_NAMES = ("propose", "proposal_schema")
+# FR-RT-12 (owner, 2026-12-24; CR-0049): a builder is offered at most six tools, so the body schema of a kind is a
+# request of `propose` itself (`schema_only: true`), and a schema-invalid proposal's refusal carries that schema.
+TOOL_NAMES = ("propose",)
 
 
 @lru_cache(maxsize=1)
@@ -79,7 +83,7 @@ def _overlay(kind: str) -> dict[str, Any] | None:
 
 # Approved-in-flight overlays of a referenced K5 artifact (CR-0020, workstream D's asmh.verify.api.overlay_schemas):
 # frozen key -> overlay key. A body schema that references the frozen artifact shows the overlay instead, so the
-# agent's `proposal_schema` lists the startup-setting fields the control plane accepts.
+# agent's schema (`propose` with `schema_only: true`) lists the startup-setting fields the control plane accepts.
 REF_OVERLAYS = {"artifacts/design-compilation.schema.json": "artifacts/design-compilation.cr-0020.schema.json",
                 "artifacts/protected-test.schema.json": "artifacts/protected-test.cr-0020.schema.json"}
 

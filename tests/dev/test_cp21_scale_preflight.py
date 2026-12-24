@@ -570,7 +570,8 @@ def completion_feedback(refusals: int, limit: int, refusal: str) -> str:
     """The completion-feedback turn exactly as asmh/adapters/pi/runtime.py words it (pinned: the model must receive
     this text, byte for byte)."""
     return (f"The harness refused to complete this task ({refusals} of {limit}): {refusal}. Deliver "
-            "what the task asks for now, through `proposal_schema` and `propose`; read each answer and "
+            "what the task asks for now, through `propose` (`schema_only: true` shows a kind's schema); read each "
+            "answer and "
             "fix and resend a REJECTED proposal. Stop only once it is ACCEPTED.")
 
 

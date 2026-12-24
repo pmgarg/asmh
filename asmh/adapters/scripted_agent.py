@@ -28,8 +28,14 @@ named in the runtime's prompt: "for one <KIND> task (<task id>)"). Each action i
     ("text", final)                   the final answer (ends the run; one is added when the plan has none)
 
 The runtime itself commits the workspace and submits the K1 result, so result fields come from the run.
-Turn n of a run is the number of assistant messages already in the request, so concurrent runs are independent and
-a repeated request gets the same answer."""
+Which action comes next is read from the request alone (the tool-use ids of its assistant messages), so concurrent runs
+are independent and a repeated request gets the same answer. Checkpoint 30: a tool call the PLATFORM refused fail-closed
+(K1 250 ms bound missed, PDP or endpoint error: the shim's local DENY or a logged DENY ["fail_closed", <platform
+cause>], CR-0033) is re-issued once (TRANSIENT_RETRIES), as a model does after a transient refusal; CR-0033
+lets such a DENY be retried and counts it separately. Every other refusal (a policy DENY, a REJECTED proposal) is
+final for the plan. Was: the plan moved on, so one slow decision silently dropped a write or a proposal and the
+scripted trial took another path (checkpoint 30 CI: the DAG scenario never routed its regression; a test author's
+proposal never reached the controller)."""
 from __future__ import annotations
 
 import json
@@ -142,6 +148,12 @@ def _expand(value: Any, env: dict[str, str]) -> Any:
 
 
 ACTIONS = frozenset({"write", "edit", "view", "shell", "commit", "output", "claim", "tool", "text"})
+# the tool results of a refusal by the platform alone (asmh.adapters.pi.runtime: "[asmh: policy DENY: <reasons>]"):
+# the shim's local fail-closed DENYs and the logged platform causes of asmh.policy.engine.platform_cause
+TRANSIENT_RE = re.compile(r"^\[asmh: policy DENY: (?:NO_DECISION_FAIL_CLOSED|INVALID_DECISION_FAIL_CLOSED|PDP_TIMEOUT"
+                          r"|fail_closed, (?:decision_deadline|pdp_error|endpoint_timeout|endpoint_error)[^\]]*)\]$")
+TRANSIENT_RETRIES = 1        # one re-issue: two identical calls stay below asmh.context.loop WARN_AT (3) / SUSPEND_AT (4)
+_ID_RE = re.compile(r"^toolu_s(\d+)(?:r(\d+))?$")
 
 
 def _json_object(text: str) -> dict[str, Any] | None:
@@ -229,18 +241,38 @@ class ScriptedAgent:
             if (kind, task_id) not in self._plans:
                 self._plans[(kind, task_id)] = [tuple(a) for a in (self.plan(kind, task_id) or ())]
             actions = self._plans[(kind, task_id)]
-        turn = self._turn(actions, n, _tool_results(req))
+        turn = self._turn(actions, _issued(req), _tool_results(req))
         with self._lock:
             self.runs.setdefault(task_id, []).append(turn)
         return turn_events(turn, n, _model(req))
 
     @staticmethod
-    def _turn(actions: list[Action], n: int, results: dict[str, str]) -> dict[str, Any]:
+    def _turn(actions: list[Action], issued: list[str] | int, results: dict[str, str]) -> dict[str, Any]:
+        """`issued`: the tool-use ids of the run's earlier turns, in order (action i is `toolu_s<i>`, its k-th re-issue
+        `toolu_s<i>r<k>`), or their number when none was re-issued. The next action is the last one again while its
+        result is a platform refusal and it has retries left, else the one after it; each action's latest result
+        feeds the expansions."""
+        if isinstance(issued, int):
+            issued = [f"toolu_s{i}" for i in range(issued)]
         claims = "".join(f"\nCLAIM {a[1]}: {a[2]}" for a in actions if a[0] == "claim")
         actions = [a for a in actions if a[0] != "claim"]
+        latest: dict[int, tuple[int, str]] = {}
+        for tid in issued:
+            m = _ID_RE.match(tid or "")
+            if m:
+                latest[int(m.group(1))] = (int(m.group(2) or 0), tid)
+        n, k = 0, 0
+        if latest:
+            last = max(latest)
+            tries, tid = latest[last]
+            out = results.get(tid)
+            if out is not None and TRANSIENT_RE.match(out.strip()) and tries < TRANSIENT_RETRIES:
+                n, k = last, tries + 1
+            else:
+                n = last + 1
         env: dict[str, str] = {}
         for i in range(min(n, len(actions))):
-            out = results.get(f"toolu_s{i}")
+            out = results.get(latest[i][1]) if i in latest else None
             if out is None:
                 continue
             if actions[i][0] == "shell":
@@ -255,7 +287,7 @@ class ScriptedAgent:
         if n >= len(actions):
             return {"text": "done" + claims}
         a = actions[n]
-        tid = f"toolu_s{n}"
+        tid = f"toolu_s{n}" + (f"r{k}" if k else "")
         if a[0] == "text":
             return {"text": _expand(str(a[1]), env) + claims}
         if a[0] == "tool":
@@ -294,6 +326,15 @@ class ScriptedAgent:
     def close(self) -> None:
         self.srv.shutdown()
         self.srv.server_close()
+
+
+def _issued(req: dict[str, Any]) -> list[str]:
+    """The tool-use ids of the request's assistant messages, in order."""
+    out: list[str] = []
+    for m in req.get("messages", []):
+        if m.get("role") == "assistant" and isinstance(m.get("content"), list):
+            out += [c.get("id") for c in m["content"] if isinstance(c, dict) and c.get("type") == "tool_use"]
+    return out
 
 
 class _Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

@@ -28,8 +28,9 @@ from asmh.context.protected_inputs import FORMAT as DECLARATION_FORMAT, declarat
 from asmh.core.interfaces import NotFound, PolicyDenied, ValidationError, new_id
 from asmh.core.api import RUNTIME_PHASE, thaw
 
-PROPOSE = ("Change project state only through proposals: call `proposal_schema` for a kind, send `propose` with a "
-           "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
+PROPOSE = ("Change project state only through proposals: call `propose` with `kind` and `schema_only: true` for "
+           "the kind's body schema, send `propose` with a body valid against it, read the answer, and fix and resend "
+           "a REJECTED proposal. ")
 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
 COMMIT_COMMAND = ("git add -A && git -c user.name=asmh-builder -c user.email=builder@asmh.invalid commit -qm "
@@ -351,8 +352,9 @@ DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
                  "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
                  "scope, success metrics, feasibility (risks go in its notes), assumptions and open questions, and "
-                 "binds the request it read (request_ref). Use only the report fields `proposal_schema` "
-                 "shows (no other top-level field). The discovery approval checks that the report has at least one "
+                 "binds the request it read (request_ref). Use only the report fields the schema (`propose` with "
+                 "`schema_only: true`) shows (no other top-level field). The discovery approval checks that the "
+                 "report has at least one "
                  "journey whose `persona` is one of the report's `users[].persona`, and at least one "
                  "`requirement_seeds` entry whose `journey_ids` and `metric_ids` name the report's own journeys and "
                  "success metrics; a report without them is denied. Do not write code.",
@@ -395,7 +397,7 @@ DELIVERABLES: dict[str, str] = {
                 "the approved requirement references of its capability and its dependencies (acyclic). When the "
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
-                "capability, signals) as `proposal_schema` shows. Do not write code.\n" + FIRST_INCREMENT_RULE
+                "capability, signals) as its schema shows. Do not write code.\n" + FIRST_INCREMENT_RULE
                 + COMPILED_ORDER_RULE,
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
@@ -1197,7 +1199,7 @@ class TaskContext:
         lines = [
             "How to deliver this protected test (each rule is checked; a refusal names what to fix):",
             f"1. Write the test file. {output_howto('protected_test.submit')}",
-            "2. Send exactly one `protected_test.submit` with body {\"test\": {...}} (see `proposal_schema`):",
+            "2. Send exactly one `protected_test.submit` with body {\"test\": {...}} (see its schema):",
             f"   - test.project_id = {pid}; test.obligation_id = {order.get('obligation_id')}",
             f"   - test.criterion = one of {crit} (each an APPROVED criterion of this obligation); test.requirement = "
             f"the requirement that criterion belongs to, as {{id, version}}: {list(req_of.values())}",

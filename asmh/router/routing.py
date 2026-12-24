@@ -48,14 +48,43 @@ class RouteDecision:
         return {"model": self.model(), "model_profile": self.model_profile_ref}
 
 
-def _check_entry(task_type: str, e: Mapping[str, Any]) -> None:
-    missing = [f for f in (*PIN_FIELDS, "model_profile") if not e.get(f)]
+def _identity(v: Any) -> bool:
+    """A model identity field (provider, model id, version, profile ref): a non-empty string with no surrounding
+    whitespace. The frozen K5 model definition only types these as strings, so an empty, blank or padded value would
+    otherwise reach the ExecutionRun as the routed model (FR-MR-01)."""
+    return isinstance(v, str) and bool(v) and v == v.strip()
+
+
+UNPINNED_VERSIONS = frozenset({"latest", "*", "stable", "default"})     # aliases, never an exact pin (any case)
+
+
+def _model_identity_problem(model: Mapping[str, Any]) -> str | None:
+    """Why `model` (a K5 model document {provider, model_id, model_version}) is not a usable model identity, or None.
+    Every routing entry passes this check (FR-MR-01), so no route carries an unusable identity: each field
+    present, a non-empty string without surrounding whitespace, and the version an exact pin, never an alias."""
+    missing = [f for f in PIN_FIELDS if model.get(f) is None or model.get(f) == ""]
     if missing:
-        raise ValidationError(f"routing entry {task_type} lacks {missing}")
-    if not is_digest(e["model_profile"].get("digest")) or not e["model_profile"].get("ref"):
+        return f"lacks {missing}"
+    invalid = [f for f in PIN_FIELDS if not _identity(model[f])]
+    if invalid:
+        return f"{invalid} must be non-empty strings without surrounding whitespace"
+    if model["model_version"].lower() in UNPINNED_VERSIONS:
+        return f"must pin an exact model version, not {model['model_version']!r}"
+    return None
+
+
+def _check_entry(task_type: str, e: Any) -> None:
+    if not isinstance(e, Mapping):
+        raise ValidationError(f"routing entry {task_type} is not an entry object (FR-MR-01)")
+    why = _model_identity_problem(e)
+    if why is None and not e.get("model_profile"):
+        why = "lacks ['model_profile']"
+    if why is not None:
+        raise ValidationError(f"routing entry {task_type} {why} (FR-MR-01: an empty or malformed model identity is "
+                              "never routed)")
+    pin = e["model_profile"]
+    if not isinstance(pin, Mapping) or not is_digest(pin.get("digest")) or not _identity(pin.get("ref")):
         raise ValidationError(f"routing entry {task_type} must pin its model profile by ref and digest")
-    if e["model_version"] in ("latest", "*", ""):
-        raise ValidationError(f"routing entry {task_type} must pin an exact model version")
 
 
 def validate_table(table: Mapping[str, Any]) -> None:

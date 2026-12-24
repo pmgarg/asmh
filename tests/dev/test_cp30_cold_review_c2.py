@@ -216,7 +216,7 @@ class _SlowDelivery:
     """The endpoints' store: the next transaction that writes a DELIVERY record holds its COMMIT `delay` seconds."""
 
     def __init__(self, inner: Any, w: Any):
-        self._inner, self._scope, self.delay = inner, scope(w, DELIVERED), None
+        self._inner, self._scope, self.delay, self.hit = inner, scope(w, DELIVERED), None, False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -245,6 +245,7 @@ class _SlowDelivery:
                 def __getattr__(self, name):
                     return getattr(uow, name)
             yield _U()
+            self.hit = self.hit or idem.hit
             if idem.hit and self.delay is not None:
                 time.sleep(self.delay)
                 self.delay = None
@@ -257,18 +258,26 @@ def test_a_delivery_record_committed_past_the_budget_is_retracted_and_not_answer
     w, _ = timed_world(tmp_path, base_registry)
     slow = _SlowDelivery(w.b2._store, w)
     w.b2._store = slow
-    slow.delay = LATE_S
-    r = send(w, "k-slow-mark")
-    assert r.status == 503 and executed(r) == 0, r
-    assert row(w.p.store, scope(w, DELIVERED), full("k-slow-mark")) is not None
-    assert row(w.p.store, scope(w, UNDELIVERED), full("k-slow-mark")) is not None
-    assert not delivered(w.p.store, w, "k-slow-mark")  # CP30-C2-F3: NEGATIVE delivery-record-committed-late-is-retracted
-    assert executed(send(w, "k-slow-mark")) == 0
-    sleep_until(release_row(w.p.store, w, "k-slow-mark")["deadline_at"] + DUE_S)
+    # CI 51528647859 shard 5 (checkpoint 30): on a slower runner the decision itself can miss the budget, so the
+    # request fails closed (503, nothing executed) BEFORE its delivery record is written and this scenario (a delivery
+    # record whose own COMMIT is late) never happens. Every attempt must fail closed; the scenario's assertions are
+    # made on the first attempt that reached the delivery record (at most three distinct requests).
+    for key in ("k-slow-mark", "k-slow-mark-2", "k-slow-mark-3"):
+        slow.delay, slow.hit = LATE_S, False
+        r = send(w, key)
+        assert r.status == 503 and executed(r) == 0, r
+        if slow.hit:
+            break
+    assert slow.hit, "no attempt reached the delivery record in time: the runner cannot exercise this scenario"
+    assert row(w.p.store, scope(w, DELIVERED), full(key)) is not None
+    assert row(w.p.store, scope(w, UNDELIVERED), full(key)) is not None
+    assert not delivered(w.p.store, w, key)  # CP30-C2-F3: NEGATIVE delivery-record-committed-late-is-retracted
+    assert executed(send(w, key)) == 0
+    sleep_until(release_row(w.p.store, w, key)["deadline_at"] + DUE_S)
     q, _ = restarted(w, base_registry)
-    did = settled_decision_id(rk(w, "k-slow-mark"))
+    did = settled_decision_id(rk(w, key))
     assert not [x for x in history(q.cp.policy_engine, w.run) if x[0] == did]
-    assert_one_unconfirmed_supersession(q.store, w, "k-slow-mark")
+    assert_one_unconfirmed_supersession(q.store, w, key)
 
 
 def test_a_delivered_answer_has_its_delivery_record_and_stays_history(tmp_path, base_registry):

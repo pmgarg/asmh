@@ -14,7 +14,8 @@ A ContainerAdapter whose container runs Pi under the in-sandbox shim (asmh/adapt
 * the run token for B2 is written to a per-run config file readable only through the run directory mount;
 * a research run may also ask for web sources (`fetch_source`): the request goes over control.sock to the control
   plane's research broker (`source_fetch`, set by the composition), which alone decides and fetches (FR-RS-04);
-* Pi gets only the five harness tools (and that one); the middleware manifest named in the start request must pass SR-22 or the
+* Pi gets only the five harness tools, and `propose` when the run may submit a kind (six at most, FR-RT-12; a run with
+  `fetch_source` gets it in place of `edit`); the middleware manifest named in the start request must pass SR-22 or the
   start is refused (MIDDLEWARE_MANIFEST_REJECTED).
 """
 from __future__ import annotations
@@ -74,6 +75,23 @@ def bundle_at(request: Mapping[str, Any]) -> str:
     return f"{STORE_MOUNT[store]}/{STORE_FILE[store]}" if store else compat.BUNDLE_MOUNT
 
 
+# FR-RT-12 (owner, 2026-12-24; CR-0049): the most tools an agent run is offered (view, search, edit, write,
+# shell, propose).
+MAX_RUN_TOOLS = 6
+
+
+def run_tools(allowlist: Sequence[str], proposals: bool, sources: bool = False) -> list[str]:
+    """The tools one run offers its model: the allowed harness tools, plus `propose` when the run may submit a kind.
+    A run that may fetch sources (research: its workspace is read-only) gets `fetch_source` in place of `edit`.
+    More than MAX_RUN_TOOLS refuses the launch (fail closed, FR-RT-12)."""
+    tools = [t for t in TOOLS if t in allowlist and not (sources and t == "edit")]
+    tools += (list(PROPOSAL_TOOLS) if proposals else []) + ([FETCH_SOURCE] if sources else [])
+    if len(tools) > MAX_RUN_TOOLS:
+        raise LaunchRefused(f"TOOL_LIMIT_EXCEEDED: {len(tools)} tools {tools} offered, at most {MAX_RUN_TOOLS} "
+                            "(FR-RT-12)")
+    return tools
+
+
 def default_prompt(request: Mapping[str, Any], bundle: bytes, *, kinds: Sequence[str] | None = None) -> str:
     data = json.loads(bundle)
     parts = [f"## {ref}\n{text}" for ref, text in data.get("contents", {}).items()]
@@ -81,8 +99,8 @@ def default_prompt(request: Mapping[str, Any], bundle: bytes, *, kinds: Sequence
     if kinds is None:
         kinds = proposal_config(role, kind)["proposal_kinds"] if role and kind else []
     ask = ("" if not kinds else
-           " You change project state only through proposals: call `proposal_schema` for a kind, then `propose` with a "
-           "body valid against it; read the answer, and fix and resend a REJECTED proposal. Proposal kinds offered: "
+           " You change project state only through proposals: call `propose` with `kind` and `schema_only: true` for "
+           "the kind's body schema, then `propose` with a body valid against it; read the answer, and fix and resend a REJECTED proposal. Proposal kinds offered: "
            + ", ".join(kinds) + ".")
     tid = request.get("task_id")
     return (f"You are the {role} for one {kind} task{f' ({tid})' if tid else ''}. The task context follows; the same bundle is at "
@@ -246,6 +264,10 @@ class PiAdapter(ContainerAdapter):
 
     def _prepare_run(self, request: Mapping[str, Any], bundle: bytes) -> None:
         self.tool_admissions[request["run_id"]] = self._admit_tools(request)
+        composed = self.composed_kinds() if self.composed_kinds is not None else None
+        props = proposal_config(request["role"], request["task_kind"], composed)   # A-PRN-1, composed kinds only
+        hosts = dict(self.source_hosts(request["run_id"])) if self.source_fetch is not None else {}
+        tools = run_tools(request["tool_allowlist"], bool(props["proposal_kinds"]), bool(hosts))   # FR-RT-12: at most six
         view = self.endpoints.run_view(request["run_id"])
         if view is None or view.task_id != request["task_id"]:
             raise LaunchRefused("the control plane has no run record for this run and task (fail closed)")
@@ -285,16 +307,12 @@ class PiAdapter(ContainerAdapter):
             raise
         model_sock = "/asmh/sock/model.sock"
         lim = request["limits"]
-        hosts = dict(self.source_hosts(rid)) if self.source_fetch is not None else {}
-        composed = self.composed_kinds() if self.composed_kinds is not None else None
-        props = proposal_config(request["role"], request["task_kind"], composed)   # A-PRN-1, composed kinds only
         cfg = {"run_id": rid, "task_id": request["task_id"], "project_id": view.project_id,
                "lease_id": request["lease"]["lease_id"], "fencing_token": request["lease"]["fencing_token"],
                "token": self.token_for(rid), "model_id": self.model_id_of(request["model"]),
                "prompt": (default_prompt(request, bundle, kinds=props["proposal_kinds"]) if self.prompt_of is default_prompt
                           else self.prompt_of(request, bundle)),
-               "tools": [t for t in TOOLS if t in request["tool_allowlist"]] + (list(PROPOSAL_TOOLS) if props["proposal_kinds"] else [])
-               + ([FETCH_SOURCE] if hosts else []), "source_hosts": hosts,
+               "tools": tools, "source_hosts": hosts,
                **props, "workspace_mode": request["workspace"].get("mode", "rw"),
                "workspace": workdir_of(request),
                "outputs": store_of(str(request["workspace"]["ref"])) is not None,     # CR-0014 run outputs
