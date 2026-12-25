@@ -31,7 +31,6 @@ import hashlib
 import json
 import shutil
 import subprocess
-import tempfile
 import time
 import urllib.parse
 import uuid
@@ -40,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
 
+from asmh.core import workdirs
 from asmh.core.api import ValidationError
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
@@ -202,7 +202,7 @@ class ProductSandbox:
             raise ExecutorUnavailable(f"product runtime image {self.image} unavailable")
         if self.browser_image and _docker("image", "inspect", self.browser_image, timeout=60).returncode != 0:
             raise ExecutorUnavailable(f"browser adapter image {self.browser_image} unavailable")
-        self._work = Path(tempfile.mkdtemp(prefix="asmh-pv-"))
+        self._work = Path(workdirs.make("pv"))
         self._net = f"asmh-pv-{self.session}"
         _docker("network", "create", "--internal", "--label", f"asmh.product-session={self.session}", self._net, check=True)
         self._adapter = self._run_idle("adapter", [])

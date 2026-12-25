@@ -33,6 +33,7 @@ import json
 import os
 import platform
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -936,7 +937,14 @@ def _data_protection(report: dict, plane, producer):
     runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
     owner's file, volumes and custodian key are there; otherwise every missing piece is recorded in the report (never
     silently): this development run then holds synthetic or public data only."""
+    from asmh.core import workdirs
     from asmh.evals import deployment as D
+    if os.environ.get(D.DATA_PROTECTION_ENV):
+        # phase 2 paid run 51758007523: the earlier steps of this dispatch (replay gate, scale preflight) and earlier
+        # dispatches left plaintext working copies in the protected temporary root. This job holds the paid runner
+        # alone (concurrency group kvm-runner), so every asmh-* entry no running process owns is deleted here, before
+        # the check, and the count is reported (never silently)
+        report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
                                    signer=getattr(producer, "signer", None))
     report["data_protection"] = st.as_report()

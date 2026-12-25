@@ -34,6 +34,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import ValidationError, bytes_digest, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, add_signature, sign_envelope, verify_envelope
+from asmh.core import workdirs
 
 SIGNATURE = "signatures/bundle.dsse.json"
 PREDICATE_TYPE = "https://asmh.local/attestations/policy-bundle/v1"
@@ -377,7 +378,7 @@ class PolicyBundleRegistry:
         self.trust = trust
         self.high_water = high_water
         self.query_timeout_s = query_timeout_s
-        self._root = Path(tempfile.mkdtemp(prefix="asmh-policy-", dir=workdir))
+        self._root = Path(workdirs.make("policy", dir=workdir))
         os.chmod(self._root, 0o700)
         self._lock = threading.Lock()
         self._active: tuple[LoadedBundle, OpaServer] | None = None

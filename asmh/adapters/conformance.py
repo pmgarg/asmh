@@ -30,6 +30,7 @@ from asmh.core.interfaces import new_id, record_digest
 from asmh.router.api import profile_gaps
 from asmh.adapters.sdk import POLICY_CAPABILITIES, AdapterBase, rfc3339, utcnow, validate_message
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS
+from asmh.core import workdirs
 
 PROBE_MAX_AGE = timedelta(days=7)
 SANDBOX_CAPABILITIES = ("egress_control", "secret_isolation", "fs_confinement", "subprocess_containment")
@@ -405,7 +406,7 @@ def run_suite(adapter: AdapterBase, target: ProbeTarget, ledger: ProbeLedger, *,
     decl = adapter.declare()
     out = []
     for cap in decl["capabilities"]:
-        ws = Path(tempfile.mkdtemp(prefix=f"asmh-probe-{cap}-", dir=workdir))
+        ws = Path(workdirs.make(f"probe-{cap}", dir=workdir))
         try:
             if cap in SANDBOX_PROBES:
                 ok, detail = SANDBOX_PROBES[cap](target, ws)
@@ -513,7 +514,7 @@ def run_tool_probes(adapter: AdapterBase, target: "ToolProbeTarget", ledger: Pro
     decl = adapter.declare()
     out = []
     for lang in languages:
-        ws = Path(tempfile.mkdtemp(prefix=f"asmh-tools-{lang}-", dir=workdir))
+        ws = Path(workdirs.make(f"tools-{lang}", dir=workdir))
         ws.chmod(0o777)
         try:
             fails = _tool_case(target, ws, lang)

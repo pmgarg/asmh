@@ -33,7 +33,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -43,6 +42,7 @@ from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record
 from asmh.verify.validation import MANDATORY_LEVELS, SEEDING_METHODS, SuiteCandidate, VerifierValidation
+from asmh.core import workdirs
 
 SUITE_FORMAT = "asmh-verifier-suite/1"
 RESULT_FORMAT = "asmh-verifier-qualification/1"
@@ -242,7 +242,7 @@ def run_suite(root: Path, *, executor: Any = None, clock=lambda: "2026-12-13T00:
     m = load_manifest(root)
     digest_before = suite_digest(root)
     version = verifier_version(executor)
-    tmp = Path(tempfile.mkdtemp(prefix="asmh-qualify-"))
+    tmp = Path(workdirs.make("qualify"))
     try:
         rep, detail = VerifierValidation(QUALIFICATION_PROJECT, clock).validate(
             version, candidates(root, m, executor, tmp))

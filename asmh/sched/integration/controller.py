@@ -28,6 +28,7 @@ from asmh.schemas import k5
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import IntegrationVerification, Reason, Reconciliation, integration_status, reconcile
+from asmh.core import workdirs
 
 # One identity for the controller everywhere: the actor of its records and intents is the identity B's protected
 # branch guard accepts as the writer of source provenance.
@@ -345,8 +346,7 @@ class IntegrationController:
         """The composed dependency check on a fresh export of the exact merge tree: (problems, whether the check itself
         failed to run); any failure is a problem (a failed check waits, it says nothing about the candidate)."""
         import shutil
-        import tempfile
-        d = Path(tempfile.mkdtemp(prefix="asmh-merge-tree-"))
+        d = Path(workdirs.make("merge-tree"))
         try:
             self.host.export_tree(tree, d / "tree")
             return list(c.dependencies(task_id, d / "tree")), False
