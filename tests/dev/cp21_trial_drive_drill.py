@@ -111,8 +111,9 @@ def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
     (`plane-composed-<ledger run>`, next to the state) so a test sees whether a refused generation ever reached it."""
     (STATE.parent / f"plane-composed-{LEDGER_RUN}").write_text("composed")
     if SPEND:
-        call = SimpleNamespace(at=time.time(), charged_usd=SPEND, status="SETTLED", input_tokens=0,
-                               cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0, usage_problem=None)
+        from asmh.security.gateway import UsageRecord
+        call = UsageRecord(at=time.time(), path="/v1/messages", model="stand-in", status=200, reserved_usd=SPEND,
+                           charged_usd=SPEND)             # the gateway's own record, so a new field cannot be missed here
         gateways.append(SimpleNamespace(records=[call], budget=SimpleNamespace(reserved=0.0)))
     if PI:
         from asmh.adapters.pi.model_channel import unix_transport
