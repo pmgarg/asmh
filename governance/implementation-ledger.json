@@ -5866,12 +5866,13 @@
    "limitations": "Exercised on the composed plane with the real Pi runtime and a scripted model; no real-model workflow run is cited as execution evidence for the audit yet."
   },
   "S1.9.5": {
-   "status": "IN_PROGRESS",
+   "status": "CANDIDATE_READY",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
     "tests/dev/test_verify_recovery.py",
     "tests/dev/test_s195_recovery_qualification.py",
-    "tests/dev/test_cp19_run_failure_diagnosis.py"
+    "tests/dev/test_cp19_run_failure_diagnosis.py",
+    "tests/dev/test_cp32_vr08_diagnosis.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5881,7 +5882,8 @@
    "code_refs": [
     "asmh/verify/recovery.py",
     "asmh/verify/recovery_qualification.py",
-    "asmh/verify/run_failures.py"
+    "asmh/verify/run_failures.py",
+    "asmh/verify/failure_route.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
@@ -5899,13 +5901,17 @@
     "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops",
     "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recovery_table",
     "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
-    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced"
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_every_failed_evidence_record_has_the_diagnosis_of_its_failure_on_the_composed_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_low_or_malformed_confidence_yields_unknown_on_the_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_a_confident_calibrated_label_is_not_unknown_on_the_plane"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-04",
     "handoff": "governance/handoffs/phase1-ws-d-batch-04.md",
-    "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
+    "commit": "7252da4258dd0072a48aa11c752b1279a649313c",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/51665541224",
+    "integrated_on": "claude/cp32-final (checkpoint 32)"
    },
    "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: OWNER DECISION needed (threshold value, recorded as {threshold, approved_by, decision_ref}). Qualification preparation done (batch 91): cases collected from the controller's event log (every recorded diagnosis), blind human labelling packet, human-only labelled corpus asmh-failure-corpus/1, accuracy report re-classified with the production rule, bound to corpus digest + classifier version; DESCRIPTIVE_ONLY without the owner threshold, never qualifying with synthetic cases. Failed agent runs are diagnosed too (batch 89, CP19-01). Remaining: a human labels real recorded failures; owner sets the threshold.",
    "integration_pending": [
@@ -5919,8 +5925,18 @@
      ]
     }
    ],
-   "blocked_on": "OWNER",
-   "cp24_note": "integration item exercised; FR-SM-04 recovery routing proven on the composed plane at cp24 (tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_*). Remaining work is owner-held only: a human labels real recorded failures and the owner sets the FR-VR-08 accuracy threshold."
+   "blocked_on": "PHASE",
+   "cp24_note": "integration item exercised; FR-SM-04 recovery routing proven on the composed plane at cp24 (tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_*). Remaining work is owner-held only: a human labels real recorded failures and the owner sets the FR-VR-08 accuracy threshold.",
+   "evidence_scope": "INTEGRATED",
+   "cp32_status_change": "IN_PROGRESS -> CANDIDATE_READY (owner ledger request, checkpoint 32; builder status only, the independent review decides): CR-0051 (owner decision 2026-12-24) defers the accuracy measurement (>= 20 real failures labelled blind, CR-0044) to phase 2 or later, so the 'OWNER DECISION needed' threshold in the note is no longer a phase 1 dependency. The phase 1 clauses are proven on the composed plane: every failed evidence record carries the diagnosis of its failure, and a low or malformed confidence yields UNKNOWN (tests/dev/test_cp32_vr08_diagnosis.py); FR-SM-04 routing by tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_*. The reviewer must accept CR-0051.",
+   "integrated_tests": [
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_every_failed_evidence_record_has_the_diagnosis_of_its_failure_on_the_composed_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_low_or_malformed_confidence_yields_unknown_on_the_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_a_confident_calibrated_label_is_not_unknown_on_the_plane",
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recovery_table",
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced"
+   ]
   },
   "S1.9.6": {
    "status": "CANDIDATE_READY",
