@@ -38,7 +38,7 @@ import pytest
 from asmh.core.api import EventDraft, new_id, record_digest, thaw
 from asmh.core.eventlog import event_hash
 from asmh.policy.api import PdpError, PolicyEngine
-from tests.dev.test_cp26_pol08_suspension import ALLOWED, DENIED, ask, denials, settle, suspensions
+from tests.dev.test_cp26_pol08_suspension import ALLOWED, DENIED, LATE, ask, ask_once, denials, settle, suspensions
 from tests.dev.test_cp27_run_admission import (Run, STOP, _endpoints, _plane, ask_registry)  # noqa: F401
 from tests.dev.test_run_permissions import ask_bundle  # noqa: F401  (session fixture: base bundle + shell ASK)
 
@@ -59,7 +59,7 @@ class PdpDown:
     fails; "no_bundle" -> no verified bundle is active. Every other attribute is the real registry's."""
 
     def __init__(self, reg):
-        self.reg, self.mode = reg, None
+        self.reg, self.mode, self.late = reg, None, 0          # late: answers that ended at the deadline instead
 
     def active(self):
         a = self.reg.active()
@@ -79,16 +79,21 @@ def down(p) -> PdpDown:
 
 
 def platform_deny(p, b2, run, bearer, call, mode="pdp"):
-    """One permission request answered while the platform fails (`mode`): a logged DENY fail_closed <cause>."""
+    """One permission request answered while the platform fails (`mode`): a logged DENY fail_closed <cause>. On a loaded machine the
+    250 ms deadline can pass before the injected cause shows: that answer is one platform DENY too, and counts the same (CI 51734550068)."""
     d = down(p)
     d.mode = mode
     try:
-        r = ask(p, b2, run, bearer, call)
+        r = ask_once(p, b2, run, bearer, call)
     finally:
         d.mode = None
     settle(p)
     assert r.status == 200 and r.body["decision"] == "DENY", r.body
     assert r.body["reasons"][0] == "fail_closed", r.body
+    if r.body["reasons"][1] in LATE:
+        d.late += 1
+        assert d.late < 3, "nearly every answer was late: the injected cause was not exercised"
+        return r
     assert r.body["reasons"][1] == "no_verified_bundle" if mode == "no_bundle" \
         else r.body["reasons"][1].startswith("pdp_error:"), r.body
     return r
@@ -161,7 +166,7 @@ def test_cr0033_a_timed_out_decision_is_a_platform_denial(tmp_path, base_registr
     for _ in range(3):
         eng.risk_hint = lambda inp: time.sleep(0.32)
         try:
-            r = ask(w.p, w.b2, w.run, w.bearer, ALLOWED)
+            r = ask_once(w.p, w.b2, w.run, w.bearer, ALLOWED)
         finally:
             eng.risk_hint = None
         time.sleep(0.15)                                           # the decision thread has finished
@@ -171,6 +176,17 @@ def test_cr0033_a_timed_out_decision_is_a_platform_denial(tmp_path, base_registr
         assert len(logged(w.p, r.body["decision_id"])) == 1
     assert w.p.state("task", w.impl) == "RUNNING" and eng.run_denials(w.run) == 0  # AT-FR-POL-08: POSITIVE timeout-denials-do-not-suspend
     assert ask(w.p, w.b2, w.run, w.bearer, ALLOWED).body["decision"] == "ALLOW"
+
+
+def test_a_late_answer_does_not_lower_the_number_of_denials_a_test_asked_for(tmp_path, base_registry):
+    """CI run 51731066098: one of three asks passed the deadline on a loaded machine, so the test that needed three counted DENYs had two."""
+    w = Run(tmp_path, base_registry)
+    eng, slow = w.p.cp.policy_engine, [0.32]
+    eng.risk_hint = lambda inp: time.sleep(slow.pop()) if slow else None
+    w.deny(3)
+    settle(w.p)
+    assert not slow and eng.run_platform_denials(w.run) == 1 and eng.run_denials(w.run) == 3
+    assert w.p.state("task", w.impl) == "SUSPENDED"
 
 
 def test_cr0033_any_other_decision_resets_the_consecutive_count(tmp_path, base_registry):

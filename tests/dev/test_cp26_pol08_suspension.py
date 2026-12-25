@@ -91,12 +91,25 @@ def call(b2, endpoint, run, bearer, lease, body):
     return b2.handle(endpoint, run, token=bearer, idempotency_key=full["idempotency_key"], body=full)
 
 
-def ask(p, b2, run, bearer, call_, lease=None):
+def ask_once(p, b2, run, bearer, call_, lease=None):
+    """One permission request, whatever its answer (for a test of the platform's own fail-closed answers)."""
     tool, params = call_
     body = {"tool": tool, "params": params, "params_digest": record_digest(params)}
     if lease is None:
         return _b2_call(p, b2, "permission", run, bearer, body)
     return call(b2, "permission", run, bearer, lease, body)
+
+
+LATE = ("decision_deadline", "endpoint_timeout")
+
+
+def ask(p, b2, run, bearer, call_, lease=None):
+    """The policy's answer. On a loaded machine the 250 ms deadline can pass first: the answer is then a platform fail-closed DENY,
+    which rightly counts for nothing (CR-0033). Asked once more, as a real run does; a second one stands."""
+    r = ask_once(p, b2, run, bearer, call_, lease)
+    why = r.body.get("reasons") or []
+    late = r.body.get("decision") == "DENY" and why[:1] == ["fail_closed"] and len(why) > 1 and why[1] in LATE
+    return ask_once(p, b2, run, bearer, call_, lease) if late else r
 
 
 def backup(src, dst):
