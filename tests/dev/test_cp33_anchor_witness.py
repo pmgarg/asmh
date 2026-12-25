@@ -78,6 +78,14 @@ def test_a_coherent_rollback_of_store_anchor_and_witness_is_refused_by_the_owner
     assert probs == [] and cp == g2
     assert TR.anchor_rollback_problems(RA.log_anchor_summary(a), cp) == []
     s.close()
+    # CR-0070 clause 4: had another generation run (its start and rounds anchor the store) without its archive, the
+    # resume after it is refused: the anchor is past the last checkpointed archive
+    s3, a3, p3 = _plane(lay)
+    unarchived = _advance(p3, a3, s3)
+    assert unarchived["generation"] > cp["generation"]
+    probs = TR.anchor_rollback_problems(unarchived, cp)
+    assert len(probs) == 1 and probs[0].startswith("ANCHOR_UNARCHIVED"), probs
+    s3.close()
     for d in ("state", "anchor", "witness"):           # store, anchor and witness rolled back together
         shutil.rmtree(tmp_path / "plane" / d)
         shutil.copytree(snap / d, tmp_path / "plane" / d)
@@ -117,7 +125,8 @@ def test_no_checkpoint_no_anchor_diverged_and_foreign_are_refused(run, owner, mo
     assert TR.anchor_rollback_problems(None, g)[0].startswith("ANCHOR_INVALID")
     assert TR.anchor_rollback_problems({**g, "digest": "sha256:" + "d" * 64}, g)[0].startswith("ANCHOR_DIVERGED")
     assert TR.anchor_rollback_problems({**g, "store_id": "asmh-trial:x"}, g)[0].startswith("ANCHOR_FOREIGN")
-    assert TR.anchor_rollback_problems({**g, "generation": 5}, g) == []    # the store's own later progress
+    # CR-0070 clause 4 (phase 2 reviewer, Dec 25): a generation whose archive was not written cannot be resumed
+    assert TR.anchor_rollback_problems({**g, "generation": 5}, g)[0].startswith("ANCHOR_UNARCHIVED")
 
 
 @pytest.mark.parametrize("bad", [{"store_id": "s", "generation": 0, "digest": "d"},
