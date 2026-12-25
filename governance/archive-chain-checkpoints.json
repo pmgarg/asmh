@@ -1,4 +1,38 @@
 {
  "format": "asmh-archive-chain-checkpoints/1",
- "checkpoints": []
+ "checkpoints": [
+  {
+   "body": {
+    "binding": {
+     "genesis": "sha256:8a9bd4210142d6510a78b30cd39f536fe8205111fa311c3217037f5b52fd0d64",
+     "head": {
+      "hash": "sha256:8a9bd4210142d6510a78b30cd39f536fe8205111fa311c3217037f5b52fd0d64",
+      "seq": 0
+     },
+     "key_id": "e6cba3dae409b994",
+     "root": "sha256:94c82ff75a2d9154157344333b9600e7aba40bafea9b8d85c54422ba9a588e47",
+     "root_name": "asmh-run-archive",
+     "runner": "sha256:6735afc6abdbae103256a60158d599a6389f71a01a1aa4c67b529e63aca97439"
+    },
+    "decided_at": "2026-12-25T06:13:29Z",
+    "expires_at": "2027-01-01T06:13:29Z",
+    "format": "asmh-archive-chain-checkpoint/1",
+    "generation": 1,
+    "max_tail": 4,
+    "nonce": "94ae1041abf732556bc399438e8185ba",
+    "reason": "first phase 2 paid runs",
+    "ref": "https://github.com/pmgarg/asmh/actions/runs/51734375986",
+    "reviewer": {
+     "identity": "prateek-owner",
+     "key_id": "ssh-ed25519:SHA256:UuNF4PWMXEUzQdbwZ0IYAWBsfs8TWoHclojZRku8bLc",
+     "role": "OWNER_APPROVER"
+    }
+   },
+   "confirmation": {
+    "method": "interactive",
+    "phrase": "CHECKPOINT ARCHIVE CHAIN 09e25546c704893b"
+   },
+   "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRyjNO3Zd9MY269bAzdsUlFVU6s\nEF2AJiIXjgJLvad2kAAAALYXNtaC1yZXZpZXcAAAAAAAAABnNoYTUxMgAAAFMAAAALc3No\nLWVkMjU1MTkAAABAra5V74y4feZk2tZQvaC0U8YFwJR9S2LJ1pkW3hBaqQceyUXgGMQhSE\nGuyBbCaMZOKuhWGHptiKTDsg6O0SbYDg==\n-----END SSH SIGNATURE-----\n"
+  }
+ ]
 }
