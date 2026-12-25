@@ -245,7 +245,7 @@ def test_what_the_owner_accepted_with_an_existing_repository_is_no_new_dependenc
                                       "asmh.deps.json": "{}\n", "tools/requirements.txt": "b==1\n"}) and tmp_path / "r"
     accepted = git(repo, "rev-parse", "HEAD")
     p = _platform(base_registry)
-    assert _compose(p, config(admission_policy=str(V4), source_archives=[]), fetchers).controller is not None
+    assert _compose(p, config(admission_policy=str(V5), source_archives=[]), fetchers).controller is not None
     p.cp.integration_controller(GitHost(repo), checks(), project_id=p.prj)
     subject = {"principal": "asmh-integration-controller", "kind": "service", "role": "controller"}
 
