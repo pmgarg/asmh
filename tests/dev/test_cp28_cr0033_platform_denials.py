@@ -38,7 +38,7 @@ import pytest
 from asmh.core.api import EventDraft, new_id, record_digest, thaw
 from asmh.core.eventlog import event_hash
 from asmh.policy.api import PdpError, PolicyEngine
-from tests.dev.test_cp26_pol08_suspension import ALLOWED, DENIED, ask, denials, settle, suspensions
+from tests.dev.test_cp26_pol08_suspension import ALLOWED, DENIED, LATE, ask, ask_once, denials, settle, suspensions
 from tests.dev.test_cp27_run_admission import (Run, STOP, _endpoints, _plane, ask_registry)  # noqa: F401
 from tests.dev.test_run_permissions import ask_bundle  # noqa: F401  (session fixture: base bundle + shell ASK)
 
@@ -79,16 +79,19 @@ def down(p) -> PdpDown:
 
 
 def platform_deny(p, b2, run, bearer, call, mode="pdp"):
-    """One permission request answered while the platform fails (`mode`): a logged DENY fail_closed <cause>."""
+    """One permission request answered while the platform fails (`mode`): a logged DENY fail_closed <cause>. On a loaded machine the
+    250 ms deadline can pass before the injected cause shows: that answer is one platform DENY too, and counts the same (CI 51734550068)."""
     d = down(p)
     d.mode = mode
     try:
-        r = ask(p, b2, run, bearer, call)
+        r = ask_once(p, b2, run, bearer, call)
     finally:
         d.mode = None
     settle(p)
     assert r.status == 200 and r.body["decision"] == "DENY", r.body
     assert r.body["reasons"][0] == "fail_closed", r.body
+    if r.body["reasons"][1] in LATE:
+        return r
     assert r.body["reasons"][1] == "no_verified_bundle" if mode == "no_bundle" \
         else r.body["reasons"][1].startswith("pdp_error:"), r.body
     return r
@@ -161,7 +164,7 @@ def test_cr0033_a_timed_out_decision_is_a_platform_denial(tmp_path, base_registr
     for _ in range(3):
         eng.risk_hint = lambda inp: time.sleep(0.32)
         try:
-            r = ask(w.p, w.b2, w.run, w.bearer, ALLOWED)
+            r = ask_once(w.p, w.b2, w.run, w.bearer, ALLOWED)
         finally:
             eng.risk_hint = None
         time.sleep(0.15)                                           # the decision thread has finished

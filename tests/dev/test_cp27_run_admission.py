@@ -39,7 +39,7 @@ from asmh.core.api import (Conflict, PolicyDenied, SqliteStateStore, ValidationE
 from asmh.core.eventlog import event_hash
 from asmh.policy.api import PLATFORM_DENIAL_LIMIT, platform_cause
 from tests.dev.k1_support import BUNDLE_DIGEST, POLICY_BUNDLE
-from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, WORK, ask, ask_denied, backup, denials, settle,
+from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, WORK, ask, backup, denials, settle,
                                                   suspensions)
 from tests.dev.test_integration_flow import (DIRECTORY, OWNER, RUN_KEYS, Clock, Platform, _b2_call, _policy_engine,
                                              run_task, to_implementation)
@@ -99,7 +99,7 @@ class Run:
         """n DENY decisions of distinct parameters (each its own bundle DENY, not a retry)."""
         out = []
         for i in range(start, start + n):
-            out.append(ask_denied(self.p, self.b2, self.run, self.bearer, (DENIED[0], {"path": f"src/app{i}.py"})))
+            out.append(ask(self.p, self.b2, self.run, self.bearer, (DENIED[0], {"path": f"src/app{i}.py"})))
         return out
 
     def allow(self, i=0):
