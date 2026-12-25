@@ -180,10 +180,12 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
                       ledger_path=rm["ledger_path"], reservation_purpose=rm["reservation_purpose"])
     g.gateway.budget = rm["process_budget"]
     calls.append(g)                                     # its spend is in the report like every other call's
-    body = json.dumps({"model": rm["model_id"], "max_tokens": 200, "stream": True, "tool_choice": {"type": "any"},
+    # as the agents call: thinking on by default (its tokens count) and no forced tool, which Claude 5.5 models answer with 400
+    # (run 51793438541 stopped here on `tool_choice: any`)
+    body = json.dumps({"model": rm["model_id"], "max_tokens": 1024, "stream": True, "tool_choice": {"type": "auto"},
                        "tools": [{"name": "answer", "description": "Give the answer.", "input_schema": {
                            "type": "object", "properties": {"sum": {"type": "integer"}}, "required": ["sum"]}}],
-                       "messages": [{"role": "user", "content": "What is 2 + 2? Use the tool."}]}).encode()
+                       "messages": [{"role": "user", "content": "What is 2 + 2? Give the answer with the answer tool."}]}).encode()
     for wait_s in (5, 20, None):                        # a busy provider (429, 5xx) is asked again, twice at most; each is booked
         status, _ctype, _body = g.handle("/v1/messages", {"content-type": "application/json"}, body)
         if wait_s is None or not (status == 429 or status >= 500) or not g.records or g.records[-1].usage_status != "ERROR":
@@ -192,6 +194,8 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
     last = g.records[-1]
     out = {"status": status, "usage_status": last.usage_status, "problem": last.usage_problem or last.refused or "",
            "usd": round(last.charged_usd, 6), "protocol": last.usage_protocol}
+    if status != 200:                                   # the probe's own fixed question: its refusal says nothing private
+        out["answer"] = bytes(_body)[:400].decode("utf-8", "replace")
     if last.usage_status != "COMPLETE":
         raise RuntimeError(f"PROTOCOL PROBE: the provider's answer does not settle measured, no agent run is started: {out}")
     return out
