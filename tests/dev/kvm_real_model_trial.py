@@ -719,7 +719,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                          monkeypatch=monkeypatch,
                          environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image),
                          plane=plane, carry_of=_pi_carry,
-                         process={"github_run": os.environ.get("GITHUB_RUN_ID")})
+                         process={"github_run": os.environ.get("GITHUB_RUN_ID")},
+                         anchor_witness=owner_checkpointed_anchor_problems)
     resume, allowance, trial_budget = is_resume(ledger_run), report["budget_usd"], report["trial_budget_usd"]
     assert resume or report["model_calls"] > 0, report
     # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
@@ -735,7 +736,27 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     thaw(report)
 
 
-def _open_generation(state: Path, *, ledger_run: str, budget: float, environment, process: dict):
+def owner_checkpointed_anchor_problems(state: Path, reservation: str) -> list[str]:
+    """CR-0070 (E02 external rollback witness) for a paid resume: the trial store's log anchor against the latest anchor
+    summary under the owner's signed archive chain checkpoint (the governance ref's list the workflow fetched,
+    $ASMH_ARCHIVE_CHECKPOINTS, verified against the governance reviewer register): asmh.evals.trial_resume
+    anchor_rollback_problems."""
+    from asmh.evals import replay_gate as RG
+    from asmh.evals import run_archive as RA
+    from asmh.evals.reviewers import ReviewerTrust
+    records, probs = RG.governance_checkpoints(os.environ.get(RG.CHECKPOINTS_ENV), checkout=ROOT)
+    if probs:
+        return list(probs)
+    anchor = TR.log_anchor_of(state, reservation)
+    cp, probs = RA.checkpointed_log_anchor(RG.paid_archive_root(), anchor.store_id, checkpoints=records,
+                                           trust=ReviewerTrust(_governance_register()))
+    if probs:
+        return list(probs)
+    return TR.anchor_rollback_problems(RA.log_anchor_summary(anchor), cp)
+
+
+def _open_generation(state: Path, *, ledger_run: str, budget: float, environment, process: dict,
+                     anchor_witness=None):
     """Begin the trial (base reservation) or resume it (continuation reservation): every identity, continuation,
     environment and budget check of asmh.evals.trial_resume runs BEFORE any carried state is loaded. On success the
     record is RUNNING for this process (and only then must this process finalize it). A resume opens the trial
@@ -753,6 +774,12 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
         raise TR.TrialStateError("no kept trial store for this reservation")
     variant = kept["config"].get("request_variant")
     assert variant in ("full", "service-only"), variant
+    if anchor_witness is not None:
+        # CR-0070 (E02): the kept store's log anchor must not be behind the anchor the owner's signed archive chain
+        # checkpoint fixed (a rollback of store, anchor and witness together passes every local check)
+        problems = anchor_witness(state, reservation)
+        if problems:
+            raise TR.TrialStateError("refused: resume: " + "; ".join(problems))
     rec_doc, rec_path = _reconciliation(state)
     store = SqliteStateStore(state / "trial.db")
     try:
@@ -769,7 +796,7 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
 def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Path, producer, verifier,  # noqa: F811
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
                 rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
-                requirement_review=None) -> dict:
+                requirement_review=None, anchor_witness=None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -798,7 +825,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
     lock = TR.lock_state(state)
     try:
-        g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process)
+        g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,
+                             anchor_witness=anchor_witness)
         _run_generation(g, report, ledger_run=ledger_run, reservation=reservation, state=state,
                         report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
                         monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
@@ -876,7 +904,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             _spend_report(report, gateways)
             if p is not None:
                 try:
-                    _plane_report(report, p, op)
+                    _plane_report(report, p, op, log_anchor=TR.log_anchor_of(state, reservation))
                 except Exception as exc:      # the report never hides the run's own outcome, spend or kept state
                     report["plane_report_error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
             if channel is not None:
@@ -942,7 +970,7 @@ def _spend_report(report: dict, gateways: list) -> None:
                           "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs])
 
 
-def _plane_report(report: dict, p, op) -> None:
+def _plane_report(report: dict, p, op, log_anchor=None) -> None:
     """What the plane of this generation shows: tasks, runs, diagnostics, provenance, isolation, evidence classes and
     usage, and the private run archive."""
     sr = getattr(p, "source_reviewer", None)
@@ -981,9 +1009,13 @@ def _plane_report(report: dict, p, op) -> None:
         root = Path(os.environ.get("ASMH_RUN_ARCHIVE") or Path.home() / "asmh-run-archive")
         of = getattr(p.cp, "protected_store_of", None)
         ev_of = getattr(p.cp, "evidence_store_of", None)
+        from asmh.evals.run_archive import log_anchor_summary
+        # CR-0070: the archive's inventory entry fixes this store's anchor generation under the owner's checkpoint
+        anchor = log_anchor_summary(log_anchor) if log_anchor is not None else None
+        report["log_anchor"] = anchor
         arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
                              of(p.prj) if of is not None else None, CONTROLLER,
-                             evidence_store=ev_of(p.prj) if ev_of is not None else None)
+                             evidence_store=ev_of(p.prj) if ev_of is not None else None, log_anchor=anchor)
         report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
             else arch.name
     except Exception as exc:          # the archive never hides the run's own outcome or spend
