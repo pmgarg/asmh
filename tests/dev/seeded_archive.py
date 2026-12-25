@@ -1,8 +1,11 @@
 """The S2.8.4 evidence archive (FR-EV-21, AT-FR-EV-21): event logs, evidence bundles and digests of the nine seeded defects and the two
-false-alarm controls on the composed phase 2 plane, for a HUMAN review this tool does not perform.
+false-alarm controls on the composed phase 2 plane, for a HUMAN review. This tool never decides
+one: `sign` shows the owner each case and signs their own answers into ``REVIEW.json``, bound to the archive's digest.
 
     python tests/dev/seeded_archive.py run DIR      # runs every case on the real product (Docker; about ten minutes) and checks DIR
     python tests/dev/seeded_archive.py check DIR    # re-checks an archive offline, without the product
+    python tests/dev/seeded_archive.py sign DIR --digest sha256:... --credential-file PATH    # the owner's review, on their machine
+    python tests/dev/seeded_archive.py verify DIR --register REGISTER.json    # the check, and the signed review
 
 One directory per case: ``session.json`` (the committed session record), ``evidence.json`` (its bundle: every action and observation,
 screenshots, exploration, replays), ``tickets.json``, ``manifest.json`` (the QA-attested runtime manifest), ``events.jsonl`` (the whole
@@ -34,9 +37,24 @@ from asmh.verify.service import CONTROLLER  # noqa: E402
 
 ENV, FORMAT = "ASMH_SEEDED_ARCHIVE", "asmh-seeded-archive/1"
 FILES = ("session.json", "evidence.json", "tickets.json", "manifest.json", "events.jsonl", "source.diff", "case.json")
+REVIEW, REVIEW_FORMAT = "REVIEW.json", "asmh-seeded-review/1"
 CONTROLS = ("control-correct-product", "control-clean-merge")
 TESTS = ("tests/dev/test_p2_seeded_on_plane.py::test_seeded_defects_on_the_composed_plane",
          "tests/dev/test_p2_merge_regression.py::test_the_controller_decides_on_the_running_merge_tree")
+
+
+# the nine seeded defects of FR-EV-21: (variant, stage that must catch it, defect classes that count)
+NINE = {
+    "cannot_start": ("INCREMENT", {"START_FAILURE"}),
+    "dead_control": ("INCREMENT", {"CONTROL_NO_EFFECT"}),
+    "fe_be_mismatch": ("INCREMENT", {"INTERFACE_MISMATCH"}),
+    "no_persistence": ("INCREMENT", {"NOT_PERSISTED", "STATE_LOST_ON_RESTART"}),
+    "state_lost_on_restart": ("INCREMENT", {"STATE_LOST_ON_RESTART"}),
+    "crash_in_journey": ("INCREMENT", {"CRASH", "SERVER_ERROR"}),
+    "mock_hides_integration": ("INCREMENT", {"DEPENDENCY_UNREACHABLE"}),
+    "packaging_differs": ("RELEASE_CANDIDATE", {"PACKAGING_DIFFERENCE"}),
+    "regression_after_integration": ("MERGE_CANDIDATE", {"REGRESSION_AFTER_INTEGRATION"}),
+}
 
 
 def _sha(p: Path) -> str:
@@ -44,8 +62,6 @@ def _sha(p: Path) -> str:
 
 
 def expected() -> dict[str, tuple[str, set]]:
-    sys.path.insert(0, str(ROOT / "tests" / "dev"))
-    from test_apv_seeded_acceptance import NINE
     return NINE
 
 
@@ -117,7 +133,7 @@ def _case_problems(name: str, d: Path) -> list[str]:
 
 
 def _files(root: Path) -> dict[str, str]:
-    return {str(f.relative_to(root)): _sha(f) for f in sorted(root.rglob("*")) if f.is_file() and f.name != "ARCHIVE.json"}
+    return {str(f.relative_to(root)): _sha(f) for f in sorted(root.rglob("*")) if f.is_file() and f.relative_to(root) not in (Path("ARCHIVE.json"), Path(REVIEW))}
 
 
 def seal(root: Path, commit: str) -> dict:
@@ -154,7 +170,98 @@ def archive_digest(root: Path) -> str:
     return _sha(root / "ARCHIVE.json")
 
 
+def shown(root: Path, name: str) -> str:
+    """One case for the person: the seeded change, what the validation session decided and the tickets it wrote."""
+    rec, tickets = (json.loads((root / name / n).read_text()) for n in ("session.json", "tickets.json"))
+    diff = (root / name / "source.diff").read_text().splitlines()
+    more = [f"  ... {len(diff) - 60} more lines in {name}/source.diff"] if len(diff) > 60 else []
+    want = "no defect: this product is correct" if name in CONTROLS else f"a defect of class {' or '.join(sorted(NINE[name][1]))}"
+    return "\n".join([f"\n=== {name}: the session must find {want}", "The change against the correct product:",
+                      *(f"  {x}" for x in diff[:60] or ["(none)"]), *more, f"The session's verdict on this product: {rec['verdict']} (stage {rec['stage']})",
+                      *(f"  ticket {t['class']} at {t.get('where')}; reproduced by {json.dumps(t.get('reproduction'))[:300]}"
+                        for t in tickets.values()), ""])
+
+
+def sign(root: Path, digest: str, cred, *, ask, confirm, at: str) -> dict:
+    """The owner's review: an answer in their own words for every case, bound to the digest they were given apart from the files."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import reviewer_cli as CLI
+    from asmh.core.api import PolicyDenied
+    if archive_digest(root) != digest:
+        raise PolicyDenied(f"this archive's digest is {archive_digest(root)}, not the one you were given: nothing signed")
+    problems = check(root)
+    if problems:
+        raise PolicyDenied("the archive does not check out: " + "; ".join(problems[:5]))
+    if (root / REVIEW).exists():
+        raise PolicyDenied(f"{root / REVIEW} exists: a review is written once")
+    cases, note = {}, ""
+    for name in [*NINE, *CONTROLS]:
+        while name not in cases:
+            v, _, why = ask(f"{note}{shown(root, name)}Is this result right? Type PASS or FAIL and, on the same line, what you looked at ").partition(" ")
+            note = "Not taken: PASS or FAIL, then a few words on what you looked at, on the same line.\n"
+            if v.upper() in ("PASS", "FAIL") and why.strip():
+                cases[name], note = {"verdict": v.upper(), "evidence": why.strip()}, ""
+    verdict = "ACCEPTED" if all(c["verdict"] == "PASS" for c in cases.values()) else "REJECTED"
+    body = {"archive_digest": digest, "cases": cases, "verdict": verdict, "reviewed_by": cred.identity, "reviewed_at": at}
+    return CLI._owner_sign(cred, REVIEW_FORMAT, body, f"Seeded-defect archive {digest}\nYour verdict: {verdict}",
+                           f"{verdict.lower()} {digest[7:19]}", confirm)
+
+
+def review_problems(root: Path, trust) -> list[str]:
+    """Why the archive is not reviewed: no review, one that does not verify, one of another content, or a rejection."""
+    from asmh.core.api import AsmhError
+    try:
+        s = json.loads((root / REVIEW).read_text())
+        body, who = s["body"], s["signer"]
+        if s["format"] != REVIEW_FORMAT or set(body) != {"archive_digest", "cases", "verdict", "reviewed_by", "reviewed_at"}:
+            return ["the review is of another format"]
+        trust.verify(str(who["identity"]), "OWNER_APPROVER", str(who["key_id"]), body, s["signature"], "seeded review")
+        if body["reviewed_by"] != who["identity"] or body["archive_digest"] != archive_digest(root):
+            return ["the review is about another content or by another person"]
+        passed = set(body["cases"]) == {*NINE, *CONTROLS} and all(c["verdict"] == "PASS" for c in body["cases"].values())
+    except FileNotFoundError:
+        return ["no human review is recorded"]
+    except (AsmhError, ValueError, KeyError, TypeError) as e:
+        return [f"the review does not verify: {type(e).__name__}: {e}"[:300]]
+    return [] if passed and body["verdict"] == "ACCEPTED" else ["the review does not accept every case"]
+
+
+def _signed(argv: list[str]) -> int:
+    import argparse
+    from datetime import datetime, timezone
+    from asmh.core.api import AsmhError
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust, load_credential
+    ap = argparse.ArgumentParser(prog="seeded_archive.py")
+    ap.add_argument("cmd", choices=("sign", "verify"))
+    ap.add_argument("dir")
+    for x in ("--digest", "--credential-file", "--register"):
+        ap.add_argument(x)
+    a = ap.parse_args(argv)
+    root = Path(a.dir).expanduser().resolve()
+    if a.cmd == "verify":
+        if not a.register:
+            ap.error("verify needs --register")
+        problems = check(root) + review_problems(root, ReviewerTrust(ReviewerRegister.load(Path(a.register))))
+        print("\n".join(problems) or "the archive checks out and the owner accepted every case")
+        return 1 if problems else 0
+    if not a.digest or not a.credential_file:
+        ap.error("sign needs --digest and --credential-file")
+    try:
+        ask = lambda t: input(t + "> ").strip()  # noqa: E731
+        signed = sign(root, a.digest, load_credential(Path(a.credential_file).expanduser()), ask=ask, confirm=ask,
+                      at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except AsmhError as e:
+        print(f"REFUSED: {e}")
+        return 1
+    with open(root / REVIEW, "x", encoding="utf-8") as f:
+        json.dump(signed, f, indent=1, sort_keys=True)
+    print(f"signed review written to {root / REVIEW}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv and argv[0] in ("sign", "verify"):
+        return _signed(argv)
     if len(argv) != 2 or argv[0] not in ("run", "check"):
         print(__doc__)
         return 2

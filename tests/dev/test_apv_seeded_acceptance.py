@@ -33,20 +33,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_explorer_job import REAL_EXPECT  # noqa: E402
 from test_merge_tree_regression import repository, snap  # noqa: E402
 from test_product_runtime import SAMPLE, SEEDED, SERVICES, git, needs_grader  # noqa: E402
+from seeded_archive import NINE  # noqa: E402
 from test_product_validation import ENV, REQV, UI_SEEDED, real_manifest, real_service  # noqa: E402
 
-# the nine seeded defects of FR-EV-21: (variant, stage that must catch it, defect classes that count)
-NINE = {
-    "cannot_start": ("INCREMENT", {"START_FAILURE"}),
-    "dead_control": ("INCREMENT", {"CONTROL_NO_EFFECT"}),
-    "fe_be_mismatch": ("INCREMENT", {"INTERFACE_MISMATCH"}),
-    "no_persistence": ("INCREMENT", {"NOT_PERSISTED", "STATE_LOST_ON_RESTART"}),
-    "state_lost_on_restart": ("INCREMENT", {"STATE_LOST_ON_RESTART"}),
-    "crash_in_journey": ("INCREMENT", {"CRASH", "SERVER_ERROR"}),
-    "mock_hides_integration": ("INCREMENT", {"DEPENDENCY_UNREACHABLE"}),
-    "packaging_differs": ("RELEASE_CANDIDATE", {"PACKAGING_DIFFERENCE"}),
-    "regression_after_integration": ("MERGE_CANDIDATE", {"REGRESSION_AFTER_INTEGRATION"}),
-}
 EXPLORATORY = ("dead_control", "fe_be_mismatch", "no_persistence", "state_lost_on_restart", "crash_in_journey")
 ARCHIVE: dict = {"format": "asmh-apv-seeded-acceptance/1", "requirement": "FR-EV-21", "story": "S2.8.4",
                  "evidence_class": "DEVELOPMENT builder evidence (human review pending)", "cases": {}, "controls": {},
