@@ -709,18 +709,23 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     assert key_file.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     _governance_register()      # N3-04: no governance reviewer register, no trial (refused before the trial opens)
+    # CP32 final closure, "Policy activation": paid use only under the OWNER-SIGNED base bundle, verified against the
+    # protected governance ref's policy signers' register (tests/dev/owner_policy.py), never the synthetic development
+    # keys (tests/dev/policy_fixtures.py); refused before the trial opens or anything is spent
+    from tests.dev.owner_policy import owner_signed_policy
+    owner_trust, owner_bundle, activation = owner_signed_policy()
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
                 "real_model": _real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget)}
     report = drive_trial(ledger_run=ledger_run, budget=budget, state=run_state(ledger_run),
                          report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),
-                         producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
+                         producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
                          monkeypatch=monkeypatch,
                          environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image),
                          plane=plane, carry_of=_pi_carry,
                          process={"github_run": os.environ.get("GITHUB_RUN_ID")},
-                         anchor_witness=owner_checkpointed_anchor_problems)
+                         policy_activation=activation, anchor_witness=owner_checkpointed_anchor_problems)
     resume, allowance, trial_budget = is_resume(ledger_run), report["budget_usd"], report["trial_budget_usd"]
     assert resume or report["model_calls"] > 0, report
     # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
@@ -796,7 +801,7 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
 def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Path, producer, verifier,  # noqa: F811
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
                 rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
-                requirement_review=None, anchor_witness=None) -> dict:
+                requirement_review=None, policy_activation: dict | None = None, anchor_witness=None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -822,6 +827,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
                     "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
+    if policy_activation is not None:           # which signed policy was in force (digest and signers; no secret)
+        report["policy_activation"] = dict(policy_activation)
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
     lock = TR.lock_state(state)
     try:
