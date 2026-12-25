@@ -2683,4 +2683,12 @@ def checkpointed_log_anchor(root: Path, store_id: str, *, checkpoints: Any, trus
                                           root=_rid_digest(_root_id(root)), key_id=_key_id(key), trust=trust)
     if not status["ok"]:
         return None, list(status["problems"])
-    return anchors_under(entries, int(status["head"]["seq"]), store_id), []
+    signed = anchors_under(entries, int(status["head"]["seq"]), store_id)
+    newest = anchors_under(entries, len(entries) - 1, store_id)
+    if newest is not None and newest != signed:
+        # CR-0070 clause 4: the owner checkpoints the head that holds the PREVIOUS generation's archive before each
+        # resume; a later archive of this store in the unsigned tail would leave that generation unwitnessed
+        return None, [f"ANCHOR_NOT_CHECKPOINTED: an archive of store {store_id!r} (anchor generation "
+                      f"{newest.get('generation')}) lies after the owner's signed head; the owner checkpoints the "
+                      "current chain head before this resume"]
+    return signed, []

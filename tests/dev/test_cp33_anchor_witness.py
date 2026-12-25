@@ -8,7 +8,8 @@ resume compares the local anchor with the latest summary under the signed head (
 and refuses a store behind it.
 
 Probes: an honest resume passes; a coherent rollback of store + anchor + witness (all three restored from an older
-copy, locally VALID) is refused; a diverged inventory at the same generation, a foreign store, no checkpointed archive
+copy, locally VALID) is refused; an archive of the store after the signed head refuses the resume until the owner
+checkpoints it; a diverged inventory at the same generation, a foreign store, no checkpointed archive
 (none, or only after the signed head) and an invalid anchor are refused; a malformed summary is never archived.
 Synthetic keys under tmp_path only; no runner key, no model call."""
 from __future__ import annotations
@@ -88,7 +89,7 @@ def test_a_coherent_rollback_of_store_anchor_and_witness_is_refused_by_the_owner
     assert len(probs) == 1 and probs[0].startswith("ANCHOR_ROLLBACK"), probs
 
 
-def test_only_archives_inside_the_signed_prefix_count(run, owner):
+def test_an_archive_after_the_signed_head_is_never_trusted_and_needs_a_new_checkpoint(run, owner):
     root = run.tmp / "archive"
     _bootstrap(root, owner)
     first = {"store_id": "asmh-trial:resv", "generation": 3, "digest": "sha256:" + "a" * 64}
@@ -97,8 +98,10 @@ def test_only_archives_inside_the_signed_prefix_count(run, owner):
     owner.checkpoint(root, max_tail=4)
     _archive(root, "g7", later)                        # after the signed head: protected by the runner key only
     cp, probs = _checkpointed(root, "asmh-trial:resv", owner)
-    assert probs == [] and cp == first
+    assert cp is None and len(probs) == 1 and probs[0].startswith("ANCHOR_NOT_CHECKPOINTED"), probs
     assert _checkpointed(root, "asmh-trial:other", owner) == (None, [])
+    owner.checkpoint(root)                             # the owner signs the head that holds g7
+    assert _checkpointed(root, "asmh-trial:resv", owner) == (later, [])
 
 
 def test_no_checkpoint_no_anchor_diverged_and_foreign_are_refused(run, owner, monkeypatch):
