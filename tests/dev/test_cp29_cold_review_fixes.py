@@ -63,8 +63,8 @@ from asmh.core.api import Conflict, PolicyDenied, Unavailable, new_id, record_di
 from asmh.policy.api import RELEASE_SCOPE, PolicyEngine, settled_decision_id
 from tests.dev.test_cp26_pol08_suspension import ALLOWED
 from tests.dev.test_cp28_profile_fail_closed import _use_profile
-from tests.dev.test_cp29_durable_late_settlement import (DEADLINE, LATE_S, Paced, _row, _tamper, assert_superseded,
-                                                         body_for, executed, full, probe, quiesce, records,
+from tests.dev.test_cp29_durable_late_settlement import (DEADLINE, LATE_S, Paced, _row, _tamper, allowed,
+                                                         assert_superseded, body_for, executed, full, probe, quiesce, records,
                                                          restarted, rk, send, world)
 
 WINDOW_PAST_S = 0.3             # past the server's answer window (0.2 s + 0.02 s from the first receipt) and K1's 250 ms
@@ -447,35 +447,33 @@ def test_trust_anchor_answer_window(tmp_path, base_registry, probe_case):
     key): none hands out the ALLOW. Altering BOTH anchors together with their digests is the named residual (a
     store writer), not probed as corrected."""
     w, _ = world(tmp_path, base_registry)
-    earlier = send(w, "k-earlier")
-    r = send(w, "k-anchor")
-    assert earlier.body["decision"] == r.body["decision"] == "ALLOW"
-    did = settled_decision_id(rk(w, "k-anchor"))
-    digest, resp = _reply_row(w, "k-anchor")
+    (k_earlier, _), (k_anchor, _) = allowed(w, "k-earlier"), allowed(w, "k-anchor")
+    did = settled_decision_id(rk(w, k_anchor))
+    digest, resp = _reply_row(w, k_anchor)
     resp = json.loads(resp)
     scope = f"b2:{w.run}:permission"
     if probe_case == "absent":
         resp.pop("answer_by", None)
-        _rewrite(w, scope, full("k-anchor"), resp, digest)
+        _rewrite(w, scope, full(k_anchor), resp, digest)
     elif probe_case == "empty":
         resp["answer_by"] = None
-        _rewrite(w, scope, full("k-anchor"), resp, digest)
+        _rewrite(w, scope, full(k_anchor), resp, digest)
     elif probe_case == "older_copy":
-        old_digest, old = _reply_row(w, "k-earlier")
-        _rewrite(w, scope, full("k-anchor"), json.loads(old), old_digest)
+        old_digest, old = _reply_row(w, k_earlier)
+        _rewrite(w, scope, full(k_anchor), json.loads(old), old_digest)
     elif probe_case == "altered_with_metadata":
         resp["answer_by"] = time.time() + 86400                       # the reply's own fields, consistently
         resp["body"] = dict(resp["body"])
-        _rewrite(w, scope, full("k-anchor"), resp, digest)
+        _rewrite(w, scope, full(k_anchor), resp, digest)
     elif probe_case in ("alternate_path", "alternate_root"):
         fact = thaw(json.loads(_row(w.tmp / "plane.db", RELEASE_SCOPE, did)[3]))
         fact["deadline_at"] = time.time() + 86400
         if probe_case == "alternate_path":
             _rewrite(w, f"b2:{w.run}:permission:release", did, fact)
         else:
-            _rewrite(w, RELEASE_SCOPE, rk(w, "k-anchor"), fact)
+            _rewrite(w, RELEASE_SCOPE, rk(w, k_anchor), fact)
     time.sleep(WINDOW_PAST_S)
-    again = send(w, "k-anchor")
+    again = send(w, k_anchor)
     assert executed(again) == 0, (probe_case, again)  # AT-NFR-PF-01: NEGATIVE answer-window-anchor-probe-no-allow
 
 
@@ -484,19 +482,18 @@ def test_trust_anchor_one_anchor_altered_alone_is_not_enough(tmp_path, base_regi
     release fact unchanged), then the release fact's deadline_at pushed ahead with its digest (the reply unchanged):
     each alone hands out nothing past the window."""
     w, _ = world(tmp_path, base_registry)
-    r1, r2 = send(w, "k-one"), send(w, "k-two")
-    assert r1.body["decision"] == r2.body["decision"] == "ALLOW"
+    (one, _), (two, _) = allowed(w, "k-one"), allowed(w, "k-two")
     scope = f"b2:{w.run}:permission"
-    digest, resp = _reply_row(w, "k-one")
+    digest, resp = _reply_row(w, one)
     resp = json.loads(resp)
     resp["answer_by"] = time.time() + 86400
-    _rewrite(w, scope, full("k-one"), resp, digest)
-    did = settled_decision_id(rk(w, "k-two"))
+    _rewrite(w, scope, full(one), resp, digest)
+    did = settled_decision_id(rk(w, two))
     fact = thaw(json.loads(_row(w.tmp / "plane.db", RELEASE_SCOPE, did)[3]))
     fact["deadline_at"] = time.time() + 86400
     _rewrite(w, RELEASE_SCOPE, did, fact)
     time.sleep(WINDOW_PAST_S)
-    assert refused(send(w, "k-one")) and refused(send(w, "k-two"))
+    assert refused(send(w, one)) and refused(send(w, two))
 
 
 # ==================================================================== P2-2: K2 lifecycle transitions, profile broken

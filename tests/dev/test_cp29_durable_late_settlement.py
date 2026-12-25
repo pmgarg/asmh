@@ -156,8 +156,7 @@ def world(tmp_path, registry) -> tuple[Run, Paced]:
         body = r.body
         if body.get("decision") == "ALLOW":
             break
-        assert (r.status == 503 and "decision" not in body) or (
-            body.get("decision") == "DENY" and list(body.get("reasons") or [])[:1] == ["fail_closed"]), (r.status, body)
+        assert fail_closed(r), (r.status, body)
     assert body.get("decision") == "ALLOW", body
     eng = w.p.cp.policy_engine
     paced = Paced(eng.store)
@@ -185,6 +184,23 @@ def send(w: Run, key: str, call=ALLOWED, *, p: Any = None, b2: Any = None):
     """One delivery of the permission request `key` (the runtime re-sends a request with the SAME key)."""
     return (b2 or w.b2).handle("permission", w.run, token=w.bearer, idempotency_key=full(key),
                                body=body_for(w, key, call, p))
+
+
+def fail_closed(r) -> bool:
+    """The platform's own outcome of a missed deadline: 503 with no decision, or its fail-closed DENY. Never an ALLOW."""
+    return (r.status == 503 and "decision" not in r.body) or (
+        r.body.get("decision") == "DENY" and list(r.body.get("reasons") or [])[:1] == ["fail_closed"])
+
+
+def allowed(w: Run, name: str) -> tuple[str, Any]:
+    """(key, answer) of a request that was answered ALLOW in time: the starting point of a test about something else. On a busy
+    machine an answer can end past its deadline; what is asked again is then a NEW request (the late one stays refused), twice at most."""
+    for key in (name, f"{name}-b", f"{name}-c"):
+        r = send(w, key)
+        if r.status == 200 and r.body.get("decision") == "ALLOW":
+            return key, r
+        assert fail_closed(r), (r.status, r.body)
+    raise AssertionError(f"no request of {name} was answered in time")
 
 
 def restarted(w: Run, registry) -> tuple[Any, Any]:
@@ -562,8 +578,7 @@ def test_trust_anchor_the_release_fact(tmp_path, base_registry, probe_case):
     db = w.tmp / "plane.db"
     reply_store = Paced(w.b2._store)
     w.b2._store = reply_store
-    assert send(w, "k-earlier").body["decision"] == "ALLOW"          # an earlier request's genuine release
-    did0 = settled_decision_id(rk(w, "k-earlier"))
+    did0 = settled_decision_id(rk(w, allowed(w, "k-earlier")[0]))      # an earlier request's genuine release
     if probe_case in ("altered_with_metadata", "alternate_path", "alternate_root"):
         paced.crash_after_decided, key = True, "k-unreleased"         # a late record its dead writer never resolved
         paced.decided_commit.append(LATE_S)
