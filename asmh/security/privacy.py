@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable, Mapping
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap, aes_key_wrap
 
-from asmh.core.api import NotFound, PolicyDenied, ValidationError, canonical_json, new_id
+from asmh.core.api import NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json, new_id
 from asmh.security.dsse import IN_TOTO_PAYLOAD_TYPE
 
 DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
@@ -60,8 +60,8 @@ def content_kid(key: bytes) -> str:
     return "pck-" + hashlib.sha256(b"asmh-project-content-key-id-v1\0" + key).hexdigest()[:32]
 
 
-def _db(path: str | os.PathLike, *, secure_delete: bool = False) -> sqlite3.Connection:
-    c = sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False)
+def _db(path: str | os.PathLike, *, secure_delete: bool = False) -> SharedConnection:
+    c = SharedConnection(sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False))
     if secure_delete:
         # cp22 Fpolicy-04 (a): deleted content is overwritten with zeros in the database file (no destroyed key
         # left in a free page or cell), and the file is not in WAL mode, so no old page image of a destroyed key
@@ -702,15 +702,10 @@ class ProtectedStore:
                           for o in outcomes if o.get("digest")] or [{"name": proof["proof_id"],
                                                                      "digest": {"sha256": "0" * 64}}]}
         env = signer.sign(LIFECYCLE, canonical_json(st), IN_TOTO_PAYLOAD_TYPE)
-        self._c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._c.transaction():
             self._c.execute("INSERT INTO proof VALUES (?,?,?)", (proof["proof_id"], project_id, json.dumps(env)))
             self._c.execute("INSERT INTO proof_body VALUES (?,?)", (proof["proof_id"], json.dumps(proof)))
             self._c.execute("DELETE FROM pending WHERE id=?", (proof_id,))
-            self._c.execute("COMMIT")
-        except BaseException:
-            self._c.execute("ROLLBACK")
-            raise
         self.log({"event": "deletion.completed", "project_id": project_id, "proof_id": proof["proof_id"],
                   "records": len(outcomes)})
         return {"proof": proof, "envelope": env}
@@ -761,14 +756,9 @@ class ProtectedStore:
         st = {"_type": STATEMENT_TYPE, "predicateType": DELETION_PREDICATE, "predicate": proof,
               "subject": [{"name": f"project:{project_id}", "digest": {"sha256": digest}}]}
         env = signer.sign(LIFECYCLE, canonical_json(st), IN_TOTO_PAYLOAD_TYPE)
-        self._c.execute("BEGIN IMMEDIATE")
-        try:
+        with self._c.transaction():
             self._c.execute("INSERT INTO proof VALUES (?,?,?)", (proof_id, project_id, json.dumps(env)))
             self._c.execute("INSERT INTO proof_body VALUES (?,?)", (proof_id, json.dumps(proof)))
-            self._c.execute("COMMIT")
-        except BaseException:
-            self._c.execute("ROLLBACK")
-            raise
         return {"proof": proof, "envelope": env}
 
     def mark_project_shredded(self, project_id: str) -> int:
