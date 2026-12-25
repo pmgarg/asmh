@@ -26,10 +26,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import tempfile
 import time
 from pathlib import Path
 
+from asmh.core.api import workdirs
 from asmh.verify.microvm import FirecrackerExecutor, sha256_file
 from asmh.verify.service import parse_junit
 
@@ -52,7 +52,6 @@ import os
 import socket
 
 import pytest
-from asmh.core.api import workdirs
 
 SIGNER = ("/run/asmh/signer.sock", "/run/asmh/signer/signer.sock", "/srv/asmh/signer/signer.sock", "/run/asmh/kms.sock")
 

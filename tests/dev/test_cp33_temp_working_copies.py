@@ -164,3 +164,25 @@ def test_every_sandbox_probe_passes_its_sandbox_only_strings(tmp_path):
     for probe in (C.probe_secret_isolation, C.probe_fs_confinement):
         probe(t, tmp_path)
     assert len(t.argvs) >= 2
+
+
+def test_every_module_that_uses_workdirs_imports_it_and_no_embedded_program_does():
+    """kvm-verify-executor 51792928879 (7108dc3e): the import was inserted inside microvm_selftest's in-guest PROBE program
+    (a string), so the module itself never bound `workdirs` (NameError) and the guest program would import asmh. Every
+    asmh module that calls workdirs binds it at import, and no string constant in asmh/ carries the import."""
+    import ast
+    bad = []
+    for f in sorted((ROOT / "asmh").rglob("*.py")):
+        src = f.read_text(encoding="utf-8")
+        if "workdirs." not in src or f.name == "workdirs.py":
+            continue
+        tree = ast.parse(src)
+        bound = {a.asname or a.name.split(".")[-1] for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                 for a in n.names}
+        uses = any(isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "workdirs"
+                   for n in ast.walk(tree))
+        if uses and "workdirs" not in bound:
+            bad.append(f"{f.relative_to(ROOT)}: uses workdirs without importing it")
+        bad += [f"{f.relative_to(ROOT)}: an embedded program imports workdirs" for n in ast.walk(tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) and "import workdirs" in n.value]
+    assert not bad, bad
