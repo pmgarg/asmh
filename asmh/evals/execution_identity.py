@@ -69,10 +69,10 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import types
 from pathlib import Path
 from typing import Any, Iterable, Mapping
-from asmh.core.api import workdirs
 
 EXECUTION_FORMAT = "asmh-execution-identity/1"
 INTERPRETER_FORMAT = "asmh-interpreter-identity/1"
@@ -893,12 +893,30 @@ def verified_identity() -> tuple[dict, dict] | None:
     return _VERIFIED
 
 
+def _owned_tempdir(what: str) -> Path:
+    """asmh.core.workdirs.make for this module, which must stay standard-library only (tools/execution_gate.py imports
+    it before any dependency is trusted, under -I -S, so it cannot import asmh.core.api): the same name, with the owner
+    process (pid and start time, hex) in it, and the same removal when this process exits. The data-protection check
+    (asmh.core.workdirs.leftovers) then knows it as the working directory of a running process."""
+    import atexit
+    import shutil
+    try:
+        stat = Path(f"/proc/{os.getpid()}/stat").read_text()
+        start = int(stat[stat.rindex(")") + 2:].split()[19])
+    except (OSError, ValueError, IndexError):
+        start = 0
+    d = Path(tempfile.mkdtemp(prefix=f"asmh-{what}-p{os.getpid():x}s{start:x}-"))
+    pid = os.getpid()
+    atexit.register(lambda: os.getpid() == pid and shutil.rmtree(d, ignore_errors=True))
+    return d
+
+
 def isolate_bytecode() -> Path:
     """After the identity check: every later import of this process (and of the Python processes it starts) reads
     and writes bytecode only in a fresh private cache, so no ``__pycache__`` file in the checkout, the environment or
     the standard library is read from now on."""
     global _ISOLATED
-    d = Path(workdirs.make("pyc"))
+    d = _owned_tempdir("pyc")
     os.chmod(d, 0o700)
     sys.pycache_prefix = str(d)
     sys.dont_write_bytecode = True                  # cp23 fix wave 2 (P2-EVALS-01): -B for this process ...

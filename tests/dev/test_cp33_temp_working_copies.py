@@ -108,7 +108,10 @@ def test_the_plane_components_create_no_unmarked_working_directory():
         for n in ast.walk(ast.parse(f.read_text("utf-8"))):
             if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(("mkdtemp", "TemporaryDirectory")):
                 pre = next((k.value for k in n.keywords if k.arg == "prefix"), None)
-                if pre is not None and ast.unparse(pre).lstrip("f").strip("'\"").startswith("asmh-"):
+                text = ast.unparse(pre).lstrip("f").strip("'\"") if pre is not None else ""
+                # a prefix that carries its owner process (pid and start time) is marked: execution_identity's own,
+                # which stays standard-library only (see the last test)
+                if text.startswith("asmh-") and not ("-p{os.getpid():x}s{" in text):
                     bad.append(f"{f.relative_to(ROOT)}:{n.lineno}")
     assert bad == [], bad
 
@@ -119,3 +122,16 @@ def test_the_paid_driver_deletes_leftovers_before_the_check_and_reports_them():
     body = ast.unparse(fn)
     assert body.index("workdirs.sweep(") < body.index("compose_data_protection(")
     assert "report['temp_leftovers_deleted']" in body and "DATA_PROTECTION_ENV" in body
+
+
+def test_the_execution_gate_s_bytecode_cache_is_a_marked_working_directory_of_its_process(tmp_path):
+    """asmh.evals.execution_identity stays standard-library only (the $0 gate imports it under -I -S): its own bytecode
+    cache carries the same owner marking, so the check knows it as live while the process runs, and it is removed at
+    the process's exit."""
+    made = subprocess.run([sys.executable, "-c", "import sys, os, tempfile; sys.path.insert(0, sys.argv[1]);"
+                           "tempfile.tempdir = sys.argv[2];"
+                           "from asmh.evals import execution_identity as E; from asmh.core import workdirs;"
+                           "d = E._owned_tempdir('pyc'); print(d); print(workdirs.leftovers(sys.argv[2]))",
+                           str(ROOT), str(tmp_path)], capture_output=True, text=True, check=True, timeout=60).stdout.split("\n")
+    assert Path(made[0]).name.startswith("asmh-pyc-p") and made[1] == "[]"
+    assert not Path(made[0]).exists() and workdirs.leftovers(tmp_path) == []
