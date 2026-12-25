@@ -1056,11 +1056,19 @@ def _plane_report(report: dict, p, op, log_anchor=None) -> None:
         # CR-0070: the archive's inventory entry fixes this store's anchor generation under the owner's checkpoint
         anchor = log_anchor_summary(log_anchor) if log_anchor is not None else None
         report["log_anchor"] = anchor
-        arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
-                             of(p.prj) if of is not None else None, CONTROLLER,
-                             evidence_store=ev_of(p.prj) if ev_of is not None else None, log_anchor=anchor)
-        report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
-            else arch.name
+        if getattr(p.store, "content_cipher", None) is not None and anchor is not None:
+            # CR-0071: under per-project encryption the run's content is never archived (Fcold-05); only its log
+            # anchor goes into the inventory, so the owner's checkpoint still witnesses it for a resume (CR-0070)
+            from asmh.evals.run_archive import write_log_anchor_entry
+            seq = write_log_anchor_entry(root, os.environ.get("GITHUB_RUN_ID", "local"), anchor)
+            report["run_archive"] = (f"ANCHOR ONLY (CR-0071): inventory entry {seq}; the run's content is under "
+                                     "per-project encryption and is not archived")
+        else:
+            arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
+                                 of(p.prj) if of is not None else None, CONTROLLER,
+                                 evidence_store=ev_of(p.prj) if ev_of is not None else None, log_anchor=anchor)
+            report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
+                else arch.name
     except Exception as exc:          # the archive never hides the run's own outcome or spend
         report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
 
