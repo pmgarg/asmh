@@ -7,8 +7,7 @@
  ],
  "bad_holds": [],
  "classes": {
-  "BLOCKED_ON_OWNER": 1,
-  "CANDIDATE_READY": 93,
+  "CANDIDATE_READY": 94,
   "INCOMPLETE": 7,
   "UNVERIFIED": 4
  },
@@ -4682,10 +4681,17 @@
    "implementation": [
     "asmh/verify/recovery.py",
     "asmh/verify/recovery_qualification.py",
-    "asmh/verify/run_failures.py"
+    "asmh/verify/run_failures.py",
+    "asmh/verify/failure_route.py"
    ],
    "production_path": [
-    "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']"
+    "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']",
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced",
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recovery_table",
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_a_confident_calibrated_label_is_not_unknown_on_the_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_every_failed_evidence_record_has_the_diagnosis_of_its_failure_on_the_composed_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_low_or_malformed_confidence_yields_unknown_on_the_plane"
    ],
    "tests": [
     "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
@@ -4703,22 +4709,23 @@
     "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops",
     "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recovery_table",
     "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
-    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced"
+    "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_every_failed_evidence_record_has_the_diagnosis_of_its_failure_on_the_composed_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_low_or_malformed_confidence_yields_unknown_on_the_plane",
+    "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_a_confident_calibrated_label_is_not_unknown_on_the_plane"
    ],
-   "evidence_scope": null,
-   "ledger_status": "IN_PROGRESS",
+   "evidence_scope": "INTEGRATED",
+   "ledger_status": "CANDIDATE_READY",
    "builder_holds": [],
    "candidate": {
     "branch": "phase1/ws-d-batch-04",
-    "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
+    "commit": "7252da4258dd0072a48aa11c752b1279a649313c",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/51665541224"
    },
    "open_integration": [],
    "limitations": null,
-   "class": "BLOCKED_ON_OWNER",
-   "class_reasons": [
-    "incomplete; the ledger records blocked_on OWNER"
-   ],
+   "class": "CANDIDATE_READY",
+   "class_reasons": [],
    "evidence_kinds": {
     "COMPONENT": [
      "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced",
@@ -4726,6 +4733,9 @@
      "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
      "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed",
      "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops",
+     "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_a_confident_calibrated_label_is_not_unknown_on_the_plane",
+     "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_every_failed_evidence_record_has_the_diagnosis_of_its_failure_on_the_composed_plane",
+     "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_low_or_malformed_confidence_yields_unknown_on_the_plane",
      "tests/dev/test_s195_recovery_qualification.py::test_a_tampered_or_empty_corpus_is_refused",
      "tests/dev/test_s195_recovery_qualification.py::test_cases_are_every_recorded_diagnosis_from_the_event_log_and_classify_reproduces_production",
      "tests/dev/test_s195_recovery_qualification.py::test_the_packet_is_blind_and_only_a_human_labels_with_a_known_class",
@@ -4739,7 +4749,13 @@
      "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis"
     ],
     "COMPOSED": [
-     "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']"
+     "['tests/dev/test_verify_lifecycle.py::test_s1_9_10_unknown_rediagnosis_limit_is_persisted_and_escalates', 'tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']",
+     "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced",
+     "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recovery_table",
+     "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
+     "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_a_confident_calibrated_label_is_not_unknown_on_the_plane",
+     "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_every_failed_evidence_record_has_the_diagnosis_of_its_failure_on_the_composed_plane",
+     "tests/dev/test_cp32_vr08_diagnosis.py::test_at_fr_vr_08_low_or_malformed_confidence_yields_unknown_on_the_plane"
     ]
    },
    "evidence_readiness": "COMPOSED_EVIDENCED"
