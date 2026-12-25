@@ -43,7 +43,9 @@ SCRIPTED_MODEL = "scripted-double"
 # AWAITING_HUMAN at the first one, so no checkpoint, resume reservation or merge is needed per review. If the wait is
 # used up the generation suspends as before (a resume then continues it). Durable: counted over all generations.
 HUMAN_WAIT_S = 3600.0
-CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "wall_limit_s": 1500.0 + HUMAN_WAIT_S, "human_wait_s": HUMAN_WAIT_S}
+POLL_S = 10.0       # every poll uses one of the trial's 1500 rounds: the whole wall time stays well below it
+CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "wall_limit_s": 1500.0 + HUMAN_WAIT_S, "human_wait_s": HUMAN_WAIT_S,
+                  "poll_s": POLL_S}
 
 
 def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> TR.Environment:  # noqa: F811
