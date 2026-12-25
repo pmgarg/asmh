@@ -61,7 +61,8 @@ def test_the_paired_simdjson_extension_task(producer, verifier, policy_trust, si
             "pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs, "image": P.AGENT_IMAGE},
             "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
         policy_bundle=(policy_trust, signed_base), monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
-        environment=lambda variant: K._environment(variant, artefacts, rootfs, P.AGENT_IMAGE), process={"github_run": os.environ.get("GITHUB_RUN_ID")})
+        environment=lambda variant: K._environment(variant, artefacts, rootfs, P.AGENT_IMAGE), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
+        anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume
     out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice")}
     print(json.dumps(out, indent=1, default=str))
     if os.environ.get("ASMH_KVM_REPORT"):

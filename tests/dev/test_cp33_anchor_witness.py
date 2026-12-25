@@ -132,6 +132,15 @@ def test_a_malformed_anchor_summary_is_never_archived(run, owner, bad):
         _archive(root, "bad", bad)
 
 
+@pytest.mark.parametrize("name, call", [("kvm_rm_research_slice", "S.drive"), ("kvm_rm_slice2_t2", "P.drive")])
+def test_every_other_paid_driver_composes_the_check_too(name, call):
+    """Phase 2: the research slice and the simdjson pair start the same trial; their drive() hands its arguments to drive_trial."""
+    import ast
+    tree = ast.parse((ROOT / f"tests/dev/{name}.py").read_text("utf-8"))
+    (made,) = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) == call]
+    assert [ast.unparse(k.value) for k in made.keywords if k.arg == "anchor_witness"] == ["K.owner_checkpointed_anchor_problems"]
+
+
 def test_the_paid_resume_composes_the_check_before_the_kept_store_is_opened():
     """tests/dev/kvm_real_model_trial.py: _drive passes owner_checkpointed_anchor_problems to drive_trial, and
     _open_generation runs it on a resume before the kept store, its reconciliation or any carried state is read."""

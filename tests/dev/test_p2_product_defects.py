@@ -355,6 +355,9 @@ def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_
         with pytest.raises(err):
             d.withdraw(sid, who, reason=why)
     assert sid in d.phase2._replays(p.prj, set(), gone, TPV.SIM_MANIFEST)
+    handle, store = d.phase2.suite(p.prj).entries[sid].handle, p.protected_store(p.prj)      # a changed requirement retires no scenario
+    assert handle not in store.requirement_superseded({"kind": "service", "id": "asmh-verification-controller"}, binding(p)["criterion"].split(".")[0])
+    assert store.usable_for_pass(handle)
     w = d.withdraw(sid, RITA, reason="the button was removed on purpose")
     e = d.phase2.suite(p.prj).entries[sid]                                                 # read again from the committed record
     assert e.status == "WITHDRAWN" and e.withdrawal == w and w["by"]["id"] == RITA["id"] and w["test"] == e.handle and w["digest"] == e.scenario["digest"]

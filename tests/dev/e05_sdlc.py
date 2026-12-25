@@ -748,6 +748,7 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                                             for x in svs]
                 assert svs and svs[-1]["outcome"] == "PASS" and svs[-1]["level2_criteria"], g["system_verification"]
                 g["baseline"] = {k: gb.get(k) for k in ("sequence", "commit", "verified_commit")}
+                g["source_provenance"] = _source_provenance(p)
                 green = {"baseline": gb, "deps": _deps_of(p.product_repo, gb["commit"])}
                 # F13: the delivered product declares one admitted dependency (its closure), admitted by B's
                 # controller in product scope, and the merge boundary rechecked the merge tree's admissions
@@ -971,3 +972,30 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
     finally:
         E05Runtime.stop = E05Runtime.observe = E05Runtime.registry = None
         reg.close()
+
+def _source_provenance(p) -> dict:
+    """NFR-SE-09, phase 1 part (AT-NFR-SE-09: "a merge on a protected branch without the controller's source provenance
+    record is refused"), on this composed plane and its real product repository: every move of the protected main
+    branch carries the integration controller's source provenance record (written by the controller's own event),
+    the current head is one of them, and a move of main WITHOUT a record (a commit on the head with the same tree) is
+    refused by the protected-branch guard with the branch unchanged."""
+    from asmh.core.api import PolicyDenied
+    from asmh.sched.integration.githost import GitHost
+    from asmh.security.source_track import RECORD, guarded_update
+    host = GitHost(p.product_repo)
+    track = p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product", protected={"main"}).source
+    head = host.head("main")
+    recs = [thaw(r.data) for r in p.listing(f"record:{RECORD}")]
+    main = [r for r in recs if r.get("repo") == "asmh-product" and r.get("branch") == "main"]
+    by_controller = [track.log.recorded_by_controller(r) for r in main]
+    assert main and head in {r["new"] for r in main} and all(by_controller), (head, main)
+    rogue = host.commit_tree(host.tree_of(head), [head], "a move of main without source provenance\n")
+    refused = None
+    try:
+        guarded_update(track.guard, host.update_branch, repo="asmh-product", branch="main", new=rogue,
+                       expected_old=head)
+    except PolicyDenied as e:
+        refused = str(e)
+    assert refused and "no source provenance record" in refused and host.head("main") == head, refused
+    return {"merges_recorded": len(main), "head_recorded": True, "recorded_by_controller": all(by_controller),
+            "unrecorded_move": "REFUSED", "reason": refused[:200]}

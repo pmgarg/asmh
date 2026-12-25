@@ -75,7 +75,8 @@ def test_the_research_to_code_slice(producer, verifier, policy_trust, signed_bas
         plane=lambda allowance, trial_budget, gateways: {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
                                                          "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
         policy_bundle=(policy_trust, signed_base), monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
-        environment=lambda variant: K._environment(variant, artefacts, rootfs, pi_image), process={"github_run": os.environ.get("GITHUB_RUN_ID")})
+        environment=lambda variant: K._environment(variant, artefacts, rootfs, pi_image), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
+        anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume
     out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice"),
            "open": S.SA.slice_problems(archive) if archive else None}
     print(json.dumps(out, indent=1, default=str))
