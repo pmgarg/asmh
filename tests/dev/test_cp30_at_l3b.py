@@ -279,7 +279,11 @@ def test_at_fr_dt_03_the_planes_artifact_and_evidence_stores_refuse_every_overwr
         arts.overwrite(digest, b"def add(a, b):\n    return a - b\n")
     path = tmp / "artifacts" / pid / digest[7:9] / digest[7:]
     path.chmod(0o600)
-    path.write_bytes(path.read_bytes()[:-1] + b"\x00")
+    stored = path.read_bytes()
+    # the stored bytes are ciphertext under a fresh nonce: the last byte is random, so a fixed replacement byte left
+    # the file unchanged once in 256 runs (CI 51746430129); flipping a bit always changes it
+    path.write_bytes(stored[:-1] + bytes([stored[-1] ^ 0x01]))
+    assert path.read_bytes() != stored
     with pytest.raises((Conflict, SealRefused)):  # AT-FR-DT-03: NEGATIVE artifact-overwritten-on-disk-never-served
         arts.get(digest)
     verifier = EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signing.public_keys()))
