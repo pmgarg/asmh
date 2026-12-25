@@ -103,7 +103,7 @@ def test_the_bundle_in_force_replaces_the_older_one_and_never_the_other_way(poli
 
 
 # ------------------------------------------------------------------ the admission policy and the first archive (decision 6)
-def test_the_next_admission_policy_only_adds_source_archives():
+def test_admission_policy_v5_only_adds_source_archives():
     v5 = admission_v5()
     assert {k for k in V4.keys() | v5.keys() if V4.get(k) != v5.get(k)} == {
         "policy_id", "supersedes", "amends_for", "sources", "approved_sources", "source_archives", "policy_versions"}
@@ -112,23 +112,20 @@ def test_the_next_admission_policy_only_adds_source_archives():
     assert v5["supersedes"] == V4["policy_id"]
 
 
-def test_the_next_admission_policy_counts_only_once_the_register_names_it(monkeypatch, tmp_path):
+def test_admission_policy_v5_counts_only_as_the_register_names_it(monkeypatch, tmp_path):
     v5 = admission_v5()
-    with pytest.raises(PolicyDenied):
-        A.verified_policy(v5)                                                                       # not in force today
+    assert A.verified_policy(v5) == v5                                                              # in force: the owner's answer A1
     reg = json.loads((ROOT / "asmh/core/contracts/approved-policies.json").read_text())
-    entry = json.loads((PROPOSED / "asmh-dependency-admission-v5.register-entry.json").read_text())
-    assert entry["digest"] == record_digest(v5) and entry["approved_by"] is None and entry["decision_ref"] is None
-    for p in reg["policies"]:
-        if p["policy_id"] == V4["policy_id"]:
-            p.update(status="SUPERSEDED", superseded_by=v5["policy_id"])
-    reg["policies"].append(entry)
+    entry = next(p for p in reg["policies"] if p["policy_id"] == v5["policy_id"])
+    was = {k: entry[k] for k in ("approved_by", "decision_ref")}
+    assert entry["digest"] == record_digest(v5) and "2026-12-25" in was["decision_ref"] and "A1" in was["decision_ref"]
+    entry.update(approved_by=None, decision_ref=None)
     (tmp_path / "contracts").mkdir()
     (tmp_path / "contracts/approved-policies.json").write_text(json.dumps(reg))
     monkeypatch.setattr(A.resources, "files", lambda _pkg: tmp_path)
-    with pytest.raises(PolicyDenied, match="names no owner decision"):                              # the entry as drafted, not yet approved
+    with pytest.raises(PolicyDenied, match="names no owner decision"):                              # an entry nobody approved
         A.verified_policy(v5)
-    entry.update(approved_by="TEST owner", decision_ref="TEST")
+    entry.update(was)
     (tmp_path / "contracts/approved-policies.json").write_text(json.dumps(reg))
     assert A.verified_policy(v5) == v5
     for bad in (V4, {**v5, "source_archives": {**v5["source_archives"], "decided_by": "reviewer"}}):

@@ -29,7 +29,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("pins", nargs="+")
     a = ap.parse_args(argv)
-    doc = verified_policy(json.loads((ROOT / "governance/policies/asmh-dependency-admission-v4.json").read_text()))
+    doc = verified_policy(json.loads((ROOT / "governance/policies/asmh-dependency-admission-v5.json").read_text()))
     org = OrgContext(approved_registries={"pypi": frozenset({PYPI_ORG.registry})},
                      registry_sources={"pypi": {PYPI_ORG.registry: PYPI_ORG}})
     reg = PypiRegistry(PYPI_ORG)

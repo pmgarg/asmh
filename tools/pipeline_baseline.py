@@ -93,7 +93,7 @@ def baseline_config(upstream_host: str) -> dict:
         "gates.non_waivable_items": ["REQ-1", "REQ-2", "ARC-2", "FUN-1", "FUN-2", "APV-1", "APV-2", "SEC-1", "SEC-2",
                                      "SUP-1", "SUP-2", "CMP-1", "OPS-1", "APV-3"],
         "provenance.trust_policy": _policy("governance/policies/asmh-trust-policy-v3.json"),
-        "dependencies.admission_policy": _policy("governance/policies/asmh-dependency-admission-v4.json"),
+        "dependencies.admission_policy": _policy("governance/policies/asmh-dependency-admission-v5.json"),
     }
 
 

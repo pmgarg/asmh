@@ -60,8 +60,8 @@ def copy_old(dest: Path) -> Path:
 
 
 def admission_v5() -> dict:
-    """The PROPOSED next admission policy (CR-0057); not in the approved-policy register."""
-    return json.loads((PROPOSED / "asmh-dependency-admission-v5.json").read_text())
+    """The admission policy in force (CR-0057)."""
+    return json.loads((ROOT / "governance/policies/asmh-dependency-admission-v5.json").read_text())
 
 
 def sign(bundle: Path, keys, author="alice", reviewer="sam"):

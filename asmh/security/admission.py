@@ -1,4 +1,4 @@
-"""Dependency admission (S1.13.5; FR-RL-01; LLD C19.5; owner-approved policy asmh-dependency-admission-v4).
+"""Dependency admission (S1.13.5; FR-RL-01; LLD C19.5; owner-approved policy asmh-dependency-admission-v5).
 
 Deterministic and pure over FACTS the controller fetched itself from approved sources (never from the agent's
 proposal). Decision order DENY > ASK > ALLOW; every rule id is the policy's (deny: NONEXISTENT, UNAPPROVED_SOURCE,

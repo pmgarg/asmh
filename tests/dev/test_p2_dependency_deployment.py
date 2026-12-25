@@ -1,7 +1,7 @@
 """FR-RL-01 and owner decision 6 (S2.7.4) through the deployment's own composition root: asmh.evals.deployment.production_verification_plane_of
 composes the dependency and source archive controllers of a trial project from the deployment's file, without a caller building either.
 
-TRUST: the approved-policy register of the package (here with the entry the owner still has to approve, added by the test), the signed
+TRUST: the approved-policy register of the package (with version 5, the owner's answer A1 of 2026-12-25), the signed
 bundle in force (synthetic keys) and the owner's approval of the exact archive. The deployment's file is the runner's; it grants nothing.
 Probes: ABSENT (no file, no bundle, no owner decision), EMPTY, OLDER (policy version 4, the bundle before CR-0057), ALTERED (a policy document
 that is not the registered one, a register entry nobody approved, a wrong pin), ALTERNATE PATH (a file in the checkout, phase 1, another project).
@@ -24,7 +24,6 @@ from asmh.sched.integration.githost import GitHost
 from tests.dev import test_integration_flow as IF
 from tests.dev import test_p2_native_trial as T
 from tests.dev.discovery_world import ROOT
-from tests.dev.policy_fixtures import PROPOSED
 from tests.dev.repo_fixture import git, make_repo
 from tests.dev.test_at_production_root import _register
 from tests.dev.test_dep_controller import SOURCE, Registry as Pypi
@@ -37,19 +36,19 @@ from tests.dev.test_p2_native_trial import library  # noqa: F401 (fixture)
 from tests.dev.test_p2_source_archives import REPO, host  # noqa: F401 (fixtures)
 from tests.dev.test_p2_source_archives_composed import FILES
 
-V5 = PROPOSED / "asmh-dependency-admission-v5.json"
+V5 = ROOT / "governance/policies/asmh-dependency-admission-v5.json"
 V4 = ROOT / "governance/policies/asmh-dependency-admission-v4.json"
 
 
 @pytest.fixture
 def approve(monkeypatch):
-    """The owner's step: version 5 becomes the ACTIVE entry of the register (``**edit`` changes the entry)."""
+    """Another register: ``**edit`` changes its ACTIVE entry; ``older`` is the one before version 5 was approved."""
     real = json.loads(admission.resources.files("asmh.core").joinpath("contracts/approved-policies.json").read_text())
 
-    def make(**edit):
-        entry = json.loads((PROPOSED / "asmh-dependency-admission-v5.register-entry.json").read_text())
-        entry.update({"approved_by": "TEST owner", "decision_ref": "TEST"} | edit)
-        reg = {"policies": [{**p, "status": "SUPERSEDED"} if p["key"] == admission.POLICY_KEY else p for p in real["policies"]] + [entry]}
+    def make(older=False, **edit):
+        rows = [p for p in real["policies"] if not (older and p["policy_id"] == "asmh-dependency-admission-v5")]
+        rows = [{**p, "status": "ACTIVE"} if older and p["policy_id"] == "asmh-dependency-admission-v4" else p for p in rows]
+        reg = {"policies": [{**p, **edit} if p["key"] == admission.POLICY_KEY and p["status"] == "ACTIVE" else p for p in rows]}
 
         class Files:
             files = staticmethod(lambda _pkg: Files)
@@ -100,7 +99,7 @@ def test_each_missing_piece_is_named_and_opens_nothing(world, approve, base_regi
     empty = tmp_path / "empty.json"
     empty.write_text("")
     good = config()
-    # the register as it is today: version 5 is not approved, version 4 opens packages but no archive
+    approve(older=True)                                     # version 5 is not approved, version 4 opens packages but no archive
     p = _platform(base_registry)
     st = _compose(p, good, fetchers)
     assert st.controller is st.archives is None and "must be the ACTIVE asmh-dependency-admission-v4" in st.problems[0]

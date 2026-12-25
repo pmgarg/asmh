@@ -137,13 +137,14 @@ def test_real_register_entries_are_owner_approved_and_match_their_documents(real
     entries = approved_policies()
     active = {e["key"]: e["policy_id"] for e in entries if e["status"] == "ACTIVE"}
     assert active == {"provenance.trust_policy": "asmh-trust-policy-v3",
-                      "dependencies.admission_policy": "asmh-dependency-admission-v4"}
+                      "dependencies.admission_policy": "asmh-dependency-admission-v5"}
     assert {e["policy_id"]: e["superseded_by"] for e in entries if e["status"] == "SUPERSEDED"} == {
         "asmh-trust-policy-v1": "asmh-trust-policy-v3", "asmh-dependency-admission-v1": "asmh-dependency-admission-v3",
-        "asmh-dependency-admission-v3": "asmh-dependency-admission-v4"}
+        "asmh-dependency-admission-v3": "asmh-dependency-admission-v4",
+        "asmh-dependency-admission-v4": "asmh-dependency-admission-v5"}
     assert {e["digest"] for e in entries if e["status"] == "ACTIVE"} == {
         "sha256:aab8c6b61d18039357c8264d160ad1ae26d9b92d435c0a23a6b4c73b2e6d2675",
-        "sha256:762fe1aacb56b906f2d5b0999d08e45038f57d74efbae27a498ef784128ad74c"}       # the exact approved digests
+        "sha256:199fd439438d47e00864da40f54228c69bae7584e151edbac5203ae33c46649f"}       # the exact approved digests
     assert not any("-v2" in e["policy_id"] for e in entries)                          # v2 drafts never registered
     for e in entries:
         assert e["approved_by"].startswith("Prateek") and e["decision_ref"]
