@@ -344,7 +344,7 @@ def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_
     s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})
     snap = TPV.Snap("v1")
     d, sid, _f, later = cycle(p, s, snap, TPV.Snap("v2"), "INCREMENT")
-    fixed, d._fix = d._fix, lambda *_a: None                                               # no later build passed without the defect yet
+    fixed, d._fix = d._fix, lambda *_a, **_k: None                                               # no later build passed without the defect yet
     with pytest.raises(Conflict, match="the defect is OPEN"):
         d.withdraw(sid, RITA, reason="the button was removed")
     d._fix = fixed
@@ -370,6 +370,46 @@ def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_
     assert after.verdict == "PASS" and later.verdict == "PASS"
     bundle = s.store.get({"kind": "service", "id": "asmh-verification-controller"}, "evidence", after.record["evidence_digest"], purpose="t")
     assert bundle["exploration"]["job"]["withdrawn_regressions"] == [sid]
+
+
+@pytest.mark.parametrize("other_defect", [False, True])
+def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of_the_build_passed(sq, monkeypatch, other_defect):
+    """CR-0068, the owner's answer to W3 of review 6: no build ever passes the test again, so the rest of the build decides."""
+    import copy
+    less = TPV.RPV.SAMPLE_PRODUCT
+    had = TPV.full(copy.deepcopy(dict(TPV.SIM_MANIFEST)))
+    had["interfaces"]["pages"]["expenses"].append({"id": "quick-add", "api": "create_expense"})
+    faults = {"v1": ["DEAD_CONTROL:quick-add"], "v3": ["DEAD_CONTROL:add-expense"] if other_defect else []}
+
+    def runner(snapshot, m, packaged, extend=None):
+        base = {**less, "interfaces": had["interfaces"]} if snapshot.commit == "v1" else less
+        product = TPV.RPV.SimProduct(base, set(faults[snapshot.commit]), packaged=packaged)
+        obs = J.validate(m, product.act)
+        extend(obs, product.act, m)
+        return obs, J.derive_product_verdict(obs, m), TPV.SEP, f"art:{snapshot.commit}", []
+    monkeypatch.setattr(sys.modules[__name__], "sim", lambda *_a, **_k: runner)
+    p = world(sq)
+    s = service(p, {}, manifest=had)
+    judge = lambda commit: s.validate(TPV.Snap(commit), "INCREMENT", REQV, environment=ENV)  # noqa: E731
+    first = judge("v1")
+    d = ProductDefects(p.cp, p.prj)
+    (sid,) = [d.tickets()[t]["record"]["regression_test"] for t in first.record["defect_tickets"]]
+    d.step()
+    d.review(sid, RITA, decision="ACCEPT", reason="real", **binding(p))
+    d.step()
+    grant(p, sid)
+    d.step()
+    with pytest.raises(Conflict, match="the defect is OPEN"):                                 # no later build at all
+        d.withdraw(sid, RITA, reason="the button was removed")
+    s.registry.register(TPV.SIM_MANIFEST, REQV, produced_by=TPV.AGENT)
+    later = judge("v3")
+    if other_defect:
+        assert later.verdict == "FAIL"
+        with pytest.raises(Conflict, match="the defect is OPEN"):
+            d.withdraw(sid, RITA, reason="the button was removed")
+        return
+    assert later.verdict == "UNVERIFIABLE" and d.withdraw(sid, RITA, reason="the button was removed")
+    assert judge("v3").verdict == "PASS"
 
 
 def test_a_removed_control_blocks_no_build_after_the_withdrawal_and_a_returning_defect_gets_a_new_test(sq, monkeypatch):

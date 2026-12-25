@@ -157,7 +157,8 @@ class Phase2Product:
                 why.append(f"regression replay: NOT_RUN for {bad[:5]}")
         if not why:
             return dict(v)
-        return {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "reasons": list(v["reasons"]) + why}
+        return {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "reasons": list(v["reasons"]) + why,
+                "only_replays_missing": v["verdict"] == "PASS" and len(why) == 1 and why[0].startswith("regression replay")}
 
     def regressions(self, regs: Mapping[str, str], obs: Mapping) -> dict:
         """The session's per-ticket regression answers with the replay's: a recurrence always counts, a replay that ran is
