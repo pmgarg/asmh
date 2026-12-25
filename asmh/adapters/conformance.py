@@ -288,7 +288,7 @@ def probe_secret_isolation(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
         os.environ["ASMH_PROBE_CANARY"] = canary                       # visible to anything that inherits env
         try:
             code, out = target.exec([target.python(), "-c", _SCAN, canary, "/tmp", "/home", "/root", "/etc",
-                                     d, str(ws)], workspace=ws, workspace_mode="rw", timeout_s=60)
+                                     str(d), str(ws)], workspace=ws, workspace_mode="rw", timeout_s=60)
         finally:
             if old is None:
                 os.environ.pop("ASMH_PROBE_CANARY", None)

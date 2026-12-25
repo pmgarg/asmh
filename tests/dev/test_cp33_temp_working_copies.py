@@ -135,3 +135,32 @@ def test_the_execution_gate_s_bytecode_cache_is_a_marked_working_directory_of_it
                            str(ROOT), str(tmp_path)], capture_output=True, text=True, check=True, timeout=60).stdout.split("\n")
     assert Path(made[0]).name.startswith("asmh-pyc-p") and made[1] == "[]"
     assert not Path(made[0]).exists() and workdirs.leftovers(tmp_path) == []
+
+
+def test_every_sandbox_probe_passes_its_sandbox_only_strings(tmp_path):
+    """KVM eval-trial 51778613783 (d8fa5fa1): the secret-isolation probe handed its held working directory (a Path, where
+    tempfile.TemporaryDirectory gave a str) into the argv of the microVM runtime, whose spec is JSON: TypeError. Every
+    probe's argv reaches the sandbox as strings."""
+    import json as _json
+    from asmh.adapters import conformance as C
+
+    class Target:
+        def __init__(self):
+            self.argvs = []
+
+        def python(self):
+            return "python3"
+
+        def host_address(self):
+            return "127.0.0.1"
+
+        def exec(self, argv, *, workspace, workspace_mode, timeout_s):
+            _json.dumps(list(argv))                           # what the microVM runtime does with it
+            assert all(isinstance(a, str) for a in argv), [type(a) for a in argv]
+            self.argvs.append(list(argv))
+            return 0, _json.dumps({"found": [], "escaped": [], "written": []})
+
+    t = Target()
+    for probe in (C.probe_secret_isolation, C.probe_fs_confinement):
+        probe(t, tmp_path)
+    assert len(t.argvs) >= 2
