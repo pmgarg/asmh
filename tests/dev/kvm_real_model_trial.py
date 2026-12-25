@@ -169,6 +169,40 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, lim
             "profile": documented_profile(MODEL_ID, route.gateway.prices[MODEL_ID], route.data_classes)}
 
 
+def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
+    """One tiny real call before anything else of a paid generation: does the provider's CURRENT answer settle MEASURED? Trial run
+    51758007523 learned in its first agent run that no answer did, booked USD 2.07 for three calls, and waited 25 minutes for starts
+    the accounting refused. Same gateway, reservation and process budget as the runs; a streamed tool call, as they make. An answer
+    that does not settle stops the generation here, with the reason (what the pinned protocol does not know)."""
+    from asmh.security.api import RoutedGateway, RunRequirements
+    g = RoutedGateway(rm["ledger_run"], RunRequirements(frozenset({"SOURCE_CODE"})), (rm["route"],), rm["ledger"], dict(transports or {}),
+                      ledger_path=rm["ledger_path"], reservation_purpose=rm["reservation_purpose"])
+    g.gateway.budget = rm["process_budget"]
+    calls.append(g)                                     # its spend is in the report like every other call's
+    body = json.dumps({"model": rm["model_id"], "max_tokens": 200, "stream": True, "tool_choice": {"type": "any"},
+                       "tools": [{"name": "answer", "description": "Give the answer.", "input_schema": {
+                           "type": "object", "properties": {"sum": {"type": "integer"}}, "required": ["sum"]}}],
+                       "messages": [{"role": "user", "content": "What is 2 + 2? Use the tool."}]}).encode()
+    for wait_s in (5, 20, None):                        # a busy provider (429, 5xx) is asked again, twice at most; each is booked
+        status, _ctype, _body = g.handle("/v1/messages", {"content-type": "application/json"}, body)
+        if wait_s is None or not (status == 429 or status >= 500) or not g.records or g.records[-1].usage_status != "ERROR":
+            break
+        time.sleep(wait_s)
+    last = g.records[-1]
+    out = {"status": status, "usage_status": last.usage_status, "problem": last.usage_problem or last.refused or "",
+           "usd": round(last.charged_usd, 6), "protocol": last.usage_protocol}
+    if last.usage_status != "COMPLETE":
+        raise RuntimeError(f"PROTOCOL PROBE: the provider's answer does not settle measured, no agent run is started: {out}")
+    return out
+
+
+def probed_real_model(budget: float, ledger_run: str, key_file: Path, calls: list, limits_budget: float | None = None) -> dict:
+    """`_real_model` of a paid generation, once `protocol_probe` settled measured."""
+    rm = _real_model(budget, ledger_run, key_file, calls, limits_budget=limits_budget)
+    print(f"PROTOCOL PROBE: {protocol_probe(rm, calls)}", flush=True)
+    return rm
+
+
 def _usage(p, run_ids) -> dict:
     """S1.14.4 on the real run: per-run usage records (priced from the pinned profile) against the ledger's settled
     model spend (AT-FR-EV-11, 1%). Reported, not asserted: a reconciliation problem is a finding, not a crash."""
@@ -717,7 +751,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
-                "real_model": _real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget)}
+                "real_model": probed_real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget)}
     report = drive_trial(ledger_run=ledger_run, budget=budget, state=run_state(ledger_run),
                          report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),
                          producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
@@ -974,7 +1008,9 @@ def _spend_report(report: dict, gateways: list) -> None:
                   statuses=sorted({str(r.status) for r in recs}),
                   calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
                           "cache_read": r.cache_read_input_tokens, "cache_write": r.cache_creation_input_tokens,
-                          "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs])
+                          "out": r.output_tokens, "usd": round(r.charged_usd, 6),
+                          **({"problem": (r.usage_problem or r.refused)[:300]} if r.usage_problem or r.refused else {})}
+                         for r in recs])
 
 
 def _plane_report(report: dict, p, op, log_anchor=None) -> None:
