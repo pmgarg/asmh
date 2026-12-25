@@ -26,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, canonical_json
+from asmh.core.api import Conflict, NotFound, PolicyDenied, SharedConnection, ValidationError, canonical_json
 
 _HEX = set("0123456789abcdef")
 
@@ -204,7 +204,7 @@ class EvidenceStore:
         self._listeners: list[Callable[[str], None]] = []
         self.verifier = verifier
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False)
+        self._conn = SharedConnection(sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False))
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
