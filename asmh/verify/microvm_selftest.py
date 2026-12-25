@@ -52,6 +52,7 @@ import os
 import socket
 
 import pytest
+from asmh.core.api import workdirs
 
 SIGNER = ("/run/asmh/signer.sock", "/run/asmh/signer/signer.sock", "/srv/asmh/signer/signer.sock", "/run/asmh/kms.sock")
 
@@ -254,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rootfs", required=True)
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    with tempfile.TemporaryDirectory(prefix="asmh-mvst-") as td:
+    with workdirs.held("mvst") as td:
         ex = FirecrackerExecutor(Path(a.artefacts), Path(a.rootfs), Path(td) / "vm")
         ident = ex.identity()
         cells = run(ex, Path(td) / "trees")

@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
 
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons

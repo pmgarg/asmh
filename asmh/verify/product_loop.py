@@ -52,7 +52,7 @@ from asmh.verify.service import freeze
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
 from asmh.verify.test_jobs import _compilation
 from asmh.verify.threat_model import requirements_digest
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 # interface kinds a running product exposes (what product validation exercises; the journey act steps ui/api/cli/device)
 RUNTIME_INTERFACE_KINDS = ("UI_VIEW", "API_OPERATION", "CLI_COMMAND", "JOB", "EVENT_MESSAGE", "PROTOCOL_MESSAGE",

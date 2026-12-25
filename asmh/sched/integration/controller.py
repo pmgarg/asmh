@@ -28,7 +28,7 @@ from asmh.schemas import k5
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import IntegrationVerification, Reason, Reconciliation, integration_status, reconcile
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 # One identity for the controller everywhere: the actor of its records and intents is the identity B's protected
 # branch guard accepts as the writer of source provenance.

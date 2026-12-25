@@ -18,7 +18,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from asmh.core import workdirs
+import pytest
+
+from asmh.core.api import workdirs
 from tests.dev.test_cp23_project_encryption import world  # noqa: F401
 from tests.dev.conftest import *  # noqa: F401,F403
 
@@ -28,7 +30,7 @@ PROBE = lambda path, **kw: {"encrypted": True}                    # noqa: E731
 
 def _child(tmp: Path, code: str) -> str:
     out = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]);"
-                          "from asmh.core import workdirs;" + code, str(ROOT), str(tmp)],
+                          "from asmh.core.api import workdirs;" + code, str(ROOT), str(tmp)],
                          capture_output=True, text=True, check=True, timeout=60)
     return out.stdout.strip()
 
@@ -58,6 +60,27 @@ def test_a_killed_process_leaves_a_leftover_and_the_sweep_deletes_only_leftovers
     assert not live.exists()
 
 
+def test_a_short_directory_names_its_owner_inside_and_its_sockets_fit_the_protected_temporary_root(tmp_path):
+    """The VMs' root: MicrovmRuntime refuses one whose socket paths pass 107 bytes, which the owner's name in the paid runner's
+    protected temporary root would cause (phase 2, before its second paid run)."""
+    from asmh.security.agent_vm import MAX_UNIX_PATH, name_for
+    vms = workdirs.make("vms", dir=tmp_path, short=True)
+    worst = len(f"/srv/asmh/data/tmp/{vms.name}/{name_for('run_' + '0' * 26)}-xxxxxxxx/v.sock_65535")
+    assert worst <= MAX_UNIX_PATH < worst + len("p3f0a1cs1234567-")       # a six-digit pid, a few days of uptime
+    assert workdirs.leftovers(tmp_path) == []
+    dead = Path(_child(tmp_path, "import os; print(workdirs.make('vms', dir=sys.argv[2], short=True), flush=True); os._exit(0)"))
+    assert workdirs.leftovers(tmp_path) == [dead.name] == workdirs.sweep(tmp_path) and vms.is_dir()
+    workdirs.release(vms)
+
+
+def test_a_directory_held_for_a_block_is_owned_meanwhile_and_gone_after(tmp_path):
+    with pytest.raises(ValueError):
+        with workdirs.held("pkg", tmp_path) as d:
+            assert d.is_dir() and workdirs.leftovers(tmp_path) == []
+            raise ValueError
+    assert not d.exists()
+
+
 def test_the_composed_check_reports_leftovers_and_not_the_planes_live_directories(world):
     w = world
     tmp = w.tmp / "tmp"
@@ -76,16 +99,19 @@ def test_the_composed_check_reports_leftovers_and_not_the_planes_live_directorie
 
 
 def test_the_plane_components_create_no_unmarked_working_directory():
-    """Every tempfile.mkdtemp with an asmh- prefix in the plane's production code is gone (TemporaryDirectory, which
-    removes itself, is allowed)."""
+    """Every tempfile directory with an asmh- prefix in the plane's production code is gone, TemporaryDirectory included: it
+    removes itself, but a data-protection check that runs meanwhile would read it as a leftover."""
     bad = []
     for f in sorted((ROOT / "asmh").rglob("*.py")):
         if f.name == "workdirs.py":
             continue
         for n in ast.walk(ast.parse(f.read_text("utf-8"))):
-            if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("mkdtemp"):
+            if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(("mkdtemp", "TemporaryDirectory")):
                 pre = next((k.value for k in n.keywords if k.arg == "prefix"), None)
-                if pre is not None and ast.unparse(pre).lstrip("f").strip("'\"").startswith("asmh-"):
+                text = ast.unparse(pre).lstrip("f").strip("'\"") if pre is not None else ""
+                # a prefix that carries its owner process (pid and start time) is marked: execution_identity's own,
+                # which stays standard-library only (see the last test)
+                if text.startswith("asmh-") and not ("-p{os.getpid():x}s{" in text):
                     bad.append(f"{f.relative_to(ROOT)}:{n.lineno}")
     assert bad == [], bad
 
@@ -96,3 +122,16 @@ def test_the_paid_driver_deletes_leftovers_before_the_check_and_reports_them():
     body = ast.unparse(fn)
     assert body.index("workdirs.sweep(") < body.index("compose_data_protection(")
     assert "report['temp_leftovers_deleted']" in body and "DATA_PROTECTION_ENV" in body
+
+
+def test_the_execution_gate_s_bytecode_cache_is_a_marked_working_directory_of_its_process(tmp_path):
+    """asmh.evals.execution_identity stays standard-library only (the $0 gate imports it under -I -S): its own bytecode
+    cache carries the same owner marking, so the check knows it as live while the process runs, and it is removed at
+    the process's exit."""
+    made = subprocess.run([sys.executable, "-c", "import sys, os, tempfile; sys.path.insert(0, sys.argv[1]);"
+                           "tempfile.tempdir = sys.argv[2];"
+                           "from asmh.evals import execution_identity as E; from asmh.core import workdirs;"
+                           "d = E._owned_tempdir('pyc'); print(d); print(workdirs.leftovers(sys.argv[2]))",
+                           str(ROOT), str(tmp_path)], capture_output=True, text=True, check=True, timeout=60).stdout.split("\n")
+    assert Path(made[0]).name.startswith("asmh-pyc-p") and made[1] == "[]"
+    assert not Path(made[0]).exists() and workdirs.leftovers(tmp_path) == []

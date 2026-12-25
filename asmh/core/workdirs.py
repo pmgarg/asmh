@@ -20,12 +20,15 @@ import re
 import shutil
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
-__all__ = ["make", "release", "owned", "leftovers", "sweep", "owner_tag"]
+__all__ = ["make", "held", "release", "owned", "leftovers", "sweep", "owner_tag"]
 
 PREFIX = "asmh-"
 _OWNER = re.compile(r"-p([0-9a-f]+)s([0-9a-f]+)-")     # hex: socket paths below stay short
+OWNER_FILE = ".owner"
 _LOCK = threading.Lock()
 _MINE: dict[str, int] = {}            # path -> pid that made it (a forked child never removes its parent's directories)
 
@@ -47,10 +50,14 @@ def owner_tag(pid: int | None = None) -> str:
     return f"p{pid:x}s{_start_time(pid) or 0:x}"
 
 
-def make(what: str, dir: str | os.PathLike | None = None) -> Path:
-    """A new private (0700) working directory ``asmh-<what>-<owner>-<random>`` for this process, removed at its exit."""
+def make(what: str, dir: str | os.PathLike | None = None, *, short: bool = False) -> Path:
+    """A new private (0700) working directory ``asmh-<what>-<owner>-<random>`` for this process, removed at its exit.
+    ``short``: the owner stands in the file ``.owner`` inside instead of the name, for a root of microVMs, whose socket
+    paths must fit an AF_UNIX address (107 bytes; the protected temporary root and the owner's name together do not)."""
     what = str(what).strip("-")
-    d = Path(tempfile.mkdtemp(prefix=f"{PREFIX}{what}-{owner_tag()}-", dir=dir))
+    d = Path(tempfile.mkdtemp(prefix=f"{PREFIX}{what}-" + ("" if short else f"{owner_tag()}-"), dir=dir))
+    if short:
+        (d / OWNER_FILE).write_text(f"-{owner_tag()}-")
     with _LOCK:
         _MINE[os.fspath(d)] = os.getpid()
     return d
@@ -65,13 +72,29 @@ def release(path: str | os.PathLike) -> None:
         shutil.rmtree(p, ignore_errors=True)
 
 
+@contextmanager
+def held(what: str, dir: str | os.PathLike | None = None) -> Iterator[Path]:
+    """``make`` for the length of a ``with`` block. While the block runs, the directory has a running owner, so a data-protection
+    check at that moment does not read it as a leftover (a ``tempfile.TemporaryDirectory("asmh-...")`` would be one)."""
+    d = make(what, dir)
+    try:
+        yield d
+    finally:
+        release(d)
+
+
 def owned(path: str | os.PathLike) -> bool:
     with _LOCK:
         return _MINE.get(os.fspath(path)) == os.getpid()
 
 
-def _alive_owner(name: str) -> bool:
-    m = _OWNER.search(name)
+def _alive_owner(entry: Path) -> bool:
+    m = _OWNER.search(entry.name)
+    if m is None:
+        try:
+            m = _OWNER.fullmatch((entry / OWNER_FILE).read_text())
+        except (OSError, UnicodeDecodeError):
+            m = None
     if m is None:
         return False
     pid, start = int(m.group(1), 16), int(m.group(2), 16)
@@ -84,7 +107,7 @@ def leftovers(root: str | os.PathLike) -> list[str]:
         names = os.listdir(root)
     except OSError:
         return []
-    return sorted(n for n in names if n.startswith(PREFIX) and not _alive_owner(n))
+    return sorted(n for n in names if n.startswith(PREFIX) and not _alive_owner(Path(root) / n))
 
 
 def sweep(root: str | os.PathLike) -> list[str]:

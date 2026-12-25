@@ -34,7 +34,7 @@ from typing import Any, Callable, Mapping
 from asmh.core.api import ValidationError, bytes_digest, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
 from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, CosignKeySigner, add_signature, sign_envelope, verify_envelope
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 SIGNATURE = "signatures/bundle.dsse.json"
 PREDICATE_TYPE = "https://asmh.local/attestations/policy-bundle/v1"

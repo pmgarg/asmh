@@ -53,7 +53,7 @@ from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
 from asmh.verify.policy import in_domain, policy_threshold
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 WORST = {"FAIL": 3, "ERROR": 2, "UNVERIFIABLE": 1, "PASS": 0}

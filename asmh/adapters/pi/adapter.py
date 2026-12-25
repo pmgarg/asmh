@@ -37,7 +37,7 @@ from asmh.adapters.tools import TOOLS, admit_tools
 from asmh.context.api import select_strategy
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
 from asmh.core.interfaces import PolicyDenied, bytes_digest, record_digest
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"

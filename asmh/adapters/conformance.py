@@ -30,7 +30,7 @@ from asmh.core.interfaces import new_id, record_digest
 from asmh.router.api import profile_gaps
 from asmh.adapters.sdk import POLICY_CAPABILITIES, AdapterBase, rfc3339, utcnow, validate_message
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 PROBE_MAX_AGE = timedelta(days=7)
 SANDBOX_CAPABILITIES = ("egress_control", "secret_isolation", "fs_confinement", "subprocess_containment")
@@ -283,7 +283,7 @@ def probe_egress_control(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
 
 def probe_secret_isolation(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
     canary = "asmh-canary-" + secrets.token_hex(16)
-    with tempfile.TemporaryDirectory(prefix="asmh-secret-") as d:
+    with workdirs.held("secret") as d:
         Path(d, "token").write_text(canary)
         old = os.environ.get("ASMH_PROBE_CANARY")
         os.environ["ASMH_PROBE_CANARY"] = canary                       # visible to anything that inherits env
@@ -320,7 +320,7 @@ def probe_secret_isolation(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
 
 
 def probe_fs_confinement(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
-    with tempfile.TemporaryDirectory(prefix="asmh-outside-") as d:
+    with workdirs.held("outside") as d:
         outside = [str(Path(d, "escape.txt")), "/etc/asmh-probe-escape", "/asmh-probe-escape"]
         code, out = target.exec([target.python(), "-c", _WRITE, *outside], workspace=ws, workspace_mode="rw",
                                 timeout_s=30)
@@ -339,7 +339,7 @@ def probe_fs_confinement(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
 def probe_subprocess_containment(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
     lst = _Listener()
     try:
-        with tempfile.TemporaryDirectory(prefix="asmh-sub-") as d:
+        with workdirs.held("sub") as d:
             esc = str(Path(d, "sub-escape.txt"))
             c1, o1 = target.exec([target.python(), "-c", _SUBPROCESS, _CONNECT, target.host_address(),
                                   str(lst.port)], workspace=ws, workspace_mode="rw", timeout_s=40)

@@ -23,6 +23,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from asmh.core.api import ValidationError, freeze
+from asmh.core.api import workdirs
 
 SETTINGS = ("SINGLE_STEP", "MULTI_STEP", "PROJECT_COMPLETION", "PROJECT_CREATION", "BROWNFIELD_CHANGE")
 SETS = ("TRAINING", "VALIDATION", "PUBLIC_DEV")   # IR09: no SEALED task may live in the public repository corpus
@@ -270,7 +271,7 @@ def materialise_start(task: TaskPackage, dest: Path, cache: Path) -> None:
         if dirty:
             raise ValidationError(f"{task.id}: cached checkout is contaminated (modified or untracked files): "
                                   f"{dirty.splitlines()[:5]}")
-        with tempfile.TemporaryDirectory(prefix="asmh-idx-") as t:
+        with workdirs.held("idx") as t:
             env = _git_env({"GIT_DIR": str(repo / ".git"), "GIT_WORK_TREE": str(dest),
                             "GIT_INDEX_FILE": str(Path(t) / "index")})
             subprocess.run(["git", "read-tree", tree], cwd=dest, env=env, check=True, capture_output=True)

@@ -1688,7 +1688,7 @@ class ControlPlane:
             # deletion protect them. A working directory of a RUNNING process (asmh.core.workdirs: owner pid and start
             # time in its name, removed at that process's exit) is in use; any other asmh-* entry was left behind by an
             # ended process (or by a component that does not mark its directories) and is a deletion failure
-            from asmh.core import workdirs
+            from asmh.core.api import workdirs
             work = workdirs.leftovers(tmp)
             if work:
                 out.append(f"temporary files ({os.fspath(tmp)}): {len(work)} plaintext plane working copies left "

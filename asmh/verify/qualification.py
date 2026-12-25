@@ -42,7 +42,7 @@ from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record
 from asmh.verify.validation import MANDATORY_LEVELS, SEEDING_METHODS, SuiteCandidate, VerifierValidation
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 SUITE_FORMAT = "asmh-verifier-suite/1"
 RESULT_FORMAT = "asmh-verifier-qualification/1"

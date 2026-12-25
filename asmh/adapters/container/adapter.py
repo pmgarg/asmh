@@ -15,7 +15,7 @@ import subprocess
 from asmh.adapters.container.sandbox import plan_mount_problems
 from asmh.adapters.container.stores import STORE_FILE, STORE_MOUNT, link_problems, store_of, workspace_problems
 from asmh.adapters.sdk import AdapterBase, CancelDeadlineMissed, LaunchRefused, ResumeImpossible, utcnow
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 ADAPTER_NAME = "asmh-container-cli"
 ADAPTER_VERSION = "0.1.0"

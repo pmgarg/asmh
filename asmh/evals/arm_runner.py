@@ -119,6 +119,7 @@ from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessi
                                WorkloadIdentityIssuer,
                                arm_session_permissions, arm_session_problems, exposure_problems, observed_controls,
                                transport_paid)
+from asmh.core.api import workdirs
 
 ARM_SESSION_HISTORY_RECORD = "arm_session_history"   # the runner's history; record:arm_session is B's identity
 ARM_TRIAL_RECORD = "arm_trial"
@@ -1579,7 +1580,7 @@ class ArmRunner:
         problem: str | None = None
         try:                                            # the harness's own steps: an error here is the harness's
             masked = self._masked()
-            with tempfile.TemporaryDirectory(prefix="asmh-visible-") as tmp:
+            with workdirs.held("visible") as tmp:
                 src = Path(tmp) / "visible"
                 src.mkdir()
                 for rel, data in sorted(t.visible_originals.items()):

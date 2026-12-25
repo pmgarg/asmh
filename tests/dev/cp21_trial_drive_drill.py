@@ -93,7 +93,8 @@ def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
     (STATE.parent / f"plane-composed-{LEDGER_RUN}").write_text("composed")
     if SPEND:
         call = SimpleNamespace(at=time.time(), charged_usd=SPEND, status="SETTLED", input_tokens=0,
-                               cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0)
+                               cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0, usage_problem=None,
+                               refused=None)
         gateways.append(SimpleNamespace(records=[call], budget=SimpleNamespace(reserved=0.0)))
     return {}
 

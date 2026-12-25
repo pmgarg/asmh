@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import bytes_digest
-from asmh.core import workdirs
+from asmh.core.api import workdirs
 
 ANALYSIS_VERSION = "cr0024-test-analysis/4"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})

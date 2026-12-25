@@ -971,7 +971,7 @@ def _data_protection(report: dict, plane, producer):
     runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
     owner's file, volumes and custodian key are there; otherwise every missing piece is recorded in the report (never
     silently): this development run then holds synthetic or public data only."""
-    from asmh.core import workdirs
+    from asmh.core.api import workdirs
     from asmh.evals import deployment as D
     if os.environ.get(D.DATA_PROTECTION_ENV):
         # phase 2 paid run 51758007523: the earlier steps of this dispatch (replay gate, scale preflight) and earlier
