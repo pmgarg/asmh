@@ -107,6 +107,15 @@ class ProductDefects:
         return self.phase2.suite(self.pid).review(scenario_id, principal, decision=decision, reason=reason, criterion=criterion,
                                                   obligation_id=obligation_id, requirement=requirement)
 
+    def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str) -> dict:
+        """CR-0068. Whether the defect is closed is read from the committed tickets and sessions, never taken from the caller: a person
+        closed its ticket, or a later PASS session of another build showed that it did not recur (the ticket of the defective build
+        itself stays OPEN then, LLD C13.23)."""
+        sessions = sorted((d for _rid, _v, d in self._view(lambda v: self._committed(v, SESSION_RECORD))), key=lambda d: d["order"])
+        mine = [t for t in self.tickets().values() if t["record"].get("regression_test") == scenario_id]
+        closed = bool(mine) and all(t["status"] == "CLOSED" or self._fix(t, sessions) is not None for t in mine)
+        return self.phase2.suite(self.pid).withdraw(scenario_id, principal, reason=reason, defect="CLOSED" if closed else "OPEN" if mine else None)
+
     # ------------------------------------------------------------------ one round
     def step(self) -> list[dict]:
         tickets = self.tickets()

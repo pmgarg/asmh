@@ -43,13 +43,13 @@ def test_packaged_openapi_is_the_frozen_k4_contract():
     frozen = (ROOT / "design/baseline/05-contracts/openapi.yaml").read_bytes()
     assert hashlib.sha256(packaged).hexdigest() == hashlib.sha256(frozen).hexdigest()
     assert len(operations(openapi())) == 39 and len(RUN_OPS) == 5     # frozen K4: 38 paths, 39 operations
-    # the enforced table is the frozen one plus exactly the two CR-0040 and the six CR-0054 overlay operations
+    # the enforced table is the frozen one plus exactly the two CR-0040 and the six CR-0054 and the one CR-0068 overlay operations
     v1 = "/v1/projects/{projectId}/"
-    assert len(OPS) == 47 and {(o.method, o.path) for o in OPS} - {(o.method, o.path) for o in operations(openapi())} \
+    assert len(OPS) == 48 and {(o.method, o.path) for o in OPS} - {(o.method, o.path) for o in operations(openapi())} \
         == {("POST", v1 + "threat-models"), ("POST", v1 + "threat-models/{id}:review"),
             ("GET", v1 + "research/sources"), ("PUT", v1 + "research/sources"), ("POST", v1 + "tasks/{id}:research-depth"),
             ("PUT", v1 + "environments"), ("GET", v1 + "regression-scenarios"),
-            ("POST", v1 + "regression-scenarios/{id}:review")}
+            ("POST", v1 + "regression-scenarios/{id}:review"), ("POST", v1 + "regression-scenarios/{id}:withdraw")}
 
 
 def test_chk03_green_on_the_packaged_document_and_live():

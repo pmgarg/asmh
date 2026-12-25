@@ -118,8 +118,8 @@ def test_every_human_operation_has_a_cli_command_and_every_command_an_operation(
     ops = {(o.method.upper(), o.path) for o in human_operations()}
     cmds = set(COMMANDS.values())
     assert ops == cmds  # AT-FR-IN-03: POSITIVE every-human-k4-operation-has-a-cli-command
-    # frozen K4: 34 human of 39 operations; plus the two CR-0040 and the six CR-0054 overlay operations
-    assert len(ops) == 42 and len(operations()) == 47
+    # frozen K4: 34 human of 39 operations; plus the two CR-0040 and the six CR-0054 and the one CR-0068 overlay operations
+    assert len(ops) == 43 and len(operations()) == 48
     assert len([o for o in operations(openapi()) if o.principal == "human"]) == 34 and len(operations(openapi())) == 39
 
 

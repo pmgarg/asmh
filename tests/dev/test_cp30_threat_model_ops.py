@@ -233,8 +233,9 @@ def test_cp30_vr28_the_enforced_k4_document_passes_chk03_and_every_human_operati
     m["schemas"] = {**m["schemas"], **copy.deepcopy(api_request_schema_files())}
     assert V.chk03(m) == []
     added = {(o.method, o.path) for o in operations()} - {(o.method, o.path) for o in operations(openapi())}
-    cr54 = {(m.upper(), p) for p, items in read_k4_overlay("CR-0054.k4-owner-operations.json")["add_paths"].items() for m in items}
-    assert len(cr54) == 6 and added - cr54 == {("POST", "/v1/projects/{projectId}/threat-models"),
+    cr54 = {(m.upper(), p) for name in ("CR-0054.k4-owner-operations.json", "CR-0068.k4-withdraw-regression.json")
+            for p, items in read_k4_overlay(name)["add_paths"].items() for m in items}
+    assert len(cr54) == 7 and added - cr54 == {("POST", "/v1/projects/{projectId}/threat-models"),
                                                ("POST", "/v1/projects/{projectId}/threat-models/{id}:review")}
     assert {(o.method.upper(), o.path) for o in human_operations()} == set(COMMANDS.values())
     review = next(o for o in operations() if o.path.endswith("threat-models/{id}:review"))
@@ -245,7 +246,7 @@ def test_cp30_vr28_the_enforced_k4_document_passes_chk03_and_every_human_operati
 def test_cp30_vr28_the_k4_overlay_is_applied_only_as_approved(monkeypatch):
     from asmh.core.api import ValidationError
     from asmh.policy import authz as A
-    assert A.K4_OVERLAYS == ("CR-0040.k4-threat-model-operations.json", "CR-0054.k4-owner-operations.json")
+    assert A.K4_OVERLAYS == ("CR-0040.k4-threat-model-operations.json", "CR-0054.k4-owner-operations.json", "CR-0068.k4-withdraw-regression.json")
     ov = A.read_k4_overlay(A.K4_OVERLAYS[0])
     base = A.openapi()
     doc, schemas = A.apply_k4_overlay(base, ov)

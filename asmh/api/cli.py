@@ -70,6 +70,7 @@ COMMANDS: dict[tuple[str, str], tuple[str, str]] = {
     ("environments", "set"): ("PUT", "/v1/projects/{projectId}/environments"),
     ("regressions", "list"): ("GET", "/v1/projects/{projectId}/regression-scenarios"),
     ("regressions", "decide"): ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:review"),
+    ("regressions", "withdraw"): ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:withdraw"),      # CR-0068
 }
 # what a person states to a phase 2 plane, as the request that carries it (asmh.sched.phase2_statements): the body is the
 # statement itself, `{id}` in change_of is the last id of the command

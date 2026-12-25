@@ -102,5 +102,15 @@ class OwnerOperations:
                            obligation_id=body.get("obligation_id"))
             return self.cp.phase2.statements.scenario(pid, sid, actor)
 
+    def withdraw(self, pid: str, sid: str, body: Mapping[str, Any], actor: Mapping[str, str]) -> dict[str, Any] | None:
+        """CR-0068: an admitted regression test that no longer applies ends. None: no such scenario in this project."""
+        self._role(actor, REVIEW_ROLES, "regression scenario withdrawal")
+        with self.cp.mutations:
+            defects = ProductDefects(self.cp, pid)
+            if sid not in defects.phase2.suite(pid).entries:
+                return None
+            defects.withdraw(sid, dict(actor), reason=body["reason"])
+            return self.cp.phase2.statements.scenario(pid, sid, actor)
+
 
 __all__ = ["OwnerOperations", "etag"]

@@ -33,11 +33,11 @@ from tests.dev.test_phase2_research import plane  # noqa: F401
 from tests.dev.test_structural_conformance import state_digest
 from tests.dev.test_phase2_research_sources import ORG, OWN, desk, in_force  # noqa: F401
 
-NAME = "CR-0054.k4-owner-operations.json"
-RAW = (Path(A.__file__).parents[1] / "core/overlays" / NAME).read_bytes()
+NAME, WITHDRAW = "CR-0054.k4-owner-operations.json", "CR-0068.k4-withdraw-regression.json"
 PATHS = {("GET", "/v1/projects/{projectId}/research/sources"), ("PUT", "/v1/projects/{projectId}/research/sources"),
          ("POST", "/v1/projects/{projectId}/tasks/{id}:research-depth"), ("PUT", "/v1/projects/{projectId}/environments"),
-         ("GET", "/v1/projects/{projectId}/regression-scenarios"), ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:review")}
+         ("GET", "/v1/projects/{projectId}/regression-scenarios"), ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:review"),
+         ("POST", "/v1/projects/{projectId}/regression-scenarios/{id}:withdraw")}                # the last one by CR-0068
 NO_PROD = [{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]
 PROD = [{"name": "production", "kind": "PRODUCTION", "hosts": ["app.example.com"]}]
 # mallory: an authentic token claiming roles that the plane's directory does not give
@@ -47,7 +47,7 @@ ROLES = {"olivia": {"owner"}, "rita": {"reviewer"}, "pat": {"product_owner"}, "s
 
 @pytest.fixture
 def withdrawn(monkeypatch):
-    monkeypatch.setattr(A, "K4_OVERLAYS", tuple(n for n in A.K4_OVERLAYS if n != NAME))
+    monkeypatch.setattr(A, "K4_OVERLAYS", tuple(n for n in A.K4_OVERLAYS if n not in (NAME, WITHDRAW)))
     A.enforced_cache_clear()
     yield
     monkeypatch.undo()
@@ -98,6 +98,7 @@ def test_without_the_overlay_no_operation_exists_and_a_catalogue_recorded_this_w
     assert t("olivia", "environments", "set", body={"environments": NO_PROD}) == 404
     assert t("olivia", "regressions", "list") == 404
     assert t("olivia", "regressions", "decide", "x", body={"decision": "REJECT", "reason": "no"}) == 404
+    assert t("olivia", "regressions", "withdraw", "x", body={"reason": "no"}) == 404
     body = {"project_id": f.prj, "decision": "CATALOG", "replaces": {"version": 0, "digest": None},
             "content": {"catalog": OWN["catalog"], "extra_allow": []}, "decided_by": "olivia", "decided_at": "2026-12-24T00:00:00Z"}
     f.p.eng.put_record(CATALOG_RECORD, catalog_id(f.prj), {"api": body}, project_id=f.prj, actor={"id": "olivia", "kind": "human"},
@@ -105,16 +106,19 @@ def test_without_the_overlay_no_operation_exists_and_a_catalogue_recorded_this_w
     assert owner_catalog(f.cp, f.prj) == (True, None) and in_force(f) == {}
 
 
-def test_the_overlay_adds_only_these_six_human_operations():
-    ov = json.loads(RAW)
-    doc, schemas = A.apply_k4_overlay(A.openapi(), ov)
+@pytest.mark.parametrize("name, paths, schemas", [(NAME, {x for x in PATHS if not x[1].endswith(":withdraw")}, 4),
+                                                  (WITHDRAW, {x for x in PATHS if x[1].endswith(":withdraw")}, 1)])
+def test_each_overlay_adds_only_these_human_operations(name, paths, schemas):
+    raw = (Path(A.__file__).parents[1] / "core/overlays" / name).read_bytes()
+    ov = json.loads(raw)
+    doc, added = A.apply_k4_overlay(A.openapi(), ov)
     base = A.openapi()["paths"]
     assert {k: v for k, v in doc["paths"].items() if k in base} == base
     got = {(o.method, o.path): o for o in A.operations(doc) if o.path in ov["add_paths"]}
-    assert set(got) == PATHS and all(o.principal == "human" for o in got.values()) and len(schemas) == 4
-    assert PATHS <= {(o.method, o.path) for o in A.operations()}
+    assert set(got) == paths and all(o.principal == "human" for o in got.values()) and len(added) == schemas
+    assert paths <= {(o.method, o.path) for o in A.operations()}
     # only the pinned bytes, and only on the frozen document they name
-    assert hashlib.sha256(RAW).hexdigest() == A.K4_OVERLAY_SHA256[NAME] and A.read_k4_overlay(NAME) == ov
+    assert hashlib.sha256(raw).hexdigest() == A.K4_OVERLAY_SHA256[name] and A.read_k4_overlay(name) == ov
     with pytest.raises(ValidationError):
         A.apply_k4_overlay(A.openapi(), {**ov, "base_sha256": "0" * 64})
 
@@ -285,6 +289,42 @@ def test_a_reviewer_lists_and_decides_regression_scenarios(terminal):
     assert t("olivia", "regressions", "decide", second, body=ok) == 400                    # decided once
 
 
+def test_a_reviewer_withdraws_an_admitted_regression_test(terminal):
+    """CR-0068 over the API: the roles, the reason, the state of the test and of the defect."""
+    from tests.dev import test_p2_product_defects as TD
+    p = TD.world(InMemoryStateStore())
+    for who, role in (("olivia", "owner"), ("rita", "reviewer"), ("pat", "product_owner")):
+        p.cp.directory.principals.setdefault(who, {"kind": "human", "roles": [role]})
+    s = TD.service(p, {"v1": ["DEAD_CONTROL:add-expense"], "v3": ["DEAD_CONTROL:add-expense"]})
+    _d, sid, _f, _l = TD.cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    t, why = terminal(p.cp, p.prj), {"reason": "the button was removed on purpose"}
+    for who in ("pat", "mallory", "agent"):
+        assert t(who, "regressions", "withdraw", sid, body=why) == 403
+    for bad in ({}, {"reason": ""}, {"reason": " "}, {**why, "by": "olivia"}, {**why, "defect": "CLOSED"}):
+        assert t("rita", "regressions", "withdraw", sid, body=bad) == 400, bad
+    assert t("rita", "regressions", "withdraw", "nothing", body=why) == 404
+    assert s.validate(TPV.Snap("v3"), "INCREMENT", TD.REQV, environment=TD.ENV).verdict == "FAIL"
+    assert t("rita", "regressions", "withdraw", sid, body=why) == 409                       # the defect came back: open again
+    assert s.validate(TPV.Snap("v4"), "INCREMENT", TD.REQV, environment=TD.ENV).verdict == "PASS"
+    done = t("rita", "regressions", "withdraw", sid, body=why)
+    assert done["status"] == "WITHDRAWN" and done["withdrawal"]["by"]["id"] == "rita" and done["withdrawal"]["reason"] == why["reason"]
+    assert t("olivia", "regressions", "withdraw", sid, body=why) == 400                     # once
+
+
+def test_a_claim_check_is_not_decided_by_the_api(plane, terminal):  # noqa: F811
+    """CR-0067: that operation shows no claim and no quote. The signed packet stays the way (test_reviewer_cli)."""
+    from tests.dev.test_phase2_research_level2 import first_run, node, plan_of
+    f = plane()
+    first_run(f, plan_of(f, node("ST-1", status="SUCCEEDED")), [f.bodies().pg_claim(subtasks=["ST-1"])])
+    f.step()
+    job = f.check_job()
+    f.cp.directory.principals["quinn"] = {"kind": "human", "roles": ["qa"]}
+    before, t = state_digest(f.p.store), terminal(f.cp, f.prj)
+    for verdict in ("PASS", "FAIL"):
+        assert t("rita", "verification", "decide", job, body={"verdict": verdict, "rationale": "looks right"}) == 412
+    assert state_digest(f.p.store) == before
+
+
 def test_phase_1_answers_none_of_them_and_nothing_changes(terminal):
     p = IF.Platform(InMemoryStateStore(), deployed_phase=1)
     IF.to_requirements(p)
@@ -293,7 +333,8 @@ def test_phase_1_answers_none_of_them_and_nothing_changes(terminal):
     asked = [(("research", "sources"), {}), (("research", "set-sources"), {"body": OWN, "if_match": '"0"'}),
              (("research", "depth", p.prj.replace("prj_", "tsk_")), {"body": {"level": 3}}),
              (("environments", "set"), {"body": {"environments": NO_PROD}}), (("regressions", "list"), {}),
-             (("regressions", "decide", "x"), {"body": {"decision": "REJECT", "reason": "no"}})]
+             (("regressions", "decide", "x"), {"body": {"decision": "REJECT", "reason": "no"}}),
+             (("regressions", "withdraw", "x"), {"body": {"reason": "no"}})]
     assert len(asked) == len(PATHS)
     for argv, opts in asked:
         assert t("olivia", *argv, **opts) == 503, argv

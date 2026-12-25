@@ -204,7 +204,7 @@ class ProductValidation:
         if self.phase2 is None:
             return {}
         ma = self.registry(project_id).active(self.requirements(project_id).digest)
-        return {"phase2": self.phase2.identity(None if ma is None else ma.manifest)}
+        return {"phase2": self.phase2.identity(None if ma is None else ma.manifest, self.phase2.withdrawn(project_id))}
 
     def service(self, project_id: str) -> ProductValidationService:
         store = self.store_of(project_id) or ProductEvidenceStore(project_id, self.clock, human_roles=self.human_roles)

@@ -478,13 +478,17 @@ def test_a_defect_found_in_verification_returns_the_project_to_its_design_stage(
     assert p07(p) == [] and states(p, old) == ["INVALIDATED"]
 
 
-def test_a_trace_gap_leaves_the_state_only_when_no_nearer_decision_is_left():
-    """K2 P09's guard: trace validation found an unimplementable interface. A gap at a nearer decision is no such finding."""
+def test_a_design_gap_found_in_verification_returns_the_project_to_its_design_stage():
+    """K2 P09's guard: an unimplementable interface, or a gap trace validation routed to the DESIGN role (CR-0066)."""
     p = world()
     move(p, "VERIFICATION")
     gap(p, p.c[1])
     (t,) = gap_tasks(p)
-    assert decision(t)["interfaces"] == ["IF-ADD"] and p.state("project", p.prj) == "VERIFICATION"
+    assert decision(t)["interfaces"] == ["IF-ADD"] and p.state("project", p.prj) == "DESIGN" and t.data["created_by_transition"] == "P09"
+    end_design_tasks(p)
+    move(p, "VERIFICATION")                                                                          # the same gap states nothing twice
+    rid = next(r["id"] for r in t.data["reason"])
+    assert "already opened" in refused(p, rid)
     q = world()
     move(q, "VERIFICATION")
     with q.store.read() as u:
@@ -493,6 +497,36 @@ def test_a_trace_gap_leaves_the_state_only_when_no_nearer_decision_is_left():
     q.eng.put_record("test_marker", new_id("art"), {}, project_id=q.prj, actor=IF.SVC, idempotency_key="open",
                      then=lambda ctx: AD.open_design(q.prj, [{"type": "TRACE_GAP", "id": "x", "adaptation": ad}], ctx))
     assert q.state("project", q.prj) == "DESIGN"
+
+
+def refused(p, rid, actor=IF.SVC):
+    from asmh.core.api import AsmhError
+    with pytest.raises(AsmhError) as e:
+        p.eng.put_record("test_marker", new_id("art"), {}, project_id=p.prj, actor=actor, idempotency_key=new_id("evt"),
+                         then=lambda ctx: ctx.transition("project", p.prj, "P09", guard_inputs={"design_gap": rid, "failure_class": "ARCHITECTURAL_LIMIT"}))
+    assert p.state("project", p.prj) == "VERIFICATION"
+    return str(e.value) + str(getattr(e.value, "extensions", ""))
+
+
+@pytest.mark.parametrize("wrong", ["absent", "role", "writer", "design", "older"])
+def test_only_the_controllers_own_current_design_gap_takes_the_project_back(wrong):
+    """The stated fact is only a name: the guard reads the record (and no second fact beside it helps)."""
+    from asmh.arch.api import current_design_record, design_record_digest
+    from asmh.sched.phase2_constraints import VERIFIER
+    p = world()
+    move(p, "VERIFICATION")
+    with p.store.read() as u:
+        now = design_record_digest(current_design_record(ReadView(u), p.prj).data)
+    put = lambda rid, n, **kw: p.eng.put_record("trace_gap", rid, {"project_id": p.prj, "role": "DESIGN", "attempt": n, "design": now, "criteria": [p.c[1]],  # noqa: E731
+                                                "generation": 0, **{k: v for k, v in kw.items() if k != "actor"}}, project_id=p.prj,
+                                                actor=kw.get("actor", VERIFIER), idempotency_key=rid, expected_version=0)
+    rid = new_id("art")
+    if wrong != "absent":
+        put(rid, 1, **{"role": {"role": "QA"}, "writer": {"actor": {"id": "planner-1", "kind": "agent_role"}},
+                       "design": {"design": "sha256:" + "0" * 64}, "older": {}}[wrong])
+    if wrong == "older":
+        put(new_id("art"), 2)
+    assert {"absent": "no recorded", "role": "no recorded", "writer": "written", "design": "older design", "older": "later one"}[wrong] in refused(p, rid)
 
 
 def move(p, state):

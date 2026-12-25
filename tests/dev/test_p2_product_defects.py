@@ -335,3 +335,35 @@ def test_the_store_in_memory_and_an_unknown_ticket_change_nothing():
     p = world(InMemoryStateStore())
     d = ProductDefects(p.cp, p.prj)
     assert d.step() == [] and d.tickets() == {} and defect_tasks(p) == []                  # empty: no task is invented
+
+
+def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_closed(sq):
+    """CR-0068: who, why, when and which test are kept; the session no longer replays it and names it."""
+    from asmh.core.api import Conflict
+    p = world(sq)
+    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})
+    snap = TPV.Snap("v1")
+    d, sid, _f, later = cycle(p, s, snap, TPV.Snap("v2"), "INCREMENT")
+    fixed, d._fix = d._fix, lambda *_a: None                                               # no later build passed without the defect yet
+    with pytest.raises(Conflict, match="the defect is OPEN"):
+        d.withdraw(sid, RITA, reason="the button was removed")
+    d._fix = fixed
+    gone = lambda a: {"status": "FAIL", "error": "no such control"} if a.get("control") == "add-expense" else {"status": "PASS"}  # noqa: E731
+    before = d.phase2.identity(TPV.SIM_MANIFEST, d.phase2.withdrawn(p.prj))
+    for who, why, err in ((RITA, " ", ValidationError), ({"kind": "agent_role", "id": "builder-1"}, "gone", PolicyDenied),
+                          ({"kind": "service", "id": "asmh-verification-controller"}, "gone", PolicyDenied)):
+        with pytest.raises(err):
+            d.withdraw(sid, who, reason=why)
+    assert sid in d.phase2._replays(p.prj, set(), gone, TPV.SIM_MANIFEST)
+    w = d.withdraw(sid, RITA, reason="the button was removed on purpose")
+    e = d.phase2.suite(p.prj).entries[sid]                                                 # read again from the committed record
+    assert e.status == "WITHDRAWN" and e.withdrawal == w and w["by"]["id"] == RITA["id"] and w["test"] == e.handle and w["digest"] == e.scenario["digest"]
+    assert e.review["decision"] == "ACCEPT"
+    with pytest.raises(ValidationError):
+        d.withdraw(sid, RITA, reason="again")
+    assert sid not in d.phase2._replays(p.prj, {sid}, gone, TPV.SIM_MANIFEST) and d.phase2.withdrawn(p.prj) == [sid]
+    assert d.phase2.identity(TPV.SIM_MANIFEST, [sid]) != before                             # an older session is judged again
+    after = s.validate(TPV.Snap("v3"), "INCREMENT", REQV, environment=ENV)
+    assert after.verdict == "PASS" and later.verdict == "PASS"
+    bundle = s.store.get({"kind": "service", "id": "asmh-verification-controller"}, "evidence", after.record["evidence_digest"], purpose="t")
+    assert bundle["exploration"]["job"]["withdrawn_regressions"] == [sid]

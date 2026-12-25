@@ -4515,6 +4515,15 @@ class ControlPlane:
         """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""
         return WorkloadIdentityIssuer(keys, active_kid, EngineRunLeases(self.engine), clock=self.clock.ts)
 
+    def _api_verification_decision(self, job_id: str, verdict: str, rationale: str, actor: Mapping[str, Any]) -> dict:
+        """The K4 operation: a claim check is decided only with the signed packet, which shows what is decided (CR-0067)."""
+        with self.store.read() as u:
+            t = u.projections.get("task", job_id)
+        if t is not None and t.data.get("assurance_type") == "CLAIM_CHECK":
+            raise PreconditionFailed(f"{job_id} is the check of a research claim: this operation does not show its claims and quotes, so it "
+                                     "takes no decision on it. Decide it with the signed packet (tools/reviewer_cli.py claim-check)")
+        return self.verification_decision(job_id, verdict, rationale, actor)
+
     def api(self, *, verify_token: Callable | None = None, run_identity: WorkloadIdentityIssuer | None = None,
             human_tokens: Callable[[str], Any] | None = None, run_endpoints: Any = None, telemetry: Any = None,
             extra: Mapping[str, Any] | None = None):
@@ -4529,7 +4538,7 @@ class ControlPlane:
         # ThreatModelDesk over this plane's engine and trusted directory, serialized by the plane's mutation lock
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
-                         extra={"verification": self.verification_decision,
+                         extra={"verification": self._api_verification_decision,
                                 "threat_models": self.threat_model_desk(),
                                 **({"statements": self.phase2.statements, "owner_operations": OwnerOperations(self)} if self.phase2 is not None else {}),
                                 **dict(extra or {})})

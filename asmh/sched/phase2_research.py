@@ -427,7 +427,8 @@ class ResearchPlane:
         for p in sorted(rows, key=lambda p: p.entity_id):
             job = (p.data.get("checker") or {}).get("job_id")
             out.append({"kind": "CLAIM_CHECK", "job_id": job, "check_id": p.entity_id, "packet": packet, "action":
-                        f"verification-jobs/{job}:human-decision" if packet is None else
+                        "give this control plane a review directory (requirement_review_dir): only the signed packet decides a claim check "
+                        "(CR-0067)" if packet is None else
                         cli(f"claim-check --job {job} --verdict PASS|FAIL --rationale TEXT", "claim-check.json")})
         return out
 
@@ -758,7 +759,7 @@ class ResearchPlane:
                                                    place=self._add_scratch_dependency)}
 
     def decide(self, job: Any, verdict: str, rationale: str, actor: Mapping[str, Any]) -> dict[str, Any]:
-        """The QA decision on a CLAIM_CHECK job's result (K4 verification-jobs/{id}:human-decision): PASS applies the
+        """The QA decision on a CLAIM_CHECK job's result (the signed packet, CR-0067): PASS applies the
         verdicts the controller re-checked, anything else rejects them. The human may not be the checker (it is a run)."""
         pid = job.data["project_id"]
         with self.cp.store.read() as u:

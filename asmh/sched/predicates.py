@@ -224,6 +224,10 @@ class ControlPredicates:
         facts, why = self._trigger_facts(ctx)
         if facts is None:
             return False, why
+        if "design_gap" in facts:                       # CR-0066: read from the committed record, never from the stated fact
+            from asmh.sched.phase2_adaptation import design_gap_problem
+            why = design_gap_problem(ctx.view, ctx.entity.entity_id, facts["design_gap"])
+            return why is None, why or ""
         return _r(facts.get("failure_class") == "ARCHITECTURAL_LIMIT" or facts.get("unimplementable_interface") is True,
                   "no architectural limit reported")
 

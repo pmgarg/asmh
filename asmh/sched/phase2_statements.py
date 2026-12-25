@@ -195,7 +195,8 @@ class Statements:
             return None
         approved = set(self.cp._approved_criteria(pid))
         return {"id": sid, "artifact_type": "REGRESSION_SCENARIO", "project_id": pid, "status": e.status, "scenario": thaw(e.scenario),
-                "defect": thaw(e.ticket), "review": thaw(e.review) if e.review else None, "bindings": [
+                "defect": thaw(e.ticket), "review": thaw(e.review) if e.review else None,
+                "withdrawal": thaw(e.withdrawal) if e.withdrawal else None, "bindings": [
                     {"criterion": c, "obligation_id": o["id"]} for o in (self.cp._compilation(pid) or {}).get("test_obligations") or []
                     for c in o.get("criteria") or () if c in approved]}
 

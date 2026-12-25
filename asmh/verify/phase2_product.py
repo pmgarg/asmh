@@ -30,7 +30,7 @@ from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX
 from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
                                          native_inputs)
 from asmh.verify.protected_store import CONTROLLER
-from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native
+from asmh.verify.regression_scenarios import RegressionSuite, SCENARIO_RECORD, replay, replay_native
 from asmh.verify.testhost_runtime import testhost_runner
 
 PHASE = 2                       # the phase whose deployment activates this module
@@ -62,12 +62,19 @@ class Phase2Product:
     native_budget: int = DEFAULT_BUDGET
 
     # ------------------------------------------------------------------ composition
-    def identity(self, manifest: Mapping | None) -> dict:
+    def withdrawn(self, project_id: str) -> list[str]:
+        """The regression scenarios a person withdrew (CR-0068)."""
+        with self.engine.store.read() as u:
+            return sorted(p.data["scenario_id"] for p in u.projections.list(f"record:{SCENARIO_RECORD}")
+                          if p.data.get("project_id") == project_id and p.data.get("status") == "WITHDRAWN")
+
+    def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = ()) -> dict:
         """What this phase adds to the product-validation environment identity: a session made without the job, with another
-        budget, or in another native toolchain image is not current."""
+        budget, in another native toolchain image or before a regression test was withdrawn is not current."""
         native = native_adapter(manifest) if manifest is not None else None
         return {"exploration": EXPLORATION_FORMAT, "explore_budget": self.explore_budget, "native_budget": self.native_budget,
-                "adapter": native, "native_image": CXX_IMAGE if native else None}
+                "adapter": native, "native_image": CXX_IMAGE if native else None,
+                **({"withdrawn": sorted(withdrawn)} if withdrawn else {})}
 
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
@@ -101,6 +108,8 @@ class Phase2Product:
         ex["job"] = {k: rec.get(k) for k in ("profile", "inputs_digest", "complete", "incomplete", "actions", "refused_actions",
                                              "trajectory_digest", "unconfirmed", "model_usage")}
         ex["job"]["format"] = EXPLORATION_FORMAT
+        if gone := self.withdrawn(project_id):
+            ex["job"]["withdrawn_regressions"] = gone           # each session names what it no longer replays (CR-0068)
         obs["replays"] = self._replays(project_id, set(open_tests), act, manifest)
         known |= {(f["class"], _base(f.get("where"))) for f in new}
         for r in obs["replays"].values():
@@ -116,7 +125,7 @@ class Phase2Product:
         todo = []
         for sid, e in sorted(self.suite(project_id).entries.items()):
             admitted = e.status == "ADMITTED"
-            if e.scenario.get("form") == "SESSION_CHECK" or e.status == "REJECTED" or not (admitted or sid in open_tests):
+            if e.scenario.get("form") == "SESSION_CHECK" or e.status in ("REJECTED", "WITHDRAWN") or not (admitted or sid in open_tests):
                 continue
             todo.append((sid, e, admitted))
         for n, (sid, e, admitted) in enumerate(todo):
@@ -129,10 +138,10 @@ class Phase2Product:
                 _fresh(act)
                 r = replay_native(sc, act) if sc.get("form") == "NATIVE_REPLAY" else replay(sc, act, job_inputs(manifest))
             if admitted and r["outcome"] == "NOT_CHECKED" and problem is None:
-                # nothing in the control plane withdraws an admitted scenario, so the reason names what does end this state
                 problem = (f"the admitted regression test of {sc['class']} at {str(sc.get('where'))[:80]!r} could not be exercised on this "
                            "build: its page, control, operation or field is missing or did not answer. A person must act: have the build "
-                           "offer it again under the recorded name, or decide with the owner that this test no longer applies")
+                           "offer it again under the recorded name, or withdraw the test when it no longer applies: "
+                           f"`asmh regressions withdraw {project_id} {sid} --body '{{\"reason\": \"...\"}}'` (QA, reviewer or owner)")
             out[sid] = {**r, "scenario": sid, "class": sc["class"], "where": sc.get("where"), "reproduction": sc["steps"],
                         "admitted": admitted, "problem": problem}
         return out

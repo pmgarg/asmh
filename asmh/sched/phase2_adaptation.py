@@ -29,6 +29,7 @@ from asmh.arch.api import (adaptation_decisions, affected_criteria, canon_route,
                            design_record_digest, interface_change, target_changed)
 from asmh.core.api import AsmhError, ValidationError, record_digest, thaw
 from asmh.sched import design_stage as DS
+from asmh.sched.phase2_constraints import VERIFIER
 from asmh.sched.phase2_repo import _stable, provenance_problem
 from asmh.sched.project import is_control_plane_task, open_planning_task
 from asmh.sched.replanner import REPLANNER, TASK_LIVE
@@ -334,17 +335,35 @@ def root_grant(cp: Any, pid: str, ad: Mapping[str, Any] | None, about: str) -> t
     return None, False
 
 
+def design_gap_problem(view: Any, pid: str, rid: Any) -> str | None:
+    """Why ``rid`` does not take the project back to design (None: it does): only the verification controller's own latest record of a gap
+    routed to the DESIGN role counts, found on the design now current, and only once: the DESIGN task it opened cites it for good."""
+    mine = [p for p in view.projections("record:trace_gap") if p.data.get("project_id") == pid and p.data.get("role") == "DESIGN"]
+    p = next((p for p in mine if p.entity_id == rid), None)
+    if p is None:
+        return "no recorded trace gap of this project is routed to the DESIGN role"
+    if why := provenance_problem(view, "trace_gap", rid, VERIFIER):
+        return why
+    now = current_design_record(view, pid)
+    if p.data["attempt"] != max(x.data["attempt"] for x in mine) or now is None or design_record_digest(now.data) != p.data["design"]:
+        return "the trace gap was found on an older design, or a later one was recorded"
+    if any(r.get("type") == "TRACE_GAP" and r.get("id") == rid for t in view.projections("task") if t.data.get("project_id") == pid
+           for r in t.data.get("reason") or () if isinstance(r, Mapping)):
+        return "the trace gap already opened its design work"
+    return None
+
+
 def open_design(pid: str, reason: list[dict], ctx: Any) -> None:
     """The DESIGN task of a feedback record, in the record's transaction. Where a DESIGN task cannot run (the project is in VERIFICATION)
     or the design rests on a selected architecture, which has to be selected again (SR-25), the project returns to the design stage
     by its own edge, K2 P09, and P07 judges the result. Only on a fact P09's guard names: an ARCHITECTURE_REDESIGN route (LLD C13.23)
     is the failure class ARCHITECTURAL_LIMIT (LLD C03.5, C13.10); trace validation has found an unimplementable interface when no
-    nearer decision is left to adapt. A trace gap at a nearer decision is neither, so its task opens where the project is, and the design
-    stage's own steps go on there until the new design is accepted (DesignCompiler.step)."""
+    nearer decision is left to adapt. A trace gap at a nearer decision is the third reason (CR-0066): the guard reads its record itself."""
     p = ctx.view.projection("project", pid)
     root = any(d["root"] for r in reason for d in (r.get("adaptation") or {}).get("decisions") or ())
     fact = {"failure_class": "ARCHITECTURAL_LIMIT"} if any(r.get("route") == "ARCHITECTURE_REDESIGN" for r in reason) else \
-        {"unimplementable_interface": True} if root else None
+        {"unimplementable_interface": True} if root else \
+        next(({"design_gap": r["id"]} for r in reason if r.get("type") == "TRACE_GAP" and r.get("role") == "DESIGN"), None)
     if fact and p is not None and (p.state == "VERIFICATION" or p.state == "IMPLEMENTATION" and selection_in_force(ctx.view, pid)):
         ctx.transition("project", pid, "P09", guard_inputs={**fact, "feedback": reason})
         return

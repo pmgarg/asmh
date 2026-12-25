@@ -524,6 +524,12 @@ class ApiApp:
             raise NotFound(f"regression scenario {req.params['id']} not found in this project")
         return Response(202, out)
 
+    def h_post_v1_projects_projectid_regression_scenarios_id_withdraw(self, req: Request) -> Response:
+        out = self._owner_operations(req).withdraw(req.project_id, req.params["id"], dict(req.body), req.actor)
+        if out is None:
+            raise NotFound(f"regression scenario {req.params['id']} not found in this project")
+        return Response(202, out)
+
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
         return Response(202, self._need("intents")(req.params["id"], dict(req.body), req.actor))
 

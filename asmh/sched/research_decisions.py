@@ -292,7 +292,7 @@ class ResearchDecisions:
         return self.cp.phase2_research.set_depth(task_id, level, {"id": body["decided_by"], "kind": "human"})["status"]
 
     def _claim_check(self, project_id: str, body: Mapping[str, Any]) -> str:
-        """The same decision as the API's human-decision operation: the controller re-checks the verdicts it applies."""
+        """The only way a claim check is decided (CR-0067): the controller re-checks the verdicts it applies."""
         c = body["content"]
         if set(c) != {"check_id", "job_id", "verdict", "rationale"} or c["verdict"] not in ("PASS", "FAIL") \
                 or not all(isinstance(c[k], str) and c[k].strip() for k in ("check_id", "job_id", "rationale")):

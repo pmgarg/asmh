@@ -49,7 +49,7 @@ def asked(p, state="REQUESTED"):
 
 def actors(p):
     """Who can end a wait now: an open question to a person, or a task of the design or requirements agent that may run."""
-    runs = p.state("project", p.prj) == "IMPLEMENTATION"
+    runs = p.state("project", p.prj) in ("DESIGN", "IMPLEMENTATION")
     return [a.data["kind"] for a in asked(p)] + [t.entity_id for k in ("DESIGN", "ELICITATION") for t in p.tasks(k)
                                                  if runs and t.state in ("PENDING", "READY", "LEASED", "RUNNING")]
 
@@ -147,10 +147,11 @@ CASES = {"selection": (unselected, "SR-25"), "selection of a compatible change":
          "extraction": (picture, "owner's answer about sketch.png"), "review": (breaking, "SR-27"),
          "review of a compatible change": (proven, "GRANTED REVIEW"),
          "capability gap": (unroutable, "capability gap")}
+SELECTED = {"selection", "selection of a compatible change"}                            # CR-0066: these return to DESIGN at once
 REACHABLE = ("IMPLEMENTATION", "VERIFICATION")                                         # of AD.SETTLED in phase 2; R31 keeps the others closed
 
 
-@pytest.mark.parametrize("case", sorted(set(CASES) - {"capability gap"}))                 # that one ends with a changed requirement
+@pytest.mark.parametrize("case", sorted(set(CASES) - SELECTED - {"capability gap"}))                 # that one ends with a changed requirement
 def test_a_redesign_is_planned_only_after_what_p07_would_wait_for(case):                                  # AT-FR-AC-08
     make, why = CASES[case]
     p = make()
@@ -177,15 +178,33 @@ def test_a_redesign_is_planned_only_after_what_p07_would_wait_for(case):        
     assert waits(p) is None
     p.cp.design_stage.step(p.prj)
     assert accepted(p) and not [r for r in refused(p, p.c[1]) if "SR-2" in r or "INCOMPLETE" in r]
-    if "selection" in case:
-        with p.store.read() as u:
-            v, rec = ReadView(u), current(p)
-            assert DS.DesignStagePredicates(clock=p.cp.clock.dt, phase=2, compiler=p.cp.design_compiler).alternatives_approved(
-                v, p.prj, rec, thaw(rec.data)["content"], DS.approved_criteria(v, p.prj))
+
+
+@pytest.mark.parametrize("case", sorted(SELECTED))
+def test_a_gap_under_a_selected_architecture_returns_to_design_and_is_selected_again(case):               # AT-FR-AC-08, CR-0066
+    p = CASES[case][0]()
+    for n in range(4):                                                                   # nobody answers: closed, and somebody is asked
+        p.cp.design_stage.step(p.prj)
+        assert p.state("project", p.prj) == "DESIGN" and "P09" in waits(p) and refused(p, p.c[1]) and not accepted(p) and actors(p), n
+        assert p07(p) != []
+        p.clock.advance(hours=30)
+        p.approvals.expire_due()
+    p = CASES[case][0]()
+    for _ in range(12):                                                                  # every person says yes
+        p.cp.design_stage.step(p.prj)
+        for a in asked(p):
+            p.grant(a.entity_id, IF.OWNER if a.data.get("required_role") == "owner" else IF.REVIEWER)
+        if p07(p) == []:
+            break
+    assert p.state("project", p.prj) == "IMPLEMENTATION" and accepted(p) and waits(p) is None
+    with p.store.read() as u:
+        v, rec = ReadView(u), current(p)
+        assert DS.DesignStagePredicates(clock=p.cp.clock.dt, phase=2, compiler=p.cp.design_compiler).alternatives_approved(
+            v, p.prj, rec, thaw(rec.data)["content"], DS.approved_criteria(v, p.prj))
 
 
 @pytest.mark.parametrize("state", REACHABLE)
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("case", sorted(set(CASES) - SELECTED))
 def test_nobody_answers_and_still_somebody_is_asked_in_every_state(case, state):
     """The class of the finding: after every step, a design that waits has an open question or a task that may run."""
     make, why = CASES[case]
