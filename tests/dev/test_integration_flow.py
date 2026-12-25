@@ -2618,7 +2618,9 @@ SLICE_REF = "req_01JS1REF0000000000000000S1.AC1"   # the slice's reference crite
 @functools.lru_cache(maxsize=1)
 def _qa_key():
     """A synthetic SSH-Ed25519 key of the human QA (temp dir; the builder never holds a real QA key)."""
-    d = Path(tempfile.mkdtemp(prefix="asmh-qa-key-"))
+    # owner-marked (asmh.core.workdirs): the paid runner's sweep of plaintext leftovers never deletes it while this
+    # process runs, and the data-protection check never counts it; removed when the process exits
+    d = Path(workdirs.make("qa-key"))
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "qa", "-f", str(d / "qa")], check=True)
     return d / "qa", (d / "qa.pub").read_text()
 

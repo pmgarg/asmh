@@ -182,15 +182,14 @@ def synthetic_owner_key(identity: str) -> tuple[dict, Any]:
     """CR-0029: a SYNTHETIC OWNER_APPROVER SSH-ED25519 key for `identity`, made once per test process by ssh-keygen in
     a private temporary directory (removed at exit). Never the owner's key: the owner's key is never generated, read or
     used by any test. Returns (public register entry, loaded credential)."""
-    import atexit
-    import shutil
-    import tempfile
     from pathlib import Path
     from asmh.evals.reviewers import OWNER_APPROVER, _provision_ssh, load_credential
     if identity not in _SYNTHETIC_OWNER_KEYS:
         if not _SYNTHETIC_KEY_DIR:
-            d = Path(tempfile.mkdtemp(prefix="asmh-synthetic-owner-keys-"))     # mode 0700
-            atexit.register(shutil.rmtree, d, True)
+            # owner-marked (asmh.core.workdirs, mode 0700): never swept or counted as a leftover while this process
+            # runs; removed when it exits
+            from asmh.core.api import workdirs
+            d = Path(workdirs.make("synthetic-owner-keys"))
             _SYNTHETIC_KEY_DIR.append(d)
         path = _SYNTHETIC_KEY_DIR[0] / f"{identity}.json"
         entry = _provision_ssh(path, identity, OWNER_APPROVER, now=None, passphrase="")
