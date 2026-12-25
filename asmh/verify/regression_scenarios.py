@@ -244,14 +244,14 @@ STATUSES = ("PROPOSED", "REVIEWED", "SUBMITTED", "ADMITTED", "REJECTED", "WITHDR
 class _Entry:
     scenario: dict
     ticket: dict
-    status: str = "PROPOSED"                 # PROPOSED -> REVIEWED -> (SUBMITTED ->) ADMITTED (-> WITHDRAWN) | REJECTED
+    status: str = "PROPOSED"                 # PROPOSED -> REVIEWED -> (SUBMITTED ->) ADMITTED | REJECTED (-> WITHDRAWN)
     review: dict | None = None
     handle: str | None = None
     approval: str | None = None              # the TEST_REVIEW approval of a SUBMITTED scenario
     rid: str | None = None                   # persisted record id, its version and the digest of its last body
     version: int = 0
     head: str = GENESIS
-    withdrawal: dict | None = None           # who ended an ADMITTED scenario, when and why (CR-0068); its review and test stay
+    withdrawal: dict | None = None           # who ended an ADMITTED or REJECTED scenario, when and why (CR-0068); its review and test stay
 
 
 @dataclass
@@ -338,11 +338,11 @@ class RegressionSuite:
         return copy.deepcopy(e.review)
 
     def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str, defect: str | None) -> dict:
-        """CR-0068: a person ends an ADMITTED scenario that no longer applies. Refused unless its defect is CLOSED."""
+        """CR-0068: a person ends an ADMITTED or REJECTED scenario that no longer applies. Refused unless its defect is CLOSED."""
         who = self._human(principal)
         e = self.entries.get(scenario_id)
-        if e is None or e.status != "ADMITTED":
-            raise ValidationError("not an ADMITTED regression scenario")
+        if e is None or e.status not in ("ADMITTED", "REJECTED"):
+            raise ValidationError("not an ADMITTED or REJECTED regression scenario")
         if not isinstance(reason, str) or not reason.strip():
             raise ValidationError("a withdrawal needs a reason")
         if defect != "CLOSED":

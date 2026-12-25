@@ -225,7 +225,8 @@ class ProductValidationService:
         rest = verdict == "PASS" or (v.get("only_replays_missing") is True and not any(d.get("mandatory", True) for d in defects))
         if verdict == "PASS" and not_replayed and obs["phases"].get("START") == "PASS":
             verdict = "UNVERIFIABLE"
-            reasons.append(f"regression replay: NOT_RUN for {not_replayed[:5]}")
+            reasons.append(f"regression replay: NOT_RUN for {not_replayed[:5]}"
+                           + ("" if self.phase2 is None else self.phase2.withdrawal_hint(self.project_id, not_replayed)))
         if verdict == "UNVERIFIABLE" and rest:      # CR-0068: everything else of this build passed, only a regression test could not run
             extra["without_regression_replay"] = {"verdict": "PASS"}
         self._seq += 1

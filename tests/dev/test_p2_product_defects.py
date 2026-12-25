@@ -372,8 +372,9 @@ def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_
     assert bundle["exploration"]["job"]["withdrawn_regressions"] == [sid]
 
 
+@pytest.mark.parametrize("review", ["ACCEPT", "REJECT", "SPEC_GAP", "DENIED"])
 @pytest.mark.parametrize("other_defect", [False, True])
-def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of_the_build_passed(sq, monkeypatch, other_defect):
+def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of_the_build_passed(sq, monkeypatch, other_defect, review):
     """CR-0068, the owner's answer to W3 of review 6: no build ever passes the test again, so the rest of the build decides."""
     import copy
     less = TPV.RPV.SAMPLE_PRODUCT
@@ -395,10 +396,17 @@ def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of
     d = ProductDefects(p.cp, p.prj)
     (sid,) = [d.tickets()[t]["record"]["regression_test"] for t in first.record["defect_tickets"]]
     d.step()
-    d.review(sid, RITA, decision="ACCEPT", reason="real", **binding(p))
+    if review in ("REJECT", "SPEC_GAP"):                                                      # W6 of review 6: nobody could end these
+        d.review(sid, RITA, decision=review, reason="no test needed")
+    else:
+        d.review(sid, RITA, decision="ACCEPT", reason="real", **binding(p))
+        d.step()
+        if review == "ACCEPT":
+            grant(p, sid)
+        else:
+            p.approvals.deny(d.phase2.suite(p.prj).entries[sid].approval, RITA)
     d.step()
-    grant(p, sid)
-    d.step()
+    assert d.phase2.suite(p.prj).entries[sid].status == ("ADMITTED" if review == "ACCEPT" else "REJECTED")
     with pytest.raises(Conflict, match="the defect is OPEN"):                                 # no later build at all
         d.withdraw(sid, RITA, reason="the button was removed")
     s.registry.register(TPV.SIM_MANIFEST, REQV, produced_by=TPV.AGENT)
@@ -408,7 +416,12 @@ def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of
         with pytest.raises(Conflict, match="the defect is OPEN"):
             d.withdraw(sid, RITA, reason="the button was removed")
         return
-    assert later.verdict == "UNVERIFIABLE" and d.withdraw(sid, RITA, reason="the button was removed")
+    assert later.verdict == "UNVERIFIABLE" and f"asmh regressions withdraw {p.prj} {sid}" in str(later.record["reasons"])
+    with pytest.raises(PolicyDenied):
+        d.withdraw(sid, {"kind": "agent_role", "id": "builder-1"}, reason="the button was removed")
+    assert d.withdraw(sid, RITA, reason="the button was removed")["digest"]
+    e = d.phase2.suite(p.prj).entries[sid]                                                    # the person's review stays on record
+    assert e.status == "WITHDRAWN" and e.review["decision"] == ("ACCEPT" if review == "DENIED" else review)
     assert judge("v3").verdict == "PASS"
 
 

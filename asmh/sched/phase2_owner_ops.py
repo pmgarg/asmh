@@ -103,7 +103,7 @@ class OwnerOperations:
             return self.cp.phase2.statements.scenario(pid, sid, actor)
 
     def withdraw(self, pid: str, sid: str, body: Mapping[str, Any], actor: Mapping[str, str]) -> dict[str, Any] | None:
-        """CR-0068: an admitted regression test that no longer applies ends. None: no such scenario in this project."""
+        """CR-0068: an admitted or rejected regression test that no longer applies ends. None: no such scenario in this project."""
         self._role(actor, REVIEW_ROLES, "regression scenario withdrawal")
         with self.cp.mutations:
             defects = ProductDefects(self.cp, pid)

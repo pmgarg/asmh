@@ -66,6 +66,14 @@ class Phase2Product:
         """The regression scenarios a person withdrew (CR-0068)."""
         return sorted(i for i, e in self.suite(project_id).entries.items() if e.status == "WITHDRAWN")
 
+    def withdrawal_hint(self, project_id: str, tests: Iterable[str]) -> str:
+        """What a person can do about the REJECTED ones of ``tests``, whose check a build no longer offers (CR-0068)."""
+        suite = self.suite(project_id).entries
+        sid = next((t for t in tests if t in suite and suite[t].status == "REJECTED"), None)
+        return "" if sid is None else (
+            ". The review of such a test was a rejection; when what it acts on is gone for good, a person ends it: "
+            f"`asmh regressions withdraw {project_id} {sid} --body '{{\"reason\": \"...\"}}'` (QA, reviewer or owner)")
+
     def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = ()) -> dict:
         """What this phase adds to the product-validation environment identity: a session made without the job, with another
         budget, in another native toolchain image or before a regression test was withdrawn is not current."""
