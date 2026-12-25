@@ -38,7 +38,7 @@ requirement stays PROPOSED until a human TEST_REVIEW is granted (FR-VR-06), whic
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest
@@ -207,6 +207,30 @@ class ProtectedTestJobs:
     approvals: Any = None                         # B's ApprovalService (bind_reviews re-requests through it)
     waits: Any = None                             # the plane's WaitBounds: a spent bound's escalation is a bounded wait
     review_role: str = "reviewer"
+    # FR-SM-07: (project, requirement) pairs whose tests this worker already retired (in memory: after a restart the
+    # idempotent call runs once more)
+    _retired: set = field(default_factory=set, repr=False, compare=False)
+
+    def retire_superseded(self, project_id: str, store: Any = None) -> list[dict]:
+        """FR-SM-07 replan of protected tests: every protected test bound to a SUPERSEDED or WITHDRAWN requirement of
+        the project is retired in the store (ProtectedTestStore.requirement_superseded), so its obligation reads MISSING
+        and order_missing orders a replacement test under the current requirement version (a new order key). Run by
+        order_missing and bind_reviews before they read the store; idempotent."""
+        store = store if store is not None else self.protected_store_of(project_id)
+        if store is None:
+            return []
+        with self.engine.store.read() as u:
+            gone = sorted(p.entity_id for p in ReadView(u).projections("requirement")
+                          if p.data.get("project_id") == project_id and p.state in ("SUPERSEDED", "WITHDRAWN"))
+        out = []
+        for rid in gone:
+            if (project_id, rid) in self._retired:
+                continue
+            for h in store.requirement_superseded(CONTROLLER, rid):
+                out.append({"handle": h, "requirement": rid, "action": "RETIRED",
+                            "reason": "the test's requirement was superseded or withdrawn: a replacement is ordered"})
+            self._retired.add((project_id, rid))
+        return out
 
     def _read(self, project_id: str):
         with self.engine.store.read() as u:
@@ -245,6 +269,7 @@ class ProtectedTestJobs:
         store = self.protected_store_of(project_id)
         if store is None:
             return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
+        out += self.retire_superseded(project_id, store)
         status = store.obligation_status(CONTROLLER, purpose=PURPOSE, obligation_ids=[o["id"] for o in tier2])
         with self.engine.store.read() as u:
             view = ReadView(u)
@@ -332,6 +357,7 @@ class ProtectedTestJobs:
         store = self.protected_store_of(project_id)
         if store is None:
             return [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
+        self.retire_superseded(project_id, store)
         items = store.awaiting_review(CONTROLLER, purpose="TEST_REVIEW binding (FR-VR-06)")
         if not items:
             return []

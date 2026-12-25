@@ -2156,6 +2156,16 @@
        "id": "tests/dev/test_cp30_sm07_fanout.py::test_an_ordinary_merge_adr_edit_or_new_test_that_nothing_depends_on_opens_no_planning_task",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp33_protected_replan.py::test_at_fr_sm_07_a_superseded_requirements_protected_test_is_retired_and_a_replacement_is_ordered",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp33_protected_replan.py::test_a_retired_critical_test_is_never_reviewed_again",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -2213,6 +2223,16 @@
        "node": "tests/dev/test_cp30_sm07_fanout.py::test_a_new_protected_suite_version_invalidates_its_linked_tasks_and_stales_its_gate",
        "scenario": "test-suite-version-invalidates-linked-tasks-and-stales-bound-gate",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp33_protected_replan.py::test_at_fr_sm_07_a_superseded_requirements_protected_test_is_retired_and_a_replacement_is_ordered",
+       "scenario": "replacement-test-is-ordered-under-the-new-requirement-version",
+       "case": "non-critical"
+      },
+      {
+       "node": "tests/dev/test_cp33_protected_replan.py::test_at_fr_sm_07_a_superseded_requirements_protected_test_is_retired_and_a_replacement_is_ordered",
+       "scenario": "replacement-test-is-ordered-under-the-new-requirement-version",
+       "case": "critical"
       }
      ],
      "negative": [
@@ -2270,6 +2290,21 @@
        "node": "tests/dev/test_cp30_sm07_fanout.py::test_an_ordinary_merge_adr_edit_or_new_test_that_nothing_depends_on_opens_no_planning_task",
        "scenario": "ordinary-merge-without-dependents-opens-no-planning-task",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp33_protected_replan.py::test_at_fr_sm_07_a_superseded_requirements_protected_test_is_retired_and_a_replacement_is_ordered",
+       "scenario": "superseded-requirements-protected-test-is-retired",
+       "case": "non-critical"
+      },
+      {
+       "node": "tests/dev/test_cp33_protected_replan.py::test_at_fr_sm_07_a_superseded_requirements_protected_test_is_retired_and_a_replacement_is_ordered",
+       "scenario": "superseded-requirements-protected-test-is-retired",
+       "case": "critical"
+      },
+      {
+       "node": "tests/dev/test_cp33_protected_replan.py::test_a_retired_critical_test_is_never_reviewed_again",
+       "scenario": "retired-test-review-refused",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -2281,10 +2316,12 @@
       "asmh/sched/design_stage.py",
       "asmh/sched/integration/controller.py",
       "asmh/sched/project.py",
-      "asmh/sched/replanner.py"
+      "asmh/sched/replanner.py",
+      "asmh/verify/protected_store.py",
+      "asmh/verify/test_jobs.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "composed ControlPlane, all five dependency types announced through A's one Replanner fan-out: REQUIREMENT (K2 Q04: exactly the bound approvals STALE, unlinked ones unchanged, the dependent task INVALIDATED, one PLANNING task; gates: tests/dev/test_gates_stale_composed.py); POLICY (bundle activation -> ControlPlane.announce_policy_bundle: the task with a POLICY dependency on the old bundle and its dependant INVALIDATED, the bound ASK approval STALE, an unrelated task untouched); cp30 D7 fixed the production defect L2a found (only the policy bundle was ever announced): DECISION (design_stage.submit_adr new version -> the plane engine's record observer Replanner.announce_record_version in the ADR write's transaction: the task whose dependency_refs name the ADR and its dependant INVALIDATED with T20's evidence.mark_stale, the REVIEW approval bound to the ADR STALE, the gate bound to the DECISION node STALE (G07), one PLANNING task; an unlinked task, the other ADR's approval and an unrelated gate unchanged); COMMIT (a new record:verified_baseline from the integration controller's record_baseline -> the previous baseline's commit announced as changed: tasks built on it and their dependants INVALIDATED, the gate bound to it STALE, unlinked task/gate and every approval unchanged); TEST (a new protected test admitted to D's store -> ControlPlane.announce_test_suite, from the protected_test.submit committer and the test_suite_version maintenance job: linked tasks INVALIDATED, gate bound to the suite STALE, unlinked unchanged). Every marked case on memory and sqlite stores. An announcement nothing depends on (two ordinary merges, an ADR edit nobody cites, a new protected test nothing names) writes its record:dependency_version and opens NO PLANNING task (FR-SM-07 obliges replanning for dependents; anything dependent still replans, fail closed)",
+     "verdict_reason": "composed ControlPlane, all five dependency types announced through A's one Replanner fan-out: REQUIREMENT (K2 Q04: exactly the bound approvals STALE, unlinked ones unchanged, the dependent task INVALIDATED, one PLANNING task; gates: tests/dev/test_gates_stale_composed.py); POLICY (bundle activation -> ControlPlane.announce_policy_bundle: the task with a POLICY dependency on the old bundle and its dependant INVALIDATED, the bound ASK approval STALE, an unrelated task untouched); cp30 D7 fixed the production defect L2a found (only the policy bundle was ever announced): DECISION (design_stage.submit_adr new version -> the plane engine's record observer Replanner.announce_record_version in the ADR write's transaction: the task whose dependency_refs name the ADR and its dependant INVALIDATED with T20's evidence.mark_stale, the REVIEW approval bound to the ADR STALE, the gate bound to the DECISION node STALE (G07), one PLANNING task; an unlinked task, the other ADR's approval and an unrelated gate unchanged); COMMIT (a new record:verified_baseline from the integration controller's record_baseline -> the previous baseline's commit announced as changed: tasks built on it and their dependants INVALIDATED, the gate bound to it STALE, unlinked task/gate and every approval unchanged); TEST (a new protected test admitted to D's store -> ControlPlane.announce_test_suite, from the protected_test.submit committer and the test_suite_version maintenance job: linked tasks INVALIDATED, gate bound to the suite STALE, unlinked unchanged). Every marked case on memory and sqlite stores. An announcement nothing depends on (two ordinary merges, an ADR edit nobody cites, a new protected test nothing names) writes its record:dependency_version and opens NO PLANNING task (FR-SM-07 obliges replanning for dependents; anything dependent still replans, fail closed); TEST under a requirement change (exit candidate): the protected tests of a SUPERSEDED or WITHDRAWN requirement are retired by the controller's authoring worker (never usable or re-reviewed again) and one replacement authoring job is ordered under the new requirement version, admitted and, if critical, human-reviewed like any new test (test_cp33_protected_replan)",
      "independent_verdict": null,
      "limitations": [
       "COMMIT and TEST: no production approval kind binds a code baseline or the protected suite digest (B's subject binds providers), so for these two types only 'unlinked approvals unchanged' is asserted; A04 is offered to every live approval and B's guard decides",
@@ -18572,7 +18609,7 @@
      "pass_condition": "Phase 1: a merge on a protected branch without the controller's source provenance record is refused. Phase 4: the deployment verifier refuses an artifact without matching build provenance; a protected-branch revision without Source L3 controls is refused.",
      "evidence_kind": "TEST",
      "required_level": "REAL",
-     "provided_level": "COMPONENT",
+     "provided_level": "REAL",
      "nodes": [
       {
        "id": "tests/dev/test_source_track.py::test_merge_without_provenance_is_refused",
@@ -18585,12 +18622,28 @@
        "basis": "HAND_CHECKED",
        "level": "COMPONENT",
        "reason": "positive control: with the record the merge is allowed"
+      },
+      {
+       "id": "tests/dev/test_cp33_source_provenance.py::test_at_nfr_se_09_every_protected_merge_has_controller_provenance_and_an_unrecorded_move_is_refused",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/kvm_eval_trial.py::test_e05_full_product_sdlc_on_one_composed_plane_at_zero_charge",
+       "basis": "HAND_CHECKED",
+       "level": "REAL",
+       "reason": "E05 (tests/dev/e05_sdlc.py _source_provenance, report E05.scenarios greenfield source_provenance): on the composed plane on Firecracker microVMs, every move of the product repository's protected main carries the integration controller's source provenance record written by the controller's own event, the head is one of them, and a move of main without a record is refused by the protected-branch guard with main unchanged"
       }
      ],
      "positive": [
       {
        "node": "tests/dev/test_source_track.py::test_merge_with_controller_provenance_is_allowed",
        "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp33_source_provenance.py::test_at_nfr_se_09_every_protected_merge_has_controller_provenance_and_an_unrecorded_move_is_refused",
+       "scenario": "every-protected-merge-has-the-controllers-provenance-record",
        "case": null
       }
      ],
@@ -18599,17 +18652,33 @@
        "node": "tests/dev/test_source_track.py::test_merge_without_provenance_is_refused",
        "scenario": null,
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp33_source_provenance.py::test_at_nfr_se_09_every_protected_merge_has_controller_provenance_and_an_unrecorded_move_is_refused",
+       "scenario": "protected-branch-move-without-provenance-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp33_source_provenance.py::test_at_nfr_se_09_every_protected_merge_has_controller_provenance_and_an_unrecorded_move_is_refused",
+       "scenario": "protected-branch-history-rewrite-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp33_source_provenance.py::test_at_nfr_se_09_every_protected_merge_has_controller_provenance_and_an_unrecorded_move_is_refused",
+       "scenario": "provenance-from-a-non-controller-refused",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/sched/integration/githost.py",
       "asmh/security/source_track.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "hand-checked: test_source_track shows the source-track guard refuses a merge on a protected branch without the controller's provenance record and allows one with it (component mechanism). The AT is about the protected branch of the actual repository host; branch protection/rulesets on the real repository are owner-controlled and unconfirmed, so the clause is not proven at the real level",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "phase 1 part (CR-0052 puts the GitHub product host in phase 4): on a ControlPlane trial with merges and in E05 on the composed plane on KVM microVMs, every merge onto the product repository's protected main has the integration controller's source provenance record (written by the controller's own event; parents, tree and ancestry from the git host), and a move without a record, a history rewrite and a record from anyone but the controller are refused with main unchanged (test_cp33_source_provenance runs the same E05 function); the component guard is test_source_track. Phase 4 clauses (build provenance, Source L3) are not phase 1",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": "OWNER",
+     "blocked_on": null,
      "review": "body of each mapped function read",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",

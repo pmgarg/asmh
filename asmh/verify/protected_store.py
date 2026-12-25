@@ -311,6 +311,9 @@ class ProtectedTestStore:
                                "project whose protocol binds the rule, CR-0012 amendment 2)")
         if approval.get("subject") not in (None, handle):
             raise PolicyDenied("TEST_REVIEW approval is bound to another test")
+        if "retired" in e.notes:
+            raise PolicyDenied("the test's requirement was superseded or withdrawn: it is retired and is never reviewed "
+                               "again (its replacement test is reviewed instead)")
         problems = self.review_binding_problems(handle, approval)
         if problems:
             raise PolicyDenied("TEST_REVIEW approval is not bound to this test as it is now: " + "; ".join(problems))
@@ -442,6 +445,24 @@ class ProtectedTestStore:
                 out.append(h)
         return sorted(out)
 
+    def requirement_superseded(self, principal: Mapping, requirement_id: str) -> list[str]:
+        """FR-SM-07 (exit candidate): ``requirement_id`` was superseded by a new version (C's new_version is a NEW
+        requirement entity; the old one takes Q04) or withdrawn (Q05). Its tests are STALE for good (retired): never
+        usable again and never re-reviewed, since a review would bind a requirement that is no longer in force. The
+        obligation they decided then reads MISSING, so the controller's authoring orders (keyed by the current
+        requirement versions) order a replacement test, admitted and, if critical, human-reviewed like any new test.
+        Retired tests stay in the store (inventory, context leak scans). Controller only; logged; idempotent: returns
+        the handles this call retired."""
+        self._gate(principal, "mark_stale", "requirement.superseded", requirement_id, {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            if e.record["requirement"]["id"] == requirement_id and "retired" not in e.notes:
+                e.stale, e.reviewed_by = True, None
+                e.notes.pop("semantic_review", None)
+                e.notes["retired"] = {"requirement": requirement_id, "reason": "REQUIREMENT_SUPERSEDED"}
+                out.append(h)
+        return out
+
     def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping) -> list[str]:
         """Run 35: the controller disputes the tests of ``obligation_id`` that decide it now (usable for a pass): a test
         that FAILED on distinct candidates of one build task whose builders could not make it pass may be unsatisfiable
@@ -545,7 +566,8 @@ class ProtectedTestStore:
                 continue
             if self.usable_for_pass(h):
                 out[oid] = "READY"
-            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None:
+            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None \
+                    and "retired" not in e.notes:
                 out[oid] = "AWAITING_TEST_REVIEW"
         return out
 
@@ -653,7 +675,7 @@ class ProtectedTestStore:
         self._gate(principal, "awaiting_review", purpose, "*", {"controller"})
         out = []
         for h, e in sorted(self._tests.items()):
-            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+            if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and "retired" not in e.notes:
                 r = e.record["requirement"]
                 out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "criterion": e.record["criterion"],
                             "mode": e.record.get("mode"),
