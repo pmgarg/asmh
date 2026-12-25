@@ -64,8 +64,27 @@ def _open(d: Path) -> bool:
     return (d / "packet.json").is_file() and not (d / "decision.json").exists() and not any(d.glob("decision.json.applied-*"))
 
 
+def _research(state: Path) -> dict[str, dict]:
+    """The research decisions the run waits for (asmh.sched.research_decisions writes one packet per project): its sources, while
+    none are in force, and each claim check. An answer lies beside the packet until the run has read it."""
+    out = {}
+    for f in sorted((state / "requirement-review").glob("prj_*/research/packet.json")):
+        packet = _read(f)
+        cat = packet.get("catalog") or {}
+        asks = [("research-catalog", None)] if (cat.get("proposed") or {}).get("catalog") and not (cat.get("in_force") or {}).get("catalog") \
+            else []
+        asks += [("claim-check", str(c["job_id"])) for c in packet.get("claim_checks") or ()]
+        for kind, job in asks:
+            answer = f.with_name(f"{kind}-{hashlib.sha256((job or '').encode()).hexdigest()[:12]}.json")
+            if not answer.exists():
+                out["/".join([kind, f.parent.parent.name, *([job] if job else [])])] = {
+                    "kind": kind, "dir": f.parent, "answer": answer, **({"job": job} if job else {})}
+    return out
+
+
 def pending(state: Path, reviews: Path) -> dict[str, dict]:
     out = {k: {"kind": s["step"], "step": s} for k, s in _steps(state).items()}
+    out.update(_research(state))
     for d in sorted((reviews / "approvals").glob("*")) if reviews.is_dir() else ():
         if _open(d):
             out[f"approval/{d.name}"] = {"kind": "approval-review", "dir": d}
@@ -109,8 +128,10 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
             item["packet"] = _read(p["dir"] / "packet.json")
             if p["kind"] == "source-review":
                 item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
-            refused = p["dir"] / "refused.txt"
-            if refused.is_file():
+            if p.get("job"):
+                item["job"] = p["job"]
+            refused = p["dir"] / "refused.txt"           # one per folder: research decisions of one project share it
+            if refused.is_file() and ("answer" not in p or p["answer"].name in refused.read_text(encoding="utf-8", errors="replace")):
                 item["refused_before"] = refused.read_text(encoding="utf-8", errors="replace")[:2000]
         items.append(item)
     write_json_atomic(out, {"format": BUNDLE, "runner": runner, "items": items})
@@ -174,6 +195,22 @@ def _requirement_verdicts(packet: dict, ask) -> list[str]:
     return out
 
 
+def _claim_answer(packet: dict, job: str, ask) -> tuple[str, str]:
+    """PASS or FAIL for one claim check, after its claims and the passages quoted for and against them were shown."""
+    (row,) = [c for c in packet["claim_checks"] if str(c["job_id"]) == job]
+    text = "\nDo the quoted passages say what each claim states?\n" + "".join(
+        f"\nClaim {c['id']}: {c.get('statement')}\n" + "".join(
+            f"  - {p.get('side', '').lower()}, from {p.get('url')}:\n    \"{p.get('quote')}\"\n" for p in c.get("passages") or ())
+        for c in row["claims"])
+    note = ""
+    while True:
+        a = ask(f"{note}{text}\nType PASS or FAIL and what you checked on the same line ")
+        v, _, why = a.partition(" ")
+        if v.upper() in ("PASS", "FAIL") and why.strip():
+            return v.upper(), why.strip()
+        note = _not_taken(a, ("PASS", "FAIL"))
+
+
 def _unpack(tar: Path, to: Path) -> None:
     """The regular files of the checked archive, each strictly under `to` (no links; works on every Python 3.9 as well)."""
     with tarfile.open(tar) as t:
@@ -203,6 +240,12 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm) -> dict | None:
             paths = CLI.checked_source(packet)    # the packet's exact git tree, before anything is unpacked
             _unpack(work / "source.tar", work / "source")
             ask(f"\nThe source to read is in {work / 'source'} ({len(paths)} files). Read it, then press Enter ")
+        elif kind == "research-catalog":          # the sources the run proposes; not typing the phrase leaves it open
+            (work / "catalog.yaml").write_text(json.dumps(item["packet"]["catalog"]["proposed"]), encoding="utf-8")
+            argv += ["--catalog", str(work / "catalog.yaml")]
+        elif kind == "claim-check":
+            verdict, why = _claim_answer(item["packet"], item["job"], ask)
+            argv += ["--job", item["job"], "--verdict", verdict, "--rationale", why]
     if CLI.main([*argv, "--credential-file", cred, "--out", str(out)], confirm=confirm) != 0 or not out.is_file():
         return None
     return _read(out)
@@ -259,7 +302,7 @@ def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str
             else:
                 failed[name] = f"import-decision refused it (exit {rc})"
         else:
-            write_json_atomic(now[name]["dir"] / "decision.json", signed)      # the trial verifies it before it counts
+            write_json_atomic(now[name].get("answer") or now[name]["dir"] / "decision.json", signed)      # the trial verifies it before it counts
             done.append(name)
     return {"delivered": done, "not_delivered": failed}
 

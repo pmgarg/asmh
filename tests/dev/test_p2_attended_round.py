@@ -31,6 +31,9 @@ RUNNER = "paid-runner"
 FAILED = "FAIL it does not say which port the service listens on"
 
 
+ANSWERED = "All of them pass?"             # in `seen` from the start: the owner fails nothing
+
+
 def _person(code: str, seen: list):
     """The owner's answers over all rounds: one check of the first requirement asked about fails, everything else passes."""
     def ask(text: str) -> str:
@@ -42,7 +45,7 @@ def _person(code: str, seen: list):
             return "PASS read it against the request" if again else "EACH"
         if "UNVERIFIABLE" in text:
             return "PASS read it against the request" if again else FAILED
-        return ""
+        return "PASS the page says it" if "Type PASS or FAIL" in text else ""
 
     def confirm(summary: str) -> str:
         return re.search(r"Type exactly: (.+)\n", summary).group(1).strip()
@@ -72,20 +75,11 @@ def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path
     return out["delivered"]
 
 
-@pytest.mark.parametrize("as_paid", [False, True], ids=["scripted", "pi-encrypted"])
-def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkeypatch, as_paid, request):
-    """The owner fails one requirement; the agents rewrite it and the run goes on, still in one generation. `as_paid`: as on the paid runner, the plane's stores under per-project encryption and the agents in the real runtime
-    behind the gateway, whose threads use the key service beside the conductor (paid run 51797998111 ended there)."""
+def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, Path, Path]:
+    """One generation that waits for its owner, who answers every round the moment it is asked."""
     root, cred, register = P.people(tmp_path)
-    state, reviews, seen, rounds, err = root / "s", root / "reviews" / "run-1", [], [], []
+    state, reviews, rounds, err = root / "s", root / "reviews" / "run-1", [], []
     monkeypatch.setenv("ASMH_DRILL_HUMAN_WAIT_S", "900")
-    monkeypatch.setenv("ASMH_DRILL_REVISES", "1")
-    if as_paid:
-        request.getfixturevalue("pi_image")
-        short = Path(tempfile.mkdtemp(prefix="ar", dir="/tmp"))            # the agents' sockets below it must fit an AF_UNIX path
-        request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
-        monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(_data_protection(short)))
-        monkeypatch.setenv("TMPDIR", str(short / "enc" / "tmp"))            # the driver sweeps it: never this machine's /tmp
     over = threading.Event()
 
     def person():
@@ -102,21 +96,47 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     t = threading.Thread(target=person, daemon=True)
     t.start()
     try:
-        # real containers take real seconds: the plane's clock moves with the 2 s poll, or every lease would lapse
-        g = P.drill(state, P.BASE, register, pi=as_paid, advance_s=2 if as_paid else 31)
+        g = P.drill(state, P.BASE, register, **drill)
     finally:
         over.set()
         t.join(60)
     assert not err, err
     assert g["report"]["outcome"] == "DONE", (g["report"], rounds)
     assert not TR.resumable(g["record"]) and g["report"]["generation"] == 0, g["record"]      # no continuation was needed
+    assert not O.pending(state, reviews)
+    return g, rounds, root, register
+
+
+@pytest.mark.parametrize("as_paid", [False, True], ids=["scripted", "pi-encrypted"])
+def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkeypatch, as_paid, request):
+    """The owner fails one requirement; the agents rewrite it and the run goes on, still in one generation. `as_paid`: as on the
+    paid runner, the plane's stores under per-project encryption and the agents in the real runtime behind the gateway, whose
+    threads use the key service beside the conductor (paid run 51797998111 ended there)."""
+    monkeypatch.setenv("ASMH_DRILL_REVISES", "1")
+    if as_paid:
+        request.getfixturevalue("pi_image")
+        short = Path(tempfile.mkdtemp(prefix="ar", dir="/tmp"))            # the agents' sockets below it must fit an AF_UNIX path
+        request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
+        monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(_data_protection(short)))
+        monkeypatch.setenv("TMPDIR", str(short / "enc" / "tmp"))            # the driver sweeps it: never this machine's /tmp
+    # real containers take real seconds: the plane's clock moves with the 2 s poll, or every lease would lapse
+    g, rounds, *_ = _attended(tmp_path, monkeypatch, [], pi=as_paid, advance_s=2 if as_paid else 31)
     kinds = [x.split("/")[0] for r in rounds for x in r]
     # the first review failed one check: the agents rewrote that requirement and the new set was asked about once more
     assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 2, rounds
     # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's
     assert kinds.count("approval") == 3 and kinds.count("source") == 2, rounds
-    assert not O.pending(state, reviews)
     assert g["report"].get("data_protection", {}).get("composed", False) is as_paid, g["report"].get("data_protection")
+
+
+def test_a_research_slice_takes_its_sources_and_claim_check_in_the_same_rounds(tmp_path, monkeypatch):
+    seen = [ANSWERED]                                                       # nothing fails this time
+    g, rounds, root, _ = _attended(tmp_path, monkeypatch, seen, research=True)
+    kinds = [x.split("/")[0] for r in rounds for x in r]
+    assert kinds.count("research-catalog") == 1 and kinds.count("claim-check") == 1, rounds
+    assert kinds.index("research-catalog") < kinds.index("claim-check") and kinds.count("requirement-review") == 1, rounds
+    (shown,) = [t for t in seen if "Do the quoted passages say" in t]
+    assert "supporting, from http" in shown and g["slice_archive"] and g["baseline"]["status"] == "FINISHED", shown
 
 
 @pytest.fixture
@@ -178,6 +198,26 @@ def test_the_requirement_questions_cover_every_item():
     # an answer that is not taken says why, instead of the same question again (the owner met that on 2026-12-25)
     assert asked[0].startswith("\n") and "Not taken: add what you checked" in asked[1]
     assert "Not taken: start with PASS, FAIL or UNVERIFIABLE" in asked[4] and "Not taken: leave out the = sign" in asked[6]
+
+
+def test_every_attended_paid_run_waits_and_changes_nothing_else(monkeypatch):
+    """The research slice and the simdjson pair: the same tests of the same files, under the attended limits, within the job's."""
+    import importlib
+    from tests.dev import kvm_real_model_trial as K
+    before = K.CONDUCTOR_OPTS
+    for name, of in (("kvm_rm_attended_research_slice", "test_the_research_to_code_slice"),
+                     ("kvm_rm_attended_slice2_t2", "test_the_paired_simdjson_extension_task")):
+        m, used = importlib.import_module(f"tests.dev.{name}"), []
+        assert K.CONDUCTOR_OPTS is before                              # importing it changes no other run
+        monkeypatch.setattr(m.RUN, of, lambda *a: used.append((a, K.CONDUCTOR_OPTS)))
+        (test,) = [v for k, v in vars(m).items() if k.startswith("test_")]
+        with monkeypatch.context() as one:
+            test("producer", "verifier", one, "image")
+        ((args, opts),) = used
+        assert args == ("producer", "verifier", one, "image")
+        assert {k: v for k, v in opts.items() if k in before} == before and opts["human_wait_s"] == 3600.0
+        assert opts["wall_limit_s"] == 7200.0 and opts["wall_limit_s"] / opts["poll_s"] < K.TRIAL_ROUNDS
+        assert K.CONDUCTOR_OPTS is before
 
 
 def test_the_attended_trial_changes_only_how_long_it_waits():
