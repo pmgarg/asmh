@@ -59,6 +59,18 @@ def test_a_busy_provider_is_asked_three_times_and_no_more(tmp_path, monkeypatch)
     assert isinstance(out, RuntimeError) and "529" in str(out) and len(p.calls) == 3
 
 
+def test_the_question_is_one_the_models_accept_and_a_refusal_is_reported_in_the_providers_words(tmp_path, monkeypatch):
+    """Claude 5.5 models refuse a forced tool and switched-off or budgeted thinking (run 51793438541 asked with `any`)."""
+    said = "tool_choice: type \"tool\" and \"any\" are not supported for this model."
+    p = Provider(json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": said}}).encode(),
+                 "application/json", status=400)
+    out, _calls, _rm = probe(tmp_path, monkeypatch, p)
+    assert isinstance(out, RuntimeError) and "are not supported for this model" in str(out) and len(p.calls) == 1
+    asked = json.loads(p.calls[0])
+    assert asked["tool_choice"] == {"type": "auto"} and asked["max_tokens"] >= 1024
+    assert not {"thinking", "temperature", "top_p", "top_k"} & set(asked)
+
+
 def test_the_paid_slices_leave_the_probe_to_the_driver_and_check_protection_before_the_trial_opens():
     from pathlib import Path
     for name, opens in (("kvm_rm_research_slice", "S.drive("), ("kvm_rm_slice2_t2", "P.drive(")):
