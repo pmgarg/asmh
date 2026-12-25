@@ -3,3 +3,4 @@
 2: the discovered commands again, after the copy-back fix and the image's back ends (2026-12-24)
 3: the C++ evaluation repository: discovered commands and index (2026-12-24)
 4: the C++ evaluation repository again, with a guest that needs no iproute2 (2026-12-25)
+5: every leg on the version after review 7, with the owner-signed policy and CR-0070 (2026-12-25)
