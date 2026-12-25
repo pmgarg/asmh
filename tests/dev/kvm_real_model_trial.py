@@ -1009,11 +1009,11 @@ def _plane_report(report: dict, p, op, log_anchor=None) -> None:
         anchor = log_anchor_summary(log_anchor) if log_anchor is not None else None
         report["log_anchor"] = anchor
         if getattr(p.store, "content_cipher", None) is not None and anchor is not None:
-            # CR-0071: under per-project encryption the run's content is never archived (Fcold-05); only its log
+            # CR-0072: under per-project encryption the run's content is never archived (Fcold-05); only its log
             # anchor goes into the inventory, so the owner's checkpoint still witnesses it for a resume (CR-0070)
             from asmh.evals.run_archive import write_log_anchor_entry
             seq = write_log_anchor_entry(root, os.environ.get("GITHUB_RUN_ID", "local"), anchor)
-            report["run_archive"] = (f"ANCHOR ONLY (CR-0071): inventory entry {seq}; the run's content is under "
+            report["run_archive"] = (f"ANCHOR ONLY (CR-0072): inventory entry {seq}; the run's content is under "
                                      "per-project encryption and is not archived")
         else:
             arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,

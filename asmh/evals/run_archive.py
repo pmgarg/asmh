@@ -207,7 +207,7 @@ INVENTORY_GENESIS_PREV = "sha256:" + "0" * 64
 INVENTORY_GENESIS_OPS = ("genesis", "rekey")
 INVENTORY_OPS = INVENTORY_GENESIS_OPS + ("prepare", "commit", "abort", "baseline_root", "baseline", "retire",
                                          "adopt", "retire_key", "migrate_root", "migrate",       # CP22-04: these four
-                                         "anchor")       # CR-0071: a log anchor of a run whose content is not archived
+                                         "anchor")       # CR-0072: a log anchor of a run whose content is not archived
 # CP22-04: the owner-operation entries of the chain; each written from CP23 carries the owner-signed authorization
 # (asmh.evals.replay_gate, OWNER_APPROVER of the governance register) that the gate re-verifies
 OWNER_ENTRY_OPS = ("baseline_root", "retire", "adopt", "retire_key", "migrate_root", "rekey")
@@ -1778,7 +1778,7 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
 
 
 def write_log_anchor_entry(root: Path | str, run: str, log_anchor: Mapping) -> int:
-    """CR-0071 (CR-0070 under per-project encryption): record ONLY the run's event-log anchor summary
+    """CR-0072 (CR-0070 under per-project encryption): record ONLY the run's event-log anchor summary
     (:func:`log_anchor_summary`: store id, generation, witness digest) as one ``anchor`` entry of the runner's archive
     inventory, for a run whose store is under per-project encryption. Fcold-05 stands: no projection, protected body,
     evidence or other content of the run is written or opened (:func:`write_archive` still refuses such a store). The
@@ -1801,7 +1801,7 @@ def write_log_anchor_entry(root: Path | str, run: str, log_anchor: Mapping) -> i
             raise InventoryError("the runner's archive inventory does not verify (an anchor entry never starts or "
                                  "repairs one): " + "; ".join(inv.get("problems") or [inv["status"]]))
         inv = _append(key, inv, {"op": "anchor", "root": _root_id(root), "run": run, "key_id": _key_id(key),
-                                 "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0071)", **entry})
+                                 "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0072)", **entry})
         _write_head(root, key, inv["head"])
         return int(inv["head"]["seq"])
 
@@ -2689,7 +2689,7 @@ def anchors_under(entries: list, signed_seq: int, store_id: str) -> dict | None:
         if op == "prepare" and isinstance(e.get("log_anchor"), Mapping):
             prepared[(e.get("run"), e.get("digest"))] = e["log_anchor"]
         elif op == "anchor" and isinstance(e.get("log_anchor"), Mapping):
-            # CR-0071: an encrypted store's run is never archived (Fcold-05); its anchor is one inventory entry
+            # CR-0072: an encrypted store's run is never archived (Fcold-05); its anchor is one inventory entry
             if e["log_anchor"].get("store_id") == store_id:
                 latest = dict(e["log_anchor"])
         elif op == "commit":
