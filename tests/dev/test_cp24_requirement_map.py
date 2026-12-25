@@ -679,7 +679,9 @@ def test_the_reviewers_six_sampled_rows_have_an_explicit_builder_verdict_and_are
     rows = {r["requirement"]: r for r in M.load(M.MAP)["rows"]}
     # checkpoint 30 (lane L2b, 86a3ecb6): NFR-SE-05 and FR-GT-01 are proven on the composed plane (builder PROVES with identified
     # positive and negative cases); it may reach BUILDER_VALIDATED once CI ingests it, never DONE without the reviewer
-    proven_later = {"NFR-SE-05", "FR-GT-01"}
+    # exit candidate (cp33): NFR-SE-09's phase 1 part is proven on a ControlPlane trial with merges and in E05 on KVM
+    # (test_cp33_source_provenance; positive and three negative cases); same rule, never DONE without the reviewer
+    proven_later = {"NFR-SE-05", "FR-GT-01", "NFR-SE-09"}
     for rid in ("NFR-PF-02", "NFR-SE-02", "NFR-SE-05", "FR-RT-09", "NFR-SE-09", "FR-GT-01"):
         at = rows[rid]["acceptance_tests"][0]
         allowed = ("PROVES",) if rid in proven_later else ("PARTIAL", "DOES_NOT_PROVE")   # pinned per row
