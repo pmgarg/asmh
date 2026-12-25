@@ -99,6 +99,16 @@ def ask(p, b2, run, bearer, call_, lease=None):
     return call(b2, "permission", run, bearer, lease, body)
 
 
+def ask_denied(p, b2, run, bearer, call_):
+    """A bundle DENY for a test that counts them. On a loaded machine the 250 ms deadline can pass first: the answer is then a
+    platform fail-closed DENY, which rightly counts for nothing (CR-0033). Asked once more, as a real run does; a second one stands."""
+    r = ask(p, b2, run, bearer, call_)
+    if r.body.get("decision") == "DENY" and (r.body.get("reasons") or [None])[0] == "fail_closed" \
+            and r.body["reasons"][1:2] in (["decision_deadline"], ["endpoint_timeout"]):
+        r = ask(p, b2, run, bearer, call_)
+    return r
+
+
 def backup(src, dst):
     """A consistent copy of the SQLite database (WAL included)."""
     a, b = sqlite3.connect(src), sqlite3.connect(dst)

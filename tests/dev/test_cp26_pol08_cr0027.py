@@ -41,7 +41,7 @@ from asmh.core.api import (Command, Conflict, PolicyDenied, PreconditionFailed, 
                            new_id, thaw)
 from asmh.core.statemachines import K2_OVERLAYS, apply_overlay, k2, parse
 from asmh.policy.api import HumanToken, openapi
-from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, WORK, Backend, ask, backup, call, denials,
+from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, WORK, Backend, ask, ask_denied, backup, call, denials,
                                                   escalations, result_body, runs_of, settle, suspensions,
                                                   terminal_failures, _expire_reap_tick)
 from tests.dev.k1_support import BUNDLE_DIGEST, POLICY_BUNDLE
@@ -117,7 +117,7 @@ class World:
                               request_builder=lambda r, op, key: {"run_id": r, "op": op, "idempotency_key": key})
 
     def deny(self, n):
-        return [ask(self.p, self.b2, self.run, self.bearer, DENIED) for _ in range(n)]
+        return [ask_denied(self.p, self.b2, self.run, self.bearer, DENIED) for _ in range(n)]
 
     def api(self, who=OWNER["id"], roles=ALL):
         return self.p.cp.api(verify_token=lambda b: HumanToken(who, roles, {self.p.prj: roles}))

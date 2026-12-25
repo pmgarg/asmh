@@ -173,6 +173,17 @@ def test_cr0033_a_timed_out_decision_is_a_platform_denial(tmp_path, base_registr
     assert ask(w.p, w.b2, w.run, w.bearer, ALLOWED).body["decision"] == "ALLOW"
 
 
+def test_a_late_answer_does_not_lower_the_number_of_denials_a_test_asked_for(tmp_path, base_registry):
+    """CI run 51731066098: one of three asks passed the deadline on a loaded machine, so the test that needed three counted DENYs had two."""
+    w = Run(tmp_path, base_registry)
+    eng, slow = w.p.cp.policy_engine, [0.32]
+    eng.risk_hint = lambda inp: time.sleep(slow.pop()) if slow else None
+    w.deny(3)
+    settle(w.p)
+    assert not slow and eng.run_platform_denials(w.run) == 1 and eng.run_denials(w.run) == 3
+    assert w.p.state("task", w.impl) == "SUSPENDED"
+
+
 def test_cr0033_any_other_decision_resets_the_consecutive_count(tmp_path, base_registry):
     """AT-FR-POL-08 (CR-0033): four platform DENYs, one ALLOW, four platform DENYs: never five in a row, the run keeps RUNNING; the fifth in a
     row then fails it (INFRA). cp28i: suspended at the third platform DENY."""
