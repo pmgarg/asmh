@@ -197,11 +197,29 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
     return out
 
 
-def probed_real_model(budget: float, ledger_run: str, key_file: Path, calls: list, limits_budget: float | None = None) -> dict:
-    """`_real_model` of a paid generation, once `protocol_probe` settled measured."""
-    rm = _real_model(budget, ledger_run, key_file, calls, limits_budget=limits_budget)
-    print(f"PROTOCOL PROBE: {protocol_probe(rm, calls)}", flush=True)
-    return rm
+def paid(agent_side: dict) -> bool:
+    """`drive_trial`'s agent side reaches the provider: a real-model composition whose upstream is not a scripted one."""
+    return "scripted_upstream" not in (agent_side.get("real_model") or {"scripted_upstream": None})
+
+
+def require_protected_runner() -> None:
+    """USD 0, before a paid trial opens (a refusal here uses no reservation): the owner's data-protection file is usable, every
+    path it names and the trial states' lie on encrypted volumes, and no plaintext working copy of an ended process is left in
+    the temporary root (deleted first: this job holds the paid runner alone). The composed plane is checked again, in full,
+    before the first call (`_data_protection`)."""
+    from asmh.core.api import PolicyDenied, workdirs
+    from asmh.evals import deployment as D
+    from asmh.security.api import unencrypted_paths
+    doc, problems = D.data_protection_config_problems(os.environ.get(D.DATA_PROTECTION_ENV), checkout=ROOT)
+    if not problems:
+        workdirs.sweep(tempfile.gettempdir())
+        left = workdirs.leftovers(tempfile.gettempdir())
+        problems += [f"{len(left)} plaintext working copies stay in the temporary root ({left[0]}, ...)"] if left else []
+        problems += unencrypted_paths({**{k: doc[k] for k in D.PATH_KEYS}, "temporary root": tempfile.gettempdir(),
+                                       "trial states": run_state("reservation:any").parent})
+    if problems:
+        raise PolicyDenied("a paid generation needs data protection that holds; nothing was opened or spent: " + "; ".join(problems),
+                           issues=list(problems))
 
 
 def _usage(p, run_ids) -> dict:
@@ -749,10 +767,11 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # keys (tests/dev/policy_fixtures.py); refused before the trial opens or anything is spent
     from tests.dev.owner_policy import owner_signed_policy
     owner_trust, owner_bundle, activation = owner_signed_policy()
+    require_protected_runner()
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
-                "real_model": probed_real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget)}
+                "real_model": _real_model(allowance, ledger_run, key_file, gateways, limits_budget=trial_budget)}
     report = drive_trial(ledger_run=ledger_run, budget=budget, state=run_state(ledger_run),
                          report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),
                          producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
@@ -836,7 +855,8 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
 def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Path, producer, verifier,  # noqa: F811
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
                 rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
-                requirement_review=None, policy_activation: dict | None = None, anchor_witness=None) -> dict:
+                requirement_review=None, policy_activation: dict | None = None, anchor_witness=None,
+                data_protection_required: bool = False) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -845,7 +865,10 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     process carries (None: keep the previous); `source_review(report)` -> the source review port;
     `requirement_review(report, state)` -> the owner's requirement review channel (TB-2; default
     _requirement_review: the governance register and <state>/requirement-review; None from it: the scripted
-    DEVELOPMENT stand-ins of a $0 drill).
+    DEVELOPMENT stand-ins of a $0 drill). Data protection that is not composed or does not hold refuses the generation
+    before anything is spent (phase 1 review of 5438de11, P1) when the agent side reaches the provider (`paid`) or the
+    driver asks for it (`data_protection_required`: the protected free run); a paid generation's tiny first call
+    (`protocol_probe`) comes only after that check passed.
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
@@ -872,7 +895,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
         _run_generation(g, report, ledger_run=ledger_run, reservation=reservation, state=state,
                         report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
                         monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
-                        rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review)
+                        rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review,
+                        data_protection_required=data_protection_required)
     finally:
         lock.release()
     return report
@@ -880,7 +904,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
 
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
                     policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts,
-                    requirement_review) -> None:
+                    requirement_review, data_protection_required: bool = False) -> None:
     """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order."""
     meta, res, carry, variant = g["meta"], g["res"], g["carry"], g["variant"]
     trial_budget, allowance, store = g["trial_budget"], g["allowance"], g["store"]
@@ -923,12 +947,22 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                     "the kept trial store does not hold the identity record's project"
         # checkpoint 23 F-core-02: the kept store is verified against the trial's signed log anchor (composed from
         # the runner's state; witness outside the state directory) in ControlPlane.start, on begin and on resume
+        agent_side = plane(allowance, trial_budget, gateways)
+
+        def protect(new_plane):
+            """The composed plane's data protection, and only then the generation's first provider call."""
+            st = _data_protection(report, new_plane, producer,
+                                  required=paid(agent_side) or data_protection_required)
+            if paid(agent_side):
+                report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
+                print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
+            return st
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
                                      policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
-                                     data_protection=lambda plane: _data_protection(report, plane, producer),
+                                     data_protection=protect,
                                      log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
-                                     **plane(allowance, trial_budget, gateways))
+                                     **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
         p, op = getattr(exc, "trial_plane", (None, None))      # the plane up to the crash: tasks, diagnostics
@@ -968,11 +1002,12 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
 
 
-def _data_protection(report: dict, plane, producer):
+def _data_protection(report: dict, plane, producer, *, required: bool = False):
     """Checkpoint 24 round 4 (S1.13.1/S1.13.4): the production root's data protection in DEVELOPMENT mode, from the
     runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
     owner's file, volumes and custodian key are there; otherwise every missing piece is recorded in the report (never
-    silently): this development run then holds synthetic or public data only."""
+    silently): this development run then holds synthetic or public data only. ``required`` (a paid generation; phase 1 review of
+    5438de11, P1): protection that is not composed or does not hold refuses the generation, before any provider call."""
     from asmh.core.api import workdirs
     from asmh.evals import deployment as D
     if os.environ.get(D.DATA_PROTECTION_ENV):
@@ -984,6 +1019,10 @@ def _data_protection(report: dict, plane, producer):
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
                                    signer=getattr(producer, "signer", None))
     report["data_protection"] = st.as_report()
+    if required and not report["data_protection"]["holds"]:
+        from asmh.core.api import PolicyDenied
+        raise PolicyDenied("a paid generation needs data protection that holds; no provider call was made: "
+                           + "; ".join(st.problems), issues=list(st.problems))
     return st
 
 

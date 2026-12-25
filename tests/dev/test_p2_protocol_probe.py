@@ -57,3 +57,10 @@ def test_a_busy_provider_is_asked_three_times_and_no_more(tmp_path, monkeypatch)
                  "application/json", status=529)
     out, _calls, _rm = probe(tmp_path, monkeypatch, p)
     assert isinstance(out, RuntimeError) and "529" in str(out) and len(p.calls) == 3
+
+
+def test_the_paid_slices_leave_the_probe_to_the_driver_and_check_protection_before_the_trial_opens():
+    from pathlib import Path
+    for name, opens in (("kvm_rm_research_slice", "S.drive("), ("kvm_rm_slice2_t2", "P.drive(")):
+        src = (Path(__file__).parent / f"{name}.py").read_text("utf-8")
+        assert "probe" not in src and src.index("K.require_protected_runner()") < src.index(opens), name

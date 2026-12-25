@@ -1,0 +1,116 @@
+"""Independent decision on the phase 1 exit packet (2026-12-25), "E05 protected composition": ONE targeted protected
+FREE run that supplies the actual current production composition and genuine review and control records, not another
+broad greenfield/brownfield repeat (the eight E05 scenarios of tests/dev/kvm_eval_trial.py stay the flow evidence).
+
+Dispatched through .github/workflows/real-model-trial.yml with `test: tests/dev/kvm_real_protected_e05.py` on the
+paid runner, so every protected step of a paid dispatch runs before it, unchanged: the governance ledger, reviewer
+register and archive chain checkpoints from the protected governance ref, the interpreter pin, the execution gate,
+the reservation and allowance checks, the $0 replay gate (require_gate_pass again below) and the strict scale
+preflight. The generation is then driven by the paid trial's OWN driver (kvm_real_model_trial.drive_trial):
+
+- the OWNER-SIGNED base policy bundle, verified against the governance ref's policy signers' register
+  (tests/dev/owner_policy.py), never the synthetic development keys;
+- the runner's real data protection ($ASMH_DATA_PROTECTION_CONFIG, the owner's encrypted volumes and custodian key,
+  asmh.evals.deployment.compose_data_protection): it must HOLD, a missing piece fails the run;
+- the owner's requirement review channel and source review port (packets on the runner, signatures verified against
+  the governance register): the project waits for the owner's signed reviews (SUSPENDED_AWAITING_HUMAN), and each
+  continuation is a `<reservation>-resume-<N>` dispatch with its own owner-signed archive checkpoint;
+- the CR-0070 rollback witness on every resume (kvm_real_model_trial.owner_checkpointed_anchor_problems);
+- the source-provenance guard on every protected-branch move (merges=True), C's Pi runtime and D's verification
+  executor in Firecracker microVMs.
+
+The ONLY difference from a paid generation: no provider route is composed. The agents are the scripted model double
+on Pi (tests/dev/test_integration_flow.PiRuntime with real_model=None), behind no gateway and with no model key, so
+the run spends nothing; the report labels the model TEST_DOUBLE and a provider call fails the run. QA stays the
+labelled development stand-in (dev_qa=True, as in the paid trial: genuine QA is the owner's FR-VR-32/36 item)."""
+from __future__ import annotations
+
+import json
+import os
+import platform
+from pathlib import Path
+
+from tests.dev import kvm_real_model_trial as K   # first: its execution identity gate runs at import on the runner
+from asmh.core.api import thaw
+from asmh.evals import trial_resume as TR
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures)
+from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
+
+ROOT = K.ROOT
+SCRIPTED_MODEL = "scripted-double"
+
+
+def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> TR.Environment:  # noqa: F811
+    """The paid trial's environment identity (kvm_real_model_trial._environment) with the scripted double as the model:
+    a resume under a provider model, or a different runtime, is refused by trial_resume like any other change."""
+    image_id = rootfs.parent / "image-id.txt"
+    runtime = {"pi_image": {"name": pi_image, "id": K._pi_image_id(pi_image)},
+               "firecracker": TR.file_sha256(artefacts / "firecracker"),
+               "guest_kernel": TR.file_sha256(artefacts / "vmlinux"),
+               "trial_rootfs": TR.file_sha256(rootfs),
+               "trial_rootfs_image": image_id.read_text().strip() if image_id.is_file() else None,
+               "python": platform.python_version()}
+    return K.execution_environment(model_id=SCRIPTED_MODEL, runtime=runtime,
+                                   config={"request_variant": variant, "rounds": K.TRIAL_ROUNDS,
+                                           "conductor_opts": K.CONDUCTOR_OPTS, "price": None, "cache_read": None,
+                                           "dev_qa": True, "pi": True, "merges": True, "persistent": True,
+                                           "protected_free_run": True})
+
+
+def e05_gate(report: dict) -> str:
+    """INTERMEDIATE (the generation waits for what the owner must sign, named in the report) or TERMINAL PASS (DONE, a
+    verified increment, the owner's source review decided it); AssertionError for every other end."""
+    outcome = report.get("outcome")
+    waiting = list((report.get("requirement_review") or {}).get("owner_steps") or []) + \
+        list((report.get("source_review") or {}).get("waiting") or [])
+    if outcome == "AWAITING_HUMAN":
+        assert waiting, ("a human wait names what the owner must sign", report.get("requirement_review"),
+                         report.get("source_review"))
+        return f"INTERMEDIATE: awaiting {len(waiting)} owner-signed review step(s); not an E05 terminal pass"
+    assert outcome == "DONE", (outcome, report.get("final_state"), report.get("blockers"), report.get("exception"))
+    assert (report.get("evidence_classes") or {}).get("FUNCTIONAL_SDLC"), report.get("evidence_classes")
+    assert (report.get("source_review") or {}).get("decided"), ("no owner source review decision", report.get("source_review"))
+    return "TERMINAL PASS: DONE with a verified increment and the owner's source review decisions"
+
+
+def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, signed_base, tmp_path,  # noqa: F811
+                                              pi_image, monkeypatch):
+    from asmh.evals.replay_gate import require_gate_pass
+    from tests.dev.owner_policy import owner_signed_policy
+    require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
+    budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
+    ledger_run = os.environ["ASMH_LEDGER_RUN"]
+    assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval"
+    artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
+    K._governance_register()        # no governance reviewer register, no trial (refused before the trial opens)
+    owner_trust, owner_bundle, activation = owner_signed_policy()
+    K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
+
+    def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
+        # no `real_model`: no provider route, gateway or key is composed; the scripted double answers on Pi
+        return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs}}
+
+    report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json"))
+    report = K.drive_trial(ledger_run=ledger_run, budget=budget, state=K.run_state(ledger_run),
+                           report_path=report_path,
+                           producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
+                           monkeypatch=monkeypatch,
+                           environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image),
+                           plane=plane, carry_of=K._pi_carry,
+                           process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
+                           anchor_witness=K.owner_checkpointed_anchor_problems, data_protection_required=True)
+    # phase 1 review of 5438de11, P1 (E05): a generation that waits for the owner's signed review is a legitimate
+    # INTERMEDIATE step, never an E05 pass; only a DONE generation with a verified increment and the owner's genuine
+    # source review decisions is the TERMINAL pass. Anything else (stalled, blocked, limits, crashed) fails here.
+    report["e05_gate"] = e05_gate(report)
+    report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(f"E05 GATE: {report['e05_gate']}", flush=True)
+    assert report["model_calls"] == 0 and report["charged_usd"] == 0, (report["model_calls"], report["charged_usd"])
+    assert "PROVIDER" not in set(report.get("model_provenance", {}).values()), report.get("model_provenance")
+    assert report["policy_activation"]["digest"] == activation["digest"], report.get("policy_activation")
+    assert report["data_protection"]["holds"], report["data_protection"]
+    assert report.get("requirement_review", {}).get("dir"), report.get("requirement_review")
+    assert report.get("source_review", {}).get("dir"), report.get("source_review")
+    assert "MICROVM" in report["isolation"] and not any(i.startswith(("CONTAINER", "UNAUTH")) and "run:" in i
+                                                         for i in report["isolation"]), report["isolation"]
+    thaw(report)

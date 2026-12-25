@@ -51,6 +51,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
+    K.require_protected_runner()
     build_images()
     P.source()
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
@@ -61,7 +62,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
                                             runtime=lambda rec: MicrovmRuntime(artefacts, vms, recorder=rec)),
         plane=lambda allowance, trial_budget, gateways: {
             "pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs, "image": P.AGENT_IMAGE},
-            "real_model": K.probed_real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
+            "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
         policy_bundle=(owner_trust, owner_bundle), policy_activation=activation,
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
         environment=lambda variant: K._environment(variant, artefacts, rootfs, P.AGENT_IMAGE), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
