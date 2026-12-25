@@ -49,6 +49,7 @@ def runner(tmp_path, monkeypatch):
     for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", RA.SEAL_KEY_ENV, RA.WITNESS_ENV):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(_data_protection(tmp_path)))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "enc" / "tmp"))         # the driver sweeps it: never this machine's /tmp
     monkeypatch.setenv(TR.REVIEWER_REGISTER_ENV, str(register))
     monkeypatch.setenv("ASMH_DRILL_OWNER_CHECKPOINT", "1")
     owner = load_credential(cred)

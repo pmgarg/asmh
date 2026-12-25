@@ -183,12 +183,10 @@ def synthetic_owner_key(identity: str) -> tuple[dict, Any]:
     a private temporary directory (removed at exit), or kept with the trial's other synthetic keys in $ASMH_DEV_KEY_ROOT:
     the next process of a persistent trial verifies the admission this one signed. Never the owner's key: the owner's key
     is never generated, read or used by any test. Returns (public register entry, loaded credential)."""
-    import atexit
     import json
     import os
-    import shutil
-    import tempfile
     from pathlib import Path
+    from asmh.core.api import workdirs
     from asmh.evals.reviewers import OWNER_APPROVER, _provision_ssh, load_credential
     if identity not in _SYNTHETIC_OWNER_KEYS:
         if not _SYNTHETIC_KEY_DIR and os.environ.get("ASMH_DEV_KEY_ROOT"):
@@ -196,8 +194,7 @@ def synthetic_owner_key(identity: str) -> tuple[dict, Any]:
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
             _SYNTHETIC_KEY_DIR.append(d)
         if not _SYNTHETIC_KEY_DIR:
-            d = Path(tempfile.mkdtemp(prefix="asmh-synthetic-owner-keys-"))     # mode 0700
-            atexit.register(shutil.rmtree, d, True)
+            d = workdirs.make("synthetic-owner-keys")     # mode 0700, removed at exit; owned: a sweep never takes it
             _SYNTHETIC_KEY_DIR.append(d)
         path = _SYNTHETIC_KEY_DIR[0] / f"{identity}.json"
         public = path.with_suffix(".entry")
