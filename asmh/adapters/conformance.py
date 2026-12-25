@@ -29,6 +29,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from asmh.core.interfaces import new_id, record_digest
 from asmh.router.api import profile_gaps
 from asmh.adapters.sdk import POLICY_CAPABILITIES, AdapterBase, rfc3339, utcnow, validate_message
+from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS
 
 PROBE_MAX_AGE = timedelta(days=7)
 SANDBOX_CAPABILITIES = ("egress_control", "secret_isolation", "fs_confinement", "subprocess_containment")
@@ -564,7 +565,7 @@ def subagent_problems(declaration: Mapping[str, Any], offered_tools: Iterable[st
     proposal tools, so nothing can spawn a subagent. A runtime that declares subagents needs the inheritance probe,
     which no runtime implements yet: its subagent capabilities stay absent (NO_PROBE_IMPLEMENTED)."""
     out = subagent_declaration_problems(declaration)
-    extra = set(offered_tools) - set(declaration.get("tools") or ()) - {"propose", "proposal_schema"}
+    extra = set(offered_tools) - set(declaration.get("tools") or ()) - set(PROPOSAL_TOOLS)
     if extra:
         out.append(f"the model was offered undeclared tools {sorted(extra)}")
     return out

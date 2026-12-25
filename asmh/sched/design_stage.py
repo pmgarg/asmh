@@ -60,6 +60,10 @@ ARCH_CHECKS = ("no-cycles", "layering")          # C10.8 fitness checks the comp
 DESIGN_CONTROLLER = {"id": "asmh-design-controller", "kind": "service"}
 HIGH_RISK = ("MEDIUM", "HIGH", "CRITICAL")
 
+# the task machine's end states (asmh.schemas entity task State); checkpoint 31: was ("SUCCEEDED", "CANCELLED",
+# "INVALIDATED", "FAILED"), and "FAILED" is no task state, so a FAILED_TERMINAL stage task stayed live forever
+TASK_ENDED = ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL")
+
 
 # ------------------------------------------------------------------------------------------------ SR-01 coverage
 def derive_flow_compat(comp: Mapping[str, Any], f: Mapping[str, Any]) -> str:
@@ -1035,7 +1039,12 @@ class DesignStageController:
                 # CR-0022 condition 12: obligations of the current design no verifier route can observe are a
                 # capability gap of the VERIFIER, escalated once per design digest; no rework task is opened for them
                 comp_now, _ = compilation_of(design)
-                gaps = capability_gaps(comp_now, criteria_texts=approved_criterion_texts(view, project_id))
+                # checkpoint 31 (E05): a design compiled against other requirement versions (its requirement was
+                # superseded by a change) is STALE, refused by P07 on that ground and replaced by the change's design;
+                # its obligations on no-longer-approved criteria are not a gap of the verifier, never escalated
+                stale = comp_now is not None and requirement_version_problems(view, project_id, comp_now)
+                gaps = [] if stale else capability_gaps(comp_now,
+                                                        criteria_texts=approved_criterion_texts(view, project_id))
                 gid = capability_gap_id(project_id, design_digest) if gaps else None
                 if gaps and view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
@@ -1112,7 +1121,7 @@ class DesignStageController:
     @staticmethod
     def _live_task(view, project_id: str, kind: str) -> bool:
         return any(t.data.get("project_id") == project_id and t.data.get("kind") == kind
-                   and t.state not in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED")
+                   and t.state not in TASK_ENDED
                    for t in view.projections("task"))
 
     @staticmethod
@@ -1148,7 +1157,7 @@ class DesignStageController:
                 and t.data.get("kind") == kind
                 and any(isinstance(r, Mapping) and r.get("record") == rid and r.get("digest") == dig
                         for r in (thaw(t.data).get("reason") or ()))]
-        return bool(mine) and all(t.state in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED") for t in mine)
+        return bool(mine) and all(t.state in TASK_ENDED for t in mine)
 
     @staticmethod
     def _decision_checks(view, approval_id: str) -> dict:

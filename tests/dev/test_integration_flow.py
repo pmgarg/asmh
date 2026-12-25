@@ -3133,7 +3133,11 @@ class PiRuntime:
         from tests.dev.test_runflow import MODEL
         self.p, self.script = p, script
         rm = self.real_model
-        model_doc = MODEL if rm is None else {**MODEL, "model_id": rm.get("model_id", MODEL["model_id"])}
+        # cherry-picked from phase 2 0e8eb3c8 (model_doc hunk only): the routed model is the one the real model's
+        # pinned profile describes (provider, model id AND version), so the context bundle accepts it (def14679)
+        model_doc = MODEL if rm is None else {k: rm["profile"][k] for k in ("provider", "model_id", "model_version")}
+        if rm is not None and rm.get("model_id", model_doc["model_id"]) != model_doc["model_id"]:
+            raise RuntimeError(f"the profile describes {model_doc['model_id']}, not {rm['model_id']}")
         if rm is None:
             self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
             gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),

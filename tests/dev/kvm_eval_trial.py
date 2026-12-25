@@ -12,7 +12,19 @@ ScriptedAgent behind the budgeted gateway is the only double), no secrets.
 Checkpoint 24 round 3: the same composed plane as tests/dev/test_at_recovery_cancel.py (AT-FR-RT-06) and
 tests/dev/test_at_secrets.py (AT-NFR-SE-03), with every agent run of the plane booted in B's Firecracker microVM
 (PiTrial(runtime=MicrovmRuntime, sandbox_backend=MicrovmSandboxBackend)): the four test_at_* tests below (cells listed
-in the checkpoint's kvm-cells.md). The file has 6 tests; the workflow's pytest summary must say "6 passed".
+in the checkpoint's kvm-cells.md).
+
+Checkpoint 31, phase 1 exit gate E05 ("$0 full product SDLC", independent review of checkpoint 30): the last test runs
+tests/dev/e05_sdlc.py run_e05 on the same composition (every agent run in B's Firecracker microVM, every verification
+step on D's microVM executor, the scripted model behind the budgeted gateway): greenfield with a stop and restart
+while an approval waits, the owner's brownfield second request on the same project as a four-task diamond DAG with a
+routed regression, signed evidence per criterion, the sealed run archive replayed at no model cost (and an altered or
+re-sealed archive refused), zero charge reconciled against the budget ledger and no downgrade of the admitted
+dependency. The E05 object also lists every stand-in and test port (stand_ins) and the fail-closed DENYs per run
+(fail_closed_retries). Its per-scenario outcomes are added to the same report as its "E05" object (no other key is
+written). ASMH_E05_LOCAL=1 runs that one test on Docker instead (Pi containers, the container verifier) for local
+development: `ASMH_E05_LOCAL=1 python -m pytest tests/dev/kvm_eval_trial.py -k e05`.
+The file has 7 tests; the workflow's pytest summary must say "7 passed".
 """
 from __future__ import annotations
 
@@ -339,3 +351,31 @@ def test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_microvm_guest_me
     assert ok, detail
     assert "live_found=[]" in detail and "unreadable=[]" in detail, detail
     assert int(detail.rsplit("memory_bytes=", 1)[1].split()[0]) >= 256 << 20, detail
+
+
+# ===================================================================== checkpoint 31: phase 1 exit gate E05
+def test_e05_full_product_sdlc_on_one_composed_plane_at_zero_charge(producer, verifier, policy_trust,  # noqa: F811
+                                                                    signed_base, pi_image, monkeypatch,  # noqa: F811
+                                                                    tmp_path):
+    """E05 (tests/dev/e05_sdlc.py): greenfield to a verified, merged, black-box-validated product; a stop and restart
+    of the plane while an approval waits; the owner's second request on the same project as a DAG whose dependants
+    wait for their dependency's merge baseline, with a regression routed and repaired from its checkpoint; signed
+    evidence for every criterion; the sealed run archive replayed at $0; no provider call and no dependency
+    downgrade. Every scenario is recorded in the report's "E05" object; an unsuccessful one fails this test."""
+    from tests.dev.e05_sdlc import run_e05
+    local = os.environ.get("ASMH_E05_LOCAL") == "1"
+    microvm = None if local else {"artefacts": Path(os.environ["ASMH_BENCH_ARTEFACTS"]),
+                                  "rootfs": Path(os.environ["ASMH_TRIAL_ROOTFS"])}
+    report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
+    e05: dict = {}
+    try:
+        run_e05(producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
+                monkeypatch=monkeypatch, microvm=microvm, report=e05)
+    finally:
+        report = json.loads(report_path.read_text()) if report_path.is_file() else \
+            {"format": "asmh-kvm-eval-trial/1", "commit": os.environ.get("GITHUB_SHA")}
+        report["E05"] = e05                     # the one key this test adds to the trial's report
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    assert e05["verdict"] == "E05_OK" and {s["outcome"] for s in e05["scenarios"].values()} == {"SUCCESS"}, \
+        {k: s["outcome"] for k, s in e05["scenarios"].items()}

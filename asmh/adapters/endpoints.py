@@ -38,7 +38,9 @@ module reaches it only through `RunSink`, so the B2 surface holds no state of it
 from __future__ import annotations
 
 import concurrent.futures
+import gc
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -120,6 +122,40 @@ SUCCESS_STATUS = {"heartbeat": 200, "events": 204, "permission": 200, "proposals
 REQUIRED_SPAN_ATTRIBUTES = ("asmh.project_id", "asmh.task_id", "asmh.run_id")
 
 
+# Checkpoint 32 (NFR-PF-01, K1 s2 on the composed plane): the longest a thread that is ready to run waits for the
+# interpreter lock while another thread of the plane computes (CPython's switch interval; its default is 5 ms). A
+# permission answer hands the lock over dozens of times (store reads, the decision pool, the final check); behind a
+# busy thread of the same process (the conductor's round, a verification report) each hand-over waited up to the
+# default 5 ms, and on the KVM runner the first answers of a builder run passed the server's 220 ms budget while the
+# request's own work was 6-12 ms of CPU (runs 51613916750, 51637861713: fail closed, unconfirmed_release). The
+# endpoints lower it to this bound when the process's is higher, never raise it; nothing about the decision changes.
+PERMISSION_SWITCH_INTERVAL_S = 0.0005
+
+
+def bound_switch_interval(limit: float = PERMISSION_SWITCH_INTERVAL_S) -> float:
+    """Lower the process's interpreter switch interval to `limit` when it is higher; returns the interval in force."""
+    if sys.getswitchinterval() > limit:
+        sys.setswitchinterval(limit)
+    return sys.getswitchinterval()
+
+
+# Checkpoint 32 (NFR-PF-01): a full (generation 2) garbage collection stops every thread of the process, a pending
+# permission answer included. On the composed plane (local E05 on 4acfdf0c) they took 70-110 ms each and ran about
+# every 7 s, because the conductor's rounds and the verification reports load many short-lived records that survive
+# the young collections; the slowest permission answers were the ones caught in such a pause. The endpoints raise the
+# number of generation 1 collections between full collections to this bound (never lower it, never disable the
+# collector): full collections become about ten times rarer; garbage without cycles is still freed at once.
+FULL_COLLECTION_EVERY = 100
+
+
+def bound_full_collections(every: int = FULL_COLLECTION_EVERY) -> tuple[int, int, int]:
+    """Raise the collector's third threshold to `every` when it is lower; returns the thresholds in force."""
+    t0, t1, t2 = gc.get_threshold()
+    if t2 < every:
+        gc.set_threshold(t0, t1, every)
+    return gc.get_threshold()
+
+
 class RunEndpoints:
     def __init__(self, *, store: StateStore, runs: RunDirectory, sink: RunSink, policy: PermissionDecider,
                  clock: Callable[[], datetime] = utcnow, permission_timeout_s: float = PERMISSION_DECISION_WINDOW_S,
@@ -139,6 +175,8 @@ class RunEndpoints:
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="asmh-pdp")
         self._key_locks: dict[tuple[str, str], list] = {}   # (scope, key) -> [lock, holders]
         self._key_guard = threading.Lock()
+        bound_switch_interval()
+        bound_full_collections()
         warm_validators()
 
     def close(self) -> None:

@@ -16,6 +16,7 @@ from asmh.core.api import new_id
 from asmh.sched import design_stage as DS
 
 from tests.dev.test_design_stage import NOW, World, _no_request_in_these_fixtures, preds  # noqa: F401
+from tests.dev.test_design_stage import SVC as DS_SVC
 from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS, NeutralTexts  # CP23 setup: approved, needless criterion texts
 
 
@@ -134,3 +135,40 @@ def _records(w: World) -> list:
     from asmh.core.api import ReadView
     with w.store.read() as u:
         return list(ReadView(u).projections(f"record:{DS.CAPABILITY_GAP_RECORD}"))
+
+
+def test_a_design_compiled_against_a_superseded_requirement_version_is_stale_not_a_verifier_capability_gap():
+    """Checkpoint 31 (E05, the owner's second request on a delivered project): the APPROVED requirement a routable
+    design was compiled from is superseded by an approved new version (Q04, then the owner's P06); the project is back
+    in DESIGN while the change's design is still to come. The current design record is STALE (P07 refuses it: compiled
+    against other requirement versions) and its obligations cover criteria that are no longer approved, which no
+    route can observe; that is not a verifier capability gap. Before: the controller escalated it to the owner as
+    VERIFIER_CAPABILITY_GAP ("criterion ... has no approved text"), an open ESCALATION that held the completed change
+    out of DONE (no_open_approvals). Control: the change's own unroutable design still escalates."""
+    from tests.dev.k5_fixtures import k5_requirement
+    w = World()
+    in_design(w)
+    rid, p = w.design(w.compilation())
+    esc: list = []
+    ctl = controller(w, esc)
+    ctl.step(w.prj)
+    assert esc == [] and _records(w) == []                            # routable while its requirement is current
+    new = new_id("req")
+    crit = [f"{new}.AC1", f"{new}.AC2"]
+    w.engine.create("requirement", new, project_id=w.prj, actor=DS_SVC, idempotency_key="r2",
+                    data=k5_requirement(**{"project_id": w.prj, "criteria": crit, "kind": "FUNCTIONAL", "version": 2,
+                                           "statement": "A client can submit a form, twice.",
+                                           "acceptance_criteria": [{"id": c, "given": "the service is running",
+                                                                    "when": "a client sends POST /submit",
+                                                                    "then": "the response is HTTP 201"} for c in crit]}))
+    w.patch("requirement", new, state="APPROVED")
+    w.patch("requirement", w.rid, state="SUPERSEDED")
+    ok, why = preds().design_coverage_complete(w.ctx())
+    assert not ok and "other requirement versions" in why, why        # P07 refuses the stale design
+    ctl.step(w.prj)
+    assert esc == [] and _records(w) == []  # a stale design is never escalated as a verifier capability gap
+    w.rid, w.crit = new, crit                                         # the change's design, unroutable: escalated
+    c2 = unroutable(w)
+    w.design(c2, rid=rid, version=p.version)
+    ctl.step(w.prj)
+    assert len(esc) == 1 and len(_records(w)) == 1

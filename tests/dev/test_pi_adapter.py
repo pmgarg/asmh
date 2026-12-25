@@ -171,8 +171,8 @@ def test_pi_run_end_to_end_with_harness_tools(pi_image, tmp_path):
         assert (env.ws / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
         assert ("result", env.view.run_id, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         req = env.model.requests[0]
-        assert sorted(t["name"] for t in req["tools"]) == ["edit", "proposal_schema", "propose", "search", "shell",
-                                                           "view", "write"]
+        assert sorted(t["name"] for t in req["tools"]) == ["edit", "propose", "search", "shell", "view",
+                                                           "write"]                      # FR-RT-12: six
         for t in req["tools"]:              # the provider checks every tool schema against draft 2020-12 (HTTP 400)
             Draft202012Validator.check_schema(t["input_schema"])
         # every model call was reserved for this run before it reached the model, and settled from the usage
@@ -223,7 +223,7 @@ class VerdictSink(Sink):
 
 
 def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_path):
-    """A-PRN-1: `proposal_schema` returns the kind's self-contained body schema; `propose` gets its envelope from the
+    """A-PRN-1: `propose` with `schema_only: true` returns the kind's self-contained body schema; `propose` gets its envelope from the
     runtime (run, lease, fencing token, task, content-derived id and key), reaches the run's proposals endpoint and
     returns the ack; a kind not offered to the run is never sent; the same proposal twice is one proposal."""
     from asmh.api.telemetry import Collector
@@ -240,7 +240,7 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
     rid = env.view.run_id
     good = {"entry_kind": "LESSON", "text": "calc.add was inverted", "origin_run": rid, "data_class": "PROJECT_MEMORY"}
     env.model.script = [
-        {"tools": [{"name": "proposal_schema", "input": {"kind": "memory.propose"}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "schema_only": True}}]},
         {"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": {"report": {}}}}]},
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": {**good, "text": "refuse me"}}}]},
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": good, "rationale": "lesson"}}]},
@@ -271,13 +271,17 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
         assert '"ACCEPTED"' in results[5] and '"NOT_SENT"' in results[6] and "body must be a JSON object" in results[6]
         assert ("result", rid, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         tools = {t["name"]: t for t in env.model.requests[0]["tools"]}
-        for name in ("propose", "proposal_schema"):
-            Draft202012Validator.check_schema(tools[name]["input_schema"])
+        Draft202012Validator.check_schema(tools["propose"]["input_schema"])
+        assert "proposal_schema" not in tools                                       # FR-RT-12
         assert "memory.propose" in tools["propose"]["description"]
         assert "discovery_report.submit" not in tools["propose"]["description"]       # builder IMPLEMENTATION kinds
         # run 18: a refusal seen only inside the sandbox is on the propose span (kind, status, redacted text)
         spans = [x.attributes for x in env.sink.collector.trace(env.view.task_id) if x.name == "asmh.tool"
                  and x.attributes.get("asmh.tool.name") == "propose"]
+        assert (spans[0]["asmh.tool.proposal_kind"], spans[0]["asmh.tool.proposal_status"]) == ("memory.propose",
+                                                                                            "SCHEMA"), spans[0]
+        assert "asmh.tool.refusal" not in spans[0]                    # a schema request sends and refuses nothing
+        spans = spans[1:]
         got = [(a["asmh.tool.proposal_kind"], a["asmh.tool.proposal_status"]) for a in spans]
         assert got == [("discovery_report.submit", "NOT_SENT"), ("memory.propose", "REJECTED"),
                        ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED"),

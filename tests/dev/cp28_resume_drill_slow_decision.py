@@ -6,13 +6,17 @@ IMPLEMENTATION (builder) run with that tool and `params.path` is made slower tha
 loaded runner makes it (the decision thread is late; nothing else changes). The B2 endpoint then settles the request
 as the logged DENY fail_closed endpoint_timeout (CP27-03) and the runtime's tool call fails closed: the run commits
 without that file. Every other decision, and the whole resume process, is untouched. No production code is changed:
-the slow thread wraps the composed RunPermissionDecider from the outside, as a slow PDP would be."""
+the slow thread wraps the composed RunPermissionDecider from the outside, as a slow PDP would be.
+Checkpoint 31: the scripted builder re-issues a call refused by a platform fail-closed DENY once (TRANSIENT_RETRIES),
+so the call AND its re-issue in that run are slow: the run still commits without the file (the drill's scenario).
+Was: only the first call was slow, the re-issue was allowed, and no superseded request was made (CI 51574236373)."""
 import os
 import threading
 import time
 
 import pytest
 
+from asmh.adapters.scripted_agent import TRANSIENT_RETRIES
 from asmh.adapters.sdk import PERMISSION_TIMEOUT_S
 from asmh.policy.run_permissions import RunPermissionDecider
 from tests.dev.cp19_resume_drill import test_resume, test_start  # noqa: F401 (the drill's two phases)
@@ -32,19 +36,23 @@ def _one_slow_decision(request, monkeypatch):
     inner, lock, done = RunPermissionDecider.decide, threading.Lock(), []
 
     def decide(self, run, req, **kw):
-        hit = False
-        if not done and req.get("tool") == tool and (req.get("params") or {}).get("path") == path:
+        hit = first = False
+        first_run = done[0][2] if done else None
+        if (first_run in (None, run.run_id) and len(done) <= TRANSIENT_RETRIES and req.get("tool") == tool
+                and (req.get("params") or {}).get("path") == path):
             try:                                        # only the matching request pays for this read
                 kind = (self.context_of(run) or {}).get("task_kind")
             except Exception:                           # noqa: BLE001 - the real decider reports it
                 kind = None
             with lock:
-                hit = kind == "IMPLEMENTATION" and not done
+                hit = kind == "IMPLEMENTATION" and len(done) <= TRANSIENT_RETRIES \
+                    and (not done or done[0][2] == run.run_id)
+                first = hit and not done          # the re-issue arrives while this one still sleeps
                 if hit:
                     done.append((tool, path, run.run_id))
         if hit:
             time.sleep(PERMISSION_TIMEOUT_S * 2)       # the decision thread is late (a loaded runner)
-            if SLOWED:
+            if SLOWED and first:
                 with open(SLOWED, "w") as f:
                     f.write(f"{tool} {path} {run.run_id}\n")
         return inner(self, run, req, **kw)

@@ -148,12 +148,17 @@ def world(tmp_path, registry) -> tuple[Run, Paced]:
     # engine's fail-closed platform DENY (CR-0033: not counted, reset by the next decision), never an ALLOW. Up to three
     # distinct warm-up requests (below the five-platform-DENY run limit); every one that is not ALLOW must be exactly
     # that fail-closed DENY, and the run must reach an ALLOW before the test itself starts.
+    # CI 51528647859 shard 9 (checkpoint 30): on a slower runner the warm-up reply itself can also end past the budget,
+    # and the endpoint then answers 503 with NO decision (fails closed; the engine supersedes the unanswered ALLOW
+    # with its fail-closed DENY). Both are the platform's fail-closed outcome of a missed deadline, never an ALLOW.
     for i in (99, 98, 97):
-        body = w.allow(i).body
-        if body["decision"] == "ALLOW":
+        r = w.allow(i)
+        body = r.body
+        if body.get("decision") == "ALLOW":
             break
-        assert body["decision"] == "DENY" and list(body.get("reasons") or [])[:1] == ["fail_closed"], body
-    assert body["decision"] == "ALLOW", body
+        assert (r.status == 503 and "decision" not in body) or (
+            body.get("decision") == "DENY" and list(body.get("reasons") or [])[:1] == ["fail_closed"]), (r.status, body)
+    assert body.get("decision") == "ALLOW", body
     eng = w.p.cp.policy_engine
     paced = Paced(eng.store)
     eng.store = paced

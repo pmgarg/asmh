@@ -88,7 +88,7 @@ def test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline(di
     report = as_this_run(discovery_report(p.prj))
     report["report"]["request_ref"] = ref                                        # the accepted request's ref
     p.model.script = [
-        {"tools": [{"name": "proposal_schema", "input": {"kind": "discovery_report.submit"}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "schema_only": True}}]},
         {"tools": [{"name": "propose", "input": {"kind": "merge.request", "body": {}}}]},
         {"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": {"report": {}}}}]},
         {"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": report,
@@ -108,7 +108,7 @@ def test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline(di
     assert "Deliver exactly one `discovery_report.submit`" in first and REQUEST in first
     assert "You are the planner for one DISCOVERY task" in first
     tools = {t["name"] for t in p.model.requests[0]["tools"]}
-    assert {"propose", "proposal_schema"} <= tools
+    assert "propose" in tools and "proposal_schema" not in tools                     # FR-RT-12
 
     schema = json.loads(results[0])
     assert schema["required"] == ["report"] and "$defs" in schema

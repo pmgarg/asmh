@@ -341,18 +341,21 @@ class Runtime:
         return PT.TOOL_NAMES if self.cfg.get("proposal_kinds") else ()
 
     def proposal_tool(self, name: str, args: dict[str, Any], args_digest: str) -> dict[str, Any]:
-        """`proposal_schema` answers from the run config; `propose` sends a K1 proposal through the shim and returns
-        the control plane's ack. No tool permission request: the proposal pipeline decides K6 `proposal.commit` for
-        the proposal itself (C02.9), and nothing runs in the sandbox."""
+        """`propose` with `schema_only: true` answers a kind's body schema from the run config (FR-RT-12: no separate
+        schema tool); otherwise it sends a K1 proposal through the shim and returns the control plane's ack, and a
+        refusal for the body's schema carries the kind's schema. No tool permission request: the proposal pipeline
+        decides K6 `proposal.commit` for the proposal itself (C02.9), and nothing runs in the sandbox."""
         kinds = list(self.cfg.get("proposal_kinds") or ())
         t1, err, outcome, body_str, target_str = time.time(), True, None, False, False
-        if name == "proposal_schema":
-            kind = args.get("kind")
-            schema = (self.cfg.get("proposal_schemas") or {}).get(kind) if kind in kinds else None
+        schemas = self.cfg.get("proposal_schemas") or {}
+        kind = args.get("kind")
+        schema = schemas.get(kind) if isinstance(kind, str) and kind in kinds else None
+        if args.get("schema_only") is True:
             if schema is None:
-                text = f"[asmh: kind {kind!r} is not offered to this run; offered: {', '.join(kinds)}]"
+                text, outcome = f"[asmh: kind {kind!r} is not offered to this run; offered: {', '.join(kinds)}]", \
+                    "NOT_OFFERED"
             else:
-                text, err = json.dumps(schema, separators=(",", ":")), False
+                text, err, outcome = json.dumps(schema, separators=(",", ":")), False, "SCHEMA"
         else:
             kind, body, target = args.get("kind"), args.get("body"), args.get("target")
             body, body_str = PT.object_from_string(body)        # run 18: a JSON-string body/target is parsed first
@@ -365,7 +368,10 @@ class Runtime:
                 problems_out = PT.output_field_problems(kind, body, {o["digest"] for o in self.outputs.values()})
             problems = problems_out or PT.check_call(kinds, kind, body, target)
             if problems:
-                text, outcome = json.dumps({"status": "NOT_SENT", "errors": problems}), "NOT_SENT"
+                refusal = {"status": "NOT_SENT", "errors": problems}
+                if schema is not None and not isinstance(body, dict):      # the body is no object: the schema helps
+                    refusal["schema"] = schema
+                text, outcome = json.dumps(refusal), "NOT_SENT"
             else:
                 tgt = dict(target) if target is not None else PT.default_target(kind)
                 rationale = args.get("rationale") if isinstance(args.get("rationale"), str) else None
@@ -374,15 +380,23 @@ class Runtime:
                 try:
                     ack = self.shim.propose(kind, tgt, body, rationale=rationale,
                                             proposal_id=pid, idempotency_key=key)
-                    text, err = json.dumps(ack, indent=1), ack.get("status") == "REJECTED"
+                    shown = dict(ack)
+                    if ack.get("status") == "REJECTED" and schema is not None and any(
+                            isinstance(e, Mapping) and str(e.get("message", "")).startswith("schema:")
+                            for e in ack.get("errors") or ()):    # the pipeline's schema check refused the body
+                        shown["schema"] = schema
+                    text, err = json.dumps(shown, indent=1), ack.get("status") == "REJECTED"
                     outcome = str(ack.get("status"))
                 except RunRevoked as e:
                     return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
                 except ValidationError as e:          # the shim's own K5 check: the message never left the sandbox
                     issues = (getattr(e, "extensions", None) or {}).get("issues") or ()
-                    text = json.dumps({"status": "NOT_SENT", "errors": [
+                    refusal = {"status": "NOT_SENT", "errors": [
                         f"{i.get('pointer') or '(root)'}: {i.get('message')}"[:500] for i in list(issues)[:20]]
-                        or [str(e)]}, indent=1)
+                        or [str(e)]}
+                    if schema is not None:
+                        refusal["schema"] = schema
+                    text = json.dumps(refusal, indent=1)
                     outcome = "NOT_SENT"
                 except Exception as e:                # delivery failure: reported, nothing assumed committed
                     text = f"[asmh: proposal not delivered: {type(e).__name__}: {e}]"
@@ -390,9 +404,9 @@ class Runtime:
         text, hits = redact(text, self.cfg.get("canaries", []))
         attrs = {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest, "asmh.tool.exit_code": 1 if err else 0,
                  "asmh.tool.output_bytes": len(text.encode()), "asmh.tool.redactions": hits}
-        if name != "proposal_schema":
-            attrs["asmh.tool.proposal_kind"] = str(kind)[:100]
-            attrs["asmh.tool.proposal_status"] = outcome
+        attrs["asmh.tool.proposal_kind"] = str(kind)[:100]
+        attrs["asmh.tool.proposal_status"] = outcome
+        if outcome not in ("SCHEMA", "NOT_OFFERED"):              # a schema request sends nothing
             attrs["asmh.tool.body_was_string"] = body_str
             attrs["asmh.tool.target_was_string"] = target_str
             if outcome != "ACCEPTED":     # run 18: a refusal seen only inside the VM is now on the span (redacted text)
@@ -566,7 +580,8 @@ class Runtime:
                     code = 1
                     break
                 feedback = (f"The harness refused to complete this task ({refusals} of {limit}): {refusal}. Deliver "
-                            "what the task asks for now, through `proposal_schema` and `propose`; read each answer and "
+                            "what the task asks for now, through `propose` (`schema_only: true` shows a kind's schema); read each "
+                            "answer and "
                             "fix and resend a REJECTED proposal. Stop only once it is ACCEPTED.")
         except RunRevoked:
             return 3
