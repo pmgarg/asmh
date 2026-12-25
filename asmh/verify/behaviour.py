@@ -559,6 +559,7 @@ _ID_NAME = re.compile(r"(?i)(.+?)_?(?:uuid|guid|id|number|no|ref|reference)")
 # who does something, not what it is done to: two steps on one thing may name two of them
 _ACTORS = frozenset({"user", "actor", "author", "approver", "reviewer", "requester", "submitter", "owner", "member", "employee", "operator", "agent",
                      "sender", "caller", "client", "session", "tenant", "device", "request", "correlation", "trace", "idempotency", "message"})
+_ACTOR_ID = re.compile(r"(.+?)(?:uuid|guid|id)")               # of a normalized field name
 _ANY_NAME = frozenset({"id", "uuid", "guid", "key", "name", "number", "no", "code", "ref", "slug", "n", "i"})
 
 
@@ -592,7 +593,8 @@ def _bound(step: Mapping[str, Any], x: Mapping[str, Any], subject: Mapping[Any, 
     """``subject`` with what this exchange adds. One value over all steps have: a ``{name}`` of the design's paths (``{id}`` and other
     names that say nothing are the id of their own collection), every place under the same collection, what a create answers for the
     steps below it, and the id of a thing (``order_id``, ``?order=1``, ``{"order": {"id": 1}}``) wherever a request names it. When no id
-    links two requests, but they share other fields, at least one of these must agree. None when the exchange is about something else."""
+    links two requests, but they share other fields, at least one of these must agree; a ``user_id`` also agrees or not with the user
+    another step made or addressed. None when the exchange is about something else."""
     out = dict(subject)
     template, path = _segments(step["path"]), _segments(x["path"])
     param = lambda a: a[:1] in ("{", ":", "<") and len(a) > 1                                               # noqa: E731
@@ -627,10 +629,13 @@ def _bound(step: Mapping[str, Any], x: Mapping[str, Any], subject: Mapping[Any, 
         for k, v in mine.items():
             if any([differs((a, k), v) for a in against]):
                 return None
+    # a person or a session that one step makes or addresses (POST /users, /users/5) is a thing of the test: a later user_id names it
+    actors = {m[1]: v for k, v in other.items() for m in [_ACTOR_ID.fullmatch(k)] if m and m[1] in _ACTORS}
     apart = [k for k, v in other.items() if differs(("field", k), v)]
+    apart += [k for k, v in actors.items() if differs(("thing", k), v)] + [k for k, v in things.items() if differs(("actor", k), v)]
     if apart and not linked[0]:
         return None
-    for a, d in (("asked", ids), ("thing", things), ("answered", answered), ("field", other)):
+    for a, d in (("asked", ids), ("thing", things), ("answered", answered), ("field", other), ("actor", actors)):
         for k, v in d.items():
             out[(a, k)] = v
     if creates:

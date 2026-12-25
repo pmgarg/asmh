@@ -552,6 +552,18 @@ def test_two_requests_that_name_different_ids_are_no_order_of_steps():
     made = ["POST /orders", "POST /payments"]
     assert v(made, post(0, "/orders", {}, {"id": 5}), post(1, "/payments", {"order_id": 9})) == "UNKNOWN"
     assert v(made, post(0, "/orders", {}, {"id": 5}), post(1, "/payments", {"order_id": "5"})) == "PASS"
+    act = ["POST /users", "POST /activations"]                                                   # review 5, FV10: who acts is also a thing that is made
+    for f in ("user_id", "userId", "user_uuid"):
+        assert v(act, post(0, "/users", {}, {"id": 5}), post(1, "/activations", {f: 9})) == "UNKNOWN", f
+        assert v(act, post(0, "/users", {}, {"id": 5}), post(1, "/activations", {f: 5})) == "PASS", f
+    assert v(act, post(0, "/users", {}, {"id": 5}), post(1, "/activations?user_id=9")) == "UNKNOWN"
+    assert v(act, post(0, "/users", {}, {"id": 5}), post(1, "/activations", {"user": "ann"})) == "PASS"               # a name, not the id
+    assert v(["POST /sessions", "POST /uploads"], post(0, "/sessions", {}, {"id": "s1"}), post(1, "/uploads", {"session_id": "s2"})) == "UNKNOWN"
+    back = ["POST /activations", "POST /users/{id}/suspend"]
+    assert v(back, post(0, "/activations", {"user_id": 5}), post(1, "/users/9/suspend")) == "UNKNOWN"
+    assert v(back, post(0, "/activations", {"user_id": 5}), post(1, "/users/5/suspend")) == "PASS"
+    by = ["POST /users", "POST /orders/{id}/submit", "POST /orders/{id}/approve"]                                     # one order, another user approves it
+    assert v(by, post(0, "/users", {}, {"id": 5}), post(1, "/orders/1/submit", {"user_id": 5}), post(2, "/orders/1/approve", {"user_id": 9})) == "PASS"
     two = ["POST /customers/{id}/activate", "POST /orders/{id}/submit"]                          # {id} of two collections
     assert v(two, post(0, "/customers/3/activate"), post(1, "/orders/8/submit")) == "PASS"
     assert v(two, post(0, "/customers/3/activate"), post(1, "/orders/8/submit", {"customer_id": 4})) == "UNKNOWN"
