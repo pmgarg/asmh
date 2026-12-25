@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "p2-people-drill"
 
 
-def drill(state: Path, ledger_run: str, register: Path, *, pi: bool = False, research: bool = False) -> dict:
+def drill(state: Path, ledger_run: str, register: Path, *, pi: bool = False, research: bool = False, advance_s: float = 31) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("ASMH_LEDGER_RUN", "ASMH_DEV_KEY_ROOT")}
     home = state.parent / "home"
     home.mkdir(mode=0o700, exist_ok=True)
@@ -36,7 +36,7 @@ def drill(state: Path, ledger_run: str, register: Path, *, pi: bool = False, res
     env.update({"HOME": str(home), TR.KEY_ENV: str(home / ".config/asmh/trial-state-key"), "PYTHONPATH": str(ROOT),
                 "ASMH_DRILL_STATE": str(state), "ASMH_DEV_KEY_ROOT": str(state / "keys"),
                 "ASMH_DRILL_LEDGER_RUN": ledger_run, "ASMH_DRILL_BUDGET_USD": "5.0", "ASMH_DRILL_REQUIREMENT_REVIEW": "1",
-                "ASMH_DRILL_APPROVALS": "1", "ASMH_DRILL_PI": "1" if pi else "0", "ASMH_DRILL_SLICE": "1" if research else "0", "ASMH_DRILL_ADVANCE_S": "31",
+                "ASMH_DRILL_APPROVALS": "1", "ASMH_DRILL_PI": "1" if pi else "0", "ASMH_DRILL_SLICE": "1" if research else "0", "ASMH_DRILL_ADVANCE_S": str(advance_s),
                 TR.REVIEWER_REGISTER_ENV: str(register), "ASMH_MODEL_LEDGER": str(ledger),
                 "ASMH_RUN_ARCHIVE": str(state.parent / "archive"), "GITHUB_RUN_ID": ledger_run})
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",

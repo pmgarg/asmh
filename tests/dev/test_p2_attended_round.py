@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -14,8 +16,11 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied
+from asmh.evals import deployment as D
 from asmh.evals import trial_resume as TR
 from tests.dev import test_p2_real_trial_people as P
+from tests.dev.test_p2_protected_resume import _data_protection
+from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 sys.path.insert(0, str(P.ROOT / "tools"))
 import owner_round as O  # noqa: E402
@@ -23,12 +28,21 @@ import owner_round as O  # noqa: E402
 RUNNER = "paid-runner"
 
 
+FAILED = "FAIL it does not say which port the service listens on"
+
+
 def _person(code: str, seen: list):
+    """The owner's answers over all rounds: one check of the first requirement asked about fails, everything else passes."""
     def ask(text: str) -> str:
+        again = [t for t in seen if ("All of them pass?" in t) == ("All of them pass?" in text) and "check code" not in t]
         seen.append(text)
         if "check code" in text:
             return code
-        return "PASS read it against the request" if "All of them pass?" in text else ""
+        if "All of them pass?" in text:
+            return "PASS read it against the request" if again else "EACH"
+        if "UNVERIFIABLE" in text:
+            return "PASS read it against the request" if again else FAILED
+        return ""
 
     def confirm(summary: str) -> str:
         return re.search(r"Type exactly: (.+)\n", summary).group(1).strip()
@@ -58,10 +72,20 @@ def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path
     return out["delivered"]
 
 
-def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkeypatch):
+@pytest.mark.parametrize("as_paid", [False, True], ids=["scripted", "pi-encrypted"])
+def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkeypatch, as_paid, request):
+    """The owner fails one requirement; the agents rewrite it and the run goes on, still in one generation. `as_paid`: as on the paid runner, the plane's stores under per-project encryption and the agents in the real runtime
+    behind the gateway, whose threads use the key service beside the conductor (paid run 51797998111 ended there)."""
     root, cred, register = P.people(tmp_path)
     state, reviews, seen, rounds, err = root / "s", root / "reviews" / "run-1", [], [], []
     monkeypatch.setenv("ASMH_DRILL_HUMAN_WAIT_S", "900")
+    monkeypatch.setenv("ASMH_DRILL_REVISES", "1")
+    if as_paid:
+        request.getfixturevalue("pi_image")
+        short = Path(tempfile.mkdtemp(prefix="ar", dir="/tmp"))            # the agents' sockets below it must fit an AF_UNIX path
+        request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
+        monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(_data_protection(short)))
+        monkeypatch.setenv("TMPDIR", str(short / "enc" / "tmp"))            # the driver sweeps it: never this machine's /tmp
     over = threading.Event()
 
     def person():
@@ -78,7 +102,8 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     t = threading.Thread(target=person, daemon=True)
     t.start()
     try:
-        g = P.drill(state, P.BASE, register)
+        # real containers take real seconds: the plane's clock moves with the 2 s poll, or every lease would lapse
+        g = P.drill(state, P.BASE, register, pi=as_paid, advance_s=2 if as_paid else 31)
     finally:
         over.set()
         t.join(60)
@@ -86,10 +111,12 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     assert g["report"]["outcome"] == "DONE", (g["report"], rounds)
     assert not TR.resumable(g["record"]) and g["report"]["generation"] == 0, g["record"]      # no continuation was needed
     kinds = [x.split("/")[0] for r in rounds for x in r]
-    assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 1, rounds
+    # the first review failed one check: the agents rewrote that requirement and the new set was asked about once more
+    assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 2, rounds
     # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's
     assert kinds.count("approval") == 3 and kinds.count("source") == 2, rounds
     assert not O.pending(state, reviews)
+    assert g["report"].get("data_protection", {}).get("composed", False) is as_paid, g["report"].get("data_protection")
 
 
 @pytest.fixture
@@ -145,9 +172,12 @@ def test_only_plain_files_inside_the_folder_are_unpacked(tmp_path):
 def test_the_requirement_questions_cover_every_item():
     packet = {"requirements": [{"id": "req_1", "title": "t", "statement": "s", "acceptance_criteria": []}],
               "items": ["req_1:unambiguous", "req_1:verifiable", "SET:complete"]}
-    said = iter(["PASS", "EACH", "FAIL two readings", "maybe", "PASS measured", "PASS all parts present"])
-    assert O._requirement_verdicts(packet, lambda t: next(said)) == [
+    said, asked = iter(["PASS", "EACH", "FAIL two readings", "maybe", "PASS measured", "PASS a=b", "PASS all parts present"]), []
+    assert O._requirement_verdicts(packet, lambda t: (asked.append(t), next(said))[1]) == [
         "req_1:unambiguous=FAIL:two readings", "req_1:verifiable=PASS:measured", "SET:complete=PASS:all parts present"]
+    # an answer that is not taken says why, instead of the same question again (the owner met that on 2026-12-25)
+    assert asked[0].startswith("\n") and "Not taken: add what you checked" in asked[1]
+    assert "Not taken: start with PASS, FAIL or UNVERIFIABLE" in asked[4] and "Not taken: leave out the = sign" in asked[6]
 
 
 def test_the_attended_trial_changes_only_how_long_it_waits():

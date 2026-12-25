@@ -127,6 +127,16 @@ def _ask(text: str) -> str:
     return input("> ").strip()
 
 
+def _not_taken(answer: str, words: tuple[str, ...]) -> str:
+    """Why an answer was not taken, in front of the question that is asked again ('' = nothing was typed yet)."""
+    word, _, why = answer.partition(" ")
+    if word.upper() not in words:
+        return f"\n>>> Not taken: start with {', '.join(words[:-1])} or {words[-1]}.\n"
+    if not why.strip():
+        return f"\n>>> Not taken: add what you checked on the same line, for example: {word.upper()} compared it with the request.\n"
+    return "\n>>> Not taken: leave out the = sign.\n"
+
+
 def _requirement_verdicts(packet: dict, ask) -> list[str]:
     """One answer per requirement (and one for the set) where every check of it passes; anything else item by item."""
     reqs, groups = {r["id"]: r for r in packet.get("requirements") or ()}, {}
@@ -141,20 +151,26 @@ def _requirement_verdicts(packet: dict, ask) -> list[str]:
                 if isinstance(c, dict) else f"  - {c}\n" for c in r.get("acceptance_criteria") or ())
         else:
             ask_text = f"\nThe whole set of {len(reqs)} requirements ({g})\n"
+        note = ""
         while True:
-            a = ask(f"{ask_text}Checks: {names}\nAll of them pass? Type PASS and what you checked, or EACH to answer one by one ")
+            a = ask(f"{note}{ask_text}Checks: {names}\nAll of them pass? Type PASS and what you checked on the same line, "
+                    "or EACH to answer one by one ")
             word, _, why = a.partition(" ")
             if word.upper() == "PASS" and why.strip() and "=" not in why:
                 out += [f"{i}=PASS:{why.strip()}" for i in items]
                 break
             if word.upper() == "EACH":
                 for i in items:
+                    note = ""
                     while True:
-                        v, _, why = ask(f"  {i}: PASS, FAIL or UNVERIFIABLE, then what you checked ").partition(" ")
+                        a = ask(f"{note}  {i}: PASS, FAIL or UNVERIFIABLE, then what you checked on the same line ")
+                        v, _, why = a.partition(" ")
                         if v.upper() in ("PASS", "FAIL", "UNVERIFIABLE") and why.strip() and "=" not in why:
                             out.append(f"{i}={v.upper()}:{why.strip()}")
                             break
+                        note = _not_taken(a, ("PASS", "FAIL", "UNVERIFIABLE"))
                 break
+            note = _not_taken(a, ("PASS", "EACH"))
     return out
 
 

@@ -388,7 +388,7 @@ def _revising_script():
     def elicitation(p, t):
         reason = [r for r in (thaw(t.data).get("reason") or ()) if r.get("type") == "SPEC_DENIED"]
         if not reason:
-            return T.TRIAL_SCRIPT["ELICITATION"](p, t)
+            return T._trial_elicitation(p, t)
         titles = {p.proj("requirement", rid).data["title"] for r in reason for rid in r.get("findings") or {}}
         drafts = [dict(d, statement=d["statement"].rstrip(".") + ", observable as stated in its criteria.")
                   for kind, _ref, d in T._trial_elicitation(p, t) if kind == "requirement.draft" and d["title"] in titles]
