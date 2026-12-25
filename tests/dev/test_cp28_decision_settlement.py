@@ -292,14 +292,22 @@ def test_a_failed_log_commit_is_settled_as_one_logged_deny(world):
     assert w.ask("key-commit-failed").body == r.body and len(w.logged()) == 1
 
 
-def test_a_lost_commit_acknowledgement_answers_the_decision_that_landed(world):
-    w = world
-    w.store.ack_lost = 1                                            # the ALLOW committed; its caller saw an error
-    r = w.ask("key-ack-lost")
-    w.wait_decisions()
+def test_a_lost_commit_acknowledgement_answers_the_decision_that_landed(base_registry, tmp_path):
+    for n in range(3):
+        (tmp_path / str(n)).mkdir()
+        w = World(base_registry, tmp_path / str(n))
+        w.store.ack_lost = 1                                        # the ALLOW committed; its caller saw an error
+        r = w.ask("key-ack-lost")
+        w.wait_decisions()
+        if r.status == 200:
+            break
+        # CI 51752367768: on a busy machine the settlement itself can end past the deadline: nothing is answered, and nothing ever runs
+        assert r.status == 503 and "decision" not in r.body and executed(w.ask("key-ack-lost")) == 0, r
+        w.close()
     rec = assert_settled(w, r)                                      # whatever is answered is what landed, once
     assert executed(r) == (1 if rec["decision"] == "ALLOW" else 0)
     assert w.ask("key-ack-lost").body == r.body and len(w.logged()) == 1
+    w.close()
 
 
 def test_a_decision_log_that_stays_down_answers_no_unlogged_decision_and_the_resend_settles_once(world):
