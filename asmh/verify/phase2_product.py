@@ -30,7 +30,7 @@ from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX
 from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
                                          native_inputs)
 from asmh.verify.protected_store import CONTROLLER
-from asmh.verify.regression_scenarios import RegressionSuite, SCENARIO_RECORD, replay, replay_native
+from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native
 from asmh.verify.testhost_runtime import testhost_runner
 
 PHASE = 2                       # the phase whose deployment activates this module
@@ -64,9 +64,7 @@ class Phase2Product:
     # ------------------------------------------------------------------ composition
     def withdrawn(self, project_id: str) -> list[str]:
         """The regression scenarios a person withdrew (CR-0068)."""
-        with self.engine.store.read() as u:
-            return sorted(p.data["scenario_id"] for p in u.projections.list(f"record:{SCENARIO_RECORD}")
-                          if p.data.get("project_id") == project_id and p.data.get("status") == "WITHDRAWN")
+        return sorted(i for i, e in self.suite(project_id).entries.items() if e.status == "WITHDRAWN")
 
     def identity(self, manifest: Mapping | None, withdrawn: Iterable[str] = ()) -> dict:
         """What this phase adds to the product-validation environment identity: a session made without the job, with another

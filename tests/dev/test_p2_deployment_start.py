@@ -20,7 +20,7 @@ from tests.dev import test_integration_flow as IF
 from tests.dev.discovery_world import ROOT
 from tests.dev.policy_fixtures import action_input, copy_base, set_meta, sign, trust_for
 from tests.dev.test_at_production_root import _register
-from tests.dev.test_p2_dependency_deployment import V4, approve, host, world  # noqa: F401 (fixtures)
+from tests.dev.test_p2_dependency_deployment import V5, approve, host, world  # noqa: F401 (fixtures)
 from tests.dev.test_p2_owner_channel import DIRECTORY, register  # noqa: F401 (fixture)
 
 OPS = "prj_01J00000000000000000000000"
@@ -147,7 +147,7 @@ def test_the_deployments_dependency_file_reaches_the_plane_of_a_project(start, w
     assert start(phase=1).problems == []
     monkeypatch.setattr("asmh.sched.composition.ControlPlane", lambda s, *a, **kw: made.append(p := IF.Platform(s, **kw)) or p.cp)
     made: list = []
-    d = start(deps=config(admission_policy=str(V4), source_archives=[]))                                       # a plane with a project
+    d = start(deps=config(admission_policy=str(V5), source_archives=[]))                                       # a plane with a project
     IF.to_implementation(made[0])
     assert d.problems == []
     monkeypatch.setattr("asmh.sched.api.verification_plane", lambda cp, pid, **kw: type("Plane", (), kw)())

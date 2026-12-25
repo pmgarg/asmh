@@ -32,10 +32,9 @@ from asmh.security.source_archives import GITHUB, GithubArchives, SourceArchiveC
 from asmh.verify.native_verify import NativeToolchain, native_plan
 from asmh.verify.service import freeze
 from tests.dev import test_native_verify as NV
-from tests.dev.policy_fixtures import AGENT, PRJ, action_input, admission_v5
+from tests.dev.policy_fixtures import AGENT, PRJ, ROOT, action_input, admission_v5
 from tests.dev.test_approvals import World
 from tests.dev.test_dep_controller import PUBLIC, Registry
-from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_native_verify import needs_native
 from tests.dev.test_verify_service import git
 
@@ -162,7 +161,8 @@ def test_without_the_owners_policy_change_nothing_is_admitted(old_registry, host
 
 def test_the_admission_policy_must_approve_source_archives(base_registry, host, tmp_path):
     v5 = admission_v5()
-    for doc in (DOC, {k: v for k, v in v5.items() if k != "source_archives"}, {**v5, "source_archives": {}},
+    v4 = json.loads((ROOT / "governance/policies/asmh-dependency-admission-v4.json").read_text())
+    for doc in (v4, {k: v for k, v in v5.items() if k != "source_archives"}, {**v5, "source_archives": {}},
                 {**v5, "source_archives": {**v5["source_archives"], "scope": "product"}}):
         with pytest.raises(PolicyDenied, match="does not approve source archives"):
             _controller(base_registry, host, tmp_path, doc=doc)
