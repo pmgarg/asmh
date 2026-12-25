@@ -206,7 +206,8 @@ INVENTORY_HEAD_FORMAT = "asmh-run-archive-inventory-head/1"
 INVENTORY_GENESIS_PREV = "sha256:" + "0" * 64
 INVENTORY_GENESIS_OPS = ("genesis", "rekey")
 INVENTORY_OPS = INVENTORY_GENESIS_OPS + ("prepare", "commit", "abort", "baseline_root", "baseline", "retire",
-                                         "adopt", "retire_key", "migrate_root", "migrate")      # CP22-04: the last four
+                                         "adopt", "retire_key", "migrate_root", "migrate",       # CP22-04: these four
+                                         "anchor")       # CR-0071: a log anchor of a run whose content is not archived
 # CP22-04: the owner-operation entries of the chain; each written from CP23 carries the owner-signed authorization
 # (asmh.evals.replay_gate, OWNER_APPROVER of the governance register) that the gate re-verifies
 OWNER_ENTRY_OPS = ("baseline_root", "retire", "adopt", "retire_key", "migrate_root", "rekey")
@@ -1293,7 +1294,7 @@ def _known_roots(entries: Iterable[Mapping]) -> list[str]:
 
 def _has_history(entries: Iterable[Mapping]) -> bool:
     """Anything was ever committed or retired (NO_HISTORY: only a first bootstrap / adoption since)."""
-    return any(e.get("op") in ("prepare", "commit", "baseline", "retire", "migrate")
+    return any(e.get("op") in ("prepare", "commit", "baseline", "retire", "migrate", "anchor")
                or (e.get("op") == "rekey" and (e.get("previous") or e.get("lost_committed_archives")
                                                or e.get("retired_archives")))
                or (e.get("op") == "baseline_root" and e.get("replaces_lost_inventory")) for e in entries)
@@ -1774,6 +1775,35 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
         inv = _append(key, inv, {"op": "commit", "root": rid, "run": run, "digest": digest})
         _write_head(root, key, inv["head"])
         return final
+
+
+def write_log_anchor_entry(root: Path | str, run: str, log_anchor: Mapping) -> int:
+    """CR-0071 (CR-0070 under per-project encryption): record ONLY the run's event-log anchor summary
+    (:func:`log_anchor_summary`: store id, generation, witness digest) as one ``anchor`` entry of the runner's archive
+    inventory, for a run whose store is under per-project encryption. Fcold-05 stands: no projection, protected body,
+    evidence or other content of the run is written or opened (:func:`write_archive` still refuses such a store). The
+    owner's signed archive chain checkpoint then covers the anchor exactly as it covers a ``prepare`` entry's
+    (:func:`anchors_under`), so a resume behind it is refused (CR-0070). Returns the entry's sequence number. The
+    inventory must already be VALID (an owner-signed first bootstrap made its genesis): an anchor never starts one."""
+    entry = _log_anchor_entry(log_anchor)
+    if not entry:
+        raise ValueError("an anchor entry needs the run's log anchor summary")
+    run = str(run)
+    if not _RUN.fullmatch(run):
+        raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise SealKeyError(why)
+    root = _private_dir(Path(root))
+    with _inventory_lock(create=True):
+        inv = _read_inventory(key)
+        if inv["status"] != "VALID":
+            raise InventoryError("the runner's archive inventory does not verify (an anchor entry never starts or "
+                                 "repairs one): " + "; ".join(inv.get("problems") or [inv["status"]]))
+        inv = _append(key, inv, {"op": "anchor", "root": _root_id(root), "run": run, "key_id": _key_id(key),
+                                 "content": "NOT_ARCHIVED: per-project encryption (Fcold-05, CR-0071)", **entry})
+        _write_head(root, key, inv["head"])
+        return int(inv["head"]["seq"])
 
 
 def _install(root: Path, stage: Path, run: str) -> Path:
@@ -2613,7 +2643,7 @@ __all__ = ["HISTORY", "NO_HISTORY", "ROOT_UNKNOWN", "adopt_inventory", "migrate_
            "key_state", "legacy_manifest", "load", "load_invalidations", "public_summary", "record_inventory",
            "record_legacy", "recover", "replay", "replay_archive", "retire_archive", "retire_key", "retired_keys",
            "seal_key_path", "seal_status", "sealed_history", "first_bootstrap", "witness_path", "write_archive",
-           "write_private_report"]
+           "write_log_anchor_entry", "write_private_report"]
 
 
 # ------------------------------------------- CR-0070: the event-log anchor under the owner's archive chain checkpoint
@@ -2658,6 +2688,10 @@ def anchors_under(entries: list, signed_seq: int, store_id: str) -> dict | None:
         op = e.get("op")
         if op == "prepare" and isinstance(e.get("log_anchor"), Mapping):
             prepared[(e.get("run"), e.get("digest"))] = e["log_anchor"]
+        elif op == "anchor" and isinstance(e.get("log_anchor"), Mapping):
+            # CR-0071: an encrypted store's run is never archived (Fcold-05); its anchor is one inventory entry
+            if e["log_anchor"].get("store_id") == store_id:
+                latest = dict(e["log_anchor"])
         elif op == "commit":
             a = prepared.get((e.get("run"), e.get("digest")))
             if a is not None and a.get("store_id") == store_id:
