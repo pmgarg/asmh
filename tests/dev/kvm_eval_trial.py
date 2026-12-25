@@ -368,8 +368,13 @@ def test_e05_full_product_sdlc_on_one_composed_plane_at_zero_charge(producer, ve
                                   "rootfs": Path(os.environ["ASMH_TRIAL_ROOTFS"])}
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
     e05: dict = {}
+    # CP32 final closure, "Policy activation": the protected $0 run puts the OWNER-SIGNED base bundle in force, verified
+    # against the protected governance ref's policy signers' register (tests/dev/owner_policy.py); never the synthetic
+    # development keys. Unsigned or wrongly signed: refused before anything is composed.
+    from tests.dev.owner_policy import owner_signed_policy
+    trust, bundle, e05["policy_activation"] = owner_signed_policy()
     try:
-        run_e05(producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
+        run_e05(producer=producer, verifier=verifier, policy_bundle=(trust, bundle),
                 monkeypatch=monkeypatch, microvm=microvm, report=e05)
     finally:
         report = json.loads(report_path.read_text()) if report_path.is_file() else \
