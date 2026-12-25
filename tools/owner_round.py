@@ -1,0 +1,285 @@
+"""The owner's signing round of a real-model trial in three commands. It moves files and runs tools/reviewer_cli.py; it decides
+nothing, and the plane verifies every signed answer against the governance register as before.
+
+  owner_round.py collect --state DIR --reviews DIR --runner NAME --out BUNDLE.json [--wait-minutes N]
+        on the runner, no key: wait until the trial needs a person, export what is pending and write it as ONE file.
+        Prints a check code. DIR: the trial's state directory and its review directory (.../run-<GitHub run id>)
+  owner_round.py sign --bundle BUNDLE.json --credential-file PATH --out ANSWERS.json
+        on the owner's own machine: asks for the check code the RUNNER printed, then shows each item; the person decides
+        and types the confirmation phrase for each one. An item left out stays open
+  owner_round.py deliver --bundle BUNDLE.json --answers ANSWERS.json --reviews DIR --state DIR --runner NAME --register PATH
+        on the runner, no key: put each signed answer where the waiting trial reads it
+
+The bundle holds packets, requests and the source under review; the answers hold signed decisions. Neither holds a key."""
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+import reviewer_cli as CLI  # noqa: E402
+from asmh.core.api import AsmhError, PolicyDenied, ValidationError  # noqa: E402
+from asmh.evals.review_files import write_json_atomic  # noqa: E402
+
+BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
+OWNER_KINDS = ("stakeholder-map", "requirement-review")
+SETTLE_S = 10.0
+
+
+def _read(p: Path | str) -> dict:
+    return json.loads(Path(p).read_text(encoding="utf-8"))
+
+
+def code_of(raw: bytes) -> str:
+    """The short check code of a bundle: what the runner prints and the person types on their own machine."""
+    h = hashlib.sha256(raw).hexdigest()[:16]
+    return "-".join(h[i:i + 4] for i in range(0, 16, 4))
+
+
+def _steps(state: Path) -> dict[str, dict]:
+    """The requirement steps still open, by a name both sides can derive (never a path)."""
+    from asmh.evals.requirement_review import owner_steps          # the runner's side only: the person's machine needs less
+    review = state / "requirement-review"
+    out = {}
+    for d in sorted(review.glob("prj_*")) if review.is_dir() else ():
+        for s in owner_steps(review, d.name):
+            out["/".join([s["step"], d.name, *([str(s["review_id"]), str(s["ask"])] if s.get("ask") else [])])] = s
+    return out
+
+
+def _open(d: Path) -> bool:
+    """A packet with no answer beside it: neither waiting to be read nor already applied (a refused one is open again)."""
+    return (d / "packet.json").is_file() and not (d / "decision.json").exists() and not any(d.glob("decision.json.applied-*"))
+
+
+def pending(state: Path, reviews: Path) -> dict[str, dict]:
+    out = {k: {"kind": s["step"], "step": s} for k, s in _steps(state).items()}
+    for d in sorted((reviews / "approvals").glob("*")) if reviews.is_dir() else ():
+        if _open(d):
+            out[f"approval/{d.name}"] = {"kind": "approval-review", "dir": d}
+    for d in sorted(reviews.glob("*")) if reviews.is_dir() else ():
+        if d.name != "approvals" and _open(d) and (d / "source.tar").is_file():
+            out[f"source/{d.name}"] = {"kind": "source-review", "dir": d}
+    return out
+
+
+def _export(kind: str, packet: str, runner: str) -> dict:
+    """A fresh digest-bound request each time (an earlier round that was never answered leaves nothing in the way)."""
+    with tempfile.TemporaryDirectory() as t, contextlib.redirect_stdout(io.StringIO()) as said:
+        out = Path(t) / "request.json"
+        if CLI.main(["export-request", "--kind", kind, "--packet", packet, "--runner", runner, "--out", str(out)]) != 0:
+            raise ValidationError(f"export-request of {packet} failed")
+        return {"request": _read(out), "request_digest": json.loads(said.getvalue().strip().splitlines()[-1])["request_digest"]}
+
+
+def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float = 0.0, settle_s: float = SETTLE_S,
+            sleep=time.sleep, clock=time.monotonic) -> dict:
+    t0, told = clock(), False
+    while True:
+        now = pending(state, reviews)
+        if now:
+            sleep(settle_s)                       # several asks often open together: take them in one round
+            if set(pending(state, reviews)) == set(now):
+                break
+            continue
+        if clock() - t0 >= wait_s:
+            raise ValidationError("the trial needs no signature now")
+        if not told:
+            print("Waiting until the run needs a signature. Leave this window open.", flush=True)
+            told = True
+        sleep(5.0)
+    items = []
+    for name, p in now.items():
+        item = {"id": name, "kind": p["kind"]}
+        if p["kind"] in OWNER_KINDS:
+            item.update(_export(p["kind"], p["step"]["packet"], runner))
+        else:
+            item["packet"] = _read(p["dir"] / "packet.json")
+            if p["kind"] == "source-review":
+                item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
+            refused = p["dir"] / "refused.txt"
+            if refused.is_file():
+                item["refused_before"] = refused.read_text(encoding="utf-8", errors="replace")[:2000]
+        items.append(item)
+    write_json_atomic(out, {"format": BUNDLE, "runner": runner, "items": items})
+    os.chmod(out, 0o600)                          # it may hold a protected test body
+    return {"items": [i["id"] for i in items], "code": code_of(out.read_bytes())}
+
+
+# ---------------------------------------------------------------------------------------------- the person's own machine
+def _ask(text: str) -> str:
+    if not sys.stdin.isatty():
+        raise PolicyDenied("signing needs an interactive terminal")
+    sys.stderr.write(text)
+    sys.stderr.flush()
+    return input("> ").strip()
+
+
+def _requirement_verdicts(packet: dict, ask) -> list[str]:
+    """One answer per requirement (and one for the set) where every check of it passes; anything else item by item."""
+    reqs, groups = {r["id"]: r for r in packet.get("requirements") or ()}, {}
+    for i in packet["items"]:
+        groups.setdefault(i.split(":", 1)[0], []).append(i)
+    out = []
+    for g, items in groups.items():
+        r, names = reqs.get(g), ", ".join(i.split(":", 1)[-1] for i in items)
+        if r:
+            ask_text = f"\nRequirement {g}: {r.get('title')}\n  {r.get('statement')}\n" + "".join(
+                f"  - given {c.get('given')}; when {c.get('when')}; then {c.get('then')}\n"
+                if isinstance(c, dict) else f"  - {c}\n" for c in r.get("acceptance_criteria") or ())
+        else:
+            ask_text = f"\nThe whole set of {len(reqs)} requirements ({g})\n"
+        while True:
+            a = ask(f"{ask_text}Checks: {names}\nAll of them pass? Type PASS and what you checked, or EACH to answer one by one ")
+            word, _, why = a.partition(" ")
+            if word.upper() == "PASS" and why.strip() and "=" not in why:
+                out += [f"{i}=PASS:{why.strip()}" for i in items]
+                break
+            if word.upper() == "EACH":
+                for i in items:
+                    while True:
+                        v, _, why = ask(f"  {i}: PASS, FAIL or UNVERIFIABLE, then what you checked ").partition(" ")
+                        if v.upper() in ("PASS", "FAIL", "UNVERIFIABLE") and why.strip() and "=" not in why:
+                            out.append(f"{i}={v.upper()}:{why.strip()}")
+                            break
+                break
+    return out
+
+
+def _unpack(tar: Path, to: Path) -> None:
+    """The regular files of the checked archive, each strictly under `to` (no links; works on every Python 3.9 as well)."""
+    with tarfile.open(tar) as t:
+        for m in t.getmembers():
+            dest = (to / m.name).resolve()
+            if m.isfile() and to.resolve() in dest.parents:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(t.extractfile(m).read())
+
+
+def _sign_one(item: dict, cred: str, work: Path, ask, confirm) -> dict | None:
+    out, kind = work / "signed.json", item["kind"]
+    if item.get("refused_before"):
+        print(f"Your earlier answer was refused: {item['refused_before']}", file=sys.stderr)
+    if kind in OWNER_KINDS:
+        (work / "request.json").write_text(json.dumps(item["request"]), encoding="utf-8")
+        argv = ["sign-offline", "--request", str(work / "request.json"), "--expect-digest", item["request_digest"]]
+        if kind == "requirement-review":
+            for v in _requirement_verdicts(item["request"]["packet"], ask):
+                argv += ["--verdict", v]
+    else:
+        packet = work / "packet.json"
+        packet.write_text(json.dumps(item["packet"]), encoding="utf-8")
+        argv = [kind, "--packet", str(packet)]
+        if kind == "source-review":
+            (work / "source.tar").write_bytes(base64.b64decode(item["source_tar"]))
+            paths = CLI.checked_source(packet)    # the packet's exact git tree, before anything is unpacked
+            _unpack(work / "source.tar", work / "source")
+            ask(f"\nThe source to read is in {work / 'source'} ({len(paths)} files). Read it, then press Enter ")
+    if CLI.main([*argv, "--credential-file", cred, "--out", str(out)], confirm=confirm) != 0 or not out.is_file():
+        return None
+    return _read(out)
+
+
+def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confirm) -> dict:
+    raw = bundle.read_bytes()
+    b = json.loads(raw)
+    if b.get("format") != BUNDLE:
+        raise ValidationError(f"{bundle}: not a signing bundle")
+    if ask("Type the check code shown on the paid computer ").lower() != code_of(raw):
+        raise PolicyDenied("the check code does not match: this is not the file the paid computer wrote. Nothing was signed")
+    answers, left = {}, []
+    with tempfile.TemporaryDirectory(prefix="asmh-owner-round-") as t:
+        for n, item in enumerate(b["items"], 1):
+            print(f"\n===== {n} of {len(b['items'])}: {item['kind']} =====", file=sys.stderr, flush=True)
+            work = Path(t) / str(n)
+            work.mkdir()
+            try:
+                got = _sign_one(item, cred, work, ask, confirm)
+            except (AsmhError, KeyError, ValueError, EOFError) as exc:
+                print(f"not signed: {type(exc).__name__}: {exc}", file=sys.stderr)
+                got = None
+            if got is None:
+                left.append(item["id"])
+            else:
+                answers[item["id"]] = got
+    write_json_atomic(out, {"format": ANSWERS, "code": code_of(raw), "answers": answers})
+    return {"signed": sorted(answers), "left_open": left}
+
+
+# ---------------------------------------------------------------------------------------------- back on the runner
+def deliver(bundle: Path, answers: Path, state: Path, reviews: Path, runner: str, register: Path) -> dict:
+    from asmh.evals.requirement_review import LEDGER_DIR
+    raw, a = bundle.read_bytes(), _read(answers)
+    if a.get("format") != ANSWERS or a.get("code") != code_of(raw):
+        raise PolicyDenied("these answers belong to another bundle: nothing was delivered")
+    items, steps = {i["id"]: i for i in json.loads(raw)["items"]}, _steps(state)
+    now, done, failed = pending(state, reviews), [], {}
+    for name, signed in a["answers"].items():
+        item = items.get(name)
+        if item is None or name not in now:
+            failed[name] = "no longer asked"
+        elif item["kind"] in OWNER_KINDS:
+            s = steps[name]
+            with tempfile.TemporaryDirectory() as t:
+                req, dec = Path(t) / "request.json", Path(t) / "decision.json"
+                req.write_text(json.dumps(item["request"]), encoding="utf-8")
+                dec.write_text(json.dumps(signed), encoding="utf-8")
+                rc = CLI.main(["import-decision", "--request", str(req), "--decision", str(dec), "--runner", runner, "--register",
+                               str(register), "--ledger", str(state / "requirement-review" / LEDGER_DIR), "--out", s["out"]])
+            if rc == 0:
+                done.append(name)
+            else:
+                failed[name] = f"import-decision refused it (exit {rc})"
+        else:
+            write_json_atomic(now[name]["dir"] / "decision.json", signed)      # the trial verifies it before it counts
+            done.append(name)
+    return {"delivered": done, "not_delivered": failed}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c, s, d = sub.add_parser("collect"), sub.add_parser("sign"), sub.add_parser("deliver")
+    for p in (c, d):
+        for x in ("--state", "--reviews", "--runner"):
+            p.add_argument(x, required=True)
+    for p in (s, d):
+        p.add_argument("--bundle", required=True)
+    for p in (c, s):
+        p.add_argument("--out", required=True)
+    c.add_argument("--wait-minutes", type=float, default=0.0)
+    s.add_argument("--credential-file", required=True)
+    d.add_argument("--answers", required=True)
+    d.add_argument("--register", required=True)
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "collect":
+            got = collect(Path(a.state), Path(a.reviews), a.runner, Path(a.out), wait_s=a.wait_minutes * 60)
+            print(f"{len(got['items'])} thing(s) to sign: {', '.join(got['items'])}\nFile: {a.out}\nCHECK CODE: {got['code']}")
+            return 0
+        if a.cmd == "sign":
+            got = sign(Path(a.bundle), a.credential_file, Path(a.out))
+            print(f"signed: {len(got['signed'])}, left open: {got['left_open'] or 'none'}\nSend back this file: {a.out}")
+            return 0 if not got["left_open"] else 2
+        got = deliver(Path(a.bundle), Path(a.answers), Path(a.state), Path(a.reviews), a.runner, Path(a.register))
+        print(f"delivered: {len(got['delivered'])}" + "".join(f"\nNOT delivered {k}: {v}" for k, v in got["not_delivered"].items()))
+        return 0 if not got["not_delivered"] else 2
+    except (AsmhError, OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

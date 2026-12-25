@@ -63,7 +63,10 @@ SLICE = os.environ.get("ASMH_DRILL_SLICE") == "1"
 OWNER_CHECKPOINT = os.environ.get("ASMH_DRILL_OWNER_CHECKPOINT") == "1"
 KILLED = 86
 ROUNDS = 200
-WAIT = {"human_wait_s": 0.0, "durable_limits": True}
+# ASMH_DRILL_HUMAN_WAIT_S: the generation waits, alive, for the person's files (tests/dev/kvm_real_attended_trial.py)
+HUMAN_WAIT_S = float(os.environ.get("ASMH_DRILL_HUMAN_WAIT_S") or 0.0)
+WAIT = {"human_wait_s": HUMAN_WAIT_S, "durable_limits": True,
+        **({"poll_s": 2.0, "wall_limit_s": 36000.0} if HUMAN_WAIT_S else {})}
 
 
 MEASURED = os.environ.get("ASMH_DRILL_IDENTITY") == "measured"
@@ -225,7 +228,8 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
         report = _generation(ledger_run=LEDGER_RUN, budget=BUDGET, state=STATE, report_path=report_path,
                                producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
                                monkeypatch=monkeypatch, environment=environment, plane=plane, carry_of=carry_of,
-                               source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT,
+                               source_review=source_review, rounds=ROUNDS,
+                               conductor_opts={**WAIT, **({"wait": time.sleep} if HUMAN_WAIT_S else {})},
                                requirement_review=requirement_review,
                                **({"anchor_witness": K.owner_checkpointed_anchor_problems} if OWNER_CHECKPOINT else {}))
     except Exception as exc:

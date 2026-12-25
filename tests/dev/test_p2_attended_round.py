@@ -1,0 +1,159 @@
+"""A trial that waits, alive, for its owner (tests/dev/kvm_real_attended_trial.py) and the owner's three commands
+(tools/owner_round.py): one process and one generation from the request to DONE, every answer signed on the person's side and
+verified by the plane, at $0."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from asmh.core.api import PolicyDenied
+from asmh.evals import trial_resume as TR
+from tests.dev import test_p2_real_trial_people as P
+
+sys.path.insert(0, str(P.ROOT / "tools"))
+import owner_round as O  # noqa: E402
+
+RUNNER = "paid-runner"
+
+
+def _person(code: str, seen: list):
+    def ask(text: str) -> str:
+        seen.append(text)
+        if "check code" in text:
+            return code
+        return "PASS read it against the request" if "All of them pass?" in text else ""
+
+    def confirm(summary: str) -> str:
+        return re.search(r"Type exactly: (.+)\n", summary).group(1).strip()
+    return ask, confirm
+
+
+def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path, monkeypatch, seen: list) -> list[str]:
+    """collect on the runner, sign on the person's machine from the bundle alone, deliver on the runner."""
+    machine.mkdir(parents=True)
+    got = O.collect(state, reviews, RUNNER, machine / "bundle.json", settle_s=1.0, sleep=time.sleep)
+    ask, confirm = _person(got["code"], seen)
+    real = O.CLI.main
+
+    def cli(argv, confirm=confirm):              # the one answer the CLI itself asks on the terminal, per kind
+        if argv[0] == "approval-review":
+            argv = [*argv, "--verdict", "APPROVE"]
+        if argv[0] == "source-review":
+            items = json.loads(Path(argv[argv.index("--packet") + 1]).read_text())["checklist"]
+            argv = [*argv, *[a for i in items for a in ("--verdict", f"{i['item']}=PASS")]]
+        return real(argv, confirm=confirm)
+    monkeypatch.setattr(O.CLI, "main", cli)
+    signed = O.sign(machine / "bundle.json", str(cred), machine / "answers.json", ask=ask, confirm=confirm)
+    monkeypatch.setattr(O.CLI, "main", real)
+    assert not signed["left_open"], signed
+    out = O.deliver(machine / "bundle.json", machine / "answers.json", state, reviews, RUNNER, register)
+    assert not out["not_delivered"], out
+    return out["delivered"]
+
+
+def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkeypatch):
+    root, cred, register = P.people(tmp_path)
+    state, reviews, seen, rounds, err = root / "s", root / "reviews" / "run-1", [], [], []
+    monkeypatch.setenv("ASMH_DRILL_HUMAN_WAIT_S", "900")
+    over = threading.Event()
+
+    def person():
+        n = 0
+        while not over.is_set():
+            if O.pending(state, reviews):
+                n += 1
+                try:
+                    rounds.append(_round(state, reviews, cred, register, tmp_path / "owner" / str(n), monkeypatch, seen))
+                except BaseException as exc:  # noqa: BLE001 (shown by the test below)
+                    err.append(repr(exc))
+                    return
+            over.wait(1.0)
+    t = threading.Thread(target=person, daemon=True)
+    t.start()
+    try:
+        g = P.drill(state, P.BASE, register)
+    finally:
+        over.set()
+        t.join(60)
+    assert not err, err
+    assert g["report"]["outcome"] == "DONE", (g["report"], rounds)
+    assert not TR.resumable(g["record"]) and g["report"]["generation"] == 0, g["record"]      # no continuation was needed
+    kinds = [x.split("/")[0] for r in rounds for x in r]
+    assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 1, rounds
+    # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's
+    assert kinds.count("approval") == 3 and kinds.count("source") == 2, rounds
+    assert not O.pending(state, reviews)
+
+
+@pytest.fixture
+def bundle(tmp_path):
+    d = tmp_path / "reviews" / "approvals" / "apr_1"
+    d.mkdir(parents=True)
+    (d / "packet.json").write_text(json.dumps({"format": "asmh-approval-review-packet/1"}))
+    got = O.collect(tmp_path / "s", tmp_path / "reviews", RUNNER, tmp_path / "b.json", settle_s=0.0)
+    assert got["items"] == ["approval/apr_1"]
+    return d, tmp_path / "b.json", got["code"]
+
+
+def test_a_changed_bundle_or_foreign_answers_are_refused(bundle, tmp_path):
+    d, b, code = bundle
+    changed = tmp_path / "changed.json"
+    changed.write_bytes(b.read_bytes().replace(b"apr_1", b"apr_2"))
+    with pytest.raises(PolicyDenied, match="check code"):
+        O.sign(changed, "/no/key", tmp_path / "a.json", ask=lambda t: code, confirm=lambda s: "")
+    assert not (tmp_path / "a.json").exists()
+    answers = tmp_path / "answers.json"
+    answers.write_text(json.dumps({"format": O.ANSWERS, "code": O.code_of(changed.read_bytes()), "answers": {"approval/apr_1": {}}}))
+    with pytest.raises(PolicyDenied, match="another bundle"):
+        O.deliver(b, answers, tmp_path / "s", tmp_path / "reviews", RUNNER, tmp_path / "register.json")
+    assert os.listdir(d) == ["packet.json"]
+
+
+def test_an_answered_item_is_not_asked_again_and_an_answer_nobody_asked_for_is_not_delivered(bundle, tmp_path):
+    d, b, code = bundle
+    answers = tmp_path / "answers.json"
+    answers.write_text(json.dumps({"format": O.ANSWERS, "code": code, "answers": {"approval/apr_1": {"x": 1}, "approval/apr_9": {}}}))
+    got = O.deliver(b, answers, tmp_path / "s", tmp_path / "reviews", RUNNER, tmp_path / "register.json")
+    assert got == {"delivered": ["approval/apr_1"], "not_delivered": {"approval/apr_9": "no longer asked"}}
+    assert not O.pending(tmp_path / "s", tmp_path / "reviews")
+    (d / "decision.json").rename(d / "decision.json.refused-1")          # the trial refused it: open again, with the reason
+    (d / "refused.txt").write_text("the signer is not registered")
+    assert "approval/apr_1" in O.pending(tmp_path / "s", tmp_path / "reviews")
+    O.collect(tmp_path / "s", tmp_path / "reviews", RUNNER, tmp_path / "b2.json", settle_s=0.0)
+    assert json.loads((tmp_path / "b2.json").read_text())["items"][0]["refused_before"].startswith("the signer")
+
+
+def test_only_plain_files_inside_the_folder_are_unpacked(tmp_path):
+    import io
+    import tarfile
+    with tarfile.open(tmp_path / "s.tar", "w") as t:
+        for name, kind in (("a/ok.py", tarfile.REGTYPE), ("../out.py", tarfile.REGTYPE), ("link", tarfile.SYMTYPE)):
+            m = tarfile.TarInfo(name)
+            m.type, m.size, m.linkname = kind, 2 if kind == tarfile.REGTYPE else 0, "/etc/passwd" if kind == tarfile.SYMTYPE else ""
+            t.addfile(m, io.BytesIO(b"x\n") if m.size else None)
+    O._unpack(tmp_path / "s.tar", tmp_path / "to")
+    assert [str(p.relative_to(tmp_path)) for p in sorted(tmp_path.rglob("*")) if p.is_file()] == ["s.tar", "to/a/ok.py"]
+
+
+def test_the_requirement_questions_cover_every_item():
+    packet = {"requirements": [{"id": "req_1", "title": "t", "statement": "s", "acceptance_criteria": []}],
+              "items": ["req_1:unambiguous", "req_1:verifiable", "SET:complete"]}
+    said = iter(["PASS", "EACH", "FAIL two readings", "maybe", "PASS measured", "PASS all parts present"])
+    assert O._requirement_verdicts(packet, lambda t: next(said)) == [
+        "req_1:unambiguous=FAIL:two readings", "req_1:verifiable=PASS:measured", "SET:complete=PASS:all parts present"]
+
+
+def test_the_attended_trial_changes_only_how_long_it_waits():
+    from tests.dev import kvm_real_attended_trial as A
+    from tests.dev import kvm_real_model_trial as K
+    assert {k: v for k, v in A.CONDUCTOR_OPTS.items() if k in K.CONDUCTOR_OPTS} == K.CONDUCTOR_OPTS
+    assert set(A.CONDUCTOR_OPTS) - set(K.CONDUCTOR_OPTS) == {"human_wait_s", "wall_limit_s", "poll_s"}
+    assert A.WALL_S / A.POLL_S < K.TRIAL_ROUNDS                # waiting alone never uses the trial's rounds up
+    assert A.WALL_S < 170 * 60                                 # the job's own limit is 180 minutes, its free steps included
