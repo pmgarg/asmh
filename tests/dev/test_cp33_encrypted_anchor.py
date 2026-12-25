@@ -1,4 +1,4 @@
-"""CR-0071 (CR-0070 under per-project encryption; phase 2's first paid run, 2026-12-25).
+"""CR-0072 (CR-0070 under per-project encryption; phase 2's first paid run, 2026-12-25).
 
 With data protection composed, the trial store is under per-project encryption and write_archive refuses it
 (Fcold-05: an archive would copy the run's opened content outside the encryption, retention and crypto-shredding
