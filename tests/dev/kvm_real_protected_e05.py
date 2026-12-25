@@ -25,6 +25,7 @@ the run spends nothing; the report labels the model TEST_DOUBLE and a provider c
 labelled development stand-in (dev_qa=True, as in the paid trial: genuine QA is the owner's FR-VR-32/36 item)."""
 from __future__ import annotations
 
+import json
 import os
 import platform
 from pathlib import Path
@@ -56,6 +57,22 @@ def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> 
                                            "protected_free_run": True})
 
 
+def e05_gate(report: dict) -> str:
+    """INTERMEDIATE (the generation waits for what the owner must sign, named in the report) or TERMINAL PASS (DONE, a
+    verified increment, the owner's source review decided it); AssertionError for every other end."""
+    outcome = report.get("outcome")
+    waiting = list((report.get("requirement_review") or {}).get("owner_steps") or []) + \
+        list((report.get("source_review") or {}).get("waiting") or [])
+    if outcome == "AWAITING_HUMAN":
+        assert waiting, ("a human wait names what the owner must sign", report.get("requirement_review"),
+                         report.get("source_review"))
+        return f"INTERMEDIATE: awaiting {len(waiting)} owner-signed review step(s); not an E05 terminal pass"
+    assert outcome == "DONE", (outcome, report.get("final_state"), report.get("blockers"), report.get("exception"))
+    assert (report.get("evidence_classes") or {}).get("FUNCTIONAL_SDLC"), report.get("evidence_classes")
+    assert (report.get("source_review") or {}).get("decided"), ("no owner source review decision", report.get("source_review"))
+    return "TERMINAL PASS: DONE with a verified increment and the owner's source review decisions"
+
+
 def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, signed_base, tmp_path,  # noqa: F811
                                               pi_image, monkeypatch):
     from asmh.evals.replay_gate import require_gate_pass
@@ -67,20 +84,27 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()        # no governance reviewer register, no trial (refused before the trial opens)
     owner_trust, owner_bundle, activation = owner_signed_policy()
+    K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         # no `real_model`: no provider route, gateway or key is composed; the scripted double answers on Pi
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs}}
 
+    report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json"))
     report = K.drive_trial(ledger_run=ledger_run, budget=budget, state=K.run_state(ledger_run),
-                           report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),
+                           report_path=report_path,
                            producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
                            monkeypatch=monkeypatch,
                            environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image),
                            plane=plane, carry_of=K._pi_carry,
                            process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
-                           anchor_witness=K.owner_checkpointed_anchor_problems)
-    assert report.get("outcome") != "CRASHED", report.get("exception")
+                           anchor_witness=K.owner_checkpointed_anchor_problems, data_protection_required=True)
+    # phase 1 review of 5438de11, P1 (E05): a generation that waits for the owner's signed review is a legitimate
+    # INTERMEDIATE step, never an E05 pass; only a DONE generation with a verified increment and the owner's genuine
+    # source review decisions is the TERMINAL pass. Anything else (stalled, blocked, limits, crashed) fails here.
+    report["e05_gate"] = e05_gate(report)
+    report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+    print(f"E05 GATE: {report['e05_gate']}", flush=True)
     assert report["model_calls"] == 0 and report["charged_usd"] == 0, (report["model_calls"], report["charged_usd"])
     assert "PROVIDER" not in set(report.get("model_provenance", {}).values()), report.get("model_provenance")
     assert report["policy_activation"]["digest"] == activation["digest"], report.get("policy_activation")
