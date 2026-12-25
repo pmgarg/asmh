@@ -379,14 +379,29 @@ def test_cr0033_the_loop_monitors_deny_is_in_the_decision_log(tmp_path, base_reg
     from asmh.context.api import RunLoopMonitor
     from tests.dev.k1_support import BUNDLE_DIGEST, POLICY_BUNDLE
     from tests.dev.test_cp26_pol08_suspension import WORK
-    w = Run(tmp_path, base_registry)
-    p = w.p
-    monitor = RunLoopMonitor(p.eng, checkpoint=lambda r: p.cp.checkpoints.write(
-        run_id=r, context_bundle_digest=BUNDLE_DIGEST, bundle_only=True))
-    pol = p.cp.run_permissions(confinement_of=lambda r: {"workspace_root": WORK, "outputs_root": WORK + "/outputs"})
-    b2 = p.cp.run_endpoints(policy=pol, policy_bundle=lambda r: POLICY_BUNDLE, run_identity=w.ids,
-                            loop_monitor=monitor)
-    out = [ask(p, b2, w.run, w.bearer, ALLOWED) for _ in range(4)]
+
+    def scenario(n):
+        (tmp_path / f"try{n}").mkdir()
+        w = Run(tmp_path / f"try{n}", base_registry)
+        p = w.p
+        monitor = RunLoopMonitor(p.eng, checkpoint=lambda r: p.cp.checkpoints.write(
+            run_id=r, context_bundle_digest=BUNDLE_DIGEST, bundle_only=True))
+        pol = p.cp.run_permissions(confinement_of=lambda r: {"workspace_root": WORK, "outputs_root": WORK + "/outputs"})
+        b2 = p.cp.run_endpoints(policy=pol, policy_bundle=lambda r: POLICY_BUNDLE, run_identity=w.ids,
+                                loop_monitor=monitor)
+        # every call is one the loop monitor counts, so a late answer is never asked again here (`ask` would make it
+        # a fifth identical call after the suspension, CI 51773192938): a run with a late platform answer is set up
+        # again from the start instead, at most twice; any other answer is judged as it is
+        return w, p, [ask_once(p, b2, w.run, w.bearer, ALLOWED) for _ in range(4)]
+
+    def late(r):
+        why = r.body.get("reasons") or []
+        return r.body.get("decision") == "DENY" and why[:1] == ["fail_closed"] and len(why) > 1 and why[1] in LATE
+
+    for n in range(3):
+        w, p, out = scenario(n)
+        if not any(late(r) for r in out):
+            break
     assert [r.body["decision"] for r in out] == ["ALLOW", "ALLOW", "ALLOW", "DENY"], [r.body for r in out]
     assert out[3].body["reasons"][0] == "LOOP_DETECTED", out[3].body
     mine = logged(p, out[3].body["decision_id"])
