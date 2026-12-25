@@ -173,6 +173,17 @@ class ServiceSpec:
 _SHOT = r"""
 import base64, hashlib, json, sys
 from playwright.sync_api import sync_playwright
+def capture(pg, out):
+    # On a busy host the browser itself can refuse one capture ("Unable to capture screenshot"). That says nothing about the page,
+    # so the same loaded page is captured again, twice at most, and the number is kept. Any other error stands at once.
+    for n in range(3):
+        try:
+            return pg.screenshot(full_page=True, type="png")
+        except Exception as e:
+            if n == 2 or "Unable to capture screenshot" not in str(e):
+                raise
+            out["capture_retries"] = n + 1
+            pg.wait_for_timeout(500)
 def shoot(b, r):
     out = {"requests": [], "console_errors": [], "browser": "chromium " + b.version}
     cx = b.new_context(viewport={"width": 1280, "height": 800})
@@ -185,7 +196,7 @@ def shoot(b, r):
         out["dom"] = pg.eval_on_selector_all("form", "fs => fs.map(f => ({id: f.id || null, action: f.getAttribute('action'), "
                                              "fields: Array.from(f.elements).filter(e => e.name && !['submit','button'].includes(e.type)).map(e => e.name)}))")
         out["rows"] = pg.eval_on_selector_all("[data-record-id]", "es => es.map(e => e.getAttribute('data-record-id'))")
-        png = pg.screenshot(full_page=True, type="png")
+        png = capture(pg, out)
         out["png"] = base64.b64encode(png).decode(); out["digest"] = "sha256:" + hashlib.sha256(png).hexdigest()
     except Exception as e:
         out["error"] = type(e).__name__ + ": " + str(e)[:300]

@@ -59,7 +59,7 @@ class PdpDown:
     fails; "no_bundle" -> no verified bundle is active. Every other attribute is the real registry's."""
 
     def __init__(self, reg):
-        self.reg, self.mode = reg, None
+        self.reg, self.mode, self.late = reg, None, 0          # late: answers that ended at the deadline instead
 
     def active(self):
         a = self.reg.active()
@@ -91,6 +91,8 @@ def platform_deny(p, b2, run, bearer, call, mode="pdp"):
     assert r.status == 200 and r.body["decision"] == "DENY", r.body
     assert r.body["reasons"][0] == "fail_closed", r.body
     if r.body["reasons"][1] in LATE:
+        d.late += 1
+        assert d.late < 3, "nearly every answer was late: the injected cause was not exercised"
         return r
     assert r.body["reasons"][1] == "no_verified_bundle" if mode == "no_bundle" \
         else r.body["reasons"][1].startswith("pdp_error:"), r.body

@@ -5,7 +5,9 @@ Playwright, headless Chromium, built offline). Never skipped in CI (ASMH_REQUIRE
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -155,3 +157,44 @@ def test_a_late_answer_of_the_session_driver_is_never_read_as_the_next_requests(
     finally:
         g.close()
         _docker("rm", "-f", name)
+
+
+@pytest.mark.parametrize("fails,error,shots", [
+    (0, "", 1), (2, "Protocol error (Page.captureScreenshot): Unable to capture screenshot", 3),
+    (3, "Protocol error (Page.captureScreenshot): Unable to capture screenshot", 3), (1, "Target page has been closed", 1)])
+def test_a_capture_the_browser_refused_is_taken_again_and_any_other_error_stands(monkeypatch, fails, error, shots):
+    """CI run 51738300892: the correct product was not verified because a busy host's browser refused one capture. The same loaded page is
+    captured again, twice at most, and the number is recorded; a page that never gave one still has no screenshot."""
+    import io
+    import types
+    from asmh.verify.product_runtime import _SHOT
+    asked, loads = [], []
+
+    class Page:
+        on = wait_for_timeout = lambda *_a: None
+        eval_on_selector_all = lambda *_a: []
+
+        def goto(self, *_a, **_k):
+            loads.append(1)
+            return types.SimpleNamespace(status=200)
+
+        def screenshot(self, **_k):
+            asked.append(1)
+            if len(asked) <= fails:
+                raise RuntimeError(error)
+            return b"png"
+    browser = types.SimpleNamespace(version="1", close=lambda: None, new_context=lambda **_k: types.SimpleNamespace(new_page=Page, close=lambda: None))
+    api = types.ModuleType("playwright.sync_api")
+    api.sync_playwright = lambda: contextlib.nullcontext(types.SimpleNamespace(chromium=types.SimpleNamespace(launch=lambda **_k: browser)))
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"url": "http://product/"}\n'))
+    monkeypatch.setattr(sys, "stdout", out)
+    exec(compile(_SHOT, "shot", "exec"), {"__name__": "shot"})
+    got = json.loads(out.getvalue())
+    assert len(asked) == shots and len(loads) == 1
+    if fails < shots:
+        assert base64.b64decode(got["png"]) == b"png" and got.get("capture_retries", 0) == fails and "error" not in got
+    else:
+        assert error in got["error"] and "png" not in got
