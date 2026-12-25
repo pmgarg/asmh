@@ -215,10 +215,11 @@ class ProductValidationService:
         regs = J.regressions(obs, earlier, comps)
         if self.phase2 is not None:
             regs = self.phase2.regressions(regs, obs)
+        gone = self._withdrawn()             # CR-0068: a test a person withdrew is asked of no build any more
         replayable = lambda c: c not in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION") or \
             (c == "PACKAGING_DIFFERENCE" and "packaging" in comps) or (c == "REGRESSION_AFTER_INTEGRATION" and "integration" in comps)  # noqa: E731
         not_replayed = sorted(t["regression_test"] for t in earlier if self.tickets[t["id"]].status == "OPEN" and t.get("mandatory", True)
-                              and subject not in t.get("affected", [t["subject"]]) and replayable(t.get("class"))
+                              and t["regression_test"] not in gone and subject not in t.get("affected", [t["subject"]]) and replayable(t.get("class"))
                               and regs.get(t["regression_test"]) == "NOT_CHECKED")
         reasons = list(v["reasons"])
         if verdict == "PASS" and not_replayed and obs["phases"].get("START") == "PASS":
@@ -271,11 +272,16 @@ class ProductValidationService:
             self.phase2.propose(self.project_id, [self.tickets[t].record for t in tickets])
         return s
 
+    def _withdrawn(self) -> frozenset[str]:
+        return frozenset() if self.phase2 is None else frozenset(self.phase2.withdrawn(self.project_id))
+
     def _tickets(self, sid: str, subject: str, stage: str, defects: list[dict]) -> list[str]:
-        out = []
+        out, gone = [], self._withdrawn()
         for n, d in enumerate(defects, 1):
             key = defect_key(d)
-            same = next((t for t in self.tickets.values() if t.status == "OPEN" and t.record.get("defect_key") == key), None)
+            # a defect that comes back after its test was withdrawn is a new one: it gets a ticket and a regression test again
+            same = next((t for t in self.tickets.values() if t.status == "OPEN" and t.record.get("defect_key") == key
+                         and t.record["regression_test"] not in gone), None)
             if same is not None:
                 if subject not in same.record["affected"]:
                     same.record["affected"].append(subject)

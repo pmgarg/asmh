@@ -370,3 +370,46 @@ def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_
     assert after.verdict == "PASS" and later.verdict == "PASS"
     bundle = s.store.get({"kind": "service", "id": "asmh-verification-controller"}, "evidence", after.record["evidence_digest"], purpose="t")
     assert bundle["exploration"]["job"]["withdrawn_regressions"] == [sid]
+
+
+def test_a_removed_control_blocks_no_build_after_the_withdrawal_and_a_returning_defect_gets_a_new_test(sq, monkeypatch):
+    """CR-0068, the case it was written for (review 6, W1 and W2): repaired in v2, removed on purpose in v3."""
+    import copy
+    less = TPV.RPV.SAMPLE_PRODUCT
+    more = copy.deepcopy(less)
+    more["interfaces"]["pages"]["expenses"].append({"id": "quick-add", "api": "create_expense"})
+    had = TPV.full(copy.deepcopy(dict(TPV.SIM_MANIFEST)))
+    had["interfaces"]["pages"] = copy.deepcopy(more["interfaces"]["pages"])
+    faults = {"v1": ["DEAD_CONTROL:quick-add"], "v4": ["DEAD_CONTROL:quick-add"]}
+
+    def runner(snapshot, m, packaged, extend=None):
+        product = TPV.RPV.SimProduct(less if snapshot.commit == "v3" else more, set(faults.get(snapshot.commit, ())), packaged=packaged)
+        obs = J.validate(m, product.act)
+        extend(obs, product.act, m)
+        return obs, J.derive_product_verdict(obs, m), TPV.SEP, f"art:{snapshot.commit}", []
+    monkeypatch.setattr(sys.modules[__name__], "sim", lambda *_a, **_k: runner)
+    p = world(sq)
+    s = service(p, {}, manifest=had)
+    judge = lambda svc, commit: svc.validate(TPV.Snap(commit), "INCREMENT", REQV, environment=ENV)  # noqa: E731
+    d, sid, _f, _l = cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    s.registry.register(TPV.SIM_MANIFEST, REQV, produced_by=TPV.AGENT)                      # the removal is in the approved manifest
+    before = judge(s, "v3")
+    assert before.verdict == "UNVERIFIABLE" and "withdraw" in str(before.record["reasons"])
+    d.withdraw(sid, RITA, reason="the button was removed on purpose")
+    for svc in (s, service(p, {}, register=False)):                                          # also read again from the store
+        after = judge(svc, "v3")
+        assert after.verdict == "PASS", after.record["reasons"]
+    s.registry.register(had, REQV, produced_by=TPV.AGENT)
+    back = judge(s, "v4")
+    (tid,) = back.record["defect_tickets"]
+    new = d.tickets()[tid]["record"]["regression_test"]
+    assert back.verdict == "FAIL" and new != sid
+    assert {i: e.status for i, e in d.phase2.suite(p.prj).entries.items()} == {sid: "WITHDRAWN", new: "PROPOSED"}
+    d.step()
+    assert d.routes()[tid]["status"] == "ROUTED"
+    d.review(new, RITA, decision="ACCEPT", reason="it is offered again", **binding(p))
+    d.step()
+    grant(p, new)
+    d.step()
+    assert d.phase2.suite(p.prj).entries[new].status == "ADMITTED"
+    assert judge(s, "v5").verdict == "PASS"
