@@ -25,11 +25,11 @@ import base64
 import os
 import shutil
 import socket
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Sequence
 
+from asmh.core.api import workdirs
 from asmh.evals import arm_guest
 from asmh.evals.arm_guest import IsolationRefused, recv_frame, send_frame
 from asmh.evals.arm_runner import IsolationUnavailable, _special
@@ -97,7 +97,7 @@ class SessionVm:
         if self.state != "NEW":
             raise IsolationUnavailable(f"a session sandbox starts once ({self.state})")
         # its own short directory: a VM's channel sockets must fit an AF_UNIX path
-        self.sockets = Path(tempfile.mkdtemp(prefix="asmh-arm-"))
+        self.sockets = workdirs.make("arm")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
             srv.bind(str(self.sockets / SOCK))
             os.chmod(self.sockets / SOCK, 0o600)

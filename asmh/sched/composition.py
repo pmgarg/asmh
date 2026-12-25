@@ -1762,11 +1762,16 @@ class ControlPlane:
                                f"{plain[0]}")
         tmp = dp.roots.get("temp")
         if tmp is not None and Path(tmp).is_dir():
-            work = sorted(n for n in os.listdir(tmp) if n.startswith("asmh-"))
+            # tool working trees cannot be sealed per project: the volume encryption of the temporary root and their
+            # deletion protect them. A working directory of a RUNNING process (asmh.core.workdirs: owner pid and start
+            # time in its name, removed at that process's exit) is in use; any other asmh-* entry was left behind by an
+            # ended process (or by a component that does not mark its directories) and is a deletion failure
+            from asmh.core.api import workdirs
+            work = workdirs.leftovers(tmp)
             if work:
-                out.append(f"temporary files ({os.fspath(tmp)}): {len(work)} plaintext plane working copies "
-                           f"({work[0]}, ...): tool working trees cannot be sealed per project (volume encryption "
-                           f"and deletion only)")
+                out.append(f"temporary files ({os.fspath(tmp)}): {len(work)} plaintext plane working copies left "
+                           f"behind by ended processes ({work[0]}, ...): tool working trees cannot be sealed per "
+                           f"project (volume encryption and deletion only)")
         if dp.custody is not None:
             for name in dp.custody.unreadable():
                 out.append(f"KMS custodian backup {name} does not open with the custodian key: it can neither be "

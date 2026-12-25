@@ -16,10 +16,10 @@ protected store, or no integrated commit: no package.
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
+from asmh.core.api import workdirs
 from asmh.arch.api import current_design_record
 from asmh.core.api import PolicyDenied, ReadView, bytes_digest, record_digest, thaw
 from asmh.sched.design_stage import compilation_of
@@ -153,7 +153,7 @@ class PackageControl:
     @staticmethod
     def _commit(host: Any, base: str, files: Mapping[str, str]) -> str:
         """The base tree with the package files, through a private index (no work tree, no hooks)."""
-        with tempfile.TemporaryDirectory(prefix="asmh-pkg-") as d:
+        with workdirs.held("pkg") as d:
             env = {"GIT_INDEX_FILE": os.path.join(d, "index")}
             host._git("read-tree", host.tree_of(base), env=env)
             for p, t in sorted(files.items()):

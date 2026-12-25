@@ -18,10 +18,10 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
+from asmh.core.api import workdirs
 from tests.dev import slice2_pair as P
 from tests.dev.kvm_rm_research_slice import baseline_controls
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
@@ -53,7 +53,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
     build_images()
     P.source()
-    vms = tempfile.mkdtemp(prefix="asmh-vms-")                      # short: the VMs' sockets must fit an AF_UNIX path
+    vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = P.drive(
         TASK, ledger_run=run, budget=budget, state=K.run_state(run), baseline_python="python3",
         archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or Path.home() / "asmh-slice-archive"),

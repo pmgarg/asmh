@@ -30,11 +30,11 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
+from asmh.core.api import workdirs
 from asmh.verify.cli_runtime import CXX_IMAGE, HARDENING, LIMITS
 from asmh.verify.service import ExecutorUnavailable, FrozenCandidate
 from asmh.verify.testhost_runtime import TestHostSandbox, library_spec
@@ -103,7 +103,7 @@ def install_package(snapshot: FrozenCandidate, manifest: Mapping, consumer_api: 
     m = json.loads(json.dumps(manifest))
     if consumer_api is not None:
         m.setdefault("interfaces", {})["library"] = json.loads(json.dumps(consumer_api))
-    tmp = Path(tempfile.mkdtemp(prefix="asmh-abi-"))
+    tmp = workdirs.make("abi")
     with TestHostSandbox(snapshot, m, packaged=True, image=image) as sb:
         ph = {"BUILD": sb.act({"op": "build"}).get("status")}
         ph["INSTALL"] = sb.act({"op": "install"}).get("status") if ph["BUILD"] == "PASS" else "NOT_RUN"

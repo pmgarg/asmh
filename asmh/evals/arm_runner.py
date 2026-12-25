@@ -105,12 +105,12 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from asmh.core.api import workdirs
 from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadView, ValidationError, new_id,
                            record_digest, thaw)
 from asmh.evals import protected_roots as roots_inventory
@@ -1479,7 +1479,7 @@ class ArmRunner:
         problem: str | None = None
         try:                                            # the harness's own steps: an error here is the harness's
             masked = self._masked()
-            with tempfile.TemporaryDirectory(prefix="asmh-visible-") as tmp:
+            with workdirs.held("visible") as tmp:
                 src = Path(tmp) / "visible"
                 src.mkdir()
                 for rel, data in sorted(t.visible_originals.items()):

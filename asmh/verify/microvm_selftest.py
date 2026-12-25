@@ -26,10 +26,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import tempfile
 import time
 from pathlib import Path
 
+from asmh.core.api import workdirs
 from asmh.verify.microvm import FirecrackerExecutor, sha256_file
 from asmh.verify.service import parse_junit
 
@@ -254,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rootfs", required=True)
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    with tempfile.TemporaryDirectory(prefix="asmh-mvst-") as td:
+    with workdirs.held("mvst") as td:
         ex = FirecrackerExecutor(Path(a.artefacts), Path(a.rootfs), Path(td) / "vm")
         ident = ex.identity()
         cells = run(ex, Path(td) / "trees")

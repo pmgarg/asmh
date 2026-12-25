@@ -18,10 +18,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K            # first: checks the process's execution identity
+from asmh.core.api import workdirs
 from tests.dev import research_slice as S
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_pi_composed import pi_image  # noqa: F401
@@ -67,7 +67,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
-    vms = tempfile.mkdtemp(prefix="asmh-vms-")                      # short: the VMs' sockets must fit an AF_UNIX path
+    vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = S.drive(
         ledger_run=run, budget=budget, state=K.run_state(run), provenance="PROVIDER", research=S.settings(),
         archive_root=Path(os.environ.get("ASMH_SLICE_ARCHIVE") or Path.home() / "asmh-slice-archive"),

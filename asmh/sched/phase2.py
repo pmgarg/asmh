@@ -12,10 +12,10 @@ trajectory reviews, trace construction and validation, architecture / quality ga
 """
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
+from asmh.core.api import workdirs
 from asmh.core.api import ReadView, ValidationError
 from asmh.sched import performance_calibrations
 from asmh.sched.phase2_constraints import CHECK_SUBJECT, SUBJECT, ConstraintControl, tree_texts
@@ -69,7 +69,7 @@ class Phase2:
     def files(self, host: Any, tree: str) -> dict[str, str]:
         key = (str(host.repo), tree)
         if self._tree is None or self._tree[:2] != key:
-            with tempfile.TemporaryDirectory(prefix="asmh-p2-") as d:
+            with workdirs.held("p2") as d:
                 root = host.export_tree(tree, Path(d) / "tree", outside=False)
                 self._tree = (*key, tree_texts(Path(root)))
         return self._tree[2]
@@ -87,7 +87,7 @@ class Phase2:
             if (r := self.constraints.check(project_id, mr, ctl.host, files, publish=self._constraints_evidence)) \
                     and not r.get("unchanged"):
                 out.append(r)
-            with tempfile.TemporaryDirectory(prefix="asmh-p2-") as d:         # rule commands never see a used tree
+            with workdirs.held("p2") as d:         # rule commands never see a used tree
                 out += self.gates.check(project_id, mr, files, ctl.host.export_tree(tree, Path(d) / "tree"))
         out += self.cp.trace_maintainer().step(project_id)
         return out + self.package.step(project_id)

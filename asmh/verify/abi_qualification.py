@@ -10,9 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import tempfile
 from pathlib import Path
 
+from asmh.core.api import workdirs
 from asmh.verify.abi_analyzer import AbiAnalyzer, analyze_library_change, install_package, qualification_record
 from asmh.verify.cli_runtime import CXX_IMAGE
 from asmh.verify.service import FrozenCandidate, freeze
@@ -137,7 +137,7 @@ def _revision(root: Path, edits) -> FrozenCandidate:
 def run_qualification(analyzer: AbiAnalyzer, at: str, cases=None) -> dict:
     cases = CASES if cases is None else cases
     results = []
-    with tempfile.TemporaryDirectory(prefix="asmh-abi-qual-", ignore_cleanup_errors=True) as d:
+    with workdirs.held("abi-qual") as d:
         old = _revision(Path(d) / "old", [])
         pkg = install_package(old, MANIFEST)
         try:

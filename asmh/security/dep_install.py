@@ -31,7 +31,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -39,6 +38,7 @@ from email.parser import Parser
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from asmh.core.api import workdirs
 from asmh.core.api import PolicyDenied, ValidationError, new_id, record_digest, thaw
 
 _SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -464,7 +464,7 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
     if problems:
         raise InstallRefused("; ".join(problems))
     lines = [f"{a.name}=={a.version} --hash={a.sha256}\n" for a in ca.artifacts]
-    with tempfile.TemporaryDirectory(prefix="asmh-install-") as tmp:
+    with workdirs.held("install") as tmp:
         req = Path(tmp, "requirements.txt")
         req.write_text("".join(lines))
         cmd = [*_installer(), "--require-hashes", "--no-deps", "--no-index", "--only-binary", ":all:",

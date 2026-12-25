@@ -69,10 +69,10 @@ import stat
 import subprocess
 import sys
 import sysconfig
-import tempfile
 import types
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+from asmh.core.api import workdirs
 
 EXECUTION_FORMAT = "asmh-execution-identity/1"
 INTERPRETER_FORMAT = "asmh-interpreter-identity/1"
@@ -898,7 +898,7 @@ def isolate_bytecode() -> Path:
     and writes bytecode only in a fresh private cache, so no ``__pycache__`` file in the checkout, the environment or
     the standard library is read from now on."""
     global _ISOLATED
-    d = Path(tempfile.mkdtemp(prefix="asmh-pyc-"))
+    d = Path(workdirs.make("pyc"))
     os.chmod(d, 0o700)
     sys.pycache_prefix = str(d)
     sys.dont_write_bytecode = True                  # cp23 fix wave 2 (P2-EVALS-01): -B for this process ...

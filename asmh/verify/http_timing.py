@@ -22,12 +22,12 @@ an answer that was not read whole or never came: UNVERIFIABLE, never PASS. The c
 calibration can never turn its result into a PASS: the limit does not come from it."""
 from __future__ import annotations
 
-import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from asmh.core.api import workdirs
 from asmh.core.api import ValidationError, record_digest
 from asmh.verify import behaviour as BEHAVIOUR
 from asmh.verify import performance_calibration as PC
@@ -138,7 +138,7 @@ def sign_calibration(body: Mapping, private_key: Path) -> dict:
 
 def measure_run(executor: Any, samples: int, timeout_s: int = 300) -> dict[str, list[float]]:
     """One run: a fresh reference service and driver, one unrecorded pair of answers, then ``samples`` measured pairs."""
-    with tempfile.TemporaryDirectory(prefix="asmh-http-calibrate-") as d:
+    with workdirs.held("http-calibrate") as d:
         ws, prot = Path(d) / "ws", Path(d) / "protected"
         for p, name, text in ((ws, "reference.py", REFERENCE), (prot, "test_reference.py", REFERENCE_TEST % {"samples": samples + 1})):
             p.mkdir()

@@ -40,6 +40,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from asmh.core.api import workdirs
 from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.repo.api import (WHOLE_REPOSITORY, CommandRunner, CoverageMap, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
                            discover, mutation_scope, run_order, validate)
@@ -252,7 +253,7 @@ class ExecutorCommandRunner:
         ex = self.executor_for(argvs, cwd)
         ident = ex.identity()
         isolation, content = str(ident.get("isolation") or "UNDECLARED"), str(ident.get("image_id") or ident.get("trial_rootfs") or "")
-        with tempfile.TemporaryDirectory(prefix="asmh-disc-") as tmp:
+        with workdirs.held("disc") as tmp:
             ws, out = Path(tmp) / "ws", Path(tmp) / "out"
             shutil.copytree(cwd, ws, symlinks=True, ignore=shutil.ignore_patterns(".git"))
             ws.chmod(0o755)                     # the job's checkout folder is private to this user; the sandbox is another one

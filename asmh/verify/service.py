@@ -54,6 +54,7 @@ from asmh.verify import product_deps as PD
 from asmh.verify.oracles import judged_verdict
 from asmh.verify.policy import in_domain, policy_threshold
 from asmh.verify.testhost_tests import is_testhost
+from asmh.core.api import workdirs
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 WORST = {"FAIL": 3, "ERROR": 2, "UNVERIFIABLE": 1, "PASS": 0}
@@ -383,7 +384,7 @@ class DockerExecutor:
         ``compileall`` rebuild of a read-only tree works). ``out``: the controller's (empty) output folder, kept for
         it to read; None: a temporary one, removed after the build."""
         tmp = out is None
-        out = Path(tempfile.mkdtemp(prefix="asmh-bout-")) if tmp else Path(out)
+        out = Path(workdirs.make("bout")) if tmp else Path(out)
         out.mkdir(parents=True, exist_ok=True)
         out.chmod(0o777)
         try:
@@ -468,7 +469,7 @@ class DockerExecutor:
         vol = f"asmh-vb-{tag}-work" if disk is not None else None
         listing: dict | None = None
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
-        out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
+        out = Path(workdirs.make("vout"))
         out.chmod(0o777)
         nets = frozenset({net})
         # CR-0020: a setting may move the service's port; readiness accepts the default port or any port-shaped
@@ -554,7 +555,7 @@ class DockerExecutor:
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None, record: bool = False) -> ExecResult:
         """``record`` (own tests only, S2.5.1): each test's executed functions come back in ``executed``."""
-        out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
+        out = workdirs.make("vout")
         out.chmod(0o777)
         try:
             mounts = ["-v", f"{workspace}:/ws:ro", "-v", f"{out}:/out"]          # decision 8: candidate read-only
@@ -988,7 +989,7 @@ def build_output(out: Path) -> dict[str, str]:
 class VerifierService:
     executor: Executor
     store: object                   # asmh.verify.protected_store.ProtectedTestStore
-    workdir: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="asmh-verify-")))
+    workdir: Path = field(default_factory=lambda: Path(workdirs.make("verify")))
     # review CP16-04: B's DependencyController.install for the candidate's asmh.deps.json (None: a candidate that
     # declares dependencies fails the build step; one that declares none is unaffected)
     dependencies: Any = None

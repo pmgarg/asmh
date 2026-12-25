@@ -24,10 +24,10 @@ record of any other one authorises nothing. Active only from phase 2 (:func:`att
 from __future__ import annotations
 
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from asmh.core.api import workdirs
 from asmh.arch.api import (analyzer_required, compat_analysis, contract_digest, current_design_record, interface_change,
                            tool_covers)
 from asmh.core.api import ReadView, Unavailable, new_id, record_digest, thaw
@@ -160,7 +160,7 @@ class LibraryCompat:
         old_manifest = thaw(base["manifest"]) if base is not None else {**public, "interfaces": {}}
         old_ifaces = base["interfaces"] if base is not None else out["interfaces"]
         first = ifaces[0]
-        work = Path(tempfile.mkdtemp(prefix="asmh-compat-", dir=self.pv.workdir))
+        work = workdirs.make("compat", self.pv.workdir)
         try:
             mc = self.host.commit_tree(tree, [target, candidate], f"library compatibility of {candidate[:12]}\n")
             old = freeze(self.host.repo, target, work / "old")

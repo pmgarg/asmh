@@ -34,7 +34,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -56,6 +55,7 @@ from asmh.verify.service import freeze
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
 from asmh.verify.test_jobs import _compilation
 from asmh.verify.threat_model import requirements_digest
+from asmh.core.api import workdirs
 
 # interface kinds a running product exposes (what product validation exercises; the journey act steps ui/api/cli/device)
 RUNTIME_INTERFACE_KINDS = ("UI_VIEW", "API_OPERATION", "CLI_COMMAND", "JOB", "EVENT_MESSAGE", "PROTOCOL_MESSAGE",
@@ -520,7 +520,7 @@ class ProductValidation:
             return s
         mc = host.commit_tree(tree, [target_revision, candidate], f"prospective merge of {candidate[:12]} at "
                               f"{target_revision[:12]} (product validation)\n")
-        work = Path(tempfile.mkdtemp(prefix="asmh-pv-", dir=self.workdir))
+        work = Path(workdirs.make("pv", dir=self.workdir))
         try:
             snap = freeze(host.repo, mc, work / "merge")
             alone = freeze(host.repo, candidate, work / "candidate")

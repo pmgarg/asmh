@@ -34,6 +34,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from asmh.core.api import workdirs
 from asmh.context.api import contains_secret
 from asmh.core.api import PolicyDenied, PreconditionFailed, Unavailable, record_digest, thaw
 from asmh.adapters.container import compat
@@ -157,7 +158,7 @@ class ExperimentWorkspaces:
             return None
         at = ("-C", str(repo))
         commit = _ok(_git(*at, "rev-parse", "--verify", "HEAD^{commit}"), "product snapshot")
-        with tempfile.TemporaryDirectory(prefix="asmh-snapshot-") as tmp:
+        with workdirs.held("snapshot") as tmp:
             ix = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
             _ok(_git(*at, "read-tree", commit, env=ix), "product snapshot")
             _ok(_git(*at, "--work-tree", str(target), "checkout-index", "-a", f"--prefix={target}/", env=ix), "product snapshot")

@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+from asmh.core.api import workdirs
 from asmh.core.api import (BudgetExhausted, PolicyDenied, bytes_digest, Conflict, InMemoryStateStore, PreconditionFailed, SqliteStateStore, Unavailable,
                            ValidationError, new_id, thaw)
 from asmh.core.statemachines import k2
@@ -3206,7 +3207,7 @@ class PiRuntime:
         if microvm:
             from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
             # the VMs' vsock relay sockets live under the runs root: keep it short (AF_UNIX paths are <= 107 bytes)
-            vms = microvm.get("runs_root") or tempfile.mkdtemp(prefix="asmh-vms-")
+            vms = microvm.get("runs_root") or str(workdirs.make("vms", short=True))
             kw = {"runtime": MicrovmRuntime(microvm["artefacts"], vms), "sandbox_backend": MicrovmSandboxBackend}
             if microvm.get("image"):            # an agent image with this product's toolchain (S2.7.4)
                 kw["image"] = microvm["image"]

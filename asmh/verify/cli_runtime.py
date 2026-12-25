@@ -34,13 +34,13 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
+from asmh.core.api import workdirs
 from asmh.verify import journeys as J
 from asmh.verify.native_explorer import encode
 from asmh.core.api import ValidationError
@@ -151,7 +151,7 @@ class CliSandbox:
     def __enter__(self) -> "CliSandbox":
         if _docker("image", "inspect", self.image, timeout=60).returncode != 0:
             raise ExecutorUnavailable(f"CLI product image {self.image} unavailable")
-        self._work = Path(tempfile.mkdtemp(prefix="asmh-cli-"))
+        self._work = workdirs.make("cli")
         for d in ("tool", "out", "prefix", "io"):
             (self._work / d).mkdir()
         os.chmod(self._work, 0o755)
