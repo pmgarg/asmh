@@ -54,9 +54,10 @@ def baseline_controls(*, budget: float, ledger_run: str, key: Path, runtime, ima
     return controls
 
 
-def test_the_research_to_code_slice(producer, verifier, policy_trust, signed_base, monkeypatch, pi_image):  # noqa: F811
+def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image):  # noqa: F811
     from asmh.evals.replay_gate import require_gate_pass
     from asmh.security.api import MicrovmRuntime
+    from tests.dev.owner_policy import owner_signed_policy
     run = os.environ["ASMH_LEDGER_RUN"]
     require_gate_pass(repo=K.ROOT, reservation=run)
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
@@ -65,6 +66,7 @@ def test_the_research_to_code_slice(producer, verifier, policy_trust, signed_bas
     assert key.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()
+    owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
     vms = tempfile.mkdtemp(prefix="asmh-vms-")                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = S.drive(
         ledger_run=run, budget=budget, state=K.run_state(run), provenance="PROVIDER", research=S.settings(),
@@ -74,7 +76,8 @@ def test_the_research_to_code_slice(producer, verifier, policy_trust, signed_bas
         baseline_python="python3",
         plane=lambda allowance, trial_budget, gateways: {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},
                                                          "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
-        policy_bundle=(policy_trust, signed_base), monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
+        policy_bundle=(owner_trust, owner_bundle), policy_activation=activation,
+        monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
         environment=lambda variant: K._environment(variant, artefacts, rootfs, pi_image), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
         anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume
     out = {"archive": str(archive), "outcome": rep["outcome"], "resumable": rep["resumable"], "slice": rep.get("slice"),

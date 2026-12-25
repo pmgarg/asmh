@@ -1103,8 +1103,10 @@ def anchor_rollback_problems(local: Mapping[str, Any] | None, checkpointed: Mapp
     checkpoint. ``local``: asmh.evals.run_archive.log_anchor_summary of the trial's anchor now; ``checkpointed``: the
     latest summary of the same store under the owner's signed head (run_archive.checkpointed_log_anchor). A resume
     needs both. A lower generation is a rollback of store, anchor and witness together (the local checks cannot see
-    it); the same generation with another digest is a diverged inventory. A higher generation is the store's own later
-    progress."""
+    it); the same generation with another digest is a diverged inventory. A higher generation means the store moved on
+    after its last checkpointed archive: a generation ran whose archive was not written or not checkpointed, and CR-0070
+    clause 4 says such a generation cannot be resumed. The trial driver writes the archive last (after the conductor's
+    final anchor) and checks before the next start anchors again, so a resume in order sees the same generation."""
     if checkpointed is None:
         return ["NO_CHECKPOINTED_ANCHOR: no archive of this trial store is under the owner's signed archive chain "
                 "checkpoint; the owner checkpoints the chain head after the generation's archive (replay_checks.py "
@@ -1120,6 +1122,10 @@ def anchor_rollback_problems(local: Mapping[str, Any] | None, checkpointed: Mapp
     if lg < cg:
         return [f"ANCHOR_ROLLBACK: the trial store's log anchor is at generation {lg}, behind generation {cg} under "
                 "the owner's signed archive checkpoint (store, anchor and witness rolled back together)"]
+    if lg > cg:
+        return [f"ANCHOR_UNARCHIVED: the trial store's log anchor is at generation {lg}, after generation {cg} under the "
+                "owner's signed archive checkpoint: a generation ran whose archive was not written or not checkpointed "
+                "(CR-0070 clause 4: it cannot be resumed)"]
     if lg == cg and local.get("digest") != checkpointed.get("digest"):
         return [f"ANCHOR_DIVERGED: generation {lg} of the trial store's log anchor differs from the one under the "
                 "owner's signed archive checkpoint"]

@@ -350,6 +350,8 @@ def design_gap_problem(view: Any, pid: str, rid: Any) -> str | None:
     if any(r.get("type") == "TRACE_GAP" and r.get("id") == rid for t in view.projections("task") if t.data.get("project_id") == pid
            for r in t.data.get("reason") or () if isinstance(r, Mapping)):
         return "the trace gap already opened its design work"
+    if any(x.last_seq > p.last_seq for x in view.projections("record:trace_validation_report") if x.data.get("project_id") == pid):
+        return "a later trace validation was recorded: a gap it still has is recorded again"
     return None
 
 

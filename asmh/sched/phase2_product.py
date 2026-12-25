@@ -110,10 +110,11 @@ class ProductDefects:
     def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str) -> dict:
         """CR-0068. Whether the defect is closed is read from the committed tickets and sessions, never taken from the caller: a person
         closed its ticket, or a later PASS session of another build showed that it did not recur (the ticket of the defective build
-        itself stays OPEN then, LLD C13.23)."""
+        itself stays OPEN then, LLD C13.23), or a later build no longer offers what the test acts on and passed everything else."""
         sessions = sorted((d for _rid, _v, d in self._view(lambda v: self._committed(v, SESSION_RECORD))), key=lambda d: d["order"])
         mine = [t for t in self.tickets().values() if t["record"].get("regression_test") == scenario_id]
-        closed = bool(mine) and all(t["status"] == "CLOSED" or self._fix(t, sessions) is not None for t in mine)
+        closed = bool(mine) and all(t["status"] == "CLOSED" or self._fix(t, sessions) is not None or self._fix(t, sessions, removed=True) is not None
+                                   for t in mine)
         return self.phase2.suite(self.pid).withdraw(scenario_id, principal, reason=reason, defect="CLOSED" if closed else "OPEN" if mine else None)
 
     # ------------------------------------------------------------------ one round
@@ -166,8 +167,9 @@ class ProductDefects:
             out.append({"action": "TRIAGED", "ticket": tid, "class": tri["class"]})
         return out
 
-    def _fix(self, ticket: Mapping, sessions: list[dict]) -> dict | None:
-        """The first later PASS session on a build the defect never affected in which its regression check did not recur."""
+    def _fix(self, ticket: Mapping, sessions: list[dict], removed: bool = False) -> dict | None:
+        """The first later PASS session on a build the defect never affected in which its regression check did not recur. ``removed``
+        (for a withdrawal only, CR-0068): the first one whose every other check passed and in which that test found nothing to act on."""
         r = ticket["record"]
         order = {s["record"]["session"]: s["order"] for s in sessions}
         seen = [order.get(o.get("session")) for o in r.get("occurrences") or [{"session": r["session"]}]]
@@ -176,9 +178,11 @@ class ProductDefects:
         for s in sessions:
             q = s["record"]
             subject = (q.get("binding") or {}).get("artifact")
-            if (s["order"] > max(seen) and q.get("verdict") == "PASS" and q.get("stage") == r["stage"]
+            rest = ((q.get("comparisons") or {}).get("without_regression_replay") or {}).get("verdict") == "PASS"
+            verdict, answer = ("UNVERIFIABLE", "NOT_CHECKED") if removed else ("PASS", "NOT_RECURRED")
+            if (s["order"] > max(seen) and q.get("verdict") == verdict and (rest or not removed) and q.get("stage") == r["stage"]
                     and subject and subject not in (r.get("affected") or [r["subject"]])
-                    and (q.get("regressions") or {}).get(r["regression_test"]) == "NOT_RECURRED"):
+                    and (q.get("regressions") or {}).get(r["regression_test"]) == answer):
                 return {"session": q["session"], "subject": subject}
         return None
 

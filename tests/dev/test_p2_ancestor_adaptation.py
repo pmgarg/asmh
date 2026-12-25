@@ -508,7 +508,7 @@ def refused(p, rid, actor=IF.SVC):
     return str(e.value) + str(getattr(e.value, "extensions", ""))
 
 
-@pytest.mark.parametrize("wrong", ["absent", "role", "writer", "design", "older"])
+@pytest.mark.parametrize("wrong", ["absent", "role", "writer", "design", "older", "validated"])
 def test_only_the_controllers_own_current_design_gap_takes_the_project_back(wrong):
     """The stated fact is only a name: the guard reads the record (and no second fact beside it helps)."""
     from asmh.arch.api import current_design_record, design_record_digest
@@ -523,10 +523,12 @@ def test_only_the_controllers_own_current_design_gap_takes_the_project_back(wron
     rid = new_id("art")
     if wrong != "absent":
         put(rid, 1, **{"role": {"role": "QA"}, "writer": {"actor": {"id": "planner-1", "kind": "agent_role"}},
-                       "design": {"design": "sha256:" + "0" * 64}, "older": {}}[wrong])
+                       "design": {"design": "sha256:" + "0" * 64}, "older": {}, "validated": {}}[wrong])
+    if wrong == "validated":
+        p.eng.put_record("trace_validation_report", new_id("art"), {}, project_id=p.prj, actor=VERIFIER, idempotency_key="later")
     if wrong == "older":
         put(new_id("art"), 2)
-    assert {"absent": "no recorded", "role": "no recorded", "writer": "written", "design": "older design", "older": "later one"}[wrong] in refused(p, rid)
+    assert {"absent": "no recorded", "role": "no recorded", "writer": "written", "design": "older design", "older": "later one", "validated": "later trace validation"}[wrong] in refused(p, rid)
 
 
 def move(p, state):
