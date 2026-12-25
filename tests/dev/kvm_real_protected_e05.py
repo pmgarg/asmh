@@ -38,6 +38,12 @@ from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 ROOT = K.ROOT
 SCRIPTED_MODEL = "scripted-double"
+# owner available for the evening of 2026-12-25 (until 23:00 IST): the generation waits for his signed requirement and
+# source reviews while it is alive (imported on the runner as the run's OWNER-STEPS say), instead of ending
+# AWAITING_HUMAN at the first one, so no checkpoint, resume reservation or merge is needed per review. If the wait is
+# used up the generation suspends as before (a resume then continues it). Durable: counted over all generations.
+HUMAN_WAIT_S = 3600.0
+CONDUCTOR_OPTS = {**K.CONDUCTOR_OPTS, "wall_limit_s": 1500.0 + HUMAN_WAIT_S, "human_wait_s": HUMAN_WAIT_S}
 
 
 def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> TR.Environment:  # noqa: F811
@@ -52,7 +58,7 @@ def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> 
                "python": platform.python_version()}
     return K.execution_environment(model_id=SCRIPTED_MODEL, runtime=runtime,
                                    config={"request_variant": variant, "rounds": K.TRIAL_ROUNDS,
-                                           "conductor_opts": K.CONDUCTOR_OPTS, "price": None, "cache_read": None,
+                                           "conductor_opts": CONDUCTOR_OPTS, "price": None, "cache_read": None,
                                            "dev_qa": True, "pi": True, "merges": True, "persistent": True,
                                            "protected_free_run": True})
 
@@ -98,7 +104,8 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
                            environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image),
                            plane=plane, carry_of=K._pi_carry,
                            process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
-                           anchor_witness=K.owner_checkpointed_anchor_problems, data_protection_required=True)
+                           anchor_witness=K.owner_checkpointed_anchor_problems, data_protection_required=True,
+                           conductor_opts=CONDUCTOR_OPTS)
     # phase 1 review of 5438de11, P1 (E05): a generation that waits for the owner's signed review is a legitimate
     # INTERMEDIATE step, never an E05 pass; only a DONE generation with a verified increment and the owner's genuine
     # source review decisions is the TERMINAL pass. Anything else (stalled, blocked, limits, crashed) fails here.
