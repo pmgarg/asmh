@@ -40,6 +40,8 @@ OWNER_KINDS = ("stakeholder-map", "requirement-review")
 QA_KINDS = ("qa-manifest", "qa-verdict")
 SETTLE_S = 10.0
 QUESTION = "owner-question"             # an agent's blocking question (RUN-05): answered with one signed owner operation
+CHARGE = "unclear-charge"               # a model call whose cost is not known (CR-0074): accepted at its maximum with one signed owner operation
+ADMISSION = "data-admission"            # the data the project may use (CR-0029), before the run's first model call
 TICKET = "defect-ticket"                # a defect that did not come back (VER-04): closed with one signed owner operation
 
 
@@ -100,13 +102,14 @@ def _qa(state: Path) -> dict[str, dict]:
 
 
 def _questions(state: Path) -> dict[str, dict]:
-    """The questions agents asked the owner and the defect tickets only the owner can close (asmh.sched.owner_operations writes the
-    list). An answer lies beside the list until the run has read it; a refused one is asked again."""
+    """The questions agents asked the owner, the defect tickets only the owner can close and the charges only the owner can accept
+    (asmh.sched.owner_operations writes the list). An answer lies beside the list until the run has read it; a refused one is asked again."""
     out = {}
     for f in sorted((state / "owner-operations").glob("prj_*/questions.json")):
         doc = _read(f)
         for kind, about, q in [(QUESTION, q["consultation"], q) for q in doc["questions"]] + [
-                (TICKET, f"{t['ticket']}/{t['session']}", t) for t in doc.get("tickets") or ()]:
+                (TICKET, f"{t['ticket']}/{t['session']}", t) for t in doc.get("tickets") or ()] + [
+                (CHARGE, str(c["usage_record"]), c) for c in doc.get("charges") or ()]:
             answer = f.with_name(f"answer-{hashlib.sha256(about.encode()).hexdigest()[:12]}.json")
             if not answer.exists():
                 out[f"{kind}/{doc['project']}/{about}"] = {
@@ -114,8 +117,17 @@ def _questions(state: Path) -> dict[str, dict]:
     return out
 
 
+def _admissions(state: Path) -> dict[str, dict]:
+    """The owner's data admission the run waits for (asmh.evals.data_admission_channel)."""
+    from asmh.evals.data_admission_channel import PACKET_FILE, SIGNED_FILE
+    return {f"{ADMISSION}/{d.name}": {"kind": ADMISSION, "dir": d, "answer": d / SIGNED_FILE}
+            for d in sorted((state / "data-admission").glob("prj_*"))
+            if (d / PACKET_FILE).is_file() and not (d / SIGNED_FILE).exists() and not any(d.glob(f"{SIGNED_FILE}.applied-*"))}
+
+
 def pending(state: Path, reviews: Path) -> dict[str, dict]:
     out = {k: {"kind": s["step"], "step": s} for k, s in _steps(state).items()}
+    out.update(_admissions(state))
     out.update(_questions(state))
     out.update(_qa(state))
     out.update(_research(state))
@@ -274,6 +286,20 @@ def _ticket_argv(t: dict, ask) -> list[str]:
             "--target", f"session={t['session']}", "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, defect ticket"]
 
 
+def _charge_argv(c: dict, ask) -> list[str]:
+    """The owner operation that accepts one charge whose real amount is not known. It changes no amount."""
+    text = (f"\nThe cost of one model call is not known: {c['problem']}\n"
+            f"  call: {c['call']} of run {c['run']}\n  record: {c['usage_record']}\n"
+            f"  booked: USD {c['charged_usd']} (the highest this call could cost: USD {c['reserved_usd']})\n"
+            "Accepting it keeps the amount booked at its maximum. It only lets the run go on. To leave it open press Ctrl-D.\n")
+    note = ""
+    while (a := ask(f"{note}{text}Type ACCEPT and why, on the same line ")).partition(" ")[0].upper() != "ACCEPT" or not a.partition(" ")[2].strip():
+        note = _not_taken(a, ("ACCEPT",))
+    return ["owner-operation", "--capability", "USAGE_RESOLUTION", "--operation", "accept", "--project", c["project"],
+            "--target", f"usage_record={c['usage_record']}", "--target", f"digest={c['digest']}",
+            "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, unclear charge"]
+
+
 def _statement(packet: dict, ask) -> tuple[str, dict]:
     """The person's verdict and what they state with it, for a question that no APPROVE or DENY answers (CORE2-12)."""
     can, content = verdicts_of(packet), packet["content"]
@@ -332,6 +358,8 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
         argv = _question_argv(item["packet"], ask)
     elif kind == TICKET:
         argv = _ticket_argv(item["packet"], ask)
+    elif kind == CHARGE:
+        argv = _charge_argv(item["packet"], ask)
     elif kind in OWNER_KINDS:
         (work / "request.json").write_text(json.dumps(item["request"]), encoding="utf-8")
         argv = ["sign-offline", "--request", str(work / "request.json"), "--expect-digest", item["request_digest"]]

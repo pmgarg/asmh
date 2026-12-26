@@ -311,16 +311,17 @@ def _owner_sign(cred, fmt: str, body: dict, summary: str, phrase: str, confirm) 
             "signature": cred.sign(body)}
 
 
-def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm) -> dict:
+def protocol_review(cred, *, decision: str, decision_ref: str, protocol_path: str | None, confirm, scope: tuple[str, ...] = ()) -> dict:
     import yaml
     from asmh.evals.protocol import PROTOCOL_REVIEW_FORMAT, load_protocol, protocol_digest, protocol_review_body
     proto = yaml.safe_load(Path(protocol_path).read_text(encoding="utf-8")) if protocol_path else load_protocol()
     closed = [o["id"] for o in proto.get("open_items") or []] if decision == "APPROVED" else []
     body = protocol_review_body(proto, reviewer=cred.identity, decision=decision, reviewed_at=_now(),
-                                decision_ref=decision_ref, closed_items=closed)
+                                decision_ref=decision_ref, closed_items=closed, scope=scope)
     d = protocol_digest(proto)
     summary = (f"Protocol {proto.get('version')} digest {d}\nDecision {decision} by {cred.identity}; "
-               f"closes {closed or 'nothing'}; reference {decision_ref}")
+               f"closes {closed or 'nothing'}; reference {decision_ref}\n"
+               f"Paid runs it is for: {', '.join(sorted(scope)) or 'none'}")
     return _owner_sign(cred, PROTOCOL_REVIEW_FORMAT, body, summary, f"{decision.lower()} {d[7:19]}", confirm)
 
 
@@ -881,6 +882,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--decision", required=True, choices=("APPROVED", "REJECTED"))
     p.add_argument("--decision-ref", required=True)
     p.add_argument("--protocol")
+    p.add_argument("--scope", action="append", default=[], metavar="reservation:NAME", help="a paid run the approval is for (repeatable)")
     p.add_argument("--out", required=True)
     p = sub.add_parser("audit-resolution")
     p.add_argument("--credential-file")
@@ -1280,7 +1282,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                   f"signer={att.reviewer} author={att.review_author}")
         elif args.cmd == "protocol-review":
             rec = protocol_review(load_credential(_cred_path(args)), decision=args.decision,
-                                  decision_ref=args.decision_ref, protocol_path=args.protocol, confirm=confirm)
+                                  decision_ref=args.decision_ref, protocol_path=args.protocol, confirm=confirm, scope=tuple(args.scope))
             _write_new(args.out, rec)
             print(f"signed protocol review written to {args.out}")
         elif args.cmd == "audit-resolution":
