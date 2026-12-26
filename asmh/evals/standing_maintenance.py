@@ -39,6 +39,8 @@ class NoSigner:
     """The lifecycle manager's signing service where none is deployed: a deletion that needs a proof fails, and with it its job;
     backups, drills and checks do not need one."""
 
+    absent = True             # so a deletion is refused before anything is destroyed (asmh.sched.content_expiry)
+
     def sign(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
         raise Unavailable("no signing service for deletion proofs is given to this maintenance (--signer): nothing was deleted")
 

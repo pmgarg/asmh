@@ -65,7 +65,7 @@ def test_every_commit_is_shipped_sealed_and_restored_by_the_drill(lived_in):  # 
     root = w.dep.enc / "restored"
     from asmh.security.api import Kms, ProjectCipher
     st = SqliteStateStore(root / "state.db")
-    st.content_cipher = ProjectCipher(Kms(root / "data" / "kms.sqlite"))
+    st.content_cipher = ProjectCipher(Kms(root / "data" / "kms.sqlite", master=w.dep.wrapping_key.read_bytes()))
     with st.read() as u:
         assert thaw(u.projections.get("record:verification_attempt", rid).data)["text"] == "written after the backup"
     assert (root / "data" / "protected.sqlite").is_file() and (root / "trees" / "evidence" / f"{w.trial}.sqlite").is_file()

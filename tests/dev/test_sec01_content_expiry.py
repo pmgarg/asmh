@@ -397,8 +397,20 @@ def test_a_scope_key_is_unwrapped_once_and_a_revocation_still_counts_at_once(w, 
     monkeypatch.setattr("asmh.security.privacy.aes_key_unwrap", lambda *_a: pytest.fail("unwrapped again"))
     assert _get(w, "run_context", w.run).data["prompt"] == TEXT
     monkeypatch.undo()
-    with closing(Kms(w.root("data_root") / "kms.sqlite", clock=w.cp.clock.ts)._c) as other:           # another process
+    with closing(Kms(w.root("data_root") / "kms.sqlite", clock=w.cp.clock.ts, master=w.dep.wrapping_key.read_bytes())._c) as other:  # another process
         other.execute("UPDATE project_key SET status='REVOKED' WHERE project=?", (w.trial,))
     with pytest.raises(KeyUnavailable) as e:
         kms.scope_key(w.trial, TRACE, create=False)
     assert e.value.key_status == "REVOKED"
+
+
+def test_without_a_signing_service_nothing_is_destroyed(w):
+    """The standing job without --signer: a key that is destroyed cannot be proven destroyed without a signature."""
+    from asmh.evals.standing_maintenance import NoSigner
+    w.cp.clock.advance(days=100)
+    signer, w.dp.lifecycle.signer = w.dp.lifecycle.signer, NoSigner()
+    assert "nothing was deleted" in w.jobs.run_due()["data_lifecycle"]
+    assert _states(w) == {} and "PROMPT_TRACE/state-1" in w.dp.kms.scopes(w.trial)
+    w.dp.lifecycle.signer = signer
+    w.cp.clock.advance(days=1)
+    assert w.jobs.run_due()["data_lifecycle"] == "RAN" and _states(w)[(w.trial, "PROMPT_TRACE/state-1")] == "DONE"

@@ -157,6 +157,11 @@ class ContentExpiry:
 
     def _end(self, project: str, scope: str, intent: str | None) -> dict[str, Any]:
         dp, tag = self.dp, scope_class(scope)
+        if getattr(dp.lifecycle.signer, "absent", False):
+            hold = self.held(project, scope, tag) if intent is None else None
+            if hold is not None:
+                return self._conflict(project, scope, hold)
+            raise RetentionIncomplete("no signing service for the proof of deletion is given: nothing was deleted")
         if intent is None:
             hold = self.held(project, scope, tag)
             if hold is not None:

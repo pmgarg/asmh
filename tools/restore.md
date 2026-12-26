@@ -45,9 +45,6 @@ back. A copy of the backups and of the KMS copies on another machine is not part
 
 ## The standing job
 
-> **Do not install the timer yet.** The internal verifier has confirmed that the job is safe beside trials (V-SA-02 to V-SA-05) and
-> must still confirm the unit below (V-RB-01). This note is removed when that is done.
-
 While a trial runs, it does its own backups, drill and retention, and the timer below skips it. For the others the timer does:
 
 * a finished trial: backup, drill, retention, and the owner's signed files.
@@ -62,11 +59,12 @@ workflow run replaces it, so the timer would run whatever was dispatched last.
 ```bash
 git clone https://github.com/pmgarg/asmh.git ~/asmh-data-protection
 cd ~/asmh-data-protection
-git checkout --detach COMMIT            # a commit of main whose tools/restore.md has no "Do not install" note
+git checkout --detach COMMIT            # a commit of main that has decisions 9 and 10 (the job here)
 uv sync --frozen                        # makes .venv, which the unit uses
 ```
 
-After a later change of the data protection is merged, run the last two commands again with the new commit (`git fetch` first).
+After a later change of the data protection is merged, run the last two commands again with the new commit (`git fetch` first). Do
+this before trials of that commit run: an older job may not know what the newer trial wrote.
 
 `~/.config/systemd/user/asmh-data-protection.service`
 
@@ -96,8 +94,10 @@ systemctl --user status asmh-data-protection.service     # failed = a store was 
 ```
 
 Hourly is only how often it looks. A backup is still made once a day and the restore drill once a month.
-A retention deletion needs the signing service of the lifecycle manager (`--signer DIR`); without it the job
-`data_lifecycle` fails when something is due for deletion, and nothing is deleted.
+The job `data_lifecycle` deletes what is past its retention period: the content, its key in the KMS file, and that key in every KMS
+copy at the custodian. A legal hold keeps it. Each deletion ends with a signed proof, so it needs the signing service of the
+lifecycle manager (`--signer DIR`). Without it the job fails when something is due, and nothing is deleted.
+An older backup that is restored afterwards does not open the deleted content.
 
 ## Restore after a loss
 
