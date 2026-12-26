@@ -40,7 +40,7 @@ def one_call(tmp_path, provider, run="r:one"):
 
 @pytest.mark.parametrize("status, kind", [(400, "invalid_request_error"), (401, "authentication_error"), (402, "billing_error"),
                                           (403, "permission_error"), (404, "not_found_error"), (413, "request_too_large"),
-                                          (429, "rate_limit_error"), (500, "api_error"), (529, "overloaded_error")])
+                                          (429, "rate_limit_error"), (529, "overloaded_error")])
 def test_a_request_the_provider_refused_costs_nothing_and_says_so(tmp_path, status, kind):
     answer = refusal(kind, request_id="req_011CSHoEeqs5C35K2UUqR7Fy")
     out, r, acct = one_call(tmp_path, Provider(answer, "application/json", status=status))
@@ -54,10 +54,11 @@ def test_a_request_the_provider_refused_costs_nothing_and_says_so(tmp_path, stat
     ("an answer's usage beside the error", 529, "application/json", refusal(usage={"input_tokens": 1})),
     ("a field the table does not name", 529, "application/json", refusal(cost=1)),
     ("the provider had begun the work", 504, "application/json", refusal("timeout_error")),
+    ("the provider failed, which is no refusal", 500, "application/json", refusal("api_error")),
     ("an error type the table does not name", 500, "application/json", refusal("strange_error")),
     ("a proxy's page", 502, "text/html", b"<html>Bad gateway</html>"),
     ("not the documented shape", 529, "application/json", b'{"error": {"type": "overloaded_error"}}'),
-    ("the type twice", 529, "application/json", b'{"type": "error", "type": "error", "error": {"type": "api_error", "message": ""}}'),
+    ("the type twice", 529, "application/json", b'{"type": "error", "type": "error", "error": {"type": "overloaded_error", "message": ""}}'),
     ("an error object with status 200", 200, "application/json", refusal()),
     ("an error inside a stream", 200, "text/event-stream", b"event: error\ndata: " + refusal() + b"\n\n"),
     ("a stream with an error status", 529, "text/event-stream", COMPLETE_SSE),

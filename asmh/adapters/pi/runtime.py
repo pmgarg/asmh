@@ -38,7 +38,7 @@ from asmh.adapters.pi.channel import INCOMPLETE_ANSWER, ModelTap, control_transp
 from asmh.adapters.sdk import warm_validators
 from asmh.adapters.shim import RunRevoked, Shim, ShimConfig
 from asmh.core.interfaces import ValidationError
-from asmh.context.api import SECRET_PATTERNS, LoopDetector
+from asmh.context.api import SECRET_PATTERNS, LoopDetector, WorkState
 
 MODEL_PORT = 18080
 TOOL_SOCK = "/tmp/asmh-tools.sock"
@@ -185,6 +185,7 @@ class Runtime:
                                     output_cap_tokens=int(cfg.get("output_cap_tokens", 2000))),
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
+        self.work_state = WorkState(self.ws, OUTPUTS)
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
@@ -306,7 +307,7 @@ class Runtime:
             offered = self.cfg.get("tools", T.TOOLS)
             if name not in offered or name not in (*T.TOOLS, *self.proposal_tools()):
                 return {"isError": True, "text": f"[asmh: unknown tool {name!r}]"}
-            verdict = self.loop.observe_tool_call(name, args)
+            verdict = self.loop.observe_tool_call(name, args, self.work_state.digest())
             if verdict.action == "SUSPEND":
                 self.suspended = verdict.reason
         if verdict.action == "SUSPEND":

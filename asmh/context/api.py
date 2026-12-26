@@ -4,7 +4,7 @@ from asmh.context.bundle import (BUILDER_ROLES, KIND_ORDER, Bundle, BundleStore,
                                  SECRET_PATTERNS, contains_secret)
 from asmh.context.strategy import (STRATEGIES, Compaction, ContextGuard, Message, compact, estimate_tokens,
                                    handoff_summary, select_strategy)
-from asmh.context.loop import LoopDetector, LoopVerdict, RunLoopMonitor, fingerprint
+from asmh.context.loop import LoopDetector, LoopVerdict, RunLoopMonitor, WorkState, fingerprint
 from asmh.context.task_context import (ADR_RULE, CONSUMES, DELIVERABLES, PROTECTED_SOURCES, REWORK_RECORDS, TaskContext, objective_text,
                                        PROTECTED_DECLARATION, PROTECTED_INPUTS, ProtectedSources,
                                        declare_protected_inputs,
@@ -18,7 +18,7 @@ from asmh.context.warmstart import (INTAKE_BASIS, IncrementStart, VerifiedBaseli
 
 __all__ = ["REWORK_RECORDS", "BUILDER_ROLES", "KIND_ORDER", "Bundle", "BundleStore", "CandidateItem", "Exclusion", "build_bundle",
            "SECRET_PATTERNS", "contains_secret", "STRATEGIES", "Compaction", "ContextGuard", "Message", "compact", "estimate_tokens",
-           "handoff_summary", "select_strategy", "LoopDetector", "LoopVerdict", "RunLoopMonitor", "fingerprint", "IncrementStart",
+           "handoff_summary", "select_strategy", "LoopDetector", "LoopVerdict", "RunLoopMonitor", "WorkState", "fingerprint", "IncrementStart",
            "VerifiedBaseline", "baseline_currency", "start_increment", "checkout_baseline", "verify_baseline_evidence", "INTAKE_BASIS",
            "ADR_RULE", "CONSUMES", "DELIVERABLES", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks",
            "plane_protected_of", "PROTECTED_INPUTS", "ProtectedSources", "PROTECTED_DECLARATION",
