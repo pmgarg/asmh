@@ -20,7 +20,8 @@ from asmh.evals import deployment as D
 from asmh.sched.composition import ControlPlane
 
 FORMAT = "asmh-data-protection-drill/1"
-CANARIES = (b"prompt: approve expense 42", b"prompt under investigation", b"managers approve")       # what the tests store
+ARTIFACT, ANSWER = b"synthetic artifact body", "synthetic stored answer"
+CANARIES = (b"prompt: approve expense 42", b"prompt under investigation", b"managers approve", ARTIFACT, ANSWER.encode())    # what is stored
 
 
 def _live(roots: Mapping[str, Path], drill: str) -> dict[str, tuple]:
@@ -63,6 +64,72 @@ def _plaintext_in(folders: Mapping[str, Path]) -> list[str]:
                   if p.is_file() and any(c in p.read_bytes() for c in CANARIES))
 
 
+def real_content(plane: tuple, work: Path) -> dict[str, int]:
+    """What a trial leaves behind is protected as the records of the protected store are (SEC-02, SEC-03, SEC-04): a project's evidence
+    file, artifact and stored answer are sealed, held by the backup and opened by the restore drill; the owner's hold, ordered with one
+    signed file, keeps them; without it the owner's shred ends all three. Returns the numbers of files the backup held."""
+    from asmh.core.api import PolicyDenied
+    from asmh.policy.api import data_protection_authorizer
+    from asmh.security.api import SignerKeyRegister
+    from asmh.sched.api import OwnerOperations
+    from asmh.thread.api import EvidenceProducer, EvidenceVerifier
+    from asmh.evals.reviewers import OWNER_APPROVER, SSH_ED25519, provision
+    from tests.dev.owner_signing import owner_register
+    from tests.dev.test_at_production_root import SVC, _project
+    from tests.dev.test_evidence import TRUST
+    from tests.dev.test_gates_composed import gate_evidence
+    from tools import reviewer_cli
+    p, ops, dp, signer, _tmp = plane
+    cp, trial = p.cp, new_id("prj")
+    _project(cp, trial)
+    artifacts = dp.artifact_store(trial)
+    artifact = artifacts.put(ARTIFACT, data_class="SPEC")
+    evidence = dp.evidence_store(trial, EvidenceVerifier(TRUST, SignerKeyRegister.from_records(signer.public_keys())))
+    try:
+        eid = evidence.append_evidence(EvidenceProducer(signer).produce(gate_evidence(trial, "SEC-1")))
+        cp.engine.put_record("verification_attempt", new_id("art"), {"project_id": trial, "evidence_ids": [eid]}, project_id=trial,
+                             actor=SVC, idempotency_key="names-it")
+        with p.store.transaction() as u:
+            u.idempotency.put("b2:run_1:permission", "k", "d", {"status": 200, "body": {"text": ANSWER}}, project_id=trial)
+        assert cp.data_protection_problems() == [], cp.data_protection_problems()
+        backup = dp.backups.backup()
+        assert backup["files"]["evidence"] == 1 and backup["files"]["artifacts"] >= 1 and "lost" not in backup, backup
+        assert dp.backups.drill()["verdict"] == "PASS"
+        # the owner's own route: the plane's status file, one operation file signed with the owner's key
+        owner = provision(work / "credential", "drill-owner", OWNER_APPROVER, algorithm=SSH_ED25519)      # synthetic, deleted with the drill
+
+        def trust() -> Any:
+            return owner_register(owner)
+        dp.owner_authorizer = data_protection_authorizer(trust)
+        cp.owner_operations = OwnerOperations(cp, work / "owner", trust_of=trust)
+        inbox = work / "owner" / ops
+
+        def order(capability: str, operation: str, *target: str) -> str:
+            cp.owner_operations.step(ops)
+            args = ["owner-operation", "--project", trial, "--capability", capability, "--operation", operation, "--ref", "drill",
+                    "--status", str(inbox / "status.txt"), "--credential-file", str(work / "credential"), "--hours", "1",
+                    "--out", str(inbox / "op.json")]
+            signed = reviewer_cli.main(args + [x for t in target for x in ("--target", t)], confirm=lambda s: s.split("Type exactly: ")[1])
+            assert signed == 0, f"the owner's {operation} was not signed"
+            return " ".join(cp.owner_operations.step(ops))
+        assert "applied" in order("LEGAL_HOLD", "place", "scope=project", "reason=drill")
+        assert "legal hold" in order("PROJECT_KEY_CONTROL", "shred", "reason=erasure")
+        assert artifacts.get(artifact) == ARTIFACT and evidence.get(eid) is not None
+        assert "applied" in order("LEGAL_HOLD", "release", "scope=project", "reason=drill over")
+        assert "applied" in order("PROJECT_KEY_CONTROL", "shred", "reason=erasure")
+        for read in (lambda: artifacts.get(artifact), lambda: evidence.get(eid)):
+            try:
+                read()
+            except PolicyDenied:
+                continue
+            raise AssertionError("content of a shredded project was read")
+        with p.store.read() as u:
+            assert u.idempotency.get("b2:run_1:permission", "k") is None, "a shredded project's stored answer is still there"
+    finally:
+        evidence.close()
+    return dict(backup["files"])
+
+
 def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, checkout: Path | None = None, status: Any = None) -> dict:
     """The drill's record; an AssertionError or PolicyDenied when anything does not hold. ``config`` and ``status`` (the encryption
     check) exist for CI, which has no encrypted volume."""
@@ -103,6 +170,11 @@ def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, chec
         out["AT-NFR-PR-02"] = "PASS: the expired record was deleted with a signed proof and no backup or key copy restores it"
         out["AT-NFR-PR-03"] = "PASS: the held record stayed; the crypto-shredded one keeps only its digest"
         C.test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_is_sealed_per_project(plane)
+        third = {k: v / "third" for k, v in folders.items()}
+        work = folders["temp_dir"] / "content"
+        work.mkdir()
+        out["evidence, artifacts and stored answers"] = {"verdict": "PASS", "files_in_backup": real_content(C.compose_plane(
+            {**third, "encryption_status": status}, folders["data_root"] / "third.db", os.urandom(32), identity_keys, work), work)}
         found = _plaintext_in(folders)
         assert found == [], f"plaintext of a synthetic record on disk: {found}"
         out["AT-NFR-PR-04"] = "PASS: only TLS 1.3 was accepted; no synthetic record is readable in any file of the drill"
