@@ -36,6 +36,10 @@ INCREMENT_EXCLUSION / ``exclude``, target ``{task, candidate, reason}`` (E2E-09)
 is left out of the product. Each names the one decision or candidate it is about, so a file signed for an earlier one never
 acts on a later one; the plane's own methods check the signer again (a human owner of its directory).
 
+TASK_BUDGET / ``raise``, target ``{task, digest, reason}`` and the new ``cost_usd``, ``tokens`` or ``wall_seconds`` (CR-0082): a task
+its own budget stopped goes on with a higher one, within what the project's budget has left (asmh.sched.budget_raise).
+``questions.json`` lists such tasks too (``budgets``).
+
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
 OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
@@ -93,7 +97,8 @@ class OwnerOperations:
             ("DEFECT_TICKET", "close"): self._close_ticket,
             ("WAIT_ESCALATION", "reopen"): self._reopen_wait,
             ("REQUIREMENT_REVIEW_CONTROL", "reopen"): self._reopen_review,
-            ("INCREMENT_EXCLUSION", "exclude"): self._exclude}
+            ("INCREMENT_EXCLUSION", "exclude"): self._exclude,
+            ("TASK_BUDGET", "raise"): self._raise_budget}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -139,9 +144,12 @@ class OwnerOperations:
         rows = port.open_questions(project_id) if port is not None else []
         pv = (getattr(self.cp, "products", None) or {}).get(project_id)
         tickets = [{k: n[k] for k in ("ticket", "session", "class", "where")} for n in pv.human_needs(project_id)] if pv is not None else []
-        doc = {"project": project_id, "questions": rows, **({"tickets": tickets} if tickets else {})}
+        raises = getattr(self.cp, "budget_raises", None)
+        budgets = raises.needs(project_id) if raises is not None else []
+        doc = {"project": project_id, "questions": rows, **({"tickets": tickets} if tickets else {}),
+               **({"budgets": budgets} if budgets else {})}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
-        if (rows or tickets) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
+        if (rows or tickets or budgets) and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
             d.mkdir(parents=True, exist_ok=True)
             write_text_atomic(f, text)
 
@@ -225,6 +233,9 @@ class OwnerOperations:
         if pv is None:
             raise Unavailable("the project's product validation is not composed on this plane")
         return pv.close_ticket(project_id, target, {"id": grant["decided_by"], "kind": "human"})
+
+    def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
+        return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})
 
     def _reopen_wait(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "wait", "escalation", "reason")

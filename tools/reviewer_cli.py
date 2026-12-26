@@ -143,6 +143,9 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability INCREMENT_EXCLUSION --operation exclude --project prj_...
         --target task=tsk_... --target candidate=COMMIT --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a verified build whose merge is refused for good is left out of the product (values: the DONE check's message)
+  reviewer_cli.py owner-operation --capability TASK_BUDGET --operation raise --project prj_...
+        --target task=tsk_... --target digest=sha256:... --target cost_usd=2.5 --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a task stopped by its own budget goes on with a higher one (also tokens=, wall_seconds=; values: the run's list of pending items)
   reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
         --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...

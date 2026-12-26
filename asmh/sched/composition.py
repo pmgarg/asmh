@@ -94,6 +94,7 @@ from asmh.sched.replanner import TASK_LIVE, Replanner, latest_announced, stable_
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds, verification_closed
 from asmh.sched.budget import BudgetControl
+from asmh.sched.budget_raise import BudgetRaise
 from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
@@ -1089,6 +1090,7 @@ class ControlPlane:
             self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,
             baseline=lambda pid: latest_verified_baseline(self.engine, pid),
             resolutions=lambda pid: set(self.requirements.proposed_resolutions(pid)))
+        self.budget_raises = BudgetRaise(self.engine, self.approvals, self.directory, clock=self.clock.iso)    # SW3-12, CR-0082
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
