@@ -14,13 +14,16 @@ import tests.dev.test_integration_flow as F
 from asmh.adapters import tools as TOOLS
 from asmh.adapters.container.adapter import ContainerAdapter
 from asmh.adapters.runflow import RunLauncher
+from asmh.adapters.trial import PiTrial
 from asmh.context.bundle import BundleStore
 from asmh.context.task_context import TaskContext
-from asmh.core.api import InMemoryStateStore, PolicyDenied, Unavailable, thaw
+from asmh.core.api import InMemoryStateStore, PolicyDenied, PreconditionFailed, Unavailable, thaw
 from asmh.evals.conductor import Conductor, HumanDecision
+from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
 from tests.dev.test_cp22d_env_currency import FakeExecutor
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import OWNER, ended_runs, evidence  # noqa: F401
+from tests.dev.test_pi_adapter import PROFILE
 from tests.dev.test_verification_plane import _ports
 
 
@@ -423,3 +426,56 @@ def test_core2_04_correct_files_are_written_and_viewed_and_wrong_ones_still_refu
         assert not _tool(tmp_path, "write", path=name, content=text)["applied"], name
     (tmp_path / "lat.txt").write_bytes("caf\xe9 \n".encode("latin-1"))
     assert _tool(tmp_path, "view", path="lat.txt")["lines"][0] == "1:caf\ufffd "
+
+
+# ------------------------------------------------- CORE2-02: who only reads the product reads what was merged last
+def test_core2_02_a_planner_after_a_merge_reads_the_merged_product_and_keeps_its_checkout(p, tmp_path):
+    src, bare = tmp_path / "src", tmp_path / "product.git"
+
+    def git(d, *a):
+        return subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(src)], check=True)
+    git(src, "commit", "-q", "--allow-empty", "-m", "empty")
+    subprocess.run(["git", "clone", "-q", "--bare", str(src), str(bare)], check=True)
+    _in_design(p)
+    p.tick()
+    design = p.task_of("DESIGN")
+    planner = {**thaw(design.data), "id": design.entity_id}
+    trial = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], probe=False, require_qualification=False)
+    trial.cp, trial._repo_of = p.cp, lambda pid: bare
+    port = lambda **kw: trial._task_workspace({**planner, "current_run_id": None, **kw})                 # noqa: E731
+
+    def merged(n, name, text, actor=INTEGRATION_CONTROLLER):
+        (src / name).write_text(text)
+        git(src, "add", "-A")
+        git(src, "commit", "-q", "-m", name)
+        git(src, "push", "-q", str(bare), "HEAD:refs/heads/main")
+        p.eng.put_record("verified_baseline", F.new_id("art"), {
+            "project_id": p.prj, "commit": git(src, "rev-parse", "HEAD"), "tree": git(src, "rev-parse", "HEAD^{tree}"),
+            "verified_commit": git(src, "rev-parse", "HEAD"), "sequence": n, "target_branch": "main", "evidence": ["ev_1"],
+            "build_artifacts": {}, "config_digest": "sha256:" + "1" * 64, "capability_register_digest": "sha256:" + "2" * 64},
+            project_id=p.prj, actor=dict(actor), idempotency_key=f"b{n}")
+    assert port() == {"ref": f"projects/{p.prj}", "mode": "ro"}                       # nothing merged yet
+    merged(1, "server.py", "print(1)\n")
+    ws = port()
+    assert ws == {"ref": f"inc/{design.entity_id}", "mode": "ro"}
+    assert (tmp_path / "trial" / ws["ref"] / "server.py").read_text() == "print(1)\n"
+    merged(2, "second.py", "print(2)\n")
+    assert port() == ws and not (tmp_path / "trial" / ws["ref"] / "second.py").exists()      # this task keeps what it read
+    assert thaw(p.proj("record:increment_workspace", design.entity_id).data)["view"] is True
+    assert trial.task_workspace_path(design.entity_id) == tmp_path / "trial" / ws["ref"]
+    (tmp_path / "trial" / ws["ref"]).rename(tmp_path / "trial" / "gone")
+    with pytest.raises(PreconditionFailed, match="is gone"):                               # never silently another tree
+        port()
+
+
+def test_core2_02_a_baseline_the_integration_controller_did_not_write_is_not_read(p, tmp_path):
+    _in_design(p)
+    p.eng.put_record("verified_baseline", F.new_id("art"), {
+        "project_id": p.prj, "commit": "a" * 40, "tree": "b" * 40, "sequence": 1, "evidence": ["ev_1"]},
+        project_id=p.prj, actor=PLANNER, idempotency_key="forged")
+    p.tick()
+    task = p.task_of("DESIGN").entity_id
+    with pytest.raises(PreconditionFailed, match="not written once by the integration"):
+        p.cp.baseline_view(task, repo=tmp_path, workspace=tmp_path / "w")

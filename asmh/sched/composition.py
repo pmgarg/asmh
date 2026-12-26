@@ -47,7 +47,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
+from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, start_increment
 from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
@@ -3121,6 +3121,25 @@ class ControlPlane:
         through start_increment: the evidence re-verified against B's store and the versions in force, the merge
         commit checked out fresh with the integration-verified tree. No baseline, a record written by anyone else
         or rewritten after it was recorded, or evidence that no longer verifies: refused, never a fresh checkout."""
+        task, baseline = self._task_baseline(task_id)
+        return self.start_increment(baseline.project_id, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
+
+    def merged_baseline(self, project_id: str) -> bool:
+        """Whether something was merged and verified for the project (a verified baseline after the intake's own)."""
+        rec = latest_verified_baseline(self.engine, project_id)
+        return rec is not None and type(rec.get("sequence")) is int and rec["sequence"] > 0
+
+    def baseline_view(self, task_id: str, *, repo: Any, workspace: Any) -> IncrementStart:
+        """CORE2-02: the checkout a task that only READS the product gets (planning, design, discovery, elicitation): the
+        latest verified baseline's commit with the tree the integration verified. Its evidence is not judged again: such a
+        task is often opened BECAUSE a version changed or a verification failed, and nothing is built on this tree. The
+        record itself is trusted as for a build task (written once by the integration controller)."""
+        _, baseline = self._task_baseline(task_id)
+        head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree)
+        return IncrementStart(baseline.digest(), head, str(workspace), (), tuple(sorted(baseline.evidence)))
+
+    def _task_baseline(self, task_id: str) -> tuple[Any, VerifiedBaseline]:
+        """(task, its project's latest verified baseline), the record checked to be the integration controller's own."""
         with self.store.read() as u:
             task = u.projections.get("task", task_id)
         if task is None:
@@ -3136,13 +3155,12 @@ class ControlPlane:
         if p.version != 1 or ev.seq != p.last_seq or writer.get("id") != INTEGRATION_CONTROLLER["id"]:
             raise PreconditionFailed(f"verified baseline {rec['id']} was not written once by the integration "
                                      f"controller (writer {writer.get('id')!r}, version {p.version})")
-        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec.get("config_digest"),
+        return task, VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec.get("config_digest"),
                                     build_artifacts=dict(rec.get("build_artifacts") or {}),
                                     evidence=tuple(rec["evidence"]),
                                     capability_register_digest=rec.get("capability_register_digest"),
                                     verified_commit=rec.get("verified_commit"), tree=rec.get("tree"),
                                     sequence=rec.get("sequence"), basis=rec.get("basis"))   # CR-0010 baseline 0
-        return self.start_increment(pid, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
 
     def approval_problems(self, rec: Mapping[str, Any]) -> list[str]:
         """B's currency check of one approval record at use time (CR-0010 intake): GRANTED, unexpired, its binds
@@ -3518,9 +3536,11 @@ class ControlPlane:
             return False
         return port
 
-    def increment_workspaces(self, *, repo: Any, root: Any) -> IncrementWorkspaces:
-        """C's RequestBuilder workspace (S1.17.8): one increment workspace per task, from increment_workspace."""
-        return IncrementWorkspaces(self.engine, self.increment_workspace, repo=repo, root=root)
+    def increment_workspaces(self, *, repo: Any, root: Any, view: bool = False) -> IncrementWorkspaces:
+        """C's RequestBuilder workspace (S1.17.8): one increment workspace per task, from increment_workspace; ``view``: one
+        read-only checkout per task that only reads the product, from baseline_view (CORE2-02)."""
+        return IncrementWorkspaces(self.engine, self.baseline_view if view else self.increment_workspace, repo=repo, root=root,
+                                   view=view)
 
     def verification_executor(self, *, artefacts: Any = None, rootfs: Any = None,
                               require_microvm: bool = False) -> Any:
