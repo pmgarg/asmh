@@ -1,19 +1,20 @@
 """Which failed model answers cost nothing, for every part that has to know (RUN-01, V-RA-01, CR-0074).
 
 The gateway books a refused request at zero and any other failed answer at its maximum; the agent's runtime asks again after a
-refusal and stops after two answers that were booked at the maximum. Both read the rule here: two copies of it once let the
+refusal and stops after an answer that was booked at the maximum. Both read the rule here: two copies of it once let the
 runtime ask six times for an answer that cost the maximum each time."""
 from __future__ import annotations
 
 import json
 from typing import Any
 
-# The provider's documented error types of a request it refused. `timeout_error` is not among them: the provider had begun the
-# work. Anything beside the documented fields (a `usage`) is an answer this rule does not know.
+# The provider's documented error types of a request it refused. `timeout_error` and `api_error` (HTTP 500) are not among them: they say
+# that the provider failed, not that it rejected the request, so nothing proves that the call is not billed (owner decision 15). Anything beside the documented fields (a `usage`) is an answer this rule does not know.
 REFUSAL_TYPES = frozenset({"invalid_request_error", "authentication_error", "billing_error", "permission_error", "not_found_error",
-                           "conflict_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error"})
+                           "conflict_error", "request_too_large", "rate_limit_error", "overloaded_error"})
 # What our own gateway and model channel answer when they sent nothing to the provider.
-NOT_SENT_TYPES = frozenset({"budget_exhausted", "gateway_refused", "gateway_unreachable", "request_too_large"})
+ACCOUNTING_HOLD = "accounting_hold"          # a charge of the plane waits for the owner: no further paid call (CR-0074)
+NOT_SENT_TYPES = frozenset({ACCOUNTING_HOLD, "budget_exhausted", "gateway_refused", "gateway_unreachable", "request_too_large"})
 
 
 def _once(pairs: list) -> dict:

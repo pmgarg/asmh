@@ -709,6 +709,16 @@ class ProtectedTestStore:
     def suite_digest(self) -> str:
         return record_digest(sorted((h, bytes_digest(e.body)) for h, e in self._tests.items()))
 
+    def suite_grew_from(self, digest: str) -> bool:
+        """Whether the suite in force has every test of the suite with this digest, unchanged, and only later ones beside them. The store
+        is append-only and keeps its tests in the order of their admission, so an earlier suite is the first n of them."""
+        rows: list = []
+        for h, e in self._tests.items():
+            rows.append((h, bytes_digest(e.body)))
+            if record_digest(sorted(rows)) == digest:
+                return True
+        return False
+
     def inventory(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Every protected test the store holds, current AND stale, with its body digest (checkpoint 15: the
         protected-input inventory and C's context leak scan cover superseded tests too). Unlike ``manifest`` (the

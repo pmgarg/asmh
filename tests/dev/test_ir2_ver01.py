@@ -43,8 +43,8 @@ class Notes:
             i = f"n{self.n}"
             self.d[i] = {"id": i, "text": b["text"][:3] if self.broken else b["text"]}
             return {"code": 201, "id": i}
-        if a.get("name") in ("list_notes", "list_again"):
-            return {"code": 200, "items": sorted(self.d), "records": {} if a["name"] == "list_again" else copy.deepcopy(self.d)}
+        if a.get("name") in ("list_notes", "browse_notes"):
+            return {"code": 200, "items": sorted(self.d), "records": {} if a["name"] == "browse_notes" else copy.deepcopy(self.d)}
         return {"code": 404}
 
 
@@ -74,9 +74,9 @@ def test_a_redefined_operation_is_reported_and_a_correct_product_still_passes(si
 
 
 def test_a_sitemap_still_adds_operations_to_verify():
-    extra = {"name": "list_again", "kind": "list", "entity": "note", "required": []}
+    extra = {"name": "browse_notes", "kind": "list", "entity": "note", "required": []}
     obs, v = run([*API, extra], broken=False)
-    assert v["verdict"] == "FAIL" and any("list_again" in r or "VIEW_MISMATCH" in r or "NOT_PERSISTED" in r for r in v["reasons"]), v
+    assert v["verdict"] == "FAIL" and any("browse_notes" in r or "VIEW_MISMATCH" in r or "NOT_PERSISTED" in r for r in v["reasons"]), v
     obs, v = run(API, broken=False)
     assert v["verdict"] == "PASS" and obs["exploration"]["findings"] == []
 

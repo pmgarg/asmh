@@ -3394,7 +3394,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None,
-          project_owners=None):
+          project_owners=None, protocol_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3442,6 +3442,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     register signed is registered; no stand-in writes, attests or registers one.
     `project_owners` (review finding SW4-07): the human owners of the new project, whose own signed data admission the driver
     takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request.
+    `protocol_review` (owner decision EV2-09): (protocol, verified ProtocolReview): the evaluation protocol as packaged with the owner's
+    own signed review of it (tests/dev/owner_protocol.py), instead of the review a synthetic key signs. No synthetic QA pre-attestation is
+    bound into it, so the QA of such a trial is `dev_qa` or `qa_review`, never the operator's pre-attested registration.
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
@@ -3460,9 +3463,14 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     agents' own criteria cannot match the slice's fixed reference criterion)."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
-    template, digests = slice_preattestation()
-    proto, review = _eval_protocol(digests)
-    pre = signed_preattestation(template, protocol_digest(proto))
+    if protocol_review is not None:
+        if merges and not dev_qa and qa_review is None:
+            raise ValueError("an owner-signed protocol carries no pre-attested QA manifest: give dev_qa or qa_review")
+        (proto, review), template, pre = protocol_review, None, None
+    else:
+        template, digests = slice_preattestation()
+        proto, review = _eval_protocol(digests)
+        pre = signed_preattestation(template, protocol_digest(proto))
     rule = RuleCheck(proto, review)
     if policy_bundle is not None:
         if policy_registry is not None:
@@ -3747,7 +3755,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                                     dict(resume["agents"]["outputs"]),
                                                                     dict(resume["agents"]["results"]))
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
-                            qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
+                            qa_manifests={"SLICE-1": (template, pre)} if pre else {}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2: the human REQUIREMENT_REVIEW of a SCRIPTED trial is decided by the DEVELOPMENT stand-in

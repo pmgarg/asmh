@@ -11,18 +11,25 @@ generation never gets further than the first call in these tests."""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import PolicyDenied, new_id
+from asmh.core.api import PolicyDenied, new_id, thaw
 from asmh.evals import deployment as D
 from asmh.evals import trial_resume as TR
+from asmh.evals.api import RequirementReviewChannel, load_protocol
+from asmh.evals.protocol import verify_protocol_review
 from asmh.policy.api import PolicyBundleRegistry
 from asmh.sched.composition import ControlPlane
 from tests.dev import kvm_real_model_trial as K
 from tests.dev.test_cp20_trial_identity import RES, env, runner_key_file  # noqa: F401 (autouse: the trial key per test)
+from tests.dev.k5_fixtures import typed_phrase
+from tests.dev.owner_protocol import OwnerProtocol
+from tests.dev.owner_signing import owner_key, owner_register
+from tests.dev.test_owner_protocol import protocol_record
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 
 FAKE_ROUTE = {"route": "no provider: never called", "ledger_run": RES}
@@ -48,8 +55,31 @@ class ProbeReached(Exception):
     pass
 
 
+def _owner_present(m, sign=None):
+    """The project's owner signs the data admission while the generation waits for it; `sign` None: with their registered key."""
+    from asmh.core.api import sign_data_statement
+    from asmh.evals.api import DataAdmissionChannel
+    real, waited = DataAdmissionChannel.__init__, [0.0]
+
+    def init(self, directory, **kw):
+        def sleep(s):
+            waited[0] += s
+            for packet in directory.glob("prj_*/packet.json"):
+                out = packet.with_name("admission.json")
+                out.write_text(json.dumps((sign or (lambda d: sign_data_statement(d, owner_key()[1], typed_phrase)))(json.loads(packet.read_text()))))
+                os.utime(out, (1, 1))
+        real(self, directory, **{**kw, "clock": lambda: waited[0], "sleep": sleep})
+    m.setattr(DataAdmissionChannel, "__init__", init)
+
+
+def _protocol(scope=(RES,), **over):
+    """The packaged evaluation protocol with the owner's signed review of it for this test's reservation."""
+    return OwnerProtocol(**{"protocol": thaw(load_protocol()), "source": "test",
+                            "review": verify_protocol_review(protocol_record(scope=scope), owner_register()), **over})
+
+
 def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None, required=False, policy=None,  # noqa: F811
-           activation=None, run=RES, at_probe=None, acceptance=None):
+           activation=None, run=RES, at_probe=None, acceptance=None, protocol="signed", sign=None):
     """One generation; returns (what happened in order, the report, the trial record)."""
     seen: list = []
     gateways_seen: list = []
@@ -111,11 +141,14 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
         m.setattr(PolicyBundleRegistry, "load", load)
         m.setattr(K.F.ScriptedAgents, "launch_all", launch)
         m.delenv(D.DATA_PROTECTION_ENV, raising=False)
+        _owner_present(m, sign)
         K.drive_trial(ledger_run=run, budget=2.0, state=d, report_path=tmp_path / "r.json", producer=producer,
                       verifier=verifier, policy_bundle=policy, monkeypatch=m, environment=lambda v: env(), plane=plane,
                       carry_of=lambda p, a: _carry(p), source_review=lambda report: None,
-                      requirement_review=lambda report, state: None, data_protection_required=required,
+                      requirement_review=lambda report, state: RequirementReviewChannel(state / "requirement-review", owner_register()),
+                      data_protection_required=required, protocol=_protocol() if protocol == "signed" else protocol,
                       policy_activation=activation, acceptance=acceptance)
+    assert (tmp_path / "r.json").is_file(), f"no generation was opened: {got.value!r}"
     report = json.loads((tmp_path / "r.json").read_text())
     assert len(moved) == bool(report["data_protection"]["holds"])   # SEC-02: it holds, so the evidence goes to its stores
     assert all(g == [] for g in gateways_seen), "no gateway was made: no provider call"
@@ -217,6 +250,45 @@ def test_a_refused_policy_or_reservation_makes_no_call(over, why, tmp_path, prod
     got = _drive(tmp_path, producer, verifier, monkeypatch, **kw)
     _refused_before_the_probe(got, why)
     assert isinstance(got[0], PolicyDenied) and "no provider call was made" in str(got[0])
+
+
+@pytest.mark.parametrize("protocol,why", [
+    (lambda: None, "no evaluation protocol signed by the owner"),
+    (lambda: _protocol(scope=()), "is not for " + RES),
+    (lambda: _protocol(scope=("reservation:another-run",)), "is not for " + RES),
+    (lambda: _protocol(protocol={**thaw(load_protocol()), "version": 99}), "another version")])
+def test_a_protocol_the_owner_did_not_sign_for_this_run_makes_no_call(protocol, why, tmp_path, producer, verifier,  # noqa: F811
+                                                                      monkeypatch, policy):  # noqa: F811
+    """Owner decision EV2-09: the owner's own signature, bound to the exact version and to the run's reservation."""
+    got = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS, policy=policy, protocol=protocol())
+    _refused_before_the_probe(got, why)
+
+
+def test_only_the_owners_own_data_admission_lets_a_paid_run_start(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    """Owner decision 21: a statement of a key that is not in the governance register admits nothing, and the synthetic one is refused."""
+    from asmh.core.api import sign_data_statement
+    stranger = owner_key("someone-else")[1]
+    got = _drive(tmp_path, producer, verifier, monkeypatch, real_model=_route(tmp_path), status=HOLDS, policy=policy,
+                 sign=lambda packet: sign_data_statement(packet, stranger, typed_phrase))
+    _refused_before_the_probe(got, "no valid signed data admission")
+    monkeypatch.setenv("ASMH_DATA_ADMISSION", "synthetic")
+    second = tmp_path / "second"
+    second.mkdir()
+    got = _drive_unopened(second, producer, verifier, monkeypatch, policy)
+    assert "not a synthetic one" in str(got[0]) and got[1] == [], got[:2]
+
+
+def _drive_unopened(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811
+    """As _drive, for a generation refused before its plane exists (no data protection in its report)."""
+    with monkeypatch.context() as m, pytest.raises(RuntimeError) as got:
+        seen: list = []
+        m.setattr(K, "protocol_probe", lambda *a, **kw: seen.append("probe"))
+        K.drive_trial(ledger_run=RES, budget=2.0, state=tmp_path / "s", report_path=tmp_path / "r.json", producer=producer, verifier=verifier,
+                      policy_bundle=policy, monkeypatch=m, environment=lambda v: env(),
+                      plane=lambda *a: {"real_model": _route(tmp_path)}, carry_of=lambda p, a: _carry(p),
+                      source_review=lambda report: None, protocol=_protocol(),
+                      requirement_review=lambda report, state: RequirementReviewChannel(state / "requirement-review", owner_register()))
+    return got.value, seen
 
 
 def test_an_unsigned_policy_bundle_makes_no_call(tmp_path, producer, verifier, monkeypatch, policy):  # noqa: F811

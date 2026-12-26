@@ -3,21 +3,26 @@
 Fingerprint = sha256(tool name || canonical JSON of the arguments) over a sliding window of the last 20 calls.
 The third identical fingerprint in the window queues a warning that is injected at the START of the next model turn
 (warnings appended to tool output are ignored by models, P22 App C); the fourth suspends the run with reason
-LOOP_DETECTED. A new change to a file is progress (CR-0075, review finding RUN-08): the identical calls before it that
-change no file (a test command, a view) no longer count, so edit, test, edit, test ... is not a loop. The same change made
-again is no progress, and identical changes are counted like any other call. A shell command that writes files (`sed -i`) is
-a change the first time the run gives it; after that it is a command like any other. Also suspended: 3 consecutive malformed model
-responses (MALFORMED_RESPONSES) and a run whose wall clock exceeds its cap (WALL_CLOCK_CAP). The detector is deterministic
-code; no model call decides a loop.
+LOOP_DETECTED. Progress (CR-0075, owner decision 16): identical calls count together only while the work is in the same state, so
+edit, test, edit, test ... is not a loop. The state is what the files of the work say (:class:`WorkState`): blank space, comments, caches
+and logs are no state, and a state the run was in before is that same state again, so a trivial edit or going back and forth counts as
+standing still. The runtime sees the files. The control plane sees only the calls and judges the change by its text
+(:func:`change_of`): new for the whole run, more than blank space and comments, in a file of the work. Identical changes are counted
+like any other call. The limits on tokens, wall clock, retries and rework hold whatever the detector says. Also suspended: 3 consecutive
+malformed model responses (MALFORMED_RESPONSES) and a run whose wall clock exceeds its cap (WALL_CLOCK_CAP). The detector is
+deterministic code; no model call decides a loop.
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import stat
 import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from asmh.core.interfaces import AsmhError, canonical_json, new_id
@@ -53,6 +58,99 @@ def fingerprint(tool: str, args: Mapping[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(tool.encode() + b"\x00" + canonical_json(dict(args))).hexdigest()
 
 
+# what a run writes beside its work: never a state of it
+_NO_WORK_DIRS = frozenset({".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".venv", "venv", "tmp", "logs"})
+_NO_WORK_FILES = re.compile(r"\.(?:log|tmp|temp|pyc|swp|bak|orig|rej|pid)$|~$|^nohup\.out$", re.I)
+_HASH = re.compile(r"(?:^|[ \t])#(?!!)[^'\"\n]*$", re.M)                # a comment to the end of the line; one with a quote may be data
+_SLASH = re.compile(r"/\*.*?\*/|(?:^|[ \t])//[^'\"\n]*$", re.M | re.S)
+_COMMENTS = {**dict.fromkeys((".py", ".sh", ".bash", ".rb", ".pl", ".toml", ".yaml", ".yml", ".cfg", ".ini", ".mk", ".r", ".dockerfile"), _HASH),
+             **dict.fromkeys((".js", ".mjs", ".ts", ".tsx", ".jsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".cxx", ".java", ".go", ".rs", ".cs",
+                              ".kt", ".swift", ".scala", ".css", ".scss", ".php"), _SLASH)}
+_PROSE = frozenset({"", ".md", ".rst", ".txt", ".adoc"})
+MAX_TEXT, MAX_FILES = 1 << 20, 20_000
+
+
+def of_the_work(path: str) -> bool:
+    p = PurePosixPath(path)
+    return not _NO_WORK_DIRS & set(p.parts[:-1]) and not _NO_WORK_FILES.search(p.name)
+
+
+def meaning(path: str, text: str) -> str:
+    """`text` of a file without what changes nothing: comments, blank lines, space at the end or inside a line (the indentation stays),
+    and in prose which number it says."""
+    kind = PurePosixPath(path).suffix.lower()
+    if kind in _COMMENTS:
+        text = _COMMENTS[kind].sub("", text)
+    elif kind in _PROSE:
+        text = re.sub(r"\d+", "0", text)
+    lines = (re.sub(r"(?<=\S)[ \t]+", " ", x.rstrip()) for x in text.splitlines())
+    return "\n".join(x for x in lines if x)
+
+
+def change_of(args: Mapping[str, Any]) -> tuple | None:
+    """What a write or edit call changes, as far as its own text says it: None when that is nothing of the work."""
+    path = os.path.normpath(str(args.get("path") or ""))
+    if not of_the_work(path):
+        return None
+    if isinstance(args.get("old"), str) and isinstance(args.get("new"), str):
+        old, new = meaning(path, args["old"]), meaning(path, args["new"])
+        return None if old == new else (path, old, new)
+    if isinstance(args.get("content"), str):
+        return path, meaning(path, args["content"])
+    edits = args.get("edits")
+    if isinstance(edits, (list, tuple)) and all(isinstance(e, (list, tuple)) and len(e) == 3 for e in edits):
+        return path, tuple((e[0], e[1], meaning(path, str(e[2]))) for e in edits)
+    return path, canonical_json(dict(args)).decode()
+
+
+class WorkState:
+    """A digest of what the files under `roots` say (:func:`meaning`), read again only where a file changed. None: too many files to tell."""
+
+    def __init__(self, *roots: Path | str):
+        self.roots = [str(r) for r in roots]
+        self._known: dict[str, tuple[tuple, str]] = {}
+
+    def _said(self, full: str, rel: str, st: os.stat_result) -> str:
+        key = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        if (had := self._known.get(full)) and had[0] == key:
+            return had[1]
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(MAX_TEXT + 1)
+        if len(data) > MAX_TEXT:
+            said = f"size {st.st_size} {hashlib.sha256(data).hexdigest()}"
+        else:
+            try:
+                data = meaning(rel, data.decode("utf-8")).encode()
+            except UnicodeDecodeError:
+                pass
+            said = hashlib.sha256(data).hexdigest()
+        self._known[full] = (key, said)
+        return said
+
+    def digest(self) -> str | None:
+        rows = []
+        for n, root in enumerate(self.roots):
+            for d, dirs, files in os.walk(root):
+                dirs[:] = sorted(x for x in dirs if x not in _NO_WORK_DIRS)
+                for name in files:
+                    full = os.path.join(d, name)
+                    rel = os.path.relpath(full, root)
+                    if not of_the_work(rel):
+                        continue
+                    if len(rows) >= MAX_FILES:
+                        return None
+                    st = None
+                    try:
+                        st = os.lstat(full)
+                        said = (os.readlink(full) if stat.S_ISLNK(st.st_mode) else
+                                self._said(full, rel, st) if stat.S_ISREG(st.st_mode) else "special")
+                    except OSError as e:                              # unreadable for the run itself, or gone since the listing
+                        said = type(e).__name__
+                    rows.append(f"{n}/{rel}\0{said}\0{st.st_mode & 0o111 if st else 0}")
+        return hashlib.sha256("\n".join(sorted(rows)).encode("utf-8", "surrogateescape")).hexdigest()
+
+
 class LoopDetector:
     def __init__(self, *, window: int = WINDOW, wall_clock_cap_s: float | None = None,
                  clock: Callable[[], float] = time.monotonic):
@@ -66,6 +164,7 @@ class LoopDetector:
         self._pending: list[str] = []
         self._warned: set[str] = set()
         self._changes: set[str] = set()              # the fingerprints seen that change a file
+        self._made: set[tuple] = set()               # what those changes were (change_of), for the whole run
         self._shell_writes: set[str] = set()         # the shell commands seen that write files
         self.suspended: LoopVerdict | None = None
 
@@ -73,7 +172,8 @@ class LoopDetector:
         self.suspended = v
         return v
 
-    def observe_tool_call(self, tool: str, args: Mapping[str, Any]) -> LoopVerdict:
+    def observe_tool_call(self, tool: str, args: Mapping[str, Any], state: str | None = None) -> LoopVerdict:
+        """`state`: the state of the work before the call (WorkState.digest), None where it is not seen."""
         if self.suspended:
             return self.suspended
         wall = self.check_wall_clock()
@@ -81,13 +181,19 @@ class LoopDetector:
             return wall
         fp = fingerprint(tool, args)
         by_tool, by_shell = tool in FILE_CHANGES, tool not in FILE_CHANGES and shell_write(args)
-        if (by_tool and fp not in self._window) or (by_shell and fp not in self._shell_writes):
-            self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
-            self._warned &= self._changes
         if by_tool:
             self._changes.add(fp)
-        elif by_shell:
-            self._shell_writes.add(fp)
+        if state is not None:
+            fp = fp if by_tool else f"{fp}@{state}"
+        else:
+            change = change_of(args) if by_tool else None
+            if (change is not None and change not in self._made) or (by_shell and fp not in self._shell_writes):
+                self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
+                self._warned &= self._changes
+            if change is not None:
+                self._made.add(change)
+            if by_shell:
+                self._shell_writes.add(fp)
         self._window.append(fp)
         n = Counter(self._window)[fp]
         if n >= SUSPEND_AT:

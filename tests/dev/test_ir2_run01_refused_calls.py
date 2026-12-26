@@ -2,18 +2,21 @@
 
 A request the provider refuses (an HTTP error status with its documented error object) generated nothing and settles at zero; so
 does a call that never left this host. Before, each was booked at the reserved maximum: seven overloaded answers used up USD 10,
-and one of them stopped every later paid run of the plane for good. An answer that was LOST stays booked at its maximum, and the
-plane's first two of them no longer stop its next paid run; the owner resolves more with a signed file."""
+and one of them stopped every later paid run of the plane for good. An answer that was LOST stays booked at its maximum and
+stops every further paid call and run of the plane (owner decision 15) until the owner resolves it with a signed file."""
 from __future__ import annotations
 
 import json
 import socket
+import threading
+import urllib.error
+import urllib.request
 from datetime import timedelta
 
 import pytest
 
 from asmh.api import usage as U
-from asmh.core.api import PolicyDenied, ReadView, new_id, provider_refusal, record_digest, thaw
+from asmh.core.api import PolicyDenied, ReadView, cost_nothing, new_id, provider_refusal, record_digest, thaw
 from asmh.sched.api import OwnerOperations
 from asmh.security.gateway import NotSent, PinnedHTTPS, _ticket_bound
 from tests.dev.owner_signing import owner_register, signed_operation
@@ -37,7 +40,7 @@ def one_call(tmp_path, provider, run="r:one"):
 
 @pytest.mark.parametrize("status, kind", [(400, "invalid_request_error"), (401, "authentication_error"), (402, "billing_error"),
                                           (403, "permission_error"), (404, "not_found_error"), (413, "request_too_large"),
-                                          (429, "rate_limit_error"), (500, "api_error"), (529, "overloaded_error")])
+                                          (429, "rate_limit_error"), (529, "overloaded_error")])
 def test_a_request_the_provider_refused_costs_nothing_and_says_so(tmp_path, status, kind):
     answer = refusal(kind, request_id="req_011CSHoEeqs5C35K2UUqR7Fy")
     out, r, acct = one_call(tmp_path, Provider(answer, "application/json", status=status))
@@ -51,10 +54,11 @@ def test_a_request_the_provider_refused_costs_nothing_and_says_so(tmp_path, stat
     ("an answer's usage beside the error", 529, "application/json", refusal(usage={"input_tokens": 1})),
     ("a field the table does not name", 529, "application/json", refusal(cost=1)),
     ("the provider had begun the work", 504, "application/json", refusal("timeout_error")),
+    ("the provider failed, which is no refusal", 500, "application/json", refusal("api_error")),
     ("an error type the table does not name", 500, "application/json", refusal("strange_error")),
     ("a proxy's page", 502, "text/html", b"<html>Bad gateway</html>"),
     ("not the documented shape", 529, "application/json", b'{"error": {"type": "overloaded_error"}}'),
-    ("the type twice", 529, "application/json", b'{"type": "error", "type": "error", "error": {"type": "api_error", "message": ""}}'),
+    ("the type twice", 529, "application/json", b'{"type": "error", "type": "error", "error": {"type": "overloaded_error", "message": ""}}'),
     ("an error object with status 200", 200, "application/json", refusal()),
     ("an error inside a stream", 200, "text/event-stream", b"event: error\ndata: " + refusal() + b"\n\n"),
     ("a stream with an error status", 529, "text/event-stream", COMPLETE_SSE),
@@ -121,16 +125,51 @@ def test_an_overloaded_answer_does_not_stop_the_next_paid_run(tmp_path):
     assert _paid_build(p, tmp_path)({"run_id": NEXT}).paid()
 
 
-def test_two_lost_answers_stay_booked_and_named_and_a_third_stops_the_next_paid_run(tmp_path):
-    p, w, run = world_after([LOST, LOST])
-    assert [r["settlement"]["basis"] for r in records(w, run)] == ["MAXIMUM", "MAXIMUM", "MEASURED"]
-    assert _paid_build(p, tmp_path)({"run_id": NEXT}).paid()
+def test_one_lost_answer_stays_booked_and_named_and_stops_the_next_paid_run(tmp_path):
+    p, w, run = world_after([LOST])
+    assert [r["settlement"]["basis"] for r in records(w, run)] == ["MAXIMUM", "MEASURED"]
+    with pytest.raises(PolicyDenied, match=r"\[ACCOUNTING\].*uncertain.*USAGE_RESOLUTION"):
+        _paid_build(p, tmp_path)({"run_id": NEXT})
     with w.store.read() as u:
         rep = U.run_cost_report(ReadView(u), [run], profiles=p.cp.model_profiles)
-    assert not rep["ok"] and sum("uncertain charge" in x for x in rep["problems"]) >= 2         # every report names them
-    q, _, _ = world_after([LOST] * 3)
-    with pytest.raises(PolicyDenied, match=r"\[ACCOUNTING\].*uncertain.*USAGE_RESOLUTION"):
-        _paid_build(q, tmp_path)({"run_id": NEXT})
+    assert not rep["ok"] and any("uncertain charge" in x for x in rep["problems"])
+
+
+def test_a_run_that_is_already_live_makes_no_further_paid_call_either(tmp_path, monkeypatch):
+    """Causal: the same gateway is asked before the charge, after it, and after the owner's resolution. The hold answers before anything
+    is reserved, claimed or forwarded; no task is leased, and the owner is asked once per charge."""
+    p, w, run = _plane_world()
+    monkeypatch.setattr(p.cp, "_run_admission_port", lambda *a: lambda: None)                   # the data rule has its own tests
+    g = _paid_build(p, tmp_path)({"run_id": NEXT})
+    g.admission()
+    assert p.cp.charge_needs(PRJ) == [] and not p.cp.scheduler(PRJ).hold()
+    forward(w, p.cp.budget, run, [(body(), LOST)])
+    server = g.serve("127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/v1/messages", data=req()), timeout=20)
+        answer = e.value.read()
+    finally:
+        server.shutdown()
+    assert json.loads(answer)["error"]["type"] == "accounting_hold" and cost_nothing(e.value.code, "application/json", answer)
+    assert g.records == []                                                                       # refused before the gateway saw it
+    (need,) = p.cp.charge_needs(PRJ)
+    assert (need["kind"], need["run"], need["problem"]) == ("UNCERTAIN_CHARGE", run, "ERROR") and need["charged_usd"] == need["reserved_usd"] > 0
+    assert p.cp.scheduler(PRJ).hold() and p.cp.charge_needs(new_id("prj")) == []
+    o = Owner(p, w, tmp_path)
+    o.ops.step(PRJ)
+    assert json.loads((o.dir / "questions.json").read_text())["charges"] == [{k: v for k, v in need.items() if k not in ("kind", "action")}]
+    assert ": applied (" in o.sign(usage_record=need["usage_record"], digest=need["digest"], reason="network fault at 14:02")[0]
+    g.admission()
+    assert not p.cp.scheduler(PRJ).hold() and "charges" not in json.loads((o.dir / "questions.json").read_text())
+
+
+def test_a_free_plane_is_never_held():
+    """The scripted model of a development plane costs nothing: its uncertain answers hold nobody."""
+    p, w, run = _plane_world()
+    forward(w, p.cp.budget, run, [(body(), LOST)])
+    assert p.cp.uncertain_charges() == [] == p.cp.charge_needs(PRJ) and not p.cp.scheduler(PRJ).hold()
 
 
 @pytest.mark.parametrize("answer", [(200, "application/json", b'{"type": "message"}'), (200, "text/plain", b"hello")])

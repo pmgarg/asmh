@@ -1,7 +1,8 @@
 """Internal review of phases 0 to 2, two findings about the conversation Pi has with the model.
 
-RUN-08 (CR-0075): edit, test, edit, test ... was suspended as a loop on the fourth test run. A new change to a file is progress:
-the identical calls before it that change no file no longer count. And LLD C12.3's reminder now stands at the start of the next
+RUN-08 (CR-0075, owner decision 16): edit, test, edit, test ... was suspended as a loop on the fourth test run. Identical calls count
+together only while the work is in the same state; blank space, comments, caches, logs and a state the run was in before are no
+progress. And LLD C12.3's reminder now stands at the start of the next
 model turn, not in tool output, and stays there in every later request.
 RUN-04: the pinned route's reasoning effort is sent, and thinking is asked for with a summary (Pi drops a thinking block with
 empty text when it sends the conversation again)."""
@@ -12,7 +13,7 @@ import pytest
 
 from asmh.adapters.sdk import LaunchRefused
 from asmh.adapters.pi.adapter import PiAdapter
-from asmh.context.api import LoopDetector, RunLoopMonitor
+from asmh.context.api import LoopDetector, RunLoopMonitor, WorkState
 from tests.dev.test_pi_adapter import PI_LIMITS, Env, pi_image  # noqa: F401 - the fixture
 
 TEST = ("shell", {"command": "python -m pytest -q"})
@@ -83,6 +84,107 @@ def test_a_shell_command_given_before_is_no_progress():
     for quiet in ("python -m pytest -q 2>&1", "python -m pytest -q > /dev/null", "grep -rn 'a -> b' src", "ls -i", "test 3 -gt 2"):
         d = LoopDetector()                            # these write nothing
         assert run(d, TEST, TEST, TEST, shell(quiet), TEST)[-1] == "SUSPEND", quiet
+
+
+class Work:
+    """The runtime's side: the files of a real folder decide."""
+
+    def __init__(self, root):
+        self.root, self.d, self.state = root, LoopDetector(), WorkState(root)
+        self.write("app.py", "def total(a, b):\n    return a\n")
+
+    def write(self, rel, text):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    def test(self):
+        return self.d.observe_tool_call(*TEST, self.state.digest()).action
+
+
+LOOP = ["CONTINUE", "CONTINUE", "WARN", "SUSPEND"]
+
+
+def test_every_new_state_of_the_work_is_progress(tmp_path):
+    w = Work(tmp_path)
+    for n in range(10):
+        w.write("app.py", f"def total(a, b):\n    return a + b + {n}\n")
+        assert w.test() == "CONTINUE"
+        w.write(f"tests/test_{n}.py", "assert 1\n")
+        assert w.test() == "CONTINUE"
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("app.py", "def total(a, b):\n    return a  # attempt {n}\n"), ("app.py", "# try {n}\ndef total(a, b):\n\n    return a{pad}\n"),
+    ("app.py", "def total(a,{pad} b):\n    return a\n"), ("src/app.ts", "let a = 1; // try {n}\n/* {n} */"), ("NOTES.md", "attempt {n}\n"),
+    ("test.log", "{n}"), ("tmp/x.py", "x = {n}"), (".pytest_cache/v", "{n}"), ("__pycache__/app.pyc", "{n}")])
+def test_a_trivial_change_between_identical_calls_does_not_hide_the_loop(tmp_path, rel, text):
+    w, got = Work(tmp_path), []
+    for n in range(5):
+        w.write(rel, text.format(n=n, pad=" " * n))
+        got.append(w.test())
+    assert got[1:] == LOOP or got[:4] == LOOP, got                       # the first writing of a new file is a new state
+
+
+def test_the_same_change_by_a_shell_command_or_an_edit_is_seen_the_same(tmp_path):
+    """Whatever made it: what the files say decides, so a command that says it writes and writes nothing hides no loop."""
+    w = Work(tmp_path)
+    got = []
+    for n in range(4):
+        w.d.observe_tool_call("shell", {"command": f"echo {n} > /dev/shm/x{n}"}, w.state.digest())
+        got.append(w.test())
+    assert got == LOOP
+
+
+def test_going_back_and_forth_between_states_is_a_loop(tmp_path):
+    w, got = Work(tmp_path), []
+    for n in range(8):
+        w.write("app.py", f"def total(a, b):\n    return {'ab'[n % 2]}\n")
+        w.d.observe_tool_call("edit", {"path": "app.py", "edits": [[2, 2, f"    return {n}"]]}, w.state.digest())      # each call worded anew
+        got.append(w.test())
+    assert got == ["CONTINUE"] * 4 + ["WARN"] * 2 + ["SUSPEND"] * 2
+
+
+def test_an_indentation_a_value_or_a_mode_is_a_change(tmp_path):
+    w = Work(tmp_path)
+    seen = [w.state.digest()]
+    for text in ("def total(a, b):\n  return a\n", "def total(a, b):\n  return 'a # 1'\n", "def total(a, b):\n  return 'a # 2'\n"):
+        w.write("app.py", text)
+        seen.append(w.state.digest())
+    (tmp_path / "app.py").chmod(0o755)
+    seen.append(w.state.digest())
+    (tmp_path / "gone").symlink_to("app.py")
+    seen.append(w.state.digest())
+    assert len(set(seen)) == len(seen)
+    (tmp_path / "gone").unlink()
+    assert w.state.digest() == seen[-2]
+
+
+@pytest.mark.parametrize("trivial", [
+    lambda n: ("edit_file", {"path": "a.py", "old": "x = 1", "new": "x = 1" + " " * (n + 1)}),
+    lambda n: ("edit_file", {"path": "a.py", "old": "x = 1", "new": f"x = 1  # attempt {n}"}),
+    lambda n: ("write_file", {"path": "a.py", "content": f"x = 1\n# attempt {n}\n"}),
+    lambda n: ("write_file", {"path": "notes.md", "content": f"attempt {n}"}),
+    lambda n: ("write_file", {"path": "run.log", "content": f"line {n}"}),
+    lambda n: ("write_file", {"path": f"tmp/x{n}.py", "content": "x"})])
+def test_the_control_plane_is_not_misled_by_a_trivial_change_either(trivial):
+    m = RunLoopMonitor(SimpleNamespace())
+    ask = lambda tool, params: m.verdict(run_id="run_1", tool=tool, params=params).action               # noqa: E731
+    got = [ask(*c) for n in range(5) for c in (trivial(n), TEST)][1::2]
+    assert got[-1] == "SUSPEND", got
+
+
+def test_the_control_plane_knows_the_changes_of_the_whole_run():
+    """Going back and forth with many other calls between: the changes have left the window of twenty calls, not the memory."""
+    m = RunLoopMonitor(SimpleNamespace())
+    ask = lambda tool, params: m.verdict(run_id="run_1", tool=tool, params=params).action               # noqa: E731
+    for k in range(2):
+        for n in (0, 1):
+            assert ask(*edit(n, "edit_file")) == "CONTINUE"
+            for i in range(20):
+                assert ask("search", {"pattern": f"{k}{n}{i}"}) == "CONTINUE"
+    assert [ask(*c) for c in (TEST, edit(0, "edit_file"), TEST, edit(1, "edit_file"), TEST, TEST)][::2][-1] == "WARN"
+    assert ask(*TEST) == "SUSPEND"
 
 
 def test_a_warning_can_be_given_again_after_progress():
