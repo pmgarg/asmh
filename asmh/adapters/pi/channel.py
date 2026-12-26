@@ -173,6 +173,15 @@ def _error_type(text: str) -> str | None:
     return kind[:80] if isinstance(kind, str) else None
 
 
+def _error_message(text: str) -> str:
+    """What the refusal says, for the run's failure detail: the gateway names its reason only here."""
+    try:
+        said = json.loads(text)["error"]["message"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return ""
+    return " ".join(said.split())[:300] if isinstance(said, str) else ""
+
+
 class ModelTap:
     """Observes one model connection (HTTP/1.1, Anthropic Messages streaming) without changing a byte, and reports
     one model call per response: start (first request byte), end (response complete), model, the usage split
@@ -293,9 +302,11 @@ class ModelTap:
                 opened[ev["index"]][1].append(str((ev.get("delta") or {}).get("partial_json") or ""))
             elif ev.get("type") == "error":
                 call["error"] = (ev.get("error") or {}).get("type", "error")
+                call["error_message"] = _error_message(json.dumps(ev))
         call["tools"] = {tid: _is_object("".join(parts)) for tid, parts in opened.values()}
         if self._status >= 400 and not call["error"]:
             call["error"] = _error_type(text) or f"http_{self._status}"
+            call["error_message"] = _error_message(text)
         elif call["model"] is not None and not call["error"] and not call["stop_reason"]:
             call["error"] = INCOMPLETE_ANSWER             # the stream ended before the answer did
         self._state, self._body, self._req_open = "head", b"", False

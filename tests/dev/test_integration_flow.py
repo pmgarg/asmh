@@ -3891,7 +3891,7 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
     assert [(d.kind, d.outcome) for d in op.log] == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * len(reqs)
                                                     + [("SPEC", "GRANT")] * len(reqs) + [("REVIEW", "GRANT")] * 2
                                                     + [("TEST_REVIEW", "DENY")] * len(reviews))
-    assert len(reqs) == 7 and len(reviews) == 2
+    assert len(reqs) == 7 and len(reviews) == 3      # one protected test per critical criterion (E2E-04)
     assert all(d.checks.get("vacuity_verified", "").startswith("NOT_RUN") for d in op.log if d.kind == "TEST_REVIEW")
     assert {t.state for t in p.tasks()} == {"VERIFYING"}
     specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
