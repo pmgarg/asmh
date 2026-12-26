@@ -9,8 +9,12 @@ Checks (owner conditions 3, 4, 5; A's reading in governance/change-requests/CR-0
 * ``operation`` - the body names an operation of the obligation's interfaces: an HTTP path (its fixed prefix before the
   first ``{``), a CLI command word, or a function name, as a string literal or identifier.
 * ``values`` - every explicit value of the criterion (C's CR-0021 facet extractor supplies them; numbers, quoted strings,
-  status codes, setting names) appears in the body, its launch settings or its disk expectation. Not checked (``ok``
-  None) when no values are supplied; A decides what that means.
+  status codes, setting names) reaches an assertion on the candidate's answer, or is in the launch settings or the disk
+  expectation. The way is followed in the parsed tree (:class:`_Flow`): through names, tables of cases, parametrised
+  arguments, fixtures and same-module helpers. A comment, a docstring, a name, an unused literal or a literal compared
+  with another literal is not one; a value that is only sent to the candidate counts for a path and an HTTP method (the
+  request whose answer is asserted), never for an expected value. A path with a placeholder ("/notes/<id>") is matched by
+  its fixed parts. Not checked (``ok`` None) when no values are supplied; A decides what that means.
 * ``negative_case`` - for a criterion whose polarity is a refusal, error or limit, the body asserts an error: a 4xx/5xx
   status number compared in an assertion, ``pytest.raises``, or an ``HTTPError`` handled. Not applicable otherwise.
 * ``route`` - the capability register accepts this test for the obligation (capabilities.route_problem_for_test).
@@ -44,7 +48,7 @@ from typing import Any, Iterable, Mapping
 from asmh.core.api import bytes_digest
 from asmh.core.api import workdirs
 
-ANALYSIS_VERSION = "cr0024-test-analysis/4"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity
+ANALYSIS_VERSION = "cr0024-test-analysis/5"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity; /5 E2E-01
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -212,7 +216,7 @@ def _checks(fn: ast.AST, helpers: Mapping[str, ast.AST] | None = None, bound: Ma
             name = f.id if isinstance(f, ast.Name) else f.attr if (
                 isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls")) else ""
             h = helpers.get(name)
-            if h is not None and name not in _seen:
+            if h is not None and name not in _seen and len(_seen) < 8:       # deeper calls are not followed (fail closed)
                 out += _checks(h, helpers, _bind(h, x, b), _seen | {name})
     return out
 
@@ -349,28 +353,445 @@ def _negative(tree: ast.Module) -> bool:
     return False
 
 
+# ---------------------------------------------------------------- the values that reach an assertion (E2E-01, E2E-02)
+_PURE_MODULES = frozenset({"json", "math", "decimal", "datetime", "re", "string", "itertools", "functools", "operator", "collections",
+                           "statistics", "fractions", "copy", "ast", "csv", "base64", "binascii", "hashlib", "hmac", "uuid", "textwrap",
+                           "html", "urllib.parse", "pytest", "unittest", "typing", "random", "http", "struct", "calendar",
+                           "zoneinfo", "types", "dataclasses", "enum", "contextlib"})
+_FILE_MODULES = frozenset({"os", "pathlib", "tarfile", "zipfile", "shutil", "glob", "io"})      # what they name is what is observed
+_READS = frozenset({"get", "keys", "items", "values", "strip", "lstrip", "rstrip", "split", "rsplit", "splitlines", "startswith",
+                    "endswith", "lower", "upper", "casefold", "count", "index", "find", "replace", "decode", "encode", "format", "join",
+                    "read", "json", "getheader", "get_all", "pop", "copy", "group", "groups", "partition", "rpartition", "isdigit",
+                    "get_content_type", "info", "getcode", "removeprefix", "removesuffix", "title", "text"})
+_ADDS = frozenset({"append", "add", "update", "extend", "insert", "setdefault"})
+_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
+_UNKNOWN = "\x00"                                                   # the part of a string that is known only at run time
+
+
+class _Scope:
+    """The names of one function call (or of the module): name -> [(expression, index path, scope it is read in, mode)]."""
+
+    def __init__(self, node: ast.AST | None, parent: "_Scope | None", depth: int = 0):
+        self.parent, self.depth, self.defs, self.caught = parent, depth, {}, set()
+        if node is not None:
+            self._collect(node)
+
+    def add(self, name: str, expr: ast.AST, idx: tuple = (), scope: "_Scope | None" = None, mode: str = "") -> None:
+        self.defs.setdefault(name, []).append((expr, idx, scope or self, mode))
+
+    def bind(self, target: ast.AST, expr: ast.AST, idx: tuple = (), scope: "_Scope | None" = None) -> None:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for n, t in enumerate(target.elts):
+                star = isinstance(t, ast.Starred)
+                self.bind(t.value if star else t, expr, idx if star else (*idx, n), scope)
+        elif isinstance(target, ast.Name):
+            self.add(target.id, expr, idx, scope)
+        elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id in ("self", "cls"):
+            self.add(f".{target.attr}", expr, idx, scope)
+        elif isinstance(target, (ast.Subscript, ast.Attribute)):          # expected["f"] = 212.0
+            base = target.value
+            while isinstance(base, (ast.Subscript, ast.Attribute)):
+                base = base.value
+            if isinstance(base, ast.Name):
+                self.add(base.id, expr, idx, scope)
+                if isinstance(target, ast.Subscript):
+                    self.add(base.id, target.slice, (), scope)
+
+    def _collect(self, node: ast.AST) -> None:
+        for x in _own_nodes(node):
+            if isinstance(x, ast.Assign):
+                for t in x.targets:
+                    self.bind(t, x.value)
+            elif isinstance(x, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and x.value is not None:
+                self.bind(x.target, x.value)
+            elif isinstance(x, (ast.For, ast.AsyncFor, ast.comprehension)):
+                self.bind(x.target, x.iter, (None,))                      # None: any element of the iterable
+            elif isinstance(x, ast.withitem) and x.optional_vars is not None:
+                self.bind(x.optional_vars, x.context_expr)
+            elif isinstance(x, (ast.With, ast.AsyncWith)):                # with raises(...) as e: <the call>
+                for i in x.items:
+                    if isinstance(i.optional_vars, ast.Name) and isinstance(i.context_expr, ast.Call) \
+                            and _call_name(i.context_expr.func).startswith(("raises", "assertRaises")):
+                        for e in _calls_in(x.body):
+                            self.add(i.optional_vars.id, e)
+            elif isinstance(x, ast.Try):
+                for h in x.handlers:
+                    if h.name:
+                        self.caught.add(h.name)                           # what the call raised: an observation of it
+                        for e in _calls_in(x.body):
+                            self.add(h.name, e)
+            elif isinstance(x, ast.Expr) and isinstance(x.value, ast.Call) and isinstance(x.value.func, ast.Attribute):
+                base = x.value.func.value
+                if isinstance(base, ast.Name):                            # seen.append(v); conn.request("GET", "/notes")
+                    for a in [*x.value.args, *(k.value for k in x.value.keywords)]:
+                        self.add(base.id, a, mode="" if x.value.func.attr in _ADDS else "sent")
+
+    def find(self, name: str) -> tuple["_Scope", list] | None:
+        s: _Scope | None = self
+        while s is not None:
+            if name in s.defs or name in s.caught:
+                return s, s.defs.get(name, [])
+            s = s.parent
+        return None
+
+
+def _own_nodes(node: ast.AST) -> Iterable[ast.AST]:
+    """The nodes of a function (or module) body without those of the functions and classes defined in it."""
+    todo = list(ast.iter_child_nodes(node))
+    while todo:
+        x = todo.pop()
+        yield x
+        if not isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            todo += list(ast.iter_child_nodes(x))
+
+
+def _calls_in(body: Iterable[ast.AST]) -> list[ast.Call]:
+    return [x for st in body for x in ast.walk(st) if isinstance(x, ast.Call)]
+
+
+class _Flow:
+    """Follows every assertion of a test file back to what it is made of. ``observed``: the literals the asserted
+    expressions compare with the candidate's answer; ``sent``: those that only went into the calls whose answer they
+    assert. An asserted part that depends on no answer at all (``212.0 == x`` with ``x = 212.0``) gives nothing."""
+    BUDGET = 60000                                                         # steps; when they are spent, values are not found
+
+    def __init__(self, tree: ast.Module, negated_ok: bool):
+        self.tree, self.negated_ok, self.steps = tree, negated_ok, 0
+        self.helpers, self.module = _helpers(tree), _Scope(tree, None)
+        self.imports: dict[str, str] = {}
+        self.scopes: list[_Scope] = []
+        for x in ast.walk(tree):
+            if isinstance(x, ast.Import):
+                self.imports.update({a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0] for a in x.names})
+            elif isinstance(x, ast.ImportFrom):
+                self.imports.update({a.asname or a.name: f"{x.module or ''}.{a.name}" for a in x.names})
+        self.observed: set[Any] = set()
+        self.sent: set[Any] = set()
+        for cls in [None, *(n for n in tree.body if isinstance(n, ast.ClassDef))]:
+            base = self.module if cls is None else _Scope(None, self.module)
+            if cls is not None:
+                own = _Scope(cls, None)
+                base.defs.update({f".{k}": [(e, i, self.module, m) for e, i, _s, m in v] for k, v in own.defs.items()})
+                for f in cls.body:
+                    if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and not f.name.startswith("test"):
+                        for k, v in _Scope(f, base).defs.items():          # self.base = ... in setUp
+                            if k.startswith("."):
+                                base.defs.setdefault(k, []).extend(v)
+            for f in (tree if cls is None else cls).body:
+                if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and f.name.startswith("test"):
+                    sc = _Scope(f, base)
+                    self._parameters(f, sc, cls)
+                    self._assertions(f, sc, frozenset())
+
+    # ---- names a test gets from outside its body
+    def _parameters(self, f: ast.AST, sc: _Scope, cls: ast.AST | None) -> None:
+        for d in [*f.decorator_list, *(cls.decorator_list if cls is not None else ())]:
+            if isinstance(d, ast.Call) and _call_name(d.func) == "parametrize" and len(d.args) >= 2:
+                n = d.args[0]
+                names = [x.strip() for x in n.value.split(",")] if isinstance(n, ast.Constant) and isinstance(n.value, str) else \
+                    [x.value for x in getattr(n, "elts", ()) if isinstance(x, ast.Constant)]
+                for k, name in enumerate(names):
+                    sc.add(str(name), d.args[1], (None,) if len(names) == 1 else (None, k), self.module)
+        for a in f.args.posonlyargs + f.args.args + f.args.kwonlyargs:
+            h = self.helpers.get(a.arg)
+            if h is not None and a.arg not in sc.defs:                     # a fixture of the same module
+                for e in self._returns(h):
+                    self.scopes.append(_Scope(h, self.module, 1))
+                    sc.add(a.arg, e, (), self.scopes[-1])
+
+    @staticmethod
+    def _returns(h: ast.AST) -> list[ast.AST]:
+        return [x.value for x in _own_nodes(h) if isinstance(x, (ast.Return, ast.Yield)) and x.value is not None]
+
+    def _call_scope(self, h: ast.AST, call: ast.Call, sc: _Scope) -> _Scope:
+        """The scope of one call of a same-module helper: its body's names, its parameters bound to the call's arguments."""
+        self.steps += 20
+        inner = _Scope(h, self.module, sc.depth + 1)
+        self.scopes.append(inner)                                           # kept: ``seen`` names scopes by id
+        s: _Scope | None = sc                                               # self.x is the same object's in the helper
+        while s is not None:
+            for k, v in s.defs.items():
+                if k.startswith("."):
+                    inner.defs.setdefault(k, v)
+            s = s.parent
+        a = h.args
+        params = [x.arg for x in a.posonlyargs + a.args]
+        if params and params[0] in ("self", "cls") and isinstance(call.func, ast.Attribute):
+            params = params[1:]
+        given = {**dict(zip(params, call.args)), **{k.arg: k.value for k in call.keywords if k.arg}}
+        defaults = {**dict(zip(params[len(params) - len(a.defaults):] if a.defaults else [], a.defaults)),
+                    **{x.arg: d for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None}}
+        for name in {*params, *(x.arg for x in a.kwonlyargs)}:
+            if name in given:
+                inner.add(name, given[name], (), sc)
+            elif name in defaults:
+                inner.add(name, defaults[name], (), self.module)
+        rest = [*call.args[len(params):], *(k.value for k in call.keywords if k.arg and k.arg not in params)]
+        for extra in (a.vararg, a.kwarg):
+            for e in rest if extra is not None else ():
+                inner.add(extra.arg, e, (), sc)
+        return inner
+
+    def _helper(self, call: ast.Call) -> ast.AST | None:
+        f = call.func
+        own = isinstance(f, ast.Name) or isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls")
+        return self.helpers.get(_call_name(f)) if own else None
+
+    # ---- assertions
+    def _assertions(self, fn: ast.AST, sc: _Scope, seen: frozenset) -> None:
+        for x in _own_nodes(fn) if self.steps <= self.BUDGET else ():
+            if isinstance(x, ast.Assert):
+                self._check(x.test, sc, True)
+            elif isinstance(x, ast.If) and any(
+                    isinstance(y, ast.Call) and _call_name(y.func) == "fail" or isinstance(y, ast.Raise) and y.exc is not None
+                    and "AssertionError" in ast.unparse(y.exc) for st in x.body for y in ast.walk(st)):
+                self._check(x.test, sc, False)
+            elif isinstance(x, (ast.With, ast.AsyncWith)):
+                for i in x.items:
+                    if isinstance(i.context_expr, ast.Call) and _call_name(i.context_expr.func).startswith(("raises", "assertRaises")):
+                        self._commit([(i.context_expr, "")] + [(e, "sent") for e in _calls_in(x.body)], sc, True)
+            elif isinstance(x, ast.Call):
+                name, h = _call_name(x.func), self._helper(x)
+                if h is not None and name not in seen and len(seen) < 8:
+                    self._assertions(h, self._call_scope(h, x, sc), seen | {name})
+                elif name.startswith("assert") and isinstance(x.func, ast.Attribute) and h is None:
+                    one = name in ("assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone")
+                    args = x.args[:1] if one else x.args[:2]                # the rest is the message
+                    if one:
+                        self._check(args[0], sc, name == "assertTrue") if args else None
+                    elif not name.startswith("assertNot") or self.negated_ok:
+                        self._commit([(a, "") for a in args], sc)
+
+    def _check(self, e: ast.AST, sc: _Scope, holds: bool) -> None:
+        """One asserted condition, part by part: ``holds`` False when the test fails if it is true."""
+        if isinstance(e, ast.BoolOp):
+            for v in e.values:
+                self._check(v, sc, holds)
+        elif isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.Not):
+            self._check(e.operand, sc, not holds)
+        else:
+            differs = isinstance(e, ast.Compare) and all(isinstance(o, (ast.NotEq, ast.NotIn, ast.IsNot)) for o in e.ops)
+            if differs is not holds or self.negated_ok or isinstance(e, ast.Compare) and not any(
+                    isinstance(o, (ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Is, ast.IsNot)) for o in e.ops):
+                self._commit([(e, "")], sc)                                 # "is not 212.0" does not assert 212.0
+
+    def _commit(self, parts: Iterable[tuple[ast.AST, str]], sc: _Scope, answered: bool = False) -> None:
+        self.answered, self.got, self.seen = answered, {"": set(), "sent": set()}, set()
+        for e, mode in parts:
+            self._follow(e, sc, (), mode)
+        if self.answered:
+            self.observed |= self.got[""]
+            self.sent |= self.got["sent"]
+
+    # ---- the flow
+    def _root(self, f: ast.AST) -> str:
+        """The imported thing a call's function belongs to ("urllib.request.urlopen"), or ""."""
+        names = []
+        while isinstance(f, ast.Attribute):
+            names.append(f.attr)
+            f = f.value
+        if isinstance(f, ast.Name) and f.id in self.imports:
+            return ".".join([self.imports[f.id], *reversed(names)])
+        return ""
+
+    def _text(self, e: ast.AST, sc: _Scope, deep: int = 0) -> str | None:
+        """A string expression as text with ``_UNKNOWN`` for what only the run knows: f"/notes/{note['id']}"."""
+        if isinstance(e, ast.Constant):
+            return e.value if isinstance(e.value, str) else e.value.decode("utf-8", "replace") if isinstance(e.value, bytes) else str(e.value)
+        if isinstance(e, ast.JoinedStr):
+            return "".join(self._text(v.value if isinstance(v, ast.FormattedValue) else v, sc, deep + 1) or _UNKNOWN for v in e.values)
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+            left, right = self._text(e.left, sc, deep + 1), self._text(e.right, sc, deep + 1)
+            return None if left is None and right is None else (left or _UNKNOWN) + (right or _UNKNOWN)
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mod) and isinstance(e.left, ast.Constant) and isinstance(e.left.value, str):
+            return re.sub(r"%[\w.]", _UNKNOWN, e.left.value)
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "format" and \
+                isinstance(e.func.value, ast.Constant):
+            return re.sub(r"\{[^{}]*\}", _UNKNOWN, str(e.func.value.value))
+        if isinstance(e, ast.Name) and deep < 8:
+            hit = sc.find(e.id)
+            if hit is not None and len(hit[1]) == 1 and not hit[1][0][1]:
+                return self._text(hit[1][0][0], hit[1][0][2], deep + 1)
+        return None
+
+    def _emit(self, v: Any, mode: str) -> None:
+        self.got[mode].add(v if isinstance(v, (str, int, float, bool)) or v is None else str(v))
+
+    def _follow(self, e: ast.AST, sc: _Scope, idx: tuple, mode: str) -> None:
+        key = (id(e), id(sc), idx, mode)
+        self.steps += 1
+        if key in self.seen or self.steps > self.BUDGET or sc.depth > 8:
+            return
+        self.seen.add(key)
+        go = lambda x, m=mode, i=(): self._follow(x, sc, i, m)                                       # noqa: E731
+        if isinstance(e, ast.Constant):
+            self._emit(e.value.decode("utf-8", "replace") if isinstance(e.value, bytes) else e.value, mode)
+        elif isinstance(e, ast.Name):
+            hit = sc.find(e.id)
+            if hit is not None:
+                self.answered |= e.id in hit[0].caught
+                for x, i, s, m in hit[1]:
+                    self._follow(x, s, (*i, *idx), m or mode)
+            elif e.id in self.imports:
+                self.answered |= self._candidate(self.imports[e.id])
+            elif e.id not in self.helpers and e.id not in _BUILTINS and e.id not in ("self", "cls"):
+                self.answered = True                                        # a fixture of the runner (capsys, tmp_path)
+        elif isinstance(e, (ast.Tuple, ast.List, ast.Set)):
+            if idx and idx[0] is not None and idx[0] < len(e.elts) and not any(isinstance(x, ast.Starred) for x in e.elts):
+                go(e.elts[idx[0]], i=idx[1:])
+            else:
+                for x in e.elts:
+                    go(x, i=idx[1:])
+        elif isinstance(e, ast.Dict):
+            for x in [*e.keys, *e.values]:
+                if x is not None:
+                    go(x)
+        elif isinstance(e, (ast.JoinedStr, ast.BinOp)):
+            text = self._text(e, sc)
+            if text is not None:
+                self._emit(text, mode)
+            for x in ast.iter_child_nodes(e):
+                go(x.value if isinstance(x, ast.FormattedValue) else x)
+        elif isinstance(e, ast.Attribute):
+            status = _bind_value(e, {})
+            if status is not None:
+                self._emit(status, mode)                                    # HTTPStatus.NOT_FOUND
+            elif isinstance(e.value, ast.Name) and e.value.id in ("self", "cls"):
+                hit = sc.find(f".{e.attr}")
+                for x, i, s, m in hit[1] if hit is not None else ():
+                    self._follow(x, s, (*i, *idx), m or mode)
+            else:
+                go(e.value)
+        elif isinstance(e, ast.Subscript):
+            go(e.value)
+            if not (isinstance(e.slice, ast.Constant) and isinstance(e.slice.value, int)):
+                go(e.slice)                                                 # b["f"]: the key is part of what is read
+        elif isinstance(e, ast.Call):
+            self._follow_call(e, sc, idx, mode)
+        elif isinstance(e, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            go(e.elt, i=idx[1:])
+            for g in e.generators:
+                for x in g.ifs:
+                    go(x)
+        else:
+            for x in ast.iter_child_nodes(e):
+                go(x)
+
+    def _candidate(self, root: str) -> bool:
+        import sys
+        return bool(root) and root.split(".")[0] not in sys.stdlib_module_names and root.split(".")[0] not in ("pytest", "hypothesis")
+
+    def _follow_call(self, e: ast.Call, sc: _Scope, idx: tuple, mode: str) -> None:
+        go = lambda x, m: self._follow(x, sc, (), m)                                                 # noqa: E731
+        h, name, root = self._helper(e), _call_name(e.func), self._root(e.func)
+        kws = [(k.arg, k.value) for k in e.keywords]
+        if h is not None and (sc.depth >= 8 or self.steps > self.BUDGET):
+            return
+        if h is not None:                                                   # a helper of the test: what it returns
+            inner = self._call_scope(h, e, sc)
+            for x in self._returns(h):
+                self._follow(x, inner, idx, mode)
+            return
+        args_mode = mode
+        if root:
+            pure = any(root == m or root.startswith(m + ".") for m in _PURE_MODULES) and not root.startswith(("http.client", "http.server"))
+            if not pure:
+                self.answered = True                                        # a request, a process, a file, the clock, the candidate
+                args_mode = mode if root.split(".")[0] in _FILE_MODULES else "sent"
+        elif isinstance(e.func, ast.Attribute):
+            first = self._text(e.args[0], sc) if e.args else None
+            if name not in _READS or name == "get" and first is not None and "/" in first:
+                before, self.answered = self.answered, False                # svc.add(2, 3), client.get("/notes")
+                go(e.func.value, mode)
+                args_mode = "sent" if self.answered else mode
+                self.answered = self.answered or before
+            else:
+                go(e.func.value, mode)
+        elif isinstance(e.func, ast.Name) and sc.find(e.func.id) is not None:
+            go(e.func, mode)
+        elif name == "open":
+            self.answered = True
+        if args_mode == "sent":
+            method = next((v for k, v in kws if k == "method"), None)
+            if name in _VERBS:
+                self._emit(name.upper(), "sent")
+            elif name in ("urlopen", "Request") and method is None and e.args and self._text(e.args[0], sc) is not None:
+                has_body = len(e.args) > 1 or any(k == "data" for k, _v in kws)
+                self._emit("POST" if has_body else "GET", "sent")
+        for a in e.args:
+            go(a.value if isinstance(a, ast.Starred) else a, args_mode)
+        for k, v in kws:
+            if name == "timeout" or k == "timeout":
+                go(v, mode)                                                 # the call fails when the answer takes longer
+            elif not (name == "approx" or k in ("id", "ids", "msg", "ndigits")):
+                go(v, args_mode)
+                if name == "dict" and k:
+                    self._emit(k, args_mode)
+
+
+_BUILTINS = frozenset(dir(__import__("builtins")))
 _NUM = re.compile(r"-?\d+(?:[.,_]\d+)*")
+_UNIT_FACTORS = {"ms": (1, 0.001), "s": (1, 1000), "min": (1, 60, 60000), "h": (1, 60, 3600), "days": (1, 24, 86400),
+                 "kb": (1, 1000, 1024), "mb": (1, 1000 ** 2, 1024 ** 2), "gb": (1, 1000 ** 3, 1024 ** 3), "%": (1, 0.01)}
+_SEGMENT = re.compile(r"<[A-Za-z_][\w .-]*>|\{[A-Za-z_]\w*\}|(?<=/):[A-Za-z_]\w*")
 
 
-def _value_present(v: str, raw: str, tree: ast.Module) -> bool:
-    """An explicit criterion value is in the test if its text is (case-insensitive, without surrounding quotes), or
-    every number in it is a numeric literal of the test (``10_000`` and ``10000.0`` carry "10,000" and "10000")."""
+def _numbers(literals: Iterable[Any]) -> set[float]:
+    """The numbers of a set of literals: the numeric ones, and those written in a string ("212.0" in '{"f": 212.0}')."""
+    out = set()
+    for v in literals:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out.add(float(v))
+        elif isinstance(v, str):
+            out |= {float(m.replace("_", "")) for m in re.findall(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w]|\.\d)", v)}
+    return out
+
+
+def _json_carried(v: Any, flow: _Flow) -> bool:
+    if isinstance(v, dict):
+        return all(_value_present(str(k), flow) and _json_carried(x, flow) for k, x in v.items())
+    if isinstance(v, list):
+        return all(_json_carried(x, flow) for x in v)
+    return v is None or isinstance(v, bool) or _value_present(str(v), flow)     # ``assert b["ok"]`` states true
+
+
+def _value_present(v: str, flow: _Flow, extra: str = "", settings: Iterable[str] = ()) -> bool:
+    """Whether an explicit criterion value reaches an assertion of the test: as a literal of what is compared with the
+    answer (case-insensitive text, or an equal number: ``10_000`` and ``10000.0`` carry "10,000", 0.2 seconds "200 ms");
+    a path or an HTTP method also as the request whose answer is asserted; or in the launch settings or the disk
+    expectation (``extra``). A JSON body key by key."""
+    import json as _json
     t = v.strip().strip("'\"")
-    if not t:
+    if not t or t.lower() in extra.lower() and extra:
         return True
-    if t.lower() in raw.lower():
+    if t.startswith("$") and t[1:] in {*settings, *(x for x in flow.observed | flow.sent if isinstance(x, str))}:
         return True
-    nums = [n for n in _NUM.findall(t)]
-    if not nums:
-        return False
-    have = {float(x.value) for x in ast.walk(tree) if isinstance(x, ast.Constant)
-            and isinstance(x.value, (int, float)) and not isinstance(x.value, bool)}
-    have |= {float(m.replace("_", "")) for x in ast.walk(tree) if isinstance(x, ast.Constant)
-             and isinstance(x.value, str) for m in re.findall(r"-?\d+(?:\.\d+)?", x.value)}
-    try:
-        return all(float(n.replace(",", "").replace("_", "")) in have for n in nums)
-    except ValueError:
-        return False
+    if t[:1] in "{[":
+        try:
+            return _json_carried(_json.loads(t), flow)
+        except ValueError:
+            pass
+    called = re.fullmatch(r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?:\s+(/\S*))?", t)
+    texts = [x for x in flow.observed if isinstance(x, str)]
+    if called or t.startswith("/"):
+        texts += [x for x in flow.sent if isinstance(x, str)]
+        path = (called.group(2) if called else t) or ""
+        pattern, pos = "", 0
+        for m in _SEGMENT.finditer(path):
+            pattern += re.escape(path[pos:m.start()]) + r"[^/\s?#]+"
+            pos = m.end()
+        pattern += re.escape(path[pos:].rstrip("/") if len(path) > 1 else path[pos:])
+        return (not called or called.group(1) in texts) and (
+            not path or any(re.search(pattern + r"/?(?![\w/-])", x, re.IGNORECASE) for x in texts))
+    unit = re.fullmatch(r"(-?\d+(?:[.,_]\d+)*)(?:\s*([A-Za-z%]+))?", t)
+    if unit:
+        n = float(unit.group(1).replace(",", "").replace("_", ""))
+        have = _numbers(flow.observed)
+        return any(abs(n * f - h) < 1e-9 for f in _UNIT_FACTORS.get((unit.group(2) or "").lower(), (1,)) for h in have)
+    if any(t.lower() in x.lower() for x in texts):
+        return True
+    nums = _NUM.findall(t)
+    return bool(nums) and all(float(x.replace(",", "").replace("_", "")) in _numbers(flow.observed) for x in nums)
 
 
 def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapping | None = None, *,
@@ -406,9 +827,12 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
         extra = " ".join(str(v) for v in (dict((record.get("launch") or {}).get("settings") or {})).values())
         extra += " " + " ".join(str(g) for c in ("created", "changed", "removed")
                                 for g in ((record.get("disk") or {}).get(c) or []))
-        hay = body.decode("utf-8", "replace") + "\n" + extra
-        miss = [str(v) for v in values if not _value_present(str(v), hay, tree)]
-        checks["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}" if miss else ""}
+        then = str((dict(criteria_texts or {}).get(record.get("criterion")) or {}).get("then") or "")
+        flow = _Flow(tree, bool(re.search(r"\b(?:no|not|never|none|nothing|without|other than|different|\w+n['’]t)\b", then, re.I)))
+        names = [str(k) for k in ((record.get("launch") or {}).get("settings") or {})]
+        miss = [str(v) for v in values if not _value_present(str(v), flow, extra, names)]
+        checks["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}: assert each of them on the "
+                            "candidate's answer (a comment or an unused literal does not count)" if miss else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
         neg = _negative(tree)
         checks["negative_case"] = {"ok": neg, "detail": "" if neg else
