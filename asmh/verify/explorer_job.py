@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import ValidationError, canonical_json
+from asmh.verify.jcs_values import encode
 from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
                                   route_defect, synth, values_kept)
 from asmh.verify.oracles import PUBLIC_OPS
@@ -70,7 +71,7 @@ LIST_KINDS = ("list", "search")
 
 
 def _digest(obj) -> str:
-    return "sha256:" + hashlib.sha256(canonical_json(obj)).hexdigest()
+    return "sha256:" + hashlib.sha256(canonical_json(encode(obj))).hexdigest()
 
 
 # ---------------------------------------------------------------------------------------------------------------- inputs
@@ -442,16 +443,26 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
         known: dict[str, set] = {}                             # every record any view showed
         listed: dict[str, dict] = {}                           # entity -> view -> how many records it showed last
         last: dict[str, tuple] = {}
+        single: dict[str, dict] = {}                           # entity -> record its own read operation showed since the last write -> entry
         for e in log:
             ent, eff = ix.write_entity(e)
             if ent and _ack_id(e["observation"]):
                 acked.setdefault(ent, set()).add(_ack_id(e["observation"]))
             if ent or e["action"].get("op") in ("restart", "start"):
                 last.clear()
+                single.clear()
                 continue
             qe, qv, ids = ix.read_view(e)
             if qe is None:
+                a = e["action"]
+                one, rid = (ix.api.get(a.get("name")) or {}).get("entity"), str((a.get("body") or {}).get("id"))
+                if cls == "VIEW_MISMATCH" and a.get("op") == "api" and one and ix.holds(e, one, rid):
+                    single.setdefault(one, {})[rid] = e["i"]
+                    if one in last and rid not in last[one][2] and ix.whole(last[one][1], len(last[one][2])):
+                        return [last[one][0], e["i"]]
                 continue
+            if cls == "VIEW_MISMATCH" and (gone := sorted(set(single.get(qe, ())) - ids)) and ix.whole(qv, len(ids)):
+                return [single[qe][gone[0]], e["i"]]
             new, before = ids - known.setdefault(qe, set()) - acked.get(qe, set()), listed.setdefault(qe, {})
             # an older record that moves into a page is not unexpected: some view must have shown everything before
             if cls == "UNEXPECTED_STATE" and new and any(ix.whole(v, n) for v, n in before.items()):
@@ -597,6 +608,7 @@ class FrontierPolicy:
                 self._follow += self._lists(view, _entity(view, op))
             self._hyp.append({"class": "NOT_PERSISTED", "where": tgt, "source": "adaptive"})
             self._hyp.append({"class": "STATE_LOST_ON_RESTART", "where": tgt, "source": "adaptive"})
+            self._hyp.append({"class": "VIEW_MISMATCH", "where": tgt, "source": "adaptive"})       # stored, but a view leaves it out
 
     def next_action(self, view: JobView) -> dict | None:
         self._expand(view)

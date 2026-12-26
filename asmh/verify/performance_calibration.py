@@ -34,7 +34,7 @@ from typing import Any, Callable, ClassVar, Mapping, Sequence
 
 from asmh.core.api import Conflict, ReadView, ValidationError, record_digest, thaw
 from asmh.verify.environments import CONTROLLER, environment_record_id
-from asmh.verify.native_explorer import encode
+from asmh.verify.jcs_values import encode
 from asmh.verify.regression_scenarios import committed_writes
 
 FORMAT = "asmh-performance-calibration/1"

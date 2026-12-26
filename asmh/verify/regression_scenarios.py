@@ -42,7 +42,8 @@ from typing import Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
 from asmh.verify.explorer_job import BOUNDARY, CONFIRMABLE, Recorder, _ack_id, _code, _Index, ask_complete_views, confirm, plain_name, still_there
 from asmh.verify.journeys import effect_of, synth, synth_alt
-from asmh.verify.native_explorer import CLASSES as NATIVE_CLASSES, REPEATS, confirm_native, decode, encode
+from asmh.verify.jcs_values import decode, encode
+from asmh.verify.native_explorer import CLASSES as NATIVE_CLASSES, REPEATS, confirm_native
 from asmh.verify.protected_store import CONTROLLER, SCENARIO_LANGUAGE
 
 STEP_OPS = ("page", "click", "api", "restart")

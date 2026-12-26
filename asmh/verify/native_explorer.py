@@ -27,12 +27,13 @@ checks, expected values and test or defect material are refused by name (:func:`
 from __future__ import annotations
 
 import copy
-import math
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
 from asmh.core.api import ValidationError, thaw
 from asmh.verify.explorer_job import FORBIDDEN_KEYS, Recorder, _digest
+from asmh.verify.jcs_values import decode, encode
 from asmh.verify.journeys import route_defect
 from asmh.verify.manifest import interface_state
 
@@ -42,7 +43,6 @@ CLASSES = ("CRASH", "HANG", "EXITED", "NONDETERMINISTIC")
 DEFAULT_BUDGET = 3000               # a bound for safety (about 70 commands), not the size of the plan
 REPEATS = 2
 UNSTATED = "information, no defect: neither the approved design nor the manifest says that it always answers the same"
-JCS_INT = 2 ** 53 - 1
 
 CLI_ARGS = ([], ["--help"], ["--version"], ["--no-such-option"], [""], ["-"], ["x" * 4096])
 CLI_STDIN = ("", " \n\t\n", "0", "-0", "1e308 1e308", "5e-324", "nan", "inf -inf", "1" * 400, "abc", "1\x00 2\x01",
@@ -60,32 +60,6 @@ BOUNDARY = {
 }
 
 
-def encode(v):
-    """JCS cannot represent NaN, infinities or integers beyond 2**53 - 1; the trajectory records them as
-    ``{"$float": "nan" | "inf" | "-inf"}`` and ``{"$int": "<decimal>"}``."""
-    if isinstance(v, float) and not math.isfinite(v):
-        return {"$float": "nan" if math.isnan(v) else ("inf" if v > 0 else "-inf")}
-    if isinstance(v, int) and not isinstance(v, bool) and abs(v) > JCS_INT:
-        return {"$int": str(v)}
-    if isinstance(v, Mapping):
-        return {k: encode(x) for k, x in v.items()}
-    if isinstance(v, (list, tuple)):
-        return [encode(x) for x in v]
-    return v
-
-
-def decode(v):
-    if isinstance(v, Mapping):
-        if set(v) == {"$float"} and v["$float"] in ("nan", "inf", "-inf"):
-            return float(v["$float"])
-        if set(v) == {"$int"} and isinstance(v["$int"], str) and v["$int"].lstrip("-").isdigit():
-            return int(v["$int"])
-        return {k: decode(x) for k, x in v.items()}
-    if isinstance(v, list):
-        return [decode(x) for x in v]
-    return v
-
-
 def _words(i: Mapping) -> set[str]:
     """The names an approved interface gives its command or functions: whole, their first and last word, and without a namespace."""
     sig, sem = (i.get(k) if isinstance(i.get(k), Mapping) else {} for k in ("signature", "semantics"))
@@ -95,6 +69,30 @@ def _words(i: Mapping) -> set[str]:
     return {w for s in said if s for w in (s, s.split()[0], s.split()[-1], s.split("::")[-1])}
 
 
+def _typed(words) -> list[str]:
+    """The fixed words a user types to reach a command: the program without its folder, interpreter or suffix, then every word up to
+    the first option or placeholder."""
+    out: list[str] = []
+    for w in words:
+        w = str(w)
+        if not out:
+            w = w.rsplit("/", 1)[-1]
+            if re.fullmatch(r"(?:python|node|ruby|perl|bash|sh)[0-9.]*", w):
+                continue
+            w = re.sub(r"\.(?:py|sh|js|rb|pl)$", "", w)
+        if not re.match(r"[A-Za-z0-9]", w) or out and re.fullmatch(r"[A-Z][A-Z0-9_]*(?:\.\.\.)?", w):
+            break
+        out.append(w)
+    return out
+
+
+def _runs(i: Mapping, argv) -> bool:
+    """The interface's usage line (``numstat stats FILE``) starts with the words the manifest's command is run with."""
+    sig = i.get("signature") if isinstance(i.get("signature"), Mapping) else {}
+    mine = _typed(argv if isinstance(argv, (list, tuple)) else ())
+    return bool(mine) and any(isinstance(u, str) and _typed(u.split())[:len(mine)] == mine for u in (sig.get("command"), sig.get("operation"), i.get("name")))
+
+
 def with_design(manifest: Mapping, interfaces) -> dict:
     """The manifest with ``deterministic`` on every command and library function that the approved design declares pure: at least one
     interface names it, and every interface that does is pure and without state effects."""
@@ -102,11 +100,11 @@ def with_design(manifest: Mapping, interfaces) -> dict:
     itf = out.get("interfaces") if isinstance(out.get("interfaces"), Mapping) else {}
     lib = itf.get("library") if isinstance(itf.get("library"), Mapping) else {}
     for kinds, rows in ((("CLI_COMMAND",), itf.get("cli")), (("LIBRARY_API", "NUMERIC_ROUTINE"), lib.get("functions"))):
-        named = [(_words(i), interface_state(i)) for i in interfaces if isinstance(i, Mapping) and i.get("kind") in kinds]
+        named = [(i, _words(i), interface_state(i)) for i in interfaces if isinstance(i, Mapping) and i.get("kind") in kinds]
         for x in rows or []:
             if isinstance(x, dict):
                 mine = {x.get("name"), x.get("symbol"), str(x.get("symbol")).split("::")[-1]}
-                states = {state for words, state in named if mine & words}
+                states = {state for i, words, state in named if mine & words or _runs(i, x.get("argv"))}
                 x["deterministic"] = states == {"PURE"} or x.get("deterministic") is True
     return out
 

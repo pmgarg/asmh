@@ -107,7 +107,7 @@ def fetch(d: Path) -> int:
 
 
 def _debugfs_cat(image: Path, path: str) -> str:
-    r = subprocess.run(["debugfs", "-R", f"cat {path}", str(image)], capture_output=True, text=True)
+    r = subprocess.run(["debugfs", "-R", f"cat {path}", str(image)], capture_output=True, text=True, errors="replace")
     return r.stdout
 
 

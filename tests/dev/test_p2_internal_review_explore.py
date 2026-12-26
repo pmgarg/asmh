@@ -363,6 +363,36 @@ def test_a_record_that_is_acknowledged_and_never_written_is_found_paged_or_not(k
     assert any(not str((s["action"].get("body") or {}).get("name", "")).isascii() for s in f["reproduction"])
 
 
+LIST = {"op": "api", "name": "list_notes"}
+
+
+class Leaving(Notes):
+    """Stores every record; its list and page leave out the ones whose name has a character outside ASCII."""
+
+    def shown(self):
+        return [i for i in super().shown() if str(self.rows[i].get("name")).isascii()]
+
+
+@pytest.mark.parametrize("kw", [{}, {"db": False, "one": True}], ids=["store", "own-answer"])
+def test_a_record_that_is_stored_and_never_listed_is_a_finding(kw):
+    """The record is not lost, so the two loss oracles say nothing; the list disagrees with the store, or with the record's own page."""
+    r = Leaving(FIELDS[:4], **kw).explore()
+    assert "VIEW_MISMATCH" in {c for c, _w in classes(r)}, r["unconfirmed"]
+    assert not {"NOT_PERSISTED", "STATE_LOST_ON_RESTART"} & {c for c, _w in classes(r)}
+
+
+ONE = lambda i: ({"op": "api", "name": "get_note", "body": {"id": i}}, {"code": 200, "record": {"id": i}})  # noqa: E731
+
+
+@pytest.mark.parametrize("steps, want", [
+    ([ONE("3"), (LIST, {"code": 200, "items": []})], True), ([(LIST, {"code": 200, "items": []}), ONE("3")], True),
+    ([ONE("3"), (LIST, {"code": 200, "items": ["3"]})], False), ([ONE("3"), (LIST, {"code": 200, "items": ["1", "2"]})], False),
+    ([ONE("3"), ({"op": "restart"}, {"status": "PASS"}), (LIST, {"code": 200, "items": []})], False)])
+def test_a_record_with_an_answer_of_its_own_is_missed_only_in_a_whole_list(steps, want):
+    found, _ = X.confirm([{"class": "VIEW_MISMATCH", "where": "x"}], view_log(*steps), Notes(["name"], one=True).surfaces)
+    assert bool(found) is want
+
+
 def view_log(*steps):
     rec = X.Recorder(lambda a: a.pop("obs"))
     for a, obs in steps:
@@ -375,7 +405,7 @@ def view_log(*steps):
     return rec
 
 
-LIST, DB, PAGE = {"op": "api", "name": "list_notes"}, {"op": "db", "entity": "note"}, {"op": "page", "page": "notes"}
+DB, PAGE = {"op": "db", "entity": "note"}, {"op": "page", "page": "notes"}
 OPEN = ({"op": "page", "page": "notes"}, {"status": "PASS", "controls": [{"id": "add", "op": "create_note", "fields": ["name"]}], "rows": ["1", "2"]})
 items = lambda *i: {"code": 200, "items": list(i)}  # noqa: E731
 rows = lambda *i: {"status": "PASS", "rows": list(i)}  # noqa: E731
@@ -563,6 +593,18 @@ def test_a_changing_answer_is_a_finding_only_where_the_design_says_pure(design, 
     assert got == ({("NONDETERMINISTIC", "cli:token")} if finding else set()) and r["complete"]
     told = [u for u in r["unconfirmed"] if u["where"] == "cli:token"] if not finding else []
     assert finding or told and all("information" in u["reason"] and len(u["at"]) == 2 for u in told)      # recorded, not hidden
+
+
+@pytest.mark.parametrize("usage, held", [
+    ("numstat stats", True), ("numstat stats FILE", True), ("numstat stats --json", True), ("./numstat stats [FILE]", True), ("numstat token", False),
+    ("numstat", False), ("stats FILE", False)])
+def test_a_command_is_recognised_by_the_words_the_design_and_the_manifest_run_it_with(usage, held):
+    m = CLI.manifest()
+    m["interfaces"]["cli"] = [{"name": "summary-cmd", "argv": ["{target}/numstat", "stats"]}]
+    r = NativeExploration(changing(("summary-cmd",)), native_inputs(with_design(m, [command("Statistics", command=usage)]))).run()
+    assert bool(r["findings"]) is held
+    m["interfaces"]["cli"][0]["argv"] = ["python3", "{target}/numstat.py", "stats"]
+    assert native_inputs(with_design(m, [command("Statistics", command=usage)]))["cli"][0]["deterministic"] is held
 
 
 def test_the_manifest_may_say_it_and_library_functions_follow_the_same_rule():

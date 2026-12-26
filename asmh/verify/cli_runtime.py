@@ -43,7 +43,7 @@ from typing import Mapping
 from asmh.core.api import workdirs
 from asmh.verify import bounded
 from asmh.verify import journeys as J
-from asmh.verify.native_explorer import encode
+from asmh.verify.jcs_values import encode
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.core.api import ValidationError
 from asmh.verify.service import (ExecutorUnavailable, FrozenCandidate, candidate_view, snapshot_problems,

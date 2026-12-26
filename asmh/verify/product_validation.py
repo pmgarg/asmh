@@ -31,6 +31,7 @@ from asmh.verify import journeys as J
 from asmh.verify.attempts import ETYPE as ATTEMPT, finish_attempt, start_attempt
 from asmh.verify.environments import record_environment
 from asmh.verify.integration import Reason
+from asmh.verify.jcs_values import encode
 from asmh.verify import oracles as OR
 from asmh.verify.native_explorer import deterministic, native_inputs, with_design
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
@@ -53,7 +54,7 @@ LIVE: set[str] = set()              # the product attempts this process is runni
 
 
 def digest(obj) -> str:
-    return "sha256:" + hashlib.sha256(canonical_json(obj)).hexdigest()
+    return "sha256:" + hashlib.sha256(canonical_json(encode(obj))).hexdigest()
 
 
 def defect_key(d: Mapping) -> str:
@@ -303,6 +304,8 @@ class ProductValidationService:
             extra["without_regression_replay"] = {"verdict": "PASS"}
         self._seq += 1
         sid = f"pvs-{self._seq}"
+        # what the product answered may hold numbers and text that canonical JSON refuses (a time in nanoseconds, NaN)
+        defects, extra = encode(defects), encode(extra)
         tickets = self._tickets(sid, subject, stage, defects)
         if verdict == "PASS":
             for t in earlier:
@@ -312,9 +315,9 @@ class ProductValidationService:
                     if subject not in fx:
                         fx.append(subject)
         ex = obs.get("exploration") or {}
-        evidence = {"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
+        evidence = encode({"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
                     "journeys": obs.get("journeys"), "checks": obs.get("checks"), "exploration": ex, "comparisons": extra,
-                    "separation": sep, **({"replays": obs.get("replays") or {}} if self.phase2 is not None else {})}
+                    "separation": sep, **({"replays": obs.get("replays") or {}} if self.phase2 is not None else {})})
         ev_digest = digest(evidence)
         rec = {"artifact_type": "ProductValidationSession", "schema_version": "1.0.0-draft.3", "project_id": self.project_id,
                "version": 1, "created_at": self.clock(), "produced_by": {"principal": dict(CONTROLLER)}, "session": sid, "stage": stage,

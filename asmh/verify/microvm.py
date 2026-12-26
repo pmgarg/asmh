@@ -80,7 +80,7 @@ def guest_file_digests() -> dict[str, str]:
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
 
 
 # fixed inode times for debugfs writes, so the derived rootfs is byte-for-byte reproducible from (trial rootfs, guest

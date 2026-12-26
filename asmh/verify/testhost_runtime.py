@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from asmh.verify import journeys as J
-from asmh.verify.native_explorer import encode
+from asmh.verify.jcs_values import encode
 from asmh.verify.cli_runtime import EXCERPT, CliSandbox, cli_isolated
 from asmh.verify.service import FrozenCandidate
 
