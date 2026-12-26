@@ -50,43 +50,46 @@ def svc(engine, faults=None):
                                     runner=TPV.sim_runner(faults or {}), engine=engine)
 
 
+TREE, TREE2, CAND, V1 = ("1" * 40, "2" * 40, "3" * 40, "4" * 40)              # an engine records full source commits
+
+
 def test_sessions_and_tickets_survive_a_restart_of_the_controller():
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
-    s = svc(eng, {"tree": ["BROKEN_OP:list_expenses"]})
+    s = svc(eng, {TREE: ["BROKEN_OP:list_expenses"]})
     s.registry.attest_obligations(MANIFEST["journeys"] + MANIFEST["checks"], QA)
     s.registry.register(MANIFEST, TPV.REQV, produced_by=TPV.AGENT)
-    bad = s.validate(TPV.Snap("tree"), "MERGE_CANDIDATE", TPV.REQV, environment=TPV.ENV, candidate_alone=TPV.Snap("cand"))
+    bad = s.validate(TPV.Snap(TREE), "MERGE_CANDIDATE", TPV.REQV, environment=TPV.ENV, candidate_alone=TPV.Snap(CAND))
     assert bad.verdict == "FAIL" and bad.record["defect_tickets"]
     again = svc(eng)                                                 # a restarted conductor: nothing in memory
-    assert [x.id for x in again.sessions] == [bad.id] and again.current("tree", "MERGE_CANDIDATE", TPV.REQV, TPV.ENV).verdict == "FAIL"
-    assert again.open_mandatory_defects("tree") == s.open_mandatory_defects("tree") != []
-    ok, why, _ = again.merge_check(TPV.REQV, TPV.ENV)("t", "tree")
+    assert [x.id for x in again.sessions] == [bad.id] and again.current(TREE, "MERGE_CANDIDATE", TPV.REQV, TPV.ENV).verdict == "FAIL"
+    assert again.open_mandatory_defects(TREE) == s.open_mandatory_defects(TREE) != []
+    ok, why, _ = again.merge_check(TPV.REQV, TPV.ENV)("t", TREE)
     assert not ok and "FAIL" in why
-    good = again.validate(TPV.Snap("tree2"), "MERGE_CANDIDATE", TPV.REQV, environment=TPV.ENV, candidate_alone=TPV.Snap("cand"))
+    good = again.validate(TPV.Snap(TREE2), "MERGE_CANDIDATE", TPV.REQV, environment=TPV.ENV, candidate_alone=TPV.Snap(CAND))
     assert good.id != bad.id and good.verdict == "PASS"              # numbering continues after the restart
     third = svc(eng)
     assert [x.id for x in third.sessions] == [bad.id, good.id]
-    assert third.merge_check(TPV.REQV, TPV.ENV)("t", "tree2")[0]
-    assert third.merge_check(TPV.REQV, dict(TPV.ENV, image="other"))("t", "tree2")[0] is False   # environment changed
+    assert third.merge_check(TPV.REQV, TPV.ENV)("t", TREE2)[0]
+    assert third.merge_check(TPV.REQV, dict(TPV.ENV, image="other"))("t", TREE2)[0] is False   # environment changed
 
 
 def test_a_ticket_closed_after_a_restart_stays_closed():
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
-    s = svc(eng, {"v1": ["DEAD_CONTROL:add-expense"]})
+    s = svc(eng, {V1: ["DEAD_CONTROL:add-expense"]})
     s.registry.attest_obligations(MANIFEST["journeys"] + MANIFEST["checks"], QA)
     s.registry.register(MANIFEST, TPV.REQV, produced_by=TPV.AGENT)
-    first = s.validate(TPV.Snap("v1"), "INCREMENT", TPV.REQV, environment=TPV.ENV)
+    first = s.validate(TPV.Snap(V1), "INCREMENT", TPV.REQV, environment=TPV.ENV)
     tids = list(first.record["defect_tickets"])
     assert tids
     r = svc(eng)                                                     # restart, then the same subject passes later
     r.runner = TPV.sim_runner({})
-    later = r.validate(TPV.Snap("v1"), "INCREMENT", TPV.REQV, environment=TPV.ENV)
+    later = r.validate(TPV.Snap(V1), "INCREMENT", TPV.REQV, environment=TPV.ENV)
     assert later.verdict == "PASS"
     with pytest.raises(PolicyDenied):
         svc(eng).close_ticket(tids[0], TPV.AGENT, "fixed")
     for tid in tids:
         svc(eng).close_ticket(tid, QA, "flaky control, re-checked")
-    assert {svc(eng).tickets[t].status for t in tids} == {"CLOSED"} and svc(eng).open_mandatory_defects("v1") == []
+    assert {svc(eng).tickets[t].status for t in tids} == {"CLOSED"} and svc(eng).open_mandatory_defects(V1) == []
 
 
 # ------------------------------------------------------------------ requirements view and environment from committed state

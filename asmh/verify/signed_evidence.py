@@ -143,21 +143,15 @@ class EvidencePublisher:
 
     def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str,
                         suite: Mapping[str, str], environment_digest: str, obligation_id: str, logs_digest: str,
-                        details: str) -> str:
+                        details: str, attempt_id: str) -> str:
         """Run 32 (CR-0018): the signed PASS record of one CLI-only criterion that a PASSing MERGE_CANDIDATE product
         validation session verified (asmh.verify.product_loop.ProductValidation.publish_cli_evidence decides when).
         Black-box and controller-observed: the controller ran the QA journey in the product sandbox. Bound to the verified
         candidate and its digest, the manifest suite and the product-validation environment it ran in (B's
-        CurrentVersions.suite_environments). Idempotent: a record with the same bindings already held is returned."""
-        like = {"scope": "CRITERION", "subject": {"requirement": dict(requirement)}}
-        for r in self.store.by_subject(like):
-            if (r["subject"]["source_commit"] == candidate and r["subject"]["artifact_digests"] == [candidate_digest]
-                    and r["test_suite"] == {"tier": 2, **dict(suite)} and r["environment_digest"] == environment_digest
-                    and r.get("obligation_id") == obligation_id and r["result"]["outcome"] == "PASS"
-                    and r["policy_bundle"] == self.bundle_in_force()
-                    and r["verifier"]["version"] == self.verifier_version):
-                return r["id"]
-        rec = {"id": new_id("evd"), "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
+        CurrentVersions.suite_environments), and to the ``product_evidence`` attempt that publishes it (CP33-IR01): its id is
+        that attempt's for "<obligation>#<criterion>"."""
+        eid = evidence_id_for(attempt_id, f"{obligation_id}#{requirement['criterion_id']}")
+        rec = {"id": eid, "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
                "created_at": self.clock(), "created_by": {"id": VERIFIER_ID, "kind": "service"}, "scope": "CRITERION",
                "subject": {"requirement": dict(requirement), "source_commit": candidate,
                            "artifact_digests": [candidate_digest]},
@@ -168,6 +162,15 @@ class EvidencePublisher:
                "result": {"outcome": "PASS", "details": details[:2000], "logs_digest": logs_digest, "gaps": []},
                "observation": dict(OBSERVATION["candidate_blackbox"]), "obligation_id": obligation_id}
         return self.store.append_evidence(self.producer.produce(rec))
+
+    def holds(self, evidence_id: str) -> bool:
+        """The store holds this record, verified and not revoked, made under the policy bundle in force by this verifier version."""
+        try:
+            r = self.store.get(evidence_id)
+        except AsmhError:
+            return False
+        return (evidence_id not in self.store.revoked_ids() and r["policy_bundle"] == self.bundle_in_force()
+                and r["verifier"]["version"] == self.verifier_version)
 
 
 class StoreHeldEvidence:

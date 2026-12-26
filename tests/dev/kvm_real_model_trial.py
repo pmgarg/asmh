@@ -806,9 +806,20 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     assert "PROVIDER" in report["model_provenance"].values(), report["model_provenance"]
     assert report["charged_usd"] <= allowance, (report["charged_usd"], allowance)
     assert float(report.get("charged_usd_cumulative") or 0.0) <= trial_budget + 1e-6, report.get("charged_usd_cumulative")
-    assert "MICROVM" in report["isolation"] and not any(i.startswith(("CONTAINER", "UNAUTH")) and "run:" in i
-                                                         for i in report["isolation"]), report["isolation"]
+    assert microvm_problems(report) == [], microvm_problems(report)
     thaw(report)
+
+
+def microvm_problems(report: dict) -> list[str]:
+    """CP33-IR01: every agent run, every verification attempt and every whole-product session of the trial ran in a microVM, judged one
+    by one from `isolation_detail` (`isolation` holds only the distinct classes, so one MICROVM hid the others). A finished trial has
+    at least one of each; a generation that waits for a person is judged on what it executed. A run the plane never started has no
+    isolation record and is not an execution. A container is never accepted here (reviewer decision, Dec 26 2026)."""
+    from asmh.evals.api import isolation_problems
+    done = report.get("outcome") == "DONE"
+    idle = [r for r, state in (report.get("runs_unrecorded") or {}).items() if state in NOT_STARTED]
+    return isolation_problems(report.get("isolation_detail") or {}, not_started=idle,
+                              needs=("run", "attempt", "verification", "product-session") if done else ())
 
 
 def owner_checkpointed_anchor_problems(state: Path, reservation: str) -> list[str]:
@@ -1132,6 +1143,7 @@ def _plane_report(report: dict, p, op, log_anchor=None) -> None:
     st = trial_state(p.cp, p.prj)
     report.update(tasks=sorted(tasks.values(), key=lambda t: str(t["kind"])), runs=len(runs),
                   model_provenance=st["model_provenance"], isolation=st["isolation"],
+                  isolation_detail=st["isolation_detail"],
                   budget_account_usd=st["model_usd"])
     report.update(_evidence_classes(p, report))
     report["usage"] = _usage(p, [r.entity_id for r in runs])

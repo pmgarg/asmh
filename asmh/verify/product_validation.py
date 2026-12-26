@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json, new_id, refusal, thaw
 from asmh.schemas import k5
 from asmh.verify import journeys as J
+from asmh.verify.attempts import ETYPE as ATTEMPT, finish_attempt, start_attempt
+from asmh.verify.environments import record_environment
 from asmh.verify.integration import Reason
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
@@ -41,6 +43,9 @@ STAGES = ("INCREMENT", "MERGE_CANDIDATE", "RELEASE_CANDIDATE", "STAGING", "PRODU
 CLOSE_ROLES = frozenset({"qa", "reviewer", "owner"})
 ASSURANCE_KINDS = ("CODE_VERIFICATION", "AUTOMATED_TEST_EXECUTION", "INTERACTIVE_EXPLORATORY_VERIFICATION",
                    "COMPLETE_PRODUCT_VALIDATION", "STAKEHOLDER_ACCEPTANCE", "OPERATIONAL_VERIFICATION")
+
+
+LIVE: set[str] = set()              # the product attempts this process is running (never aborted by its own recovery)
 
 
 def digest(obj) -> str:
@@ -73,6 +78,8 @@ class Session:
     # run 39: the human judged-review approvals still REQUESTED when this session ended; once any of them is decided the
     # session no longer stands for the source review (asmh.verify.judged_review), so the merge tree is validated again
     judged_pending: tuple = ()
+    attempt_id: str | None = None     # CP33-IR01: the verification attempt this session is
+    executed: bool = True             # that attempt is EXECUTED; a session it never finished for is not current
 
     @property
     def verdict(self) -> str:
@@ -105,10 +112,11 @@ class ProductValidationService:
         with self.engine.store.read() as u:
             ss = [(p.entity_id, thaw(p.data)) for p in u.projections.list(f"record:{SESSION_RECORD}")
                   if p.data.get("project_id") == self.project_id]
+            done = {p.entity_id for p in u.projections.list(ATTEMPT) if p.data.get("status") == "EXECUTED"}
             ts = [(p.entity_id, p.version, thaw(p.data)) for p in u.projections.list(f"record:{TICKET_RECORD}")
                   if p.data.get("project_id") == self.project_id]
         self.sessions = [Session(d["record"]["session"], d["record"], d["order"], d["manifest_digest"], d["environment"],
-                                 tuple(d.get("judged_pending") or ()))
+                                 tuple(d.get("judged_pending") or ()), d.get("attempt_id"), d.get("attempt_id") in done)
                          for _rid, d in sorted(ss, key=lambda x: x[1]["order"])]
         self._seq = max((s.order for s in self.sessions), default=0)
         self.tickets = {d["ticket_id"]: Ticket(d["ticket_id"], d["record"], d["status"], d["order"], rid, v)
@@ -119,7 +127,8 @@ class ProductValidationService:
             return
         self.engine.put_record(SESSION_RECORD, new_id("art"),
                                {"record": s.record, "order": s.order, "manifest_digest": s.manifest_digest,
-                                "environment": s.environment, "judged_pending": list(s.judged_pending)},
+                                "environment": s.environment, "judged_pending": list(s.judged_pending),
+                                "attempt_id": s.attempt_id},
                                project_id=self.project_id, actor=dict(CONTROLLER),
                                idempotency_key=f"pvs:{self.project_id}:{s.order}")
 
@@ -178,8 +187,32 @@ class ProductValidationService:
                  subject: str | None = None, candidate_alone: FrozenCandidate | None = None) -> Session:
         self._refuse_stage(stage)
         ma = require_active(self.registry, req.digest)
-        m = ma.manifest
         subject = subject or snapshot.commit
+        if self.engine is None:
+            return self._validate(snapshot, stage, ma, environment, subject, candidate_alone, None)
+        # CP33-IR01: a session builds, installs and runs candidate code, so it is a verification attempt like any other: committed
+        # before anything runs, under the registered identity (isolation class included) of the environment it runs in
+        env = dict(environment)
+        aid = start_attempt(self.engine, self.project_id, subject={"kind": "product_session", "id": subject}, run_id=None,
+                            candidate=snapshot.commit, clock=self.clock)
+        LIVE.add(aid)
+        try:
+            record_environment(self.engine, self.project_id, env)
+            s = self._validate(snapshot, stage, ma, environment, subject, candidate_alone, aid)
+        except BaseException as e:
+            finish_attempt(self.engine, self.project_id, aid, "ABORTED", clock=self.clock, reason=f"{type(e).__name__}: {e}",
+                           executor=env)
+            raise
+        finally:
+            LIVE.discard(aid)
+        finish_attempt(self.engine, self.project_id, aid, "EXECUTED", clock=self.clock, executor=env, evidence_ids={},
+                       outcome=s.verdict, product_session={"id": s.id, "evidence_digest": s.record["evidence_digest"],
+                                                           "verdict": s.verdict})
+        return s
+
+    def _validate(self, snapshot: FrozenCandidate, stage: str, ma: Any, environment: Mapping, subject: str,
+                  candidate_alone: FrozenCandidate | None, attempt_id: str | None) -> Session:
+        m = ma.manifest
         obs, v, sep, artifact, log = self._run(snapshot, m, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"))
         defects = J.defects_from(obs)
         extra, comps = {}, set()
@@ -245,7 +278,7 @@ class ProductValidationService:
         k5().validate("artifacts/product-validation-session.schema.json", rec)
         self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
-        s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending())
+        s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending(), attempt_id)
         self._save_session(s)
         for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", []))}:
             self._save_ticket(self.tickets[tid])
@@ -283,7 +316,7 @@ class ProductValidationService:
         if ma is None:
             return None
         s = next((x for x in reversed(self.sessions) if x.record["stage"] == stage and x.record["binding"]["artifact"] == subject), None)
-        if s and s.manifest_digest == ma.digest and s.record["binding"]["requirements_digest"] == req.digest \
+        if s and s.executed and s.manifest_digest == ma.digest and s.record["binding"]["requirements_digest"] == req.digest \
                 and s.environment == digest(dict(environment)):
             return s
         return None
