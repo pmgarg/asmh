@@ -191,7 +191,8 @@ class WaitBounds:
 
     def decided_hold(self, project_id: str) -> tuple[int, list[str]] | None:
         """(project version, the granted approval ids) when the project is on hold BY a wait of this module and the owner
-        decided every wait that holds it, at least one with GRANTED: the hold may be lifted for them. None: no hold, a
+        decided every wait that holds it, at least one with GRANTED: the hold may be lifted for them. A decision counts only
+        on the wait's own ask, compared on its binds (the escalation digest: :meth:`_own_ask`). None: no hold, a
         hold somebody else set (its reason names no escalated wait), an ask still open or lapsed, or only denials. A
         grant from before the hold (a released wait nobody consumed yet) answers nothing. Read only."""
         with self.engine.store.read() as u:

@@ -212,6 +212,12 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
                      "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED is asked again, a "
                      "released DENIED ask is a durable disposition (held, never re-asked by itself: pass 2 P3-RV-07; "
                      "only the human owner re-opens it through ControlPlane.reopen_wait), never a release"),
+    "asmh/sched/waits.py::decided_hold": (
+        "AUTHORITY", "paid run 51946599942: a project hold set BY a persistent wait may be lifted only when the owner decided "
+                     "every wait that holds the project, each by its OWN escalation ask (WaitBounds._own_ask), at least one "
+                     "GRANTED and none of them older than the hold; it reads only, and its one caller "
+                     "(RunnerApprovalReviewer._lift_hold) acts for signed owner decisions; the wait itself is still "
+                     "released by _release alone"),
     "asmh/sched/waits.py::owner_decision": (
         "AUTHORITY", "checkpoint 23 Fcold-02: the owner's GRANTED/DENIED decision of the wait's OWN escalation (binds = "
                      "the escalation digest, via _own_ask) once the hold is released; the parked-effect disposition "
