@@ -871,6 +871,44 @@ def requirement_reading(r: Mapping[str, Any]) -> dict[str, Any]:
                                                                   "source_refs", "target", "clarifications")})}
 
 
+# V-H3-01: names of which a product has one or the other, so that naming only another one contradicts the request ("stored in
+# SQLite" for PostgreSQL, "answers XML" for JSON, "5 EUR" for 5 USD). Closed lists on purpose. LIMIT: that two other words mean
+# different things ("the oldest first" for "the newest first") is a judgement the reviewers and the owner make, not this check.
+_FAMILIES: tuple[dict[str, str], ...] = (
+    {"PostgreSQL": r"postgres(?:ql)?", "MySQL": r"mysql", "MariaDB": r"mariadb", "SQLite": r"sqlite3?", "MongoDB": r"mongo(?:db)?",
+     "Redis": r"redis", "DynamoDB": r"dynamodb", "Cassandra": r"cassandra", "Firestore": r"firestore"},
+    {"JSON": r"json", "XML": r"xml", "YAML": r"ya?ml", "CSV": r"csv", "TSV": r"tsv", "PDF": r"pdf", "TOML": r"toml",
+     "Excel": r"xlsx?|excel", "Protobuf": r"protobuf|protocol\s+buffers?"},
+    {"EUR": r"eur|euros?", "USD": r"usd|(?:us\s+)?dollars?", "GBP": r"gbp", "CHF": r"chf", "JPY": r"jpy|yen", "INR": r"inr|rupees?",
+     "CAD": r"cad", "AUD": r"aud", "SEK": r"sek", "PLN": r"pln"},
+    {"Celsius": r"celsius|\u00b0\s?c", "Fahrenheit": r"fahrenheit|\u00b0\s?f"},
+    {"kilometres": r"km|kilomet(?:er|re)s?", "miles": r"miles?"},
+)
+_FAMILY_RES = tuple({name: re.compile(rf"(?<![A-Za-z])(?:{rx})(?![A-Za-z])", re.IGNORECASE) for name, rx in f.items()} for f in _FAMILIES)
+
+
+def _named(text: str, family: Mapping[str, re.Pattern[str]]) -> set[str]:
+    return {name for name, rx in family.items() if rx.search(text)}
+
+
+def _other_choice(part: Mapping[str, Any], carriers: Sequence[Mapping[str, Any]], request_text: str) -> tuple[str, str, str] | None:
+    """(what the part names, what a citing requirement names in its place, its ref), or None. In its place: no citing
+    criterion (then: no statement) names what the part does, and the request names the other one nowhere."""
+    for family in _FAMILY_RES:
+        wanted = _named(str(part["text"]), family)
+        if not wanted:
+            continue
+        asked = _named(request_text, family)
+        for says in ("text", "statement"):                   # what the criteria say counts before what the statement claims
+            named = [(c, _named(str(c[says]), family)) for c in carriers]
+            if any(wanted & names for _c, names in named):
+                break
+            for c, names in named:
+                if other := names - asked:
+                    return " or ".join(sorted(wanted)), " and ".join(sorted(other)), str(c["ref"])
+    return None
+
+
 # ----------------------------------------------------------------------------------------------- the report
 def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]],
                     assumptions: Iterable[Mapping[str, Any]] = (), entries: Iterable[Mapping[str, Any]] = (),
@@ -998,6 +1036,9 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
                 elif p["conditional"] and about and all(c["kind"] == "criterion" and _turned(p)(c) for c in about):
                     find("MISSING", pid, f"{pid} is carried only under the opposite of its condition ({', '.join(c['ref'] for c in about)}): "
                          f"\"{text}\"")
+        if not p["negative"] and (choice := _other_choice(p, carriers, request_text)):
+            find("CHANGED_VALUE", pid, f"{pid} says {choice[0]} and a citing requirement says {choice[1]} in its place ({choice[2]}): name "
+                 f"{choice[0]} in a criterion or in the requirement's statement: \"{text}\"")
         if p["conditional"] and _OTHERWISE.search(_mask(text)):
             row["undecided"] = ("\"otherwise\" is the opposite of the condition before it: read whether the citing criteria's "
                                 "Given/When say that; the check does not")
