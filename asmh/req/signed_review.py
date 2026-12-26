@@ -55,7 +55,9 @@ def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mappin
         q = thaw(dict(requirements.get(e["id"]) or {}))
         shown.append({"id": e["id"], "version": e.get("version"), "title": q.get("title"),
                       "statement": q.get("statement"), "kind": q.get("kind"), "priority": q.get("priority"),
-                      "acceptance_criteria": q.get("acceptance_criteria") or []})
+                      "acceptance_criteria": q.get("acceptance_criteria") or [],
+                      # what the requirement also says and the set digest binds: never signed without being shown
+                      **{k: q[k] for k in ("prohibitions", "quality_characteristic", "target") if q.get(k)}})
     return {"format": PACKET_FORMAT, "project_id": r["project_id"], "review_id": str(review_id),
             "set_digest": r["set_digest"], "binding": binding, "items": list(r["items"]),
             "stakeholder_map_digest": r.get("stakeholder_map_digest"), "requirements": shown,

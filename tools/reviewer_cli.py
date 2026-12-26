@@ -496,7 +496,9 @@ def _ask_requirement_item(item: str, packet: dict) -> dict:
     req = next((r for r in packet.get("requirements") or () if r["id"] == rid), None)
     if req is not None:
         sys.stderr.write(f"\nRequirement {rid} v{req.get('version')}: {req.get('title')}\n  {req.get('statement')}\n"
-                         f"  Criteria: {json.dumps(req.get('acceptance_criteria'), sort_keys=True)}\n")
+                         f"  Criteria: {json.dumps(req.get('acceptance_criteria'), sort_keys=True)}\n" + "".join(
+                             f"  {k}: {json.dumps(req[k], sort_keys=True)}\n"
+                             for k in ("prohibitions", "quality_characteristic", "target") if req.get(k)))
     sys.stderr.write(f"Item {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
     sys.stderr.flush()
     verdict = input("> ").strip().upper()

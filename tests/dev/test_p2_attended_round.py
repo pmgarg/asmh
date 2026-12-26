@@ -194,6 +194,14 @@ def test_only_plain_files_inside_the_folder_are_unpacked(tmp_path):
     assert [str(p.relative_to(tmp_path)) for p in sorted(tmp_path.rglob("*")) if p.is_file()] == ["s.tar", "to/a/ok.py"]
 
 
+def test_the_questions_show_everything_the_signature_covers():
+    req = {"id": "req_1", "title": "No persistence", "statement": "s", "acceptance_criteria": [], "target": "p95 <= 5 ms",
+           "prohibitions": [{"id": "req_1.PR1", "rule": "no write outside its folder"}], "quality_characteristic": "speed"}
+    asked = []
+    O._requirement_verdicts({"requirements": [req], "items": ["req_1:complete"]}, lambda t: (asked.append(t), "PASS read it")[1])
+    assert "never: no write outside its folder" in asked[0] and "target: p95 <= 5 ms" in asked[0] and "speed" in asked[0]
+
+
 def test_the_requirement_questions_cover_every_item():
     packet = {"requirements": [{"id": "req_1", "title": "t", "statement": "s", "acceptance_criteria": []}],
               "items": ["req_1:unambiguous", "req_1:verifiable", "SET:complete"]}
