@@ -386,6 +386,30 @@ _READY_POLL_RE = re.compile(
     r"/(?:health|healthz|healthcheck|ready|readyz|live|livez|ping)\s+until\s+it\s+(?:answers|responds)(?![\w-])"
     r"(?!\s+(?:with|within|in|under|or|for|every|after|before|at|again)(?![\w-]))")
 
+# infrastructure the owner rules out ("There is no login, database, outside service, or web page", the wording of the independent
+# reviewer's rehearsal task, CP33-IR04): the opposite of a need. Only a WHOLE clause that denies the candidate a plain list of such
+# things is set aside. A condition ("when no database is reachable"), a qualified denial ("no database other than the billing one",
+# "no database connection") and whatever another clause says stay the need they state.
+_CANDIDATE = r"(?:(?:the|this)\s+(?:http\s+|web\s+)?(?:service|product|server|application|program|system|candidate)|it|`?server\.py`?)"
+_ITEM = (r"(?:(?:no|an?|any)\s+)?(?:(?:external|outside|third[- ]party|remote|other|separate|user|persistent|message|web|html|data)\s+)"
+         r"{0,2}(?:databases?|data\s*stores?|stores?|storage|persistence|services?|apis?|systems?|servers?|caches?|queues?|brokers?|"
+         r"logins?|authentication|authorization|credentials|accounts?|sessions?|pages?|ui|user\s+interface|front[- ]?end|dependency|"
+         r"dependencies)")
+_USE = (r"(?:us(?:e|es|ing)|ha(?:s|ve)|needs?|requires?|calls?|contacts?|access(?:es)?|includes?|provides?|serves?|offers?|"
+        r"(?:connects?|talks?)\s+to|(?:depends?|relies|rely)\s+(?:up)?on)")
+_ITEMS = rf"{_ITEM}(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)(?:{_USE}\s+)?{_ITEM})*"
+_DENIED_RE = re.compile(
+    rf"(?:there\s+(?:is|are|(?:shall|must|will)\s+be)\s+no\s+{_ITEMS}|"
+    rf"(?:{_CANDIDATE}\s+(?:(?:shall|must|will|may)\s+)?{_USE}\s+)?no\s+{_ITEMS}|"
+    rf"{_CANDIDATE}\s+(?:shall|must|will|may|does|do)\s+(?:not|never)\s+{_USE}\s+{_ITEMS}|"
+    rf"{_CANDIDATE}\s+(?:(?:shall|must|will)\s+)?(?:works?|runs?|operates?|functions?)\s+without\s+{_ITEMS})\Z")
+_CLAUSE_RE = re.compile(rf"([.;](?=\s|\Z)|,\s+and\s+(?={_CANDIDATE}\s|there\s))")
+
+
+def _without_denied(text: str) -> str:
+    """`text` (one text of its own, lower-cased) without the clauses that only rule infrastructure out."""
+    return "".join(x if n % 2 or not _DENIED_RE.match(x.strip()) else " ruled-out " for n, x in enumerate(_CLAUSE_RE.split(text)))
+
 
 def _own_surface(text: str) -> str:
     """`text` (one text of its own, lower-cased) with each denial of further served endpoints replaced by a neutral word."""
@@ -405,7 +429,7 @@ def _foreign(text: str) -> str:
 def _settled(text: str) -> str:
     """One text, lower-cased, its own-surface denials and readiness polls set aside: read before texts are joined, so that
     neither the start nor the end of another text decides what this one says."""
-    return _READY_POLL_RE.sub("client calls it", _own_surface(" ".join(text.lower().split())))
+    return _READY_POLL_RE.sub("client calls it", _own_surface(_without_denied(" ".join(text.lower().split()))))
 
 
 # the names a black-box or in-process test speaks or reads as data: formats, protocols, encodings, units, currencies,
@@ -1106,6 +1130,13 @@ _SUBJECT_TIMING_RE = re.compile(
     r"millis(?:econds?)?|secs?|seconds?|minutes?|time\s*outs?|timeout|deadline|ttl|throughput|rps|qps)(?![\w-])")
 
 
+def _answered_value(assertion: Mapping) -> bool:
+    """A field of the response body compared for equality with one fixed value ("body.minutes" EQUALS 1): data the candidate computed,
+    whatever the field is called. A bound (LESS_THAN, WITHIN ...) or any other subject still reads as elapsed time."""
+    return bool(re.fullmatch(r"body(?:\.[A-Za-z_]\w*)+", str(assertion.get("subject") or ""))) \
+        and assertion.get("operator") == "EQUALS" and isinstance(assertion.get("expected"), (int, str))
+
+
 def _data_text(value: Any) -> str:
     """Keys and leaves of a data value as words: snake_case, dotted.names and camelCase split, lower-cased."""
     out = []
@@ -1254,7 +1285,8 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calib
                                                       "acceptance (quality characteristic and target) needs a "
                                                       f"measurement harness the {route} route does not have")
                 if nfr else None))
-    timed = [a.get("subject") for a in assertions if _SUBJECT_TIMING_RE.search(_data_text(a.get("subject")))]
+    timed = [a.get("subject") for a in assertions if _SUBJECT_TIMING_RE.search(_data_text(a.get("subject")))
+             and not _answered_value(a)]
     out.append(("timing", _r("NEED_TIMING", f"{oid}: assertion subject(s) {timed} observe elapsed time, which needs a "
                                             "latency-qualified harness") if timed and not calibrated else None))
     return out
