@@ -1032,6 +1032,10 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
                     "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
+    # owner decision 22 of 2026-12-27 (E2E-09): said in every report, so that a run is never read as evidence for it
+    report["context_management"] = {"FR-CX-02": "NOT MET", "deferred_to": "phase 2",
+                                    "why": "the agent runtime summarises its own history; the plane's context guard and archived "
+                                           "compaction are not wired into runs"}
     if acceptance is not None:
         report["qa_manifest"] = "signed by the QA person for this project's requirements and design, over an independent suite"
     report.update(prechecks or {})
