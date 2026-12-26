@@ -1488,10 +1488,11 @@ def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(stor
     run = p.proj("task", impl).data["current_run_id"]
     p.clock.advance(seconds=p.cp.lease_ttl + 1)
     assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
-    (row,) = _outbox(p, "credentials.revoke")
+    # the tasks nobody launched here reach their lease's end too, and their runs are revoked beside this one (SW3-06)
+    (row,) = [r for r in _outbox(p, "credentials.revoke") if run in str(r.args)]
     p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
     p.cp.dispatcher.drain()
-    (row,) = _outbox(p, "credentials.revoke")
+    (row,) = [r for r in _outbox(p, "credentials.revoke") if run in str(r.args)]
     assert row.state == "DONE"
     rec = p.proj("record:credential_revocation", run)
     assert rec.data["run_id"] == run and rec.data["reason"] == "execution_run.R14"
@@ -1499,7 +1500,7 @@ def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(stor
         broker.inject(run_id=run, project_id=p.prj, role="builder", handle="cred:any", host="example.com", port=443)
     p.cp._credentials.revoke(run, reason="again")                               # redelivery: idempotent
     with p.store.read() as u:
-        assert len(u.projections.list("record:credential_revocation")) == 1
+        assert sum(r.data["run_id"] == run for r in u.projections.list("record:credential_revocation")) == 1
 
 
 def test_credentials_of_a_run_with_a_live_lease_are_not_revoked(store):
@@ -2259,7 +2260,8 @@ def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_p
     assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}  # AT-FR-CP-03: POSITIVE builder-sandbox-gets-only-its-profiles-stores-and-the-proxy-network
     assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     p.cp.dispatcher.drain()
-    assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
+    assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed].count(run) == 1
+    assert backend.created == [run]                 # the runs nobody started had no sandbox (SW3-06: their leases end as well)
 
 
 def test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created(store, tmp_path):
