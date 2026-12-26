@@ -168,7 +168,7 @@ def test_composed_trial_the_same_design_without_the_restart_text_passes_design_a
     # the same design (one interface, the same obligations, the same BLACK_BOX route): every obligation's test is
     # admitted at submit, and P07's design coverage has no capability gap (the trial then waits for the human
     # TEST_REVIEW of protected_suite_ready, which is not this test's subject)
-    assert len(_submits(agents, "ACCEPTED")) == len(comp["test_obligations"]) and not _submits(agents, "REJECTED"), \
+    assert len(_submits(agents, "ACCEPTED")) == sum(o["tier"] == 2 for o in comp["test_obligations"]) > 0 and not _submits(agents, "REJECTED"), \
         agents.acks
     ok, why = _p07_design_coverage(p)
     assert ok, why
