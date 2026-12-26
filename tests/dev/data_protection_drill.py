@@ -49,8 +49,9 @@ class _Deployment:
         with open(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
             f.write(os.urandom(D.CUSTODIAN_KEY_BYTES))
         self.state = folders["data_root"] / "state.db"
-        self.config.write_text(json.dumps({"format": D.DATA_PROTECTION_FORMAT, D.OPERATIONS_PROJECT: self.ops, D.KEY_FILE: str(key),
-                                           **{k: str(v / "root") for k, v in folders.items()}}), encoding="utf-8")
+        self.doc = {"format": D.DATA_PROTECTION_FORMAT, D.OPERATIONS_PROJECT: self.ops, D.KEY_FILE: str(key),
+                    **{k: str(v / "root") for k, v in folders.items()}}
+        self.config.write_text(json.dumps(self.doc), encoding="utf-8")
 
     def plane(self) -> ControlPlane:
         from tests.dev.test_integration_flow import DIRECTORY, Clock

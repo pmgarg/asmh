@@ -159,9 +159,9 @@ def composes_backs_up_and_restores(dep, lifecycle_signer):
     assert drill["verdict"] == "PASS" and drill["problems"] == [] and drill["backup"] == backup["dir"]
     assert drill["events_restored"] == backup["events"] > 0
     assert drill["rto_s"] <= drill["rto_target_s"] and drill["rpo_s"] <= drill["rpo_target_s"]
-    return backup, drill
     assert not any(Path(dep.doc["drills_root"]).iterdir())        # restored into a clean directory, then discarded
     assert list(Path(dep.doc["kms_custody_root"]).iterdir())      # the custodian copy is outside the data volume
+    return backup, drill
 
 
 def test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs(p, conducted, monkeypatch,  # noqa: F811
@@ -341,10 +341,10 @@ def test_a_deployment_without_the_owners_signer_register_is_refused(tmp_path, li
     """SEC-04: no production caller composed the verifier, so a legal hold or key revocation could never be ordered."""
     dep = Deployment(tmp_path)
     kw = {"signer": lifecycle_signer, "checkout": ROOT, "encryption_status": dep.status, "owner_trust_of": None}
-    with pytest.raises(PolicyDenied, match="no register of the owner"):
+    with pytest.raises(PolicyDenied, match="no register of the owner's keys"):
         compose(dep.plane(), dep.config, qualified=True, **kw)
     st = compose(dep.plane(), dep.config, qualified=False, **kw)
-    assert not st.composed and any("no register of the owner" in x for x in st.problems)
+    assert not st.composed and any("no register of the owner's keys" in x for x in st.problems)
 
 
 # ------------------------------------------------------------------------------------------------ SEC-02

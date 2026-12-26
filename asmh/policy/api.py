@@ -81,3 +81,6 @@ from asmh.policy.settled import authority_refusal as settled_authority_refusal  
 from asmh.policy.settled import final_decisions as final_settled_decisions  # noqa: F401,E402
 from asmh.policy.settled import settle as settle_decisions  # noqa: F401,E402
 __all__ += ["SettledDecision", "final_settled_decisions", "settle_decisions", "settled_authority_refusal"]
+from asmh.policy.waiver_authority import envelope_digest  # noqa: F401,E402
+
+__all__ += ["envelope_digest"]

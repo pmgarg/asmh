@@ -64,3 +64,13 @@ def verification_plane(cp, project_id, **ports):
 
 
 __all__ += ["latest_verified_baseline", "verification_plane"]
+
+
+def data_protection_plane(store, directory, now):
+    """The composition a store's data-protection jobs run on while no trial holds it (SEC-07; asmh.evals.standing_maintenance);
+    `now` is a callable returning the time."""
+    from asmh.sched.composition import Clock, ControlPlane
+    return ControlPlane(store, directory, Clock(now))
+
+
+__all__ += ["data_protection_plane"]

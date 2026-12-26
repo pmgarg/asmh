@@ -46,10 +46,9 @@ def _verified(store: SqliteStateStore, anchor: Any) -> None:
 
 def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner_trust_of: Callable[[], Any],
                    checkout: Path | str | None, encryption_status: Callable[..., Any] | None = None,
-                   clock: Any = None) -> dict[str, str]:
+                   now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, str]:
     """One store's due data-protection jobs: job -> RAN / FAILED: why; {"skipped": why} when a trial holds it."""
-    from asmh.sched.api import OwnerOperations
-    from asmh.sched.composition import Clock, ControlPlane
+    from asmh.sched.api import OwnerOperations, data_protection_plane
     from asmh.policy.api import Directory
     try:
         lock = TR.lock_state(state)
@@ -60,7 +59,7 @@ def maintain_store(state: Path, config: str | os.PathLike, *, signer: Any, owner
         anchor = TR.log_anchor_of(state, rec["reservation"])
         with closing(SqliteStateStore(state / STORE_FILE)) as store:
             _verified(store, anchor)
-            cp = ControlPlane(store, Directory(), clock or Clock(lambda: datetime.now(timezone.utc)))
+            cp = data_protection_plane(store, Directory(), now)
             st = compose_data_protection(cp, config, signer=signer or NoSigner(), qualified=False, checkout=checkout,
                                          encryption_status=encryption_status, owner_trust_of=owner_trust_of)
             if not st.composed:
