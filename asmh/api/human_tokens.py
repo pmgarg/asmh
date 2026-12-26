@@ -29,6 +29,7 @@ from asmh.policy.api import HumanToken
 MAX_TOKEN = 16 * 1024
 MAX_KEYS_BYTES = 1024 * 1024
 LEEWAY_S = 60.0
+ASK_AGAIN_S = 60.0
 
 
 def _b64(s: str) -> bytes:
@@ -65,8 +66,9 @@ def _verify(jwk: Mapping[str, Any], alg: Any, signed: bytes, sig: bytes) -> None
 
 
 class KeySet:
-    """The provider's public keys: from a file (read at every use) or an https address (kept for `keep_s`; a key id not in it is
-    looked up again at most once a minute, so a key rotation needs no restart and a flood of unknown ids no traffic)."""
+    """The provider's public keys: from a file (read at every use) or an https address (kept for `keep_s`; asked again at most once a
+    minute, whether it answered or not, so a key rotation needs no restart and a flood of unknown ids no traffic). One caller
+    asks at a time; meanwhile the others are answered from the keys that are still in force and wait for nobody."""
 
     def __init__(self, *, file: str | None = None, url: str | None = None, keep_s: float = 3600.0,
                  monotonic: Callable[[], float] = time.monotonic, fetch: Callable[[str], bytes] | None = None):
@@ -76,7 +78,7 @@ class KeySet:
             raise ValueError("the identity provider's key set is read over https only")
         self.file, self.url, self.keep_s, self.monotonic = file, url, keep_s, monotonic
         self.fetch = fetch or self._https
-        self._lock, self._keys, self._at = threading.Lock(), {}, None
+        self._fetching, self._keys, self._at, self._asked = threading.Lock(), {}, None, None
 
     @staticmethod
     def _https(url: str) -> bytes:
@@ -91,11 +93,24 @@ class KeySet:
     def key(self, kid: str) -> dict[str, Any] | None:
         if self.file is not None:
             return self._load(Path(self.file).read_bytes()).get(kid)
-        with self._lock:
-            now = self.monotonic()
-            if self._at is None or now - self._at > self.keep_s or (kid not in self._keys and now - self._at > 60):
-                self._keys, self._at = self._load(self.fetch(self.url)), now
-            return self._keys.get(kid)
+        found = self._in_force(kid)
+        if found is not None:
+            return found
+        # the first callers wait for the first answer; later an unknown id waits only for a fetch it starts itself
+        if self._fetching.acquire(blocking=self._at is None):
+            try:
+                found, now = self._in_force(kid), self.monotonic()
+                if found is None and (self._asked is None or now - self._asked > ASK_AGAIN_S):
+                    self._asked = now
+                    keys = self._load(self.fetch(self.url))
+                    self._keys, self._at = keys, now
+            finally:
+                self._fetching.release()
+        return self._in_force(kid)
+
+    def _in_force(self, kid: str) -> dict[str, Any] | None:
+        at, keys = self._at, self._keys
+        return keys.get(kid) if at is not None and self.monotonic() - at <= self.keep_s else None
 
 
 class OidcHumanTokens:
@@ -136,7 +151,7 @@ class OidcHumanTokens:
         try:
             sub = self.claims(bearer)["sub"]
             who = [(pid, p) for pid, p in self.principals().items() if p["subject"] == sub]
-        except (ValueError, KeyError, TypeError, AttributeError, InvalidSignature, OSError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, InvalidSignature, OSError):
             return None                       # also when the key set or the principals file cannot be read: nobody is let in
         if len(who) != 1:
             return None

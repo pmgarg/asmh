@@ -24,6 +24,7 @@ import sqlite3
 import ssl
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -44,6 +45,7 @@ LIFECYCLE = "asmh-lifecycle-manager"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 
 
+KEK_BYTES = 32                # a project key as it is; wrapped under a master key it is 8 bytes longer
 MASTER_CHECK = hashlib.sha256(b"asmh-kms-master-check-v1").digest()       # what a KMS file keeps wrapped to know its master key
 CONTENT_KEY_PREFIX = "pck:"            # cp23 B1: the KMS record of a project's content key (ProjectCipher)
 
@@ -114,6 +116,16 @@ class Kms:
         self._bind_master()
 
     # ---- SEC-09: the project keys under a key that is not in this file
+    @staticmethod
+    def holds_unmarked_keys(path: str | os.PathLike) -> bool:
+        """Whether the file holds project keys without the mark of a master key. Read before the file is opened as a KMS."""
+        if not Path(path).is_file():
+            return False
+        with closing(sqlite3.connect(os.fspath(path))) as c:
+            tables = {t for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            marked = "master_check" in tables and c.execute("SELECT 1 FROM master_check").fetchone() is not None
+            return not marked and "kek" in tables and c.execute("SELECT 1 FROM kek").fetchone() is not None
+
     def _bind_master(self) -> None:
         self._c.execute("BEGIN IMMEDIATE")
         try:
@@ -123,6 +135,9 @@ class Kms:
                     raise KeyUnavailable("this KMS file is wrapped under a master key that was not given "
                                          "(kms_master_key_file)", status="LOCKED")
             elif row is None:
+                if any(len(k) != KEK_BYTES for (k,) in self._c.execute("SELECT key FROM kek")):     # V-SB-08
+                    raise KeyUnavailable("this KMS file holds wrapped project keys but not the mark of its master key: altered",
+                                         status="LOCKED")
                 self._c.execute("INSERT INTO master_check VALUES (1, ?)", (aes_key_wrap(self._master, MASTER_CHECK),))
                 for project, key in self._c.execute("SELECT project, key FROM kek").fetchall():
                     self._c.execute("UPDATE kek SET key=? WHERE project=?", (self._stored(key), project))
@@ -138,8 +153,9 @@ class Kms:
             self._c.execute("ROLLBACK")
             self._c.close()
             raise
-        if self._master is not None and row is None:
-            self._scrub_journal()                        # it holds the pages with the keys as they were, unwrapped
+        # V-SB-07: at every open, not only after the wrap: a process stopped between a commit and its scrub (here, in destroy or in
+        # rotate_backups) left the journal's pages with the keys as they were
+        self._scrub_journal()
 
     def _stored(self, key: bytes) -> bytes:
         return key if self._master is None else aes_key_wrap(self._master, key)
@@ -416,14 +432,22 @@ class Kms:
         with self._lock:
             n = self._c.execute("DELETE FROM backups WHERE taken_at < ?",
                                 (self.clock() - self.backup_window_s,)).rowcount
+            if n:
+                self._scrub_journal()
         if self.custody is not None:
-            n += self.custody.rotate(self.backup_window_s)
+            n += self.custody.rotate(self.backup_window_s, self)
         return n
+
+    def content_projects(self) -> set[str]:
+        """The projects whose content key this KMS holds."""
+        with self._lock:
+            return {p for r, p in self._c.execute("SELECT record, project FROM dek") if r == CONTENT_KEY_PREFIX + p}
 
     def export_state(self) -> dict[str, Any]:
         """Every project key, wrapped data key and project key status (for the custodian's encrypted backup only)."""
         with self._lock:
-            return {"kek": [[p, self._plain(k).hex()] for p, k in self._c.execute("SELECT project, key FROM kek ORDER BY project")],
+            return {"master": self._master is not None,          # V-SB-08: KmsCustody.require_same_binding
+                    "kek": [[p, self._plain(k).hex()] for p, k in self._c.execute("SELECT project, key FROM kek ORDER BY project")],
                     "dek": [[r, p, w.hex()] for r, p, w in
                             self._c.execute("SELECT record, project, wrapped FROM dek ORDER BY record")],
                     "project_key": [list(r) for r in self._c.execute(
@@ -501,6 +525,29 @@ class KmsCustody:
         """The projects whose content key this custodian copy holds."""
         return {p for r, p, _w in self._open(name)["dek"] if r == CONTENT_KEY_PREFIX + p}
 
+    def require_same_binding(self, kms_file: str | os.PathLike) -> None:
+        """V-SB-08: once a KMS file is wrapped under a master key it stays so. The copies here, sealed under another key on another
+        volume, say whether it was: a file without the mark is then an older or an altered one, whose plain keys anybody who can
+        write the data volume may have put there."""
+        if Kms.holds_unmarked_keys(kms_file) and any(self._open(n).get("master") for n in self.backups() if n not in self.unreadable()):
+            raise PolicyDenied("the KMS file is not wrapped under its master key any more, though a custodian copy says it was: "
+                               "an older or altered file (restore the KMS from the custodian's copy)")
+
+    def holding(self, projects: Iterable[str]) -> str | None:
+        """The copy to open the content of `projects` with: the one that holds most of their content keys, of equals the one that
+        knows most record keys, then the newest; None when no copy opens. Never by the time in its name alone: planes with
+        different clocks (a trial's own, the standing job's) write here (V-SA-03)."""
+        want, best = set(projects), None
+        for i, name in enumerate(self.backups()):
+            try:
+                body = self._open(name)
+            except (PolicyDenied, OSError, ValueError):       # listed by unreadable()
+                continue
+            have = {p for r, p, _w in body["dek"] if r == CONTENT_KEY_PREFIX + p}
+            rank = (len(want & have), len(body["dek"]) + len(body.get("dek_destroyed", ())), i)
+            best = max(best or (rank, name), (rank, name))
+        return None if best is None else best[1]
+
     def restore(self, name: str, dest: str | os.PathLike) -> "Kms":
         if Path(dest).exists():
             raise ValidationError("a KMS is restored into a new file only")
@@ -508,13 +555,18 @@ class KmsCustody:
         kms.import_state(self._open(name))
         return kms
 
-    def rotate(self, window_s: float) -> int:
-        n, cutoff = 0, self.clock() - window_s
-        for name in self.backups():
-            if self._open(name)["taken_at"] < cutoff:
-                (self.root / name).unlink()
-                n += 1
-        return n
+    def rotate(self, window_s: float, kms: "Kms | None" = None) -> int:
+        """Delete the copies older than the window. When one of them alone holds the key of a project that `kms` still has (another
+        plane's, on another clock), a new copy is taken first: its backups and shipped events need it (V-SA-03)."""
+        cutoff = self.clock() - window_s
+        old = [n for n in self.backups() if self._open(n)["taken_at"] < cutoff]
+        if old and kms is not None:
+            kept = set().union(*(self.projects(n) for n in self.backups() if n not in old))
+            if set().union(*(self.projects(n) for n in old)) & kms.content_projects() - kept:
+                self.export(kms)
+        for name in old:
+            (self.root / name).unlink()
+        return len(old)
 
     def backups_containing(self, record: str) -> int:
         return sum(1 for name in self.backups() if any(e[0] == record for e in self._open(name)["dek"]))
@@ -718,6 +770,7 @@ class ProtectedStore:
     # released only through ControlPlane.place_legal_hold / release_legal_hold; a row in this file's own table can only
     # add a hold, never take one away. None = a standalone store (no plane log).
     recorded_holds: Callable[[str], list[dict[str, str]]] | None = None
+    of_this_log: Callable[[str], bool] = staticmethod(lambda _project: True)     # V-SB-01: whose holds the plane's log knows
 
     def _standalone_hold(self) -> None:
         if self.recorded_holds is not None:
@@ -826,6 +879,8 @@ class ProtectedStore:
         out = []
         for pid, project, reason, records in self._c.execute(
                 "SELECT id, project, reason, records FROM pending ORDER BY at, id").fetchall():
+            if not self.of_this_log(project):
+                continue
             raw = json.loads(records)
             ids = list(raw["ids"]) if isinstance(raw, dict) else list(raw)
             out.append(self._complete(pid, project, reason, ids, signer))
@@ -842,7 +897,8 @@ class ProtectedStore:
         due: dict[str, list[str]] = {}
         for rid, project in self._c.execute("SELECT id, project FROM rec WHERE status='ACTIVE' AND retain_until<=?",
                                             (now,)).fetchall():
-            due.setdefault(project, []).append(rid)
+            if self.of_this_log(project):
+                due.setdefault(project, []).append(rid)
         return out + [self.delete(p, ids, reason="retention period expired", signer=signer)
                       for p, ids in sorted(due.items())]
 
@@ -960,6 +1016,7 @@ class LifecycleJob:
             # content key refuses every write); a project shred's own proof is recorded by the control plane in the
             # operations project (checkpoint 23 fix Fpolicy-02/04)
             missing = [o for o in self.store.proofs() if o["proof"]["proof_id"] not in recorded
+                       and self.store.of_this_log(o["proof"]["project_id"])
                        and readable(o["proof"]["project_id"]) and u.projections.get(
                            f"record:{DELETION_RECORD}", o["proof"]["proof_id"].replace("evd_", "art_", 1)) is None]
         for out in outs + missing:

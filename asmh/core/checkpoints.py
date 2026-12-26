@@ -171,7 +171,7 @@ def dir_digest(root: Path) -> str:
     """The same digest computed from files on disk (blob = git hash-object of the content)."""
     listing = []
     for p in sorted(root.rglob("*")):
-        if p.is_dir() or ".git" in p.relative_to(root).parts:
+        if (p.is_dir() and not p.is_symlink()) or ".git" in p.relative_to(root).parts:
             continue
         rel = p.relative_to(root).as_posix()
         mode = "120000" if p.is_symlink() else ("100755" if os.access(p, os.X_OK) else "100644")

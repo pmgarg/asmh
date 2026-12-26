@@ -10,8 +10,16 @@ The keys are not there. They are at the KMS custodian (`kms_custody_root`), encr
 
 ## The standing job
 
-While a trial runs, it does its own backups, drill and retention. For finished and idle trials the timer below does it.
-It skips a trial that is running. Both volumes must be open (`tools/setup_data_protection.md`).
+> **Do not install the timer yet.** The internal verifier must first confirm the corrections V-SA-02 to V-SA-05 (of 26 December
+> 2026). This note is removed when that is done.
+
+While a trial runs, it does its own backups, drill and retention, and the timer below skips it. For the others the timer does:
+
+* a finished trial: backup, drill, retention, and the owner's signed files.
+* a trial that waits for a person: only a copy of its store, when something is new. Nothing is written into it, because it may be
+  resumed. Signed files for it and records past their period are named; the unit then ends as failed until the trial goes on.
+
+Both volumes must be open (`tools/setup_data_protection.md`).
 
 `~/.config/systemd/user/asmh-data-protection.service`
 
@@ -70,4 +78,12 @@ A retention deletion needs the signing service of the lifecycle manager (`--sign
    on purpose: whoever can write the backups must not be able to make an older log look current. If the anchor is
    still there and is not ahead of the restored log, the trial starts. Otherwise the plane stays read-only until the owner
    signs a LOG_ANCHOR_RECOVERY authorization for exactly this store. A development trial accepts none: begin a new trial.
-8. Start the runner service, then `python3 tools/data_protection_job.py run` once, and check that it ends with 0.
+8. Start the runner service, then `python3 tools/data_protection_job.py run` once. It ends with 0 when the restored trial's
+   directory still has its `trial-identity.json`.
+
+After the loss of the whole disk it does not: a trial's directory also holds `trial-identity.json` and the product repository
+(`w/product.git`), and neither is in the backup. The log, the evidence, the artifacts and the protected tests are back and can be
+read, but that trial cannot go on, and the job names its store as refused. Move the restored store out of the state root (keep it)
+and begin a new trial.
+
+A restore drill on a long log (some thousand events) takes 15 to 30 seconds, and a write beside it can wait a few seconds.

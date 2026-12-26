@@ -46,6 +46,12 @@ def shipped_path(backups_root: str | os.PathLike, state: str | os.PathLike) -> P
     return None if row is None else Path(backups_root) / SHIPPED_DIR / f"{row[0]}.sqlite"
 
 
+def logged_projects(state: str | os.PathLike) -> set[str]:
+    """The projects a state store's event log names."""
+    with closing(_read_only(state)) as c:
+        return {p for (p,) in c.execute("SELECT DISTINCT project_id FROM events")}
+
+
 class EventShipper:
     def __init__(self, store: SqliteStateStore, backups_root: str | os.PathLike, *,
                  keep_keys: Callable[[Iterable[str]], None] | None = None):
@@ -76,12 +82,18 @@ class EventShipper:
             if self._stop:
                 return
             time.sleep(COALESCE_S)
+            if self._stop:
+                return
             self._wake.clear()
             self.ship()
 
     def close(self) -> None:
+        """The last pass. Afterwards no thread of this shipper touches the store or the backup volume."""
         self._stop = True
         self._wake.set()
+        t = self._thread
+        if t is not None and t is not threading.current_thread() and t.is_alive():
+            t.join()
         self.ship()
 
     def ship(self) -> int:
@@ -217,4 +229,4 @@ def _joined_at(shipped: sqlite3.Connection, restored: sqlite3.Connection, seq: i
         raise LogDiverged(f"the shipped log and the backup differ at event {seq}: they are not copies of one log")
 
 
-__all__ = ["EventShipper", "LogDiverged", "SHIPPED_DIR", "apply_shipped", "shipped_events", "shipped_path"]
+__all__ = ["EventShipper", "LogDiverged", "SHIPPED_DIR", "apply_shipped", "logged_projects", "shipped_events", "shipped_path"]

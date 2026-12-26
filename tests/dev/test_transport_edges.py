@@ -12,9 +12,11 @@ import pytest
 from asmh.adapters.pi import channel, model_channel
 from asmh.api.http import serve_in_thread
 from asmh.sched.integration.controller import is_dependency_manifest
+from asmh.security import gateway
 from asmh.security.dep_controller import merge_dependency_problems
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
-from asmh.security.egress import connect_any
+from asmh.security.egress import EgressPolicy, connect_any
+from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS
 
 
 def _ask(sock, head: str) -> bytes:
@@ -104,6 +106,40 @@ def test_the_dependency_fetcher_reaches_a_host_whose_first_address_is_unreachabl
     b.close()
 
 
+@pytest.mark.parametrize("head", BAD)
+def test_the_model_gateway_answers_a_bad_length(monkeypatch, head):
+    gw = ModelGateway(GatewayConfig("api.anthropic.com", {}, 1.0, lambda: "k"), transport=lambda *a: pytest.fail("called"))
+    monkeypatch.setattr(gw, "handle", lambda *a, **k: pytest.fail("the request reached the gateway"))
+    srv = gw.serve("127.0.0.1", 0)
+    try:
+        assert b" 400 " in _ask(socket.create_connection(srv.server_address), head).split(b"\r\n")[0]
+    finally:
+        srv.shutdown()
+
+
+def test_the_provider_transport_reaches_a_provider_whose_first_address_is_unreachable(monkeypatch):
+    a, b = socket.socketpair()
+
+    def server():
+        b.recv(65536)
+        b.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: x\r\nContent-Length: 2\r\n\r\nok")
+    threading.Thread(target=server, daemon=True).start()
+    tried = []
+
+    def connect(address, timeout=None):
+        tried.append(address[0])
+        if ":" in address[0]:
+            raise OSError("no IPv6 route")
+        return a
+    monkeypatch.setattr(gateway, "socket", SimpleNamespace(create_connection=connect))
+    monkeypatch.setattr(gateway, "_CALL_TICKET", SimpleNamespace(get=lambda: "ticket"))
+    t = PinnedHTTPS("api.anthropic.com", 443, EgressPolicy(["api.anthropic.com:443"]),
+                    resolve=lambda h, p: ["2606:4700::1", "8.8.8.8"],
+                    context=SimpleNamespace(wrap_socket=lambda s, server_hostname: s))
+    assert t("/v1/messages", {}, b"{}") == (200, "x", b"ok") and tried == ["2606:4700::1", "8.8.8.8"]
+    b.close()
+
+
 @pytest.mark.parametrize("path", ["Requirements.txt", "dev-requirements.txt", "requirements-dev.txt", "requirements/dev.txt",
                                   "a/REQUIREMENTS/base.in", "Package.json", "svc/cargo.toml", "PyProject.toml",
                                   "Asmh.deps.json", "App.CSPROJ", "PIPFILE"])
@@ -121,3 +157,20 @@ def test_ordinary_files_are_no_manifest(tmp_path, path):
     (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / path).write_text(json.dumps({}))
     assert merge_dependency_problems(tmp_path, None, subject={}) == []
+
+
+@pytest.mark.parametrize("path", ["docs/non-functional-requirements.txt", "layout-constraints.txt", "docs/requirements/overview.txt"])
+def test_prose_with_a_name_like_pips_is_no_manifest_and_what_pip_reads_is(tmp_path, path):
+    """V-SB-10: an ordinary document refused the merge."""
+    f = tmp_path / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    for prose in ("The page loads in 200 ms.\nRequests >= 100 per second are served.\n", "Layout: two columns, at most 80 characters\n",
+                  "requests==2.0\nand a sentence, at which pip stops\n", "", "# only a comment\n"):
+        f.write_text(prose)
+        assert merge_dependency_problems(tmp_path, None, subject={}) == [], prose
+    for pip in ("requests\n", "requests >= 2, <3 ; python_version > '3'\n# why\n", "-r base.txt\n", "left-pad==1 \\\n  --hash=sha256:aa\n",
+                "x @ https://e.org/x.whl\n", "./vendor/thing\n", "\ufeffflask[async]>=3\n", "requests (>=2)\n"):
+        f.write_text(pip)
+        assert merge_dependency_problems(tmp_path, None, subject={}), pip
+    assert is_dependency_manifest(path) and is_dependency_manifest(path, lambda p: None)            # not readable: refused
+    assert is_dependency_manifest("requirements.txt", lambda p: b"any words at all")

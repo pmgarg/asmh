@@ -44,8 +44,8 @@ DEPS_FILE = "asmh.deps.json"           # B's product dependency declaration (asm
 DEPENDENCY_MANIFESTS = (DEPS_FILE, "pyproject.toml", *sorted(FOREIGN_MANIFESTS))
 
 
-def is_dependency_manifest(path: str) -> bool:
-    return path.rsplit("/", 1)[-1] in (DEPS_FILE, "pyproject.toml") or foreign_manifest(path)
+def is_dependency_manifest(path: str, read: Callable[[str], bytes | None] | None = None) -> bool:
+    return path.rsplit("/", 1)[-1] in (DEPS_FILE, "pyproject.toml") or foreign_manifest(path, read)
 
 
 @dataclass
@@ -333,7 +333,8 @@ class IntegrationController:
     # ------------------------------------------------------------------ the decision (authorise and I01)
     def _declarations(self, tree: str) -> list[str]:
         """Dependency declarations (asmh.deps.json, package manifests) anywhere in the exact merge tree."""
-        return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p)]
+        read = self.host.file_reader(tree)
+        return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p, read)]
 
     def _dependency_problems(self, c: MergeChecks, task_id: str, tree: str) -> tuple[list, bool]:
         """The composed dependency check on a fresh export of the exact merge tree: (problems, whether the check itself

@@ -100,7 +100,15 @@ def config_problems(path: str | os.PathLike | None, *, checkout: Path | str | No
 def human_tokens(doc: Mapping[str, Any], **kw: Any) -> OidcHumanTokens:
     return OidcHumanTokens(issuer=doc["issuer"], audience=doc["audience"], max_age_s=doc.get("max_session_s", 3600),
                            keys=KeySet(file=doc.get("jwks_file"), url=doc.get("jwks_url")),
-                           principals=lambda: principals(doc["principals_file"]), **kw)
+                           principals=lambda: _trusted_principals(doc["principals_file"]), **kw)
+
+
+def _trusted_principals(path: str) -> dict[str, dict[str, Any]]:
+    """The file as it is now, and only while nobody but its owner can write it (V-SB-06: the mode was checked at the start only)."""
+    why = _file_problem("principals_file", path, None)
+    if why:
+        raise ValueError(why)
+    return principals(path)
 
 
 def serve(cp: Any, config: str | os.PathLike | None, *, checkout: Path | str | None) -> tuple[Any, str]:

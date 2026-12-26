@@ -1013,6 +1013,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                         "store_charged_usd": res.store_charged_usd,
                                         "unaccounted_usd": res.unaccounted_usd, "reconciled": list(res.reconciled)},
                           source_review_dir=(meta.get("carried") or {}).get("source_review_dir"))
+        from asmh.verify.api import drop_protected_copies
+        drop_protected_copies(state / TR.WORK_DIR / "verify")       # V-SA-06: of a generation that was killed
         work = state                                     # short: every AF_UNIX socket path stays <= 107 bytes
         (state / "evidence").mkdir(mode=0o700, exist_ok=True)
         if store is None:
@@ -1054,7 +1056,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             if paid(agent_side):
                 report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
-        p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
+        p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / TR.WORK_DIR, merges=True,
                                      policy_bundle=policy_bundle, dev_qa=qa is None, qa_review=qa, source_review=port,
                                      persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
@@ -1098,6 +1100,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                             carry_of=carry_of, port=port)
             for srv in served:
                 srv.shutdown()
+                srv.server_close()                              # its port is free for the next generation
             for closing in (evidence, store):
                 if closing is not None:
                     try:

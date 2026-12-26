@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -114,3 +115,73 @@ def test_the_deployment_file_names_the_master_key(tmp_path, lifecycle_signer):  
             os.chmod(bad, 0o600)
         with pytest.raises(PolicyDenied, match="inside data_root|two keys|does not exist"):
             plane(dep.write({**dep.doc, "kms_master_key_file": bad}, "b.json"))
+    # V-SB-08: a store from the time before the master key (its keys plain, no mark) put back over the wrapped one
+    kms = dep.enc / "data" / "kms.sqlite"
+    for f in dep.enc.glob("data/kms.sqlite*"):
+        f.unlink()
+    ProjectCipher(Kms(kms)).seal(dep.ops, {}, b"x")
+    for config in (cfg, dep.config):
+        with pytest.raises(PolicyDenied, match="custodian copy says it was"):
+            plane(config)
+
+
+def test_a_wrapped_file_whose_mark_was_removed_is_refused(tmp_path):
+    """V-SB-08: without the mark the next open wrapped whatever key lay there, also one its writer knows."""
+    ProjectCipher(Kms(tmp_path / "kms.sqlite", master=M)).seal(new_id("prj"), {}, b"x")
+    c = sqlite3.connect(tmp_path / "kms.sqlite", isolation_level=None)
+    c.execute("DELETE FROM master_check")
+    c.execute("INSERT INTO kek VALUES (?, ?)", (new_id("prj"), os.urandom(32)))
+    c.close()
+    with pytest.raises(KeyUnavailable, match="altered"):
+        Kms(tmp_path / "kms.sqlite", master=M)
+
+
+def test_a_stop_between_a_commit_and_its_scrub_is_made_good_at_the_next_open(tmp_path, monkeypatch):
+    """V-SB-07: the deleted key stayed in the rollback journal for good."""
+    kms, prj = Kms(tmp_path / "kms.sqlite"), new_id("prj")
+    kms.new_data_key(prj, "art_1")
+    rec = sqlite3.connect(tmp_path / "kms.sqlite").execute("SELECT wrapped FROM dek WHERE record='art_1'").fetchone()[0]
+    real = Kms._scrub_journal
+
+    def killed(self):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(Kms, "_scrub_journal", killed)
+    with pytest.raises(KeyboardInterrupt):
+        kms.destroy("art_1")
+    monkeypatch.setattr(Kms, "_scrub_journal", real)
+    assert rec in _files(tmp_path)
+    Kms(tmp_path / "kms.sqlite")
+    assert rec not in _files(tmp_path)
+
+
+def test_a_snapshot_rotated_out_leaves_no_key_in_the_journal(tmp_path):
+    now = [0.0]
+    kms, prj = Kms(tmp_path / "kms.sqlite", clock=lambda: now[0], backup_window_s=10), new_id("prj")
+    kms.new_data_key(prj, "art_1")
+    rec = sqlite3.connect(tmp_path / "kms.sqlite").execute("SELECT wrapped FROM dek WHERE record='art_1'").fetchone()[0]
+    kms.backup()
+    kms.destroy("art_1")
+    assert rec.hex().encode() in _files(tmp_path)
+    now[0] = 11
+    assert kms.rotate_backups() == 1 and rec.hex().encode() not in _files(tmp_path)
+
+
+@pytest.mark.parametrize("where", ["evidence_root", "artifacts_root", "backups_root", "drills_root", "kms_custody_root"])
+@pytest.mark.parametrize("name", ["kms_master_key_file", "kms_custodian_key_file"])
+def test_a_key_is_not_kept_where_it_is_copied_with_what_it_protects(tmp_path, where, name):
+    from asmh.evals import deployment as D
+    dep = Deployment(tmp_path)
+    key = Path(dep.doc[where]) / "k"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_bytes(M)
+    os.chmod(key, 0o600)
+    _doc, problems = D.data_protection_config_problems(dep.write({**dep.doc, name: str(key)}, "k.json"), checkout=None)
+    assert problems == [f"{name} lies inside {where}: it must not be copied with what it protects"]
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs a file of another user")
+def test_a_key_file_of_another_user_is_refused(tmp_path):
+    from asmh.evals import deployment as D
+    dep = Deployment(tmp_path)
+    os.chown(dep.key, 12345, 12345)
+    assert any("belongs to another user" in p for p in D.data_protection_config_problems(dep.config, checkout=None)[1])
