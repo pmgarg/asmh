@@ -596,13 +596,27 @@ def _assertion(then: str, on: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return a
 
 
+INTERNAL_KINDS = ("DATA_ENTITY", "CONFIG_SCHEMA", "STATE_MACHINE")
+
+
+def _behind(ifs: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Of a criterion's realisers, those a test sees only through another one: stored data, configuration and a state
+    machine no HTTP operation names, beside an API_OPERATION that realises the same criterion."""
+    if not any(i["kind"] == "API_OPERATION" for i in ifs):
+        return set()
+    return {i["id"] for i in ifs if i["kind"] in INTERNAL_KINDS
+            and not any((i.get("signature") or {}).get(k) for k in ("operation", "method", "path", "http", "route", "url"))}
+
+
 def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]], profile: Profile,
                        order_nodes: Sequence[str],
                        realisers: Mapping[str, Iterable[str]] | None = None) -> list[dict[str, Any]]:
     """For every approved criterion: one tier-2 (acceptance) obligation per realising interface (tier 1 when
     only CLI commands realise it, CR-0018), at that interface's
     level, and, when several interfaces realise it (JOINT, C10.19), one more tier-2 obligation over all of them at the
-    interaction's level (END_TO_END, INTEGRATION or PROTOCOL_CONFORMANCE). Given -> preconditions and fixtures (ancestor
+    interaction's level (END_TO_END, INTEGRATION or PROTOCOL_CONFORMANCE). An interface that is seen only through an API
+    operation (`_behind`) has no obligation of its own, which nothing could observe: the joint one covers it, and also the
+    operation when that is the only one. Given -> preconditions and fixtures (ancestor
     obligations as fixtures), When -> trigger, Then -> assertions (C10.14 TEST_CONTRACT). One tier-1 UNIT obligation per
     interface is given to builders. Tier-2 tests are written by the test-authoring session (C13.3), never builders.
     `realisers`: criterion -> the interfaces that must provide it (`criterion_realisers`)."""
@@ -620,13 +634,17 @@ def derive_obligations(graph: RequirementGraph, ifs: Sequence[Mapping[str, Any]]
             # CR-0018: no protected test can observe a criterion only CLI commands realise; its obligation is tier 1 and
             # the mandatory product-validation journey is its controller observation (coverage.cli_only_criteria)
             tier = 1 if all(by_id[x]["kind"] == "CLI_COMMAND" for x in rs) and not all(is_tested_command(by_id[x], phase=2) for x in rs) else 2
-            groups = [[x] for x in rs] + ([rs] if len(rs) > 1 else [])
+            behind = _behind([by_id[x] for x in rs])
+            driven = [x for x in rs if x not in behind]
+            alone = [] if behind and len(driven) == 1 else driven
+            groups = [[x] for x in alone] + ([rs] if len(rs) > 1 else [])
             for g in groups:
                 kinds = [by_id[x]["kind"] for x in g]
                 level = profile.level_for(kinds)
                 oid = f"TO-{c['id'].rsplit('.', 1)[-1]}-{r[3:]}-{'-'.join(x[3:] for x in g)}"[:120]
                 oid = "TO-" + re.sub(r"[^A-Z0-9_-]+", "-", oid[3:].upper())
-                lead = next((x for x in g if by_id[x]["kind"] in USER_FACING), g[0])
+                lead = next((x for x in g if by_id[x]["kind"] in USER_FACING),
+                            next((x for x in g if x not in behind), g[0]))
                 obls.append({
                     "id": oid, "level": level, "interfaces": list(g), "criteria": [c["id"]],
                     "scenario_step": f"{c['id']}: given {c.get('given', '')}; when {c.get('when', '')}; "

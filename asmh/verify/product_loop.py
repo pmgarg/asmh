@@ -181,7 +181,11 @@ class ProductValidation:
 
     def _browser(self, project_id: str) -> str | None:
         kinds = self.runtime_interfaces(project_id)
-        return None if kinds is not None and "UI_VIEW" not in kinds else self.browser_image
+        if kinds is None or "UI_VIEW" in kinds:
+            return self.browser_image
+        # a phase 2 design describes a page as the operation that serves it, so there the manifest says whether the product has any
+        ma = None if self.phase2 is None else self.registry(project_id).active(self.requirements(project_id).digest)
+        return self.browser_image if ma is not None and ((ma.manifest.get("interfaces") or {}).get("pages")) else None
 
     def _image_id(self, tag: str) -> str:
         now = time.monotonic()

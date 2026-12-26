@@ -425,6 +425,32 @@ def state_behaviour(graph: Any, comp: dict, submitted: Mapping[str, Mapping[str,
             o["contract"]["sequence"] = list(dict.fromkeys([*(o["contract"].get("sequence") or ()), *steps]))
 
 
+INSIDE = {k: "an API_OPERATION beside it" for k in ("DATA_ENTITY", "CONFIG_SCHEMA")}
+
+
+def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> list[str]:
+    """What the author can put right in the run: a criterion a verifier route observes through some of its interfaces, realised also by
+    an interface no route reaches (a view, a job, a message of a bus; stored data beside a command). A criterion no interface of the design makes
+    observable is not named here: that is the owner's question (CR-0022 condition 12)."""
+    from asmh.verify.api import design_routes, unreachable_kind
+    routes = design_routes(comp, criteria_texts=texts, phase=2, timing=timing)
+    tier2 = [o for o in comp.get("test_obligations") or () if o.get("tier") == 2]
+    kinds = {i["id"]: i["kind"] for i in comp["interfaces"]}
+    out = []
+    for c in sorted({c for o in tier2 for c in o["criteria"]}):
+        mine = [o for o in tier2 if c in o["criteria"]]
+        seen = sorted({x for o in mine if routes[o["id"]][0] is not None for x in o["interfaces"]})
+        rest = {x for o in mine if routes[o["id"]][0] is None for x in o["interfaces"]} - set(seen)
+        lost = {x: why for x in rest if (why := unreachable_kind(kinds[x]) or INSIDE.get(kinds[x]))}
+        if not seen and rest - set(lost) and all(kinds[x] == "CLI_COMMAND" for x in rest - set(lost)):
+            seen = sorted(rest - set(lost))              # without the others the product journey observes it (CR-0018)
+        if seen and lost:
+            out.append(f"{c}: no test can observe {', '.join(f'{x} ({kinds[x]}: needs {w})' for x, w in sorted(lost.items()))}, but "
+                       f"{seen} show this criterion: let only those realise it, state there what the others do, and leave an interface "
+                       "that then realises nothing out of the compilation (a web page is an API_OPERATION `GET <path>` that answers its HTML)")
+    return out
+
+
 def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
     """Every criterion a STATE_MACHINE interface realises, or a data flow of the design carries, for which no obligation states a
     path or a flow the verifier can check: its trace link could never be VALIDATED (FR-DT-07), so its author is told before
@@ -620,6 +646,8 @@ class DesignCompiler:
                 cov = derive_coverage(res.compilation, DS.approved_criteria(view, pid), alternatives_approved=True, phase=2)
                 errs += [f"{k}: {v}" for k, v in cov.items() if v and k not in ("verdict", "unresolved_low_confidence")]
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
+                if submission:
+                    errs += avoidable_gaps(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
                                                          phase=2, timing=self.timing_of(pid)):
                     errs += unstated_behaviour(res.compilation)

@@ -282,6 +282,14 @@ REALISATION_RULE = (
     "\"ALTERNATIVE\", selected: [interface ids]}, every selected interface realising it): an architect reviews that "
     "selection before the design is accepted, and until then it counts as JOINT.")
 
+# Phase 2: which interface kinds the verifier reaches (asmh.verify.capabilities, asmh.arch.compiler.derive_obligations)
+KINDS_RULE = (
+    "\nEvery interface that realises a criterion must be one a test can observe. Name what the product exposes: API_OPERATION "
+    "`<VERB> <path>` for HTTP (a web page is `GET <path>` answering its HTML), CLI_COMMAND, the TCP messages below, or a C/C++ "
+    "LIBRARY_API. A DATA_ENTITY or CONFIG_SCHEMA is allowed only beside an API_OPERATION that realises the same criteria, "
+    "through which it is tested; otherwise state the stored data or setting in the semantics of the operation or command. Nothing can observe a UI_VIEW, "
+    "JOB, EVENT_MESSAGE or DATA_PIPELINE_STAGE interface: state in the operation that shows its effect what it does.")
+
 # Phase 2 (S2.4.4): a product that speaks its own protocol (asmh.verify.capabilities, route PROTOCOL_TEST)
 PROTOCOL_RULE = (
     "\nA message of the product's own TCP protocol is a PROTOCOL_MESSAGE interface with signature.transport \"TCP\" beside "
@@ -455,7 +463,7 @@ _DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
               + CLI_CRITERION_RULE + from2(CLI_OUTPUT_RULE) + "\n" + INTERFACE_RULE
-              + "\n" + ADR_RULE + "\n" + (from2(NFR_PHASE2_RULE) or NFR_PHASE1_RULE) + from2(REALISATION_RULE, PROTOCOL_RULE, BEHAVIOUR_RULE),
+              + "\n" + ADR_RULE + "\n" + (from2(NFR_PHASE2_RULE) or NFR_PHASE1_RULE) + from2(REALISATION_RULE, KINDS_RULE, PROTOCOL_RULE, BEHAVIOUR_RULE),
     "PLANNING": lambda from2: "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "

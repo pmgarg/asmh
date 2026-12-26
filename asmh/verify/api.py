@@ -208,13 +208,13 @@ __all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERV
 from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
                                       PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
-                                      unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
+                                      unreachable_kind, unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
                                       criterion_text_entry)
 from asmh.verify.quality_route import (MEASURED, SIZES, latency, measured_by, measures, of_run, of_tree, open_route,  # noqa: E402
                                        route_open)  # noqa: E402
 
 __all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
-            "obligation_route", "register", "route_problem_for_test", "unroutable",
+            "obligation_route", "register", "route_problem_for_test", "unreachable_kind", "unroutable",
             "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry",
             "MEASURED", "SIZES", "latency", "measured_by", "measures", "of_run", "of_tree", "open_route", "route_open"]
 

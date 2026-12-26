@@ -1,0 +1,152 @@
+"""Internal review of phases 0 to 2 (2026-12-26), area P2A: designs, repositories and research a real project brings.
+Each test names its finding."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from asmh.core.api import ReadView, Unavailable, ValidationError, thaw
+from asmh.research import api as R
+from asmh.sched import design_stage as DS
+from tests.dev import test_integration_flow as IF
+from tests.dev.phase2_research_world import PG_DOC
+from tests.dev.phase2_trial import api, cli, iface, submission
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_phase2_design import current, designing, p07, submit
+from tests.dev.test_phase2_research import plane, spike_plan  # noqa: F401
+
+NOTE = {"given": "a stored note 7 with text Milk", "when": "the client sends GET /notes/7",
+        "then": "the response is HTTP 200 with JSON body {\"text\": \"Milk\"}"}
+ENTITY = ("DATA_ENTITY", {"entity": "Note", "attributes": {"id": "integer", "text": "string"}})
+CONFIG = ("CONFIG_SCHEMA", {"schema": {"type": "object"}})
+VIEW = ("UI_VIEW", {"layout_ref": "index.html", "events_out": ["x"], "events_in": ["y"]})
+JOB = ("JOB", {"trigger": "daily", "operation": "purge"})
+
+
+def gaps(p, comp):
+    with p.store.read() as u:
+        v = ReadView(u)
+        return DS.capability_gaps(comp, criteria_texts=DS.approved_criterion_texts(v, p.prj), phase=2)
+
+
+# ------------------------------------------------------------------------------------------------ P2A-01
+@pytest.mark.parametrize("inside", [[ENTITY], [CONFIG], [ENTITY, CONFIG]], ids=["entity", "configuration", "both"])
+def test_p2a_01_a_design_that_names_its_data_or_configuration_leaves_the_design_stage(inside):
+    p, c = designing(NOTE)
+    # ids that sort before the operation's: the test is still aimed at the operation
+    submit(p, submission(p, [api("IF-GET", "GET /notes/{id}", [c]),
+                             *(iface(f"IF-A{n}", k, s, [c]) for n, (k, s) in enumerate(inside))]))
+    comp = thaw(current(p).data)["content"]
+    (joint,) = [o for o in comp["test_obligations"] if o["tier"] == 2]
+    assert sorted(joint["interfaces"]) == sorted(i["id"] for i in comp["interfaces"])      # nothing is left untested
+    assert joint["contract"]["trigger"] == {"kind": "CALL", "ref": "GET /notes/{id}"}
+    assert gaps(p, comp) == []
+    p.cp.design_stage.step(p.prj)
+    assert p.listing("record:verifier_capability_gap") == []
+    IF.protected_tests(p, comp)
+    p.cp.design_stage.step(p.prj)
+    assert not [x for x in p07(p) if "capability gap" in x or "coverage" in x]
+
+
+def test_p2a_01_several_operations_keep_an_obligation_each_beside_the_joint_one():
+    p, c = designing(NOTE)
+    submit(p, submission(p, [api("IF-GET", "GET /notes/{id}", [c]), api("IF-PUT", "PUT /notes/{id}", [c]),
+                             iface("IF-NOTE", *ENTITY, [c])]))
+    comp = thaw(current(p).data)["content"]
+    assert sorted(sorted(o["interfaces"]) for o in comp["test_obligations"] if o["tier"] == 2) == [
+        ["IF-GET"], ["IF-GET", "IF-NOTE", "IF-PUT"], ["IF-PUT"]]
+    assert gaps(p, comp) == []
+
+
+@pytest.mark.parametrize("extra", [VIEW, JOB], ids=["view", "job"])
+def test_p2a_01_a_kind_nothing_can_observe_is_told_in_the_run_when_an_operation_shows_the_criterion(extra):
+    p, c = designing(NOTE)
+    with pytest.raises(ValidationError) as e:
+        submit(p, submission(p, [api("IF-GET", "GET /notes/{id}", [c]), iface("IF-X", *extra, [c])]))
+    assert f"no test can observe IF-X ({extra[0]}: needs" in str(e.value) and "['IF-GET'] show this criterion" in str(e.value)
+    assert current(p) is None and p.listing("record:verifier_capability_gap") == []
+
+
+def test_p2a_01_stored_data_beside_a_command_is_told_in_the_run():
+    p, c = designing(NOTE)
+    with pytest.raises(ValidationError, match=r"IF-NOTE \(DATA_ENTITY: needs an API_OPERATION beside it\), but \['IF-CLI'\]"):
+        submit(p, submission(p, [cli("IF-CLI", "notes.py", [c]), iface("IF-NOTE", *ENTITY, [c])]))
+
+
+def test_p2a_01_a_criterion_only_such_a_kind_realises_stays_the_owners_question():
+    p, c = designing(NOTE)
+    submit(p, submission(p, [iface("IF-X", *VIEW, [c])]))
+    p.cp.design_stage.step(p.prj)
+    assert len(p.listing("record:verifier_capability_gap")) == 1
+
+
+def test_p2a_01_the_author_is_told_the_kinds_before_the_design():
+    from asmh.context.task_context import deliverables
+    assert "Nothing can observe a UI_VIEW" in deliverables(2)["DESIGN"] and "UI_VIEW" not in deliverables(1)["DESIGN"]
+
+
+# ------------------------------------------------------------------------------------------------ P2A-05
+def test_p2a_05_a_page_that_cannot_be_read_and_no_claim_needs_leaves_the_plans_review_to_decide(plane):
+    f = plane()
+    tid = f.new_product()
+    f.step()
+    run, tok = f.start(tid)
+    with pytest.raises(Unavailable):
+        f.research.fetch(run, tok, PG_DOC.replace("16", "15"))
+    plan = f.by_run(run, {**spike_plan(f), "project_id": f.prj})
+    assert f.propose(tid, run, tok, "research_plan.update", {"plan": plan})["status"] == "ACCEPTED"
+    assert f.finish(tid, run, tok) == "SUCCEEDED"
+    f.step()
+    assert f.cp.research.outcome(f.prj, tid) == "EXPERT_REVIEW_REQUIRED"
+    (ask,) = [a for a in f.p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "REVIEW"]
+    shown, _ = f.research.review_content(f.prj, thaw(ask.data))
+    (page,) = shown[f"research/{tid}"]["pages_not_read"]                       # the reviewer is told what was not read
+    assert page["page"] == PG_DOC.replace("16", "15") and page["why"].startswith("UNAVAILABLE")
+    f.p.grant(ask.entity_id, IF.REVIEWER)
+    IF.fire_project(f.p.eng, f.prj, "P05", actor=IF.SVC, key="p5")
+    assert f.p.state("project", f.prj) == "DESIGN"
+
+
+def unread(plane):
+    """Level 1 research none of whose pages could be read, ended without a claim: (plane, research task, its dependant)."""
+    f = plane()
+    res, build = f.brownfield()
+    f.step()
+    run, tok = f.start(res)
+    with pytest.raises(Unavailable):
+        f.research.fetch(run, tok, PG_DOC.replace("16", "15"))
+    with f.p.store.transaction() as u:                                         # the run is lost: the task has ended with nothing
+        t = u.projections.get("task", res)
+        u.projections.put(replace(t, state="FAILED_TERMINAL", version=t.version + 1))
+    f.step()
+    assert f.cp.research.outcome(f.prj, res) == "SOURCE_UNAVAILABLE" and f.state(build) == "BLOCKED"
+    (ask,) = [a for a in f.p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ASK"]
+    assert ask.data["required_role"] == "owner" and "pages_not_read" in f.research.review_content(f.prj, thaw(ask.data))[0][f"research/{res}"]
+    return f, res, build, ask
+
+
+def test_p2a_05_a_source_the_owner_supplies_is_researched_again_and_unblocks_what_waits(plane):
+    f, res, build, ask = unread(plane)
+    f.p.grant(ask.entity_id, IF.OWNER)
+    f.step()
+    f.step()
+    (again,) = [t for t in f.p.tasks("RESEARCH") if t.data.get("repeats") == res]
+    assert again.data["objective"] == f.data(res)["objective"] and f.state(build) == "BLOCKED"
+    with f.p.store.read() as u:
+        assert R.research_task_ids(ReadView(u), f.prj) == [again.entity_id]
+    f.research_run(again.entity_id)
+    f.step()
+    f.check_run(again.entity_id)
+    f.step()
+    assert f.cp.research.outcome(f.prj, again.entity_id) == "SUFFICIENT" and f.state(build) == "LEASED"
+    assert len([t for t in f.p.tasks("RESEARCH") if t.data.get("repeats")]) == 1
+
+
+def test_p2a_05_a_refused_source_is_named_as_the_owners_scope_decision_and_never_resolves(plane):
+    f, res, build, ask = unread(plane)
+    f.p.approvals.deny(ask.entity_id, IF.OWNER)
+    f.step()
+    (need,) = [n for n in f.research.human_needs(f.prj) if n["kind"] == "RESEARCH_SOURCE_DENIED"]
+    assert need["task_id"] == res and f.state(build) == "BLOCKED"
+    assert not [t for t in f.p.tasks("RESEARCH") if t.data.get("repeats")]

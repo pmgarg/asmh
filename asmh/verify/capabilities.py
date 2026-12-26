@@ -145,6 +145,13 @@ MISSING_FOR_TRIGGER = {
     "MESSAGE": "a message bus the verifier can publish to",
     "SCHEDULE": "control of the candidate's clock or scheduler",
 }
+
+
+def unreachable_kind(kind: str) -> str | None:
+    """What is missing to observe an interface of this kind in a protected test (None: some route reaches the kind)."""
+    return MISSING_FOR_KIND.get(kind)
+
+
 RESTART_WORDS = ("restart", "reboot", "after a crash", "survives", "persist")
 
 
@@ -1509,4 +1516,4 @@ __all__ = ["CAPABILITY_GAP", "DESIGN_DEFECT", "ROUTE_REASON_KINDS", "ROUTE_UNRES
            "register_limit", "removal_effect", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
            "TEST_HOST_CHECK", "native_library", "runtime_languages",
            "PROTOCOL_TEST", "protocol_messages", "protocol_served", "protocol_obligation",
-           "criteria_mapping_problem", "unrouted_obligations", "route_problem_for_test", "unroutable"]
+           "criteria_mapping_problem", "unrouted_obligations", "route_problem_for_test", "unreachable_kind", "unroutable"]
