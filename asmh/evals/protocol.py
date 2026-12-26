@@ -339,6 +339,7 @@ class ProtocolReview:
     reviewed_at: str
     closed_items: tuple[str, ...] = ()
     signer_key_id: str = ""
+    scope: tuple[str, ...] = ()              # the ledger reservations whose paid runs the owner approved it for ((): no paid run)
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -400,11 +401,13 @@ def _signed_parts(record: Any, fmt: str, what: str) -> tuple[dict, dict, Any]:
 
 
 def protocol_review_body(protocol: Mapping[str, Any], *, reviewer: str, decision: str, reviewed_at: str,
-                         decision_ref: str, closed_items: Sequence[str] = ()) -> dict:
-    """The exact body the owner signs to approve (or reject) one protocol digest."""
+                         decision_ref: str, closed_items: Sequence[str] = (), scope: Sequence[str] = ()) -> dict:
+    """The exact body the owner signs to approve (or reject) one protocol digest. ``scope``: the ledger reservations of the paid runs the
+    approval is for (owner decision EV2-09 of 2026-12-27: bound to its exact version and scope); without one it covers no paid run."""
     return {"format_body": PROTOCOL_REVIEW_FORMAT, "protocol_digest": protocol_digest(protocol),
             "protocol_version": protocol.get("version"), "reviewer": reviewer, "decision": decision,
-            "reviewed_at": reviewed_at, "decision_ref": decision_ref, "closed_items": sorted(closed_items)}
+            "reviewed_at": reviewed_at, "decision_ref": decision_ref, "closed_items": sorted(closed_items),
+            **({"scope": sorted(scope)} if scope else {})}
 
 
 def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolReview:
@@ -423,8 +426,11 @@ def verify_protocol_review(record: Mapping[str, Any], trust: Any) -> ProtocolRev
     closed = body.get("closed_items") or []
     if not isinstance(closed, list) or not all(isinstance(x, str) for x in closed):
         raise PolicyDenied("protocol review: closed_items is a list of item ids")
+    scope = body.get("scope") or []
+    if not isinstance(scope, list) or not all(isinstance(x, str) and x and x == x.strip() for x in scope):
+        raise PolicyDenied("protocol review: scope is a list of ledger reservations")
     return seal_snapshot(ProtocolReview(body["protocol_digest"], body["reviewer"], body["decision"],
-                                        body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id"))),
+                                        body["reviewed_at"], tuple(closed), signer_key_id=str(signer.get("key_id")), scope=tuple(scope)),
                          _VERIFIED)
 
 
