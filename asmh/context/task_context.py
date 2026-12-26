@@ -1303,7 +1303,9 @@ class TaskContext:
                                 else ": the approver recorded no reasons; check it against every rule in 'What to "
                                      "deliver' above"))
             lines += ["Revise each one by sending `requirement.draft` again with the SAME title: it replaces that "
-                      "DRAFT's content. Do not resubmit unchanged content: a denial of that content stands. Then "
+                      "DRAFT's content. To correct a title, send the new title and add {\"source_id\": \"draft\", \"kind\": "
+                      "\"SECTION\", \"value\": <the requirement's id>} to its `source_refs`; a new title without it drafts a "
+                      "second requirement. Do not resubmit unchanged content: a denial of that content stands. Then "
                       "submit a new `elicitation_report.submit`."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))

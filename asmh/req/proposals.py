@@ -8,7 +8,7 @@ raised here becomes the REJECTED ack. The committers re-check what is theirs (th
 project scoping) and never trust agent-supplied identifiers for what they write:
 
 * requirement.draft    -> Requirement in DRAFT (sourcing against the project's submitted elicitation reports); with
-  the title of an agent-made DRAFT of the project it revises that DRAFT in place (same id; rework); a
+  the title of an agent-made DRAFT of the project, or its id in source_refs, it revises that DRAFT in place (rework); a
   draft the automated specification review would fail (criterion lint, vague statement, NON_FUNCTIONAL without
   quality_characteristic and target, a conflict with the drafts already there) is refused with the findings
 * requirement.derive   -> child Requirement in DRAFT (SR-14; derivation_scope review ordered when within scope)
@@ -86,16 +86,38 @@ def is_brownfield(project: Mapping[str, Any]) -> bool:
     return not (project.get("kind") == "GREENFIELD" and not project.get("repository"))
 
 
-def revisable_draft(drafts: Iterable[Any], title: Any) -> str | None:
+DRAFT_SOURCE_ID = "draft"        # source_refs {source_id "draft", kind "SECTION", value <id>}: the DRAFT this proposal revises
+
+
+def named_draft(body: Any) -> tuple[str | None, dict[str, Any]]:
+    """(the DRAFT id a `requirement.draft` names as the one it revises, the body without that reference). The reference is
+    an address, not a source, so it is never recorded and never makes a draft sourced (C06.5)."""
+    b = dict(thaw(body))
+    refs = [r for r in b.get("source_refs") or () if isinstance(r, Mapping) and r.get("source_id") == DRAFT_SOURCE_ID]
+    if not refs:
+        return None, b
+    ids = sorted({str(r.get("value")) for r in refs})
+    if len(ids) > 1:
+        raise ValidationError(f"a requirement.draft revises one draft; source_refs names {ids}")
+    b["source_refs"] = [r for r in b["source_refs"] if r not in refs]
+    return ids[0], b
+
+
+def revisable_draft(drafts: Iterable[Any], title: Any, named: str | None = None) -> str | None:
     """The DRAFT requirement a `requirement.draft` with this title revises (CR-0016 revision 2 rework): an agent-made,
-    non-derived DRAFT of the project with the same (normalised) title. None: the proposal drafts a new requirement.
+    non-derived DRAFT of the project with the same (normalised) title, or the one the proposal names by id (`named`,
+    :func:`named_draft`), which may then get another title: paid run 51946599942's review failed a title that the rework
+    could not correct, since a new title drafted a second requirement. None: the proposal drafts a new requirement.
     PROPOSED and APPROVED requirements are never revised this way (clarify, or a new version through Q01/Q04)."""
     want = " ".join(str(title or "").lower().split())
     for p in drafts:
         d = p.data
         if (p.state == "DRAFT" and not d.get("derived_from") and (d.get("created_by") or {}).get("kind") == "agent_role"
-                and " ".join(str(d.get("title") or "").lower().split()) == want):
+                and (p.entity_id == named if named else " ".join(str(d.get("title") or "").lower().split()) == want)):
             return p.entity_id
+    if named:
+        raise ValidationError(f"source_refs names draft {named!r}, which is not a DRAFT requirement of this project you can "
+                              "revise. Nothing was recorded.")
     return None
 
 
@@ -158,17 +180,18 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         t = _task(ctx)
         records.check_proposer("requirement.draft", t["role"], t["kind"])     # who may draft, before any review
         key, seed = _key(ctx, "requirement.draft")
+        named, body = named_draft(ctx.body)
         with svc.engine.store.read() as u:
             target = revisable_draft([p for p in u.projections.list("requirement")
-                                      if p.data.get("project_id") == t["project_id"]], thaw(ctx.body).get("title"))
+                                      if p.data.get("project_id") == t["project_id"]], body.get("title"), named)
         becomes = target or stable_id("req", seed)
-        if RC.cited_constraints(ctx.body):             # CR-0024: the one rewrite of a refused constraint
+        if RC.cited_constraints(body):             # CR-0024: the one rewrite of a refused constraint
             with svc.engine.store.read() as u:
-                refusals, updates = RC.rewrite_check(u, t["project_id"], ctx.body, requirement_id=becomes)
+                refusals, updates = RC.rewrite_check(u, t["project_id"], body, requirement_id=becomes)
             _put_refused(svc, t["project_id"], updates)
             if refusals:
                 raise ValidationError("; ".join(refusals) + ". Nothing was recorded for this draft.")
-        review_problems = draft_review_problems(svc, t["project_id"], ctx.body,
+        review_problems = draft_review_problems(svc, t["project_id"], body,
                                                 exclude={stable_id("req", seed), target or ""})
         if review_problems:                     # real-model run 7: the run sees what the spec review would find
             raise ValidationError("the automated specification review (FR-RQ-07) fails on this draft: "
@@ -182,12 +205,12 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
               "elicitation_report": latest[1]["report"] if latest else None,
               "elicitation_ref": {"artifact_id": latest[0], "digest": latest[1]["digest"]} if latest else None}
         if target is not None:                   # revises the agent's DRAFT of the same title in place
-            rid = svc.revise_draft(target, t, ctx.body, **kw)
+            rid = svc.revise_draft(target, t, body, **kw)
         else:
-            rid = svc.draft(t, ctx.body, idempotency_key=key, req_id=stable_id("req", seed), **kw)
-        if RC.cited_constraints(ctx.body):
+            rid = svc.draft(t, body, idempotency_key=key, req_id=stable_id("req", seed), **kw)
+        if RC.cited_constraints(body):
             with svc.engine.store.read() as u:
-                done = RC.rewritten(u, ctx.body, requirement_id=rid)
+                done = RC.rewritten(u, body, requirement_id=rid)
             _put_refused(svc, t["project_id"], done)
         svc.attach_review(t["project_id"], report=latest[1]["report"] if latest else None)   # FR-RQ-07, no submit
         return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
