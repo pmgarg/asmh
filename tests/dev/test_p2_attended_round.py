@@ -31,20 +31,23 @@ RUNNER = "paid-runner"
 FAILED = "FAIL it does not say which port the service listens on"
 
 
-ANSWERED = "All of them pass?"             # in `seen` from the start: the owner fails nothing
+FAILS = 3                                  # how many requirements fail in the first review: several, as in paid run 51895543022
+ANSWERED = ["All of them pass?"] * FAILS   # `seen` from the start: the owner fails nothing
 
 
 def _person(code: str, seen: list):
-    """The owner's answers over all rounds: one check of the first requirement asked about fails, everything else passes."""
+    """The owner's answers over all rounds: one check of each of the first FAILS requirements asked about fails,
+    everything else passes."""
     def ask(text: str) -> str:
-        again = [t for t in seen if ("All of them pass?" in t) == ("All of them pass?" in text) and "check code" not in t]
+        asked = sum("All of them pass?" in t for t in seen)
+        fresh = bool(seen) and "All of them pass?" in seen[-1]
         seen.append(text)
         if "check code" in text:
             return code
         if "All of them pass?" in text:
-            return "PASS read it against the request" if again else "EACH"
+            return "EACH" if asked < FAILS else "PASS read it against the request"
         if "UNVERIFIABLE" in text:
-            return "PASS read it against the request" if again else FAILED
+            return FAILED if fresh else "PASS read it against the request"
         return "PASS the page says it" if "Type PASS or FAIL" in text else ""
 
     def confirm(summary: str) -> str:
@@ -109,10 +112,11 @@ def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, P
 
 @pytest.mark.parametrize("as_paid", [False, True], ids=["scripted", "pi-encrypted"])
 def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkeypatch, as_paid, request):
-    """The owner fails one requirement; the agents rewrite it and the run goes on, still in one generation. `as_paid`: as on the
+    """The owner fails three requirements. The agents, which had improved every draft after their report, rewrite two; the third
+    comes in a further rework (paid run 51895543022 stalled on both), and the run goes on in one generation. `as_paid`: as on the
     paid runner, the plane's stores under per-project encryption and the agents in the real runtime behind the gateway, whose
     threads use the key service beside the conductor (paid run 51797998111 ended there)."""
-    monkeypatch.setenv("ASMH_DRILL_REVISES", "1")
+    monkeypatch.setenv("ASMH_DRILL_REVISES", "2")
     if as_paid:
         request.getfixturevalue("pi_image")
         short = Path(tempfile.mkdtemp(prefix="ar", dir="/tmp"))            # the agents' sockets below it must fit an AF_UNIX path
@@ -122,7 +126,7 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
     # real containers take real seconds: the plane's clock moves with the 2 s poll, or every lease would lapse
     g, rounds, *_ = _attended(tmp_path, monkeypatch, [], pi=as_paid, advance_s=2 if as_paid else 31)
     kinds = [x.split("/")[0] for r in rounds for x in r]
-    # the first review failed one check: the agents rewrote that requirement and the new set was asked about once more
+    # the first review failed three requirements: the agents rewrote them and the new set was asked about once more
     assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 2, rounds
     # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's
     assert kinds.count("approval") == 3 and kinds.count("source") == 2, rounds
@@ -130,7 +134,7 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
 
 
 def test_a_research_slice_takes_its_sources_and_claim_check_in_the_same_rounds(tmp_path, monkeypatch):
-    seen = [ANSWERED]                                                       # nothing fails this time
+    seen = list(ANSWERED)                                                     # nothing fails this time
     g, rounds, root, _ = _attended(tmp_path, monkeypatch, seen, research=True)
     kinds = [x.split("/")[0] for r in rounds for x in r]
     assert kinds.count("research-catalog") == 1 and kinds.count("claim-check") == 1, rounds

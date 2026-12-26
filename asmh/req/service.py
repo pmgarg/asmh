@@ -157,11 +157,16 @@ class RequirementsService:
         p = self.get("requirement", req_id)
         if p.state != "DRAFT" or p.data.get("project_id") != task["project_id"]:
             raise ValidationError(f"{req_id} is {p.state}: only a DRAFT requirement of this project is revised")
+        if elicitation_ref is None and p.data.get("elicitation_report"):
+            # paid run 51895543022: the link is the controller's (no field of a draft carries it), and a rework task has
+            # no report of its own before it submits one. The revision keeps the recorded report the draft links;
+            # refused instead, the denied draft could never be revised and the run stalled
+            elicitation_ref, elicitation_report = thaw(p.data)["elicitation_report"], self.linked_report(req_id)
         data = records.requirement_draft(req_id=req_id, project_id=task["project_id"], task=task, body=body,
                                          reports=reports, elicitation_report=elicitation_report,
                                          elicitation_ref=elicitation_ref, created_at=self.now(),
                                          version=int(p.data.get("version") or 1))
-        gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on", "elicitation_report")
+        gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on")
                 if k in p.data and k not in data]
         if gone:
             raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead")

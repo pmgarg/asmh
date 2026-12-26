@@ -31,7 +31,7 @@ Environment (set by the parent test):
 - ASMH_DRILL_SLICE=1 (S2.7.6): the generation is one of the research-to-code slice (tests/dev/research_slice.py drive, the
   harness of the paid slice) with the scripted agents and recorded page of test_research_slice, and no QA stand-in: the
   claim check waits for the person's signed file. The baseline's sessions run in containers (asmh.evals.arm_isolation).
-- ASMH_DRILL_REVISES=1: the scripted requirements agent rewrites each requirement the owner's review sent back.
+- ASMH_DRILL_REVISES=N: the scripted requirements agent rewrites N of the requirements the owner's review sent back, then the rest.
 - ASMH_DRILL_OWNER_CHECKPOINT=1: a resume needs the owner's signed archive checkpoint over the store's log anchor, as in
   the paid driver (kvm_real_model_trial.owner_checkpointed_anchor_problems, CR-0070/CR-0072).
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
@@ -218,9 +218,9 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
         _die_after_commits(monkeypatch, KILL_AFTER)
     elif ADVANCE_S:
         _advance_every_round(monkeypatch, ADVANCE_S)
-    if os.environ.get("ASMH_DRILL_REVISES") == "1":
+    if os.environ.get("ASMH_DRILL_REVISES"):            # how many failed requirements the first rework rewrites
         from tests.dev.test_cp23_fix2_review import _revising_script
-        monkeypatch.setitem(F.TRIAL_SCRIPT, "ELICITATION", _revising_script()["ELICITATION"])
+        monkeypatch.setitem(F.TRIAL_SCRIPT, "ELICITATION", _revising_script(int(os.environ["ASMH_DRILL_REVISES"]))["ELICITATION"])
     if OWNER_CHECKPOINT:       # one runner over all generations: its own witness, as conftest leaves the paid files theirs
         monkeypatch.delenv("ASMH_RUN_ARCHIVE_WITNESS")
     if PI:

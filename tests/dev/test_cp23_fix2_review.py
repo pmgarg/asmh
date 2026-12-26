@@ -360,8 +360,8 @@ class _FailThenPass:
     """The DEVELOPMENT reviewer stand-in of the scripted trial (TrialRequirementReviewer's principal and evidence),
     deciding the FIRST requirement review with one FAIL verdict and every later review all PASS."""
 
-    def __init__(self, inner, p):
-        self.inner, self.p, self.decided = inner, p, []
+    def __init__(self, inner, p, fails=1):
+        self.inner, self.p, self.decided, self.fails = inner, p, [], fails
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
@@ -374,25 +374,38 @@ class _FailThenPass:
         items = list(self.p.proj("record:requirement_review", subj["id"]).data["items"])
         v = {i: {"verdict": "PASS", "evidence": f"checked {i}"} for i in items}
         if not self.decided:
-            rid = sorted(i for i in items if not i.startswith("SET:"))[0].split(":")[0]
-            v[f"{rid}:verifiable"] = {"verdict": "FAIL", "evidence": "no observable outcome"}
+            for rid in sorted({i.split(":")[0] for i in items if not i.startswith("SET:")})[:self.fails]:
+                v[f"{rid}:verifiable"] = {"verdict": "FAIL", "evidence": "no observable outcome"}
         self.decided.append(subj["id"])
         return HumanDecision(grant=True, principal=dict(OWNER), verdicts=v)
 
 
-def _revising_script():
+def _revising_script(first_rework_revises=None):
     """TRIAL_SCRIPT, with the ELICITATION rework (a task whose reason is SPEC_DENIED) REVISING each denied requirement
-    (the same title, a new statement), as the rework context asks; the first ELICITATION drafts as usual."""
+    (the same title, a new statement), as the rework context asks. The first ELICITATION drafts and reports as usual,
+    then improves every draft AFTER its report, as the real agent of paid run 51895543022 did: each draft links that
+    report, which the rework's own task has not. `first_rework_revises`: how many denied requirements the first rework
+    revises (default: all)."""
     import tests.dev.test_integration_flow as T
 
+    def again(drafts, words):
+        return [("requirement.draft", "artifact", dict(d, statement=d["statement"].rstrip(".") + words)) for d in drafts]
+
+    reworks = []
+
     def elicitation(p, t):
+        usual = T._trial_elicitation(p, t)
+        drafts = [d for kind, _ref, d in usual if kind == "requirement.draft"]
         reason = [r for r in (thaw(t.data).get("reason") or ()) if r.get("type") == "SPEC_DENIED"]
         if not reason:
-            return T._trial_elicitation(p, t)
+            return usual + again(drafts, ", as the request states.")
         titles = {p.proj("requirement", rid).data["title"] for r in reason for rid in r.get("findings") or {}}
-        drafts = [dict(d, statement=d["statement"].rstrip(".") + ", observable as stated in its criteria.")
-                  for kind, _ref, d in T._trial_elicitation(p, t) if kind == "requirement.draft" and d["title"] in titles]
-        return [("requirement.draft", "artifact", d) for d in drafts] + [
+        if t.entity_id not in reworks:
+            reworks.append(t.entity_id)
+        denied = [d for d in drafts if d["title"] in titles]
+        if first_rework_revises is not None and reworks[0] == t.entity_id:
+            denied = denied[:first_rework_revises]
+        return again(denied, ", observable as stated in its criteria.") + [
             ("elicitation_report.submit", "artifact", {"report": T.elicitation_report(p.prj)})]
     return {**T.TRIAL_SCRIPT, "ELICITATION": elicitation}
 
@@ -421,6 +434,31 @@ def test_a_revised_requirement_is_resubmitted_and_reviewed_again_on_the_composed
         rv = [by_id[i] for i in port[0].decided]                           # in the order they were decided
         assert [r.data.get("outcome") for r in rv] == ["DEFECTS", "PASS"], [r.data.get("outcome") for r in rv]
         assert rv[0].data["set_digest"] != rv[1].data["set_digest"]
+        # paid run 51895543022: a revision by the rework's task keeps the report its draft links. BEFORE: "a revision
+        # cannot drop ['elicitation_report']"
+        assert all(r.data.get("elicitation_report") for r in p.listing("requirement"))
+        assert all(r.state == "APPROVED" for r in p.listing("requirement")), \
+            [(r.entity_id[-6:], r.state) for r in p.listing("requirement")]
+        assert rec.final_state not in ("INTAKE", "DISCOVERY", "REQUIREMENTS"), (rec.outcome, rec.final_state)
+    finally:
+        store.close()
+
+
+def test_a_rework_that_leaves_one_failed_requirement_unrevised_gets_another_rework(evidence, base_registry, tmp_path):
+    """Paid run 51895543022: a rework answered only part of the failed requirements. The denials of the others no longer
+    bound the set's new automated review, so nothing was opened, nobody was asked and the trial ended STALLED. Now the
+    unrevised one keeps its denial and gets the next (bounded) rework."""
+    from tests.dev.test_cp23_requirement_review_flow import reviews
+    from asmh.sched.design_stage import REWORK_RECORD
+    port = []
+    store, (p, rec, op, _) = _composed(evidence, base_registry, tmp_path,
+                                       lambda op: port.append(_FailThenPass(op.inner, op.p, fails=2)) or port[0],
+                                       script=_revising_script(first_rework_revises=1), rounds=60)
+    try:
+        assert len(p.listing("requirement")) >= 2
+        assert len([r for r in p.listing(f"record:{REWORK_RECORD}") if r.data["kind"] == "ELICITATION"]) == 2
+        by_id = {r.entity_id: r for r in reviews(p)}
+        assert [by_id[i].data.get("outcome") for i in port[0].decided] == ["DEFECTS", "PASS"]
         assert all(r.state == "APPROVED" for r in p.listing("requirement")), \
             [(r.entity_id[-6:], r.state) for r in p.listing("requirement")]
         assert rec.final_state not in ("INTAKE", "DISCOVERY", "REQUIREMENTS"), (rec.outcome, rec.final_state)
