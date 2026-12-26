@@ -18,6 +18,7 @@ from asmh.verify import explorer_job as X
 from asmh.verify.explorer_job import ExplorationJob, input_problems, job_inputs
 from asmh.verify.native_explorer import NativeExploration
 from asmh.verify.phase2_product import Phase2Product
+from asmh.verify.regression_scenarios import replay, scenario_from_ticket
 from asmh.verify.service import freeze
 from tests.dev import test_integration_controller as TIC
 from tests.dev import test_p2_product_defects as PD
@@ -168,6 +169,7 @@ class Faulty:
         raise Unavailable("the environment is not known")
 
 
+@needs_grader
 @pytest.mark.parametrize("error", [ValidationError("job input refused"), RuntimeError("the sandbox died")])
 def test_one_merge_requests_error_does_not_take_the_turn_of_the_later_ones(tmp_path, monkeypatch, error):
     w = TIC.World(tmp_path)
@@ -180,9 +182,6 @@ def test_one_merge_requests_error_does_not_take_the_turn_of_the_later_ones(tmp_p
     reqs.sort()                                                                            # the order the worker drives them in
     wk = worker(w, job_of=job)
     wk.product = Faulty(reqs[0][1], error)
-    passed = type("IV", (), {"outcome": "PASS", "run_outcome": "PASS", "record": {"tree": "t", "target_revision": w.repo.host.head("main")}})
-    for mr, _c in reqs:                                       # both merge trees are verified: only the product session is left
-        w.ctl.requests[mr].integration = passed()
     if isinstance(error, ValidationError):
         out = wk.work(TIC.PRJ)
         assert [a["action"] for a in out] == ["WAITING", "WAITING"] and "job input refused" in out[0]["reason"], out
@@ -321,3 +320,169 @@ def test_the_real_product_with_a_form_of_eight_fields_passes(tmp_path, monkeypat
     s, ev = real_session(tmp_path, monkeypatch, extra=("category", "note", "city", "street", "company", "title"))
     assert s.verdict == "PASS", s.record["reasons"]
     assert ev["exploration"]["job"]["incomplete"] == "" and ev["exploration"]["job"]["actions"] > 90
+
+
+# ------------------------------------------------------------------ P2B-03: a list is not the store
+def classes(r):
+    return {(f["class"], f["where"]) for f in r["findings"]}
+
+
+PAGED = [dict(page=n, newest=new, **v) for n in (1, 3, 10, 20) for new in (True, False)
+         for v in ({}, {"db": False}, {"db": False, "one": True})]
+
+
+@pytest.mark.parametrize("kw", PAGED, ids=lambda k: "-".join(f"{a}{b}" for a, b in k.items()))
+def test_a_correct_product_with_a_paged_list_has_no_finding(kw):
+    """With a readable store, with an operation that reads one record, and with neither: a full page proves nothing."""
+    r = Notes(FIELDS[:4], **kw).explore()
+    assert r["findings"] == [] and r["complete"], (classes(r), r["incomplete"])
+
+
+@pytest.mark.parametrize("kw", [{}, {"db": False}, {"db": False, "one": True}, {"page": 10, "newest": True}, {"page": 10},
+                                {"page": 3, "db": False, "one": True}, {"page": 10, "newest": True, "db": False}],
+                         ids=lambda k: "-".join(f"{a}{b}" for a, b in k.items()) or "plain")
+def test_a_store_that_forgets_at_restart_is_found_paged_or_not(kw):
+    r = Notes(FIELDS[:4], volatile=True, **kw).explore()
+    assert "STATE_LOST_ON_RESTART" in {c for c, _w in classes(r)}, r["unconfirmed"]
+    f = next(f for f in r["findings"] if f["class"] == "STATE_LOST_ON_RESTART")
+    ops = [s["action"]["op"] for s in f["reproduction"]]
+    assert "restart" in ops and {"click", "api"} & set(ops[:ops.index("restart")]) and len(ops) <= X.MAX_STEPS
+
+
+@pytest.mark.parametrize("kw", [{}, {"db": False}, {"db": False, "one": True}, {"page": 10, "newest": True}, {"page": 10},
+                                {"page": 10, "db": False, "one": True}],
+                         ids=lambda k: "-".join(f"{a}{b}" for a, b in k.items()) or "plain")
+def test_a_record_that_is_acknowledged_and_never_written_is_found_paged_or_not(kw):
+    """Only a name with a character outside ASCII is dropped, so the sweep cannot see it."""
+    p = Notes(FIELDS[:4], drop=lambda b: not str(b.get("name")).isascii(), **kw)
+    r = p.explore()
+    assert {("NOT_PERSISTED", "add"), ("NOT_PERSISTED", "create_note")} <= classes(r), r["unconfirmed"]
+    f = next(f for f in r["findings"] if f["class"] == "NOT_PERSISTED" and f["where"] == "add")
+    assert any(not str((s["action"].get("body") or {}).get("name", "")).isascii() for s in f["reproduction"])
+
+
+def view_log(*steps):
+    rec = X.Recorder(lambda a: a.pop("obs"))
+    for a, obs in steps:
+        rec.act({**a, "obs": obs}, "t")
+        del rec.entries[-1]["action"]["obs"]
+    rec.head = X.GENESIS
+    for e in rec.entries:
+        e["prev"] = rec.head
+        e["digest"] = rec.head = X._digest({k: v for k, v in e.items() if k != "digest"})
+    return rec
+
+
+LIST, DB, PAGE = {"op": "api", "name": "list_notes"}, {"op": "db", "entity": "note"}, {"op": "page", "page": "notes"}
+OPEN = ({"op": "page", "page": "notes"}, {"status": "PASS", "controls": [{"id": "add", "op": "create_note", "fields": ["name"]}], "rows": ["1", "2"]})
+items = lambda *i: {"code": 200, "items": list(i)}  # noqa: E731
+rows = lambda *i: {"status": "PASS", "rows": list(i)}  # noqa: E731
+
+
+@pytest.mark.parametrize("cls, where, steps, want", [
+    # a click that adds a record beyond the page changes nothing that the page shows
+    ("CONTROL_NO_EFFECT", "add", [OPEN, (LIST, items("1", "2")), ("click", "3"), (LIST, items("1", "2")), (DB, rows("1", "2", "3"))], False),
+    ("CONTROL_NO_EFFECT", "add", [OPEN, (LIST, items("1", "2")), ("click", "3"), (LIST, items("1", "2")), (DB, rows("1", "2"))], True),
+    # an older record that moves into the page was always there; one that no write made and the store did not hold is unexpected
+    ("UNEXPECTED_STATE", "x", [(DB, rows("1", "2", "3")), (LIST, items("2", "3")), (LIST, items("1", "3"))], False),
+    ("UNEXPECTED_STATE", "x", [(DB, rows("1", "2")), (LIST, items("1", "2")), (LIST, items("1", "2", "9"))], True),
+    # two views with pages of different size agree; a record that the store does not hold, or an empty list, does not
+    ("VIEW_MISMATCH", "x", [(LIST, items("1", "2", "3")), OPEN, (DB, rows("1", "2", "3", "4"))], False),
+    ("VIEW_MISMATCH", "x", [(LIST, items("1", "2", "3")), (DB, rows("1", "2"))], True),
+    ("VIEW_MISMATCH", "x", [(DB, rows("1", "2")), (LIST, items())], True)])
+def test_every_oracle_reads_a_list_as_a_page_until_it_is_shown_to_be_more(cls, where, steps, want):
+    click = lambda i: ({"op": "click", "control": "add", "body": {"name": "n"}}, {"status": "PASS", "network": [{"code": 201}], "response": {"code": 201, "id": i}})  # noqa: E731,E501
+    rec = view_log(*[click(s[1]) if s[0] == "click" else s for s in steps])
+    assert rec.chain_problems() == []
+    found, _ = X.confirm([{"class": cls, "where": where}], rec, Notes(["name"]).surfaces)
+    assert bool(found) is want
+
+
+def scenario(p, cls, where):
+    f = next(f for f in p.explore()["findings"] if (f["class"], f["where"]) == (cls, where))
+    return scenario_from_ticket({**f, "regression_test": "RT-1", "defect_key": "k"})
+
+
+def test_a_replay_tells_a_paged_list_from_a_lost_record():
+    odd = lambda b: not str(b.get("name")).isascii()  # noqa: E731
+    lost = scenario(Notes(FIELDS[:2], page=3, volatile=True), "STATE_LOST_ON_RESTART", "add")
+    dropped = scenario(Notes(FIELDS[:2], page=3, drop=odd), "NOT_PERSISTED", "add")
+
+    def full(**kw):                                                                       # the new build's page is full of older records
+        p = Notes(FIELDS[:2], page=3, **kw)
+        p.rows, p.n = {f"{i:04d}": {"name": "old", "email": "o"} for i in range(1, 6)}, 5
+        return p
+    run = lambda sc, p: replay(sc, p.act, p.surfaces)["outcome"]  # noqa: E731
+    assert run(lost, full()) == "NOT_RECURRED" and run(lost, full(volatile=True)) == "RECURRED"
+    assert run(dropped, full()) == "NOT_RECURRED" and run(dropped, full(drop=odd)) == "RECURRED"
+    assert run(lost, full(db=False, one=True)) == "NOT_RECURRED" and run(dropped, full(db=False, one=True, drop=odd)) == "RECURRED"
+    assert run(lost, full(db=False)) == "NOT_CHECKED" and run(dropped, full(db=False, drop=odd)) == "NOT_CHECKED"     # nobody can tell
+
+
+class Orders:
+    """Orders with ids the server makes (``ids``: this build's form of them); ``bad`` answers an amendment with a negative amount."""
+    def __init__(self, ids, bad, creates=True):
+        self.ids, self.bad, self.creates, self.rows = ids, bad, creates, {}
+        self.surfaces = {"pages": {}, "page_views": {}, "channels": ["API"], "api": [
+            {"name": "amend_order", "kind": "update", "entity": "order", "required": ["id", "amount"],
+             "http": {"method": "POST", "path": "/orders/{id}"}}] + creates * [
+            {"name": "create_order", "kind": "create", "entity": "order", "required": ["amount"], "http": {"method": "POST", "path": "/orders"}}]}
+
+    def act(self, a):
+        b = a.get("body") or {}
+        if a["op"] != "api":
+            return {"status": "PASS"}
+        if a["name"] == "create_order":
+            i = self.ids(len(self.rows) + 1)
+            self.rows[i] = dict(b)
+            return {"code": 201, "id": i}
+        return {"code": 404 if b.get("id") not in self.rows else self.bad if b.get("amount") == -1 else 200}
+
+
+OLD = lambda n: str(n + 16)  # noqa: E731
+NEW = lambda n: f"order-{n:08x}"  # noqa: E731
+
+
+@pytest.mark.parametrize("maker_recorded", [True, False])
+@pytest.mark.parametrize("bad, want", [(500, "RECURRED"), (400, "NOT_RECURRED")])
+def test_a_replay_uses_the_id_this_build_gives_the_record(maker_recorded, bad, want):
+    amend = {"action": {"op": "api", "name": "amend_order", "body": {"id": "17", "amount": -1}}, "observation": {"code": 500}}
+    make = {"action": {"op": "api", "name": "create_order", "body": {"amount": 12.5}}, "observation": {"code": 201, "id": "17"}}
+    sc = scenario_from_ticket({"class": "SERVER_ERROR", "where": "amend_order", "regression_test": "RT-1", "defect_key": "k",
+                               "reproduction": [make, amend] if maker_recorded else [amend]})
+    for ids in (OLD, NEW):
+        p = Orders(ids, bad)
+        assert replay(sc, p.act, p.surfaces)["outcome"] == want
+
+
+def test_an_id_that_cannot_be_translated_is_not_checked_and_a_made_up_one_is_an_answer():
+    step = lambda i: {"action": {"op": "api", "name": "amend_order", "body": {"id": i, "amount": -1}}}  # noqa: E731
+    sc = lambda i: scenario_from_ticket({"class": "SERVER_ERROR", "where": "amend_order", "regression_test": "RT-1",  # noqa: E731
+                                         "defect_key": "k", "reproduction": [step(i)]})
+    p = Orders(NEW, 500, creates=False)
+    assert replay(sc("17"), p.act, p.surfaces)["outcome"] == "NOT_CHECKED"               # 404: it says nothing about the amount
+    assert replay(sc("synthetic-id"), p.act, p.surfaces)["outcome"] == "NOT_RECURRED"    # an id nobody made: 404 is the right answer
+
+
+def test_the_reproduction_keeps_the_write_that_made_the_record():
+    p = Orders(OLD, 500)
+    rec = X.Recorder(p.act)
+    rec.act({"op": "api", "name": "create_order", "body": {"amount": 12.5}}, "t")
+    for _ in range(20):
+        rec.act({"op": "api", "name": "create_order", "body": {"amount": 1}}, "t")
+    rec.act({"op": "restart"}, "t")
+    rec.act({"op": "api", "name": "amend_order", "body": {"id": "17", "amount": -1}}, "t")
+    (f,), _ = X.confirm([{"class": "SERVER_ERROR", "where": "amend_order"}], rec, p.surfaces)
+    assert [s["action"].get("name") for s in f["reproduction"]] == ["create_order", None, "amend_order"]
+    assert f["reproduction"][0]["observation"]["id"] == "17"
+
+
+@needs_grader
+@pytest.mark.parametrize("volatile", [False, True])
+def test_the_real_product_with_a_list_of_the_newest_ten(tmp_path, monkeypatch, volatile):
+    s, ev = real_session(tmp_path, monkeypatch, page=10, volatile=volatile)
+    found = {f["class"] for f in ev["exploration"]["findings"]}
+    if volatile:
+        assert s.verdict == "FAIL" and "STATE_LOST_ON_RESTART" in found, s.record["reasons"]
+    else:
+        assert s.verdict == "PASS" and found == set(), s.record["reasons"]

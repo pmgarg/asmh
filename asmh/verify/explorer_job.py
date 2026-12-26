@@ -22,6 +22,10 @@ The verification controller creates this job like the semantic judge; it is a VE
   not persisted, state lost on restart, observation failed, unexpected state, view mismatch). Only a confirmed hypothesis becomes a
   finding, with the evidence indices and the reproduction steps taken from the recording; the rest are kept as UNCONFIRMED and
   never become defects.
+* **Lists** are not stores: a correct product may show one page. A record that a list does not show was lost only when a view known
+  to be complete lacks it too: the durable store's, or the operation that reads that one record. The controller asks one of them
+  about every such record, before a restart and at the end (:func:`ask_complete_views`). Where the product has neither, only a list
+  that was seen longer, or an empty one, is no page (:meth:`_Index.whole`); everything else about it stays UNCONFIRMED.
 * **Completeness**: the budget follows the planned work (every boundary input of every surface and its follow-ups), so a correct
   product of any normal size completes. A plan above the hard cap or the caller's budget, or a model policy that ran out of its call
   or cost budget before the frontier was empty, makes the exploration INCOMPLETE: ``incomplete`` is then the reason, with the planned
@@ -41,7 +45,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from asmh.core.api import ValidationError, canonical_json
 from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
-                                  route_defect, synth)
+                                  route_defect, synth, values_kept)
 from asmh.verify.oracles import PUBLIC_OPS
 
 PROFILE = "product_explorer"
@@ -204,6 +208,44 @@ class _Index:
                     if isinstance(c, Mapping) and c.get("id") and c.get("op"):
                         self.control_op.setdefault(str(c["id"]), str(c["op"]))
         self.page_views = dict(surfaces.get("page_views") or {})
+        self.log = log
+        self._reads: dict[int, tuple] = {}
+        self.longest: dict[str, int] = {}
+        for e in log:
+            _, view, ids = self.read_view(e)
+            if view:
+                self.longest[view] = max(len(ids), self.longest.get(view, 0))
+
+    def whole(self, view: str, shown: int) -> bool:
+        """Whether a view that shows ``shown`` records cannot be one page of more: the store itself, a view that was longer at
+        another time, or an empty list. (A page that never showed a record says nothing about records.)"""
+        return view == "db" or shown < self.longest.get(view, 0) or (shown == 0 and not view.startswith("page:"))
+
+    def reader(self, ent: str) -> str | None:
+        """The operation that reads one record of the entity by its id alone."""
+        return next((n for n, o in sorted(self.api.items()) if o.get("entity") == ent and o.get("kind") in ("get", "read")
+                     and set(o.get("required") or ()) <= {"id"}
+                     and ("id" in (o.get("required") or ()) or "{id}" in str((o.get("http") or {}).get("path")))), None)
+
+    def holds(self, e: Mapping, ent: str, rid: str) -> bool | None:
+        """What a view that is known to be complete says about one record: it is there, it is not, or None (not such an answer)."""
+        a, o = e["action"], e["observation"]
+        if a.get("op") == "db":
+            ids = self.read_view(e)[2] if a.get("entity") == ent else None
+            return None if ids is None else rid in ids
+        if a.get("op") == "api" and a.get("name") == self.reader(ent) and str((a.get("body") or {}).get("id")) == rid:
+            return False if _code(o) in (404, 410) else True if 200 <= _code(o) < 300 and isinstance(o.get("record"), Mapping) else None
+        return None
+
+    def made(self, e: Mapping) -> tuple[str, str] | None:
+        """(entity, id) of the record an accepted write created."""
+        ent, eff = self.write_entity(e)
+        rid = _ack_id(e["observation"])
+        return (ent, rid) if eff in ("create", "upsert") and rid is not None else None
+
+    def removed(self, e: Mapping) -> bool:
+        """A delete the product did not refuse: from here on a record may be gone for a good reason (its own, or a cascade)."""
+        return self.write_entity(e)[1] == "delete" and not _code(e["observation"]) >= 400
 
     def write_entity(self, e: Mapping) -> tuple[str | None, str | None]:
         """(entity, effect) of a write action, or (None, None)."""
@@ -215,6 +257,11 @@ class _Index:
 
     def read_view(self, e: Mapping) -> tuple[str | None, str | None, set | None]:
         """(entity, view, ids) of a successful read observation, or (None, None, None)."""
+        if e["i"] not in self._reads:
+            self._reads[e["i"]] = self._read(e)
+        return self._reads[e["i"]]
+
+    def _read(self, e: Mapping) -> tuple[str | None, str | None, set | None]:
         a, o = e["action"], e["observation"]
         if a.get("op") == "api" and a.get("name") in self.api and self.api[a["name"]].get("kind") in LIST_KINDS \
                 and isinstance(o.get("items"), list) and not a.get("body"):
@@ -228,6 +275,98 @@ class _Index:
 
 def _target(a: Mapping) -> str | None:
     return {"api": a.get("name"), "click": a.get("control"), "page": a.get("page")}.get(a.get("op"))
+
+
+def _lost(cls: str, e: Mapping, ix: _Index) -> list[int] | None:
+    """Entries that show the record written at ``e`` was never stored (NOT_PERSISTED) or is gone after a restart
+    (STATE_LOST_ON_RESTART); None when a page that ends before it explains everything that was seen."""
+    ent, rid = ix.made(e)
+    later = ix.log[e["i"] + 1:]
+    asked = any(ix.holds(q, ent, rid) is not None for q in later)
+    restarted = hidden = None
+    for q in later:
+        a = q["action"]
+        if a.get("op") == "restart" and not _down(q["observation"]):
+            restarted = q["i"]
+            continue
+        if ix.removed(q) or (ix.write_entity(q)[0] == ent and a.get("op") == "click" and (a.get("body") or {}).get("id") == rid):
+            return None
+        there = ix.holds(q, ent, rid)
+        if there and cls == "NOT_PERSISTED":
+            return None
+        qe, view, ids = ix.read_view(q)
+        if there is None and qe == ent and view != "db" and rid not in ids:
+            if restarted is None and hidden is None:
+                hidden = q["i"]
+            if not asked and ix.whole(view, len(ids)) and not _shown(ix, ent, rid, restarted if restarted is not None else e["i"]):
+                there = False
+        if there is False and cls == "NOT_PERSISTED" and (restarted is None or hidden is not None):
+            return [e["i"], q["i"]] if restarted is None else [e["i"], hidden, q["i"]]
+        if there is False and cls == "STATE_LOST_ON_RESTART" and restarted is not None:
+            return [e["i"], restarted, q["i"]]
+    return None
+
+
+def still_there(cls: str, e: Mapping, ix: _Index) -> bool:
+    """Whether any view showed the record made at ``e`` again: afterwards, or after a later restart (STATE_LOST_ON_RESTART)."""
+    (ent, rid), start = ix.made(e), e["i"]
+    if cls == "STATE_LOST_ON_RESTART":
+        start = next((q["i"] for q in reversed(ix.log) if q["action"].get("op") == "restart"), -1)
+    return start >= e["i"] and any(ix.holds(q, ent, rid) or (ix.read_view(q)[0] == ent and rid in ix.read_view(q)[2])
+                                   for q in ix.log[start + 1:])
+
+
+def _same_after(eff: str, e: Mapping, before: Mapping, after: Mapping, ix: _Index) -> bool:
+    """Whether a view that shows the same records before and after an accepted write shows that the write did nothing."""
+    body, old = e["action"].get("body") or {}, before["observation"].get("records")
+    if eff in ("create", "upsert"):                            # a full page looks the same too: the new record itself must be missing
+        return ix.made(e) is None or _lost("NOT_PERSISTED", e, ix) is not None
+    rid = str(body.get("id"))
+    if eff == "delete":
+        return rid in ix.read_view(after)[2]
+    if not isinstance(old, Mapping):                           # ids alone never change on an update
+        return False
+    kept = {k: v for k, v in body.items() if k != "id"}
+    return rid in old and old == after["observation"].get("records") and not values_kept(kept, old[rid])
+
+
+def _shown(ix: _Index, ent: str, rid: str, after: int) -> bool:
+    """Whether any view shows the record between entry ``after`` and the next restart."""
+    for q in ix.log[after + 1:]:
+        if q["action"].get("op") == "restart":
+            return False
+        qe, _view, ids = ix.read_view(q)
+        if qe == ent and rid in ids:
+            return True
+    return False
+
+
+MAX_ASKED = 25                         # records one round of questions asks a single-record operation about
+
+
+def ask_complete_views(rec: Recorder, surfaces: Mapping, stage: str, every: bool = False) -> None:
+    """The controller asks a complete view about every acknowledged record that a list did not show since it was last asked
+    (``every``: about each one not asked about yet): the durable store, else the operation that reads one record. Neither: nothing
+    is asked, and nothing can be said."""
+    ix = _Index(surfaces, rec.entries)
+    acked: dict[str, dict[str, None]] = {}
+    open_: dict[str, dict[str, None]] = {}
+    for e in rec.entries:
+        if ix.removed(e):
+            acked, open_ = {}, {}
+        elif m := ix.made(e):
+            acked.setdefault(m[0], {})[m[1]] = None
+            open_.setdefault(m[0], {}).update({m[1]: None} if every else {})
+        ent = e["action"].get("entity") if e["action"].get("op") == "db" else (ix.api.get(e["action"].get("name")) or {}).get("entity")
+        for rid in [r for r in open_.get(ent, ()) if ix.holds(e, ent, r) is not None]:
+            del open_[ent][rid]
+        ent, view, ids = ix.read_view(e)
+        if ent and view != "db":
+            open_.setdefault(ent, {}).update({r: None for r in acked.get(ent, ()) if r not in ids})
+    for ent, rids in sorted((k, v) for k, v in open_.items() if v):
+        if rec.act({"op": "db", "entity": ent}, stage).get("status") != "PASS" and (op := ix.reader(ent)):
+            for rid in list(rids)[-MAX_ASKED:]:
+                rec.act({"op": "api", "name": op, "body": {"id": rid}}, stage)
 
 
 def plain_name(where: str) -> str:
@@ -259,7 +398,8 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                 return [e["i"]]
     if cls == "OBSERVATION_FAILED":
         for e in acts:
-            if (e["action"].get("op") == "api" and 400 <= _code(e["observation"]) and not e["action"].get("body")) or \
+            op = ix.api.get(e["action"].get("name")) or {}     # a write that refuses an empty body answers as it should
+            if (effect_of(op) == "read" and not op.get("required") and 400 <= _code(e["observation"]) and not e["action"].get("body")) or \
                     (e["action"].get("op") == "page" and e["observation"].get("status") == "FAIL"):
                 return [e["i"]]
     if cls == "CONTROL_NO_EFFECT":
@@ -269,13 +409,13 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                 continue
             if not o.get("network") and not o.get("ui") and "no such control" not in str(o.get("error") or ""):
                 return [e["i"]]
-            ent, _ = ix.write_entity(e)
+            ent, eff = ix.write_entity(e)
             if ent and _code(o) and _code(o) < 300:
                 before = after = None
                 for p in reversed(log[:e["i"]]):
                     pe, pv, ids = ix.read_view(p)
                     if pe == ent and pv != "db":
-                        before = (p["i"], pv, ids)
+                        before = (p, pv, ids)
                         break
                 if before:
                     for q in log[e["i"] + 1:]:
@@ -283,30 +423,14 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                             break
                         qe, qv, ids = ix.read_view(q)
                         if qe == ent and qv == before[1]:
-                            after = (q["i"], ids)
+                            after = (q, ids)
                             break
-                if before and after and before[2] == after[1]:
-                    return [before[0], e["i"], after[0]]
+                if before and after and before[2] == after[1] and _same_after(eff, e, before[0], after[0], ix):
+                    return [before[0]["i"], e["i"], after[0]["i"]]
     if cls in ("NOT_PERSISTED", "STATE_LOST_ON_RESTART"):
-        writes = [e for e in log if ix.write_entity(e)[1] in ("create", "upsert") and _ack_id(e["observation"])
-                  and (w in ("restart", _target(e["action"])) or ix.write_entity(e)[0] == w)]
-        for e in writes:
-            ent, rid = ix.write_entity(e)[0], _ack_id(e["observation"])
-            restarted = None
-            for q in log[e["i"] + 1:]:
-                if q["action"].get("op") == "restart" and not _down(q["observation"]):
-                    restarted = q["i"]
-                    continue
-                if ix.write_entity(q)[1] == "delete" or (ix.write_entity(q)[0] == ent and q["action"].get("op") == "click"
-                                                         and (q["action"].get("body") or {}).get("id") == rid):
-                    break
-                qe, qv, ids = ix.read_view(q)
-                if qe != ent or ids is None or rid in ids:
-                    continue
-                if cls == "NOT_PERSISTED" and restarted is None:
-                    return [e["i"], q["i"]]
-                if cls == "STATE_LOST_ON_RESTART" and restarted is not None:
-                    return [e["i"], restarted, q["i"]]
+        for e in reversed(log):                                # the last such record: the shortest reproduction
+            if ix.made(e) and (w in ("restart", _target(e["action"])) or ix.write_entity(e)[0] == w) and (ev := _lost(cls, e, ix)):
+                return ev
     if cls == "NOT_PERSISTED":
         for e in acts:
             ent, eff = ix.write_entity(e)
@@ -315,7 +439,8 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                 return [e["i"]]
     if cls in ("UNEXPECTED_STATE", "VIEW_MISMATCH"):
         acked: dict[str, set] = {}
-        seen_first: dict[tuple, set] = {}
+        known: dict[str, set] = {}                             # every record any view showed
+        listed: dict[str, dict] = {}                           # entity -> view -> how many records it showed last
         last: dict[str, tuple] = {}
         for e in log:
             ent, eff = ix.write_entity(e)
@@ -327,13 +452,21 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
             qe, qv, ids = ix.read_view(e)
             if qe is None:
                 continue
-            first = seen_first.setdefault((qe, qv), set(ids))
-            if cls == "UNEXPECTED_STATE" and ids - first - acked.get(qe, set()):
+            new, before = ids - known.setdefault(qe, set()) - acked.get(qe, set()), listed.setdefault(qe, {})
+            # an older record that moves into a page is not unexpected: some view must have shown everything before
+            if cls == "UNEXPECTED_STATE" and new and any(ix.whole(v, n) for v, n in before.items()):
                 return [e["i"]]
-            if cls == "VIEW_MISMATCH" and qe in last and last[qe][1] != qv and last[qe][2] != ids:
-                return [last[qe][0], e["i"]]
+            if cls == "VIEW_MISMATCH" and qe in last and last[qe][1] != qv:
+                pi, pv, seen = last[qe]
+                if (seen - ids and ix.whole(qv, len(ids))) or (ids - seen and ix.whole(pv, len(seen))):
+                    return [pi, e["i"]]
+            known[qe] |= ids
+            before[qv] = len(ids)
             last[qe] = (e["i"], qv, ids)
     return None
+
+
+MAX_STEPS = 12                         # recorded steps of one reproduction
 
 
 def confirm(hypotheses: Iterable[Mapping], recorder: Recorder, surfaces: Mapping) -> tuple[list[dict], list[dict]]:
@@ -355,11 +488,15 @@ def confirm(hypotheses: Iterable[Mapping], recorder: Recorder, surfaces: Mapping
             continue
         lo = min(ev)
         start = max((e["i"] for e in log[:lo + 1] if e["action"].get("op") in ("start", "restart")), default=0)
-        steps = [e for e in log[start:max(ev) + 1] if e["action"].get("op") not in ("probe", "logs", "sitemap")]
+        # the evidence always, and the write that made the record it acts on
+        ids = {str((log[i]["action"].get("body") or {}).get("id")) for i in ev}
+        must = {*ev, *(max((e["i"] for e in log[:lo] if (ix.made(e) or (None, None))[1] == r), default=lo) for r in ids)}
+        steps = [e for e in log if (start <= e["i"] <= max(ev) or e["i"] in must) and e["action"].get("op") not in ("probe", "logs", "sitemap")]
+        steps = sorted(sorted(steps, key=lambda e: (e["i"] in must, e["i"]))[-MAX_STEPS:], key=lambda e: e["i"])
         found.append({"class": cls, "where": where, "mandatory": True, "route": route_defect(cls), "source": h.get("source"),
                       "evidence": [{"i": i, "digest": log[i]["digest"]} for i in sorted(set(ev))],
                       "reproduction": [{"i": e["i"], "action": copy.deepcopy(e["action"]),
-                                        "observation": copy.deepcopy(e["observation"])} for e in steps][-12:],
+                                        "observation": copy.deepcopy(e["observation"])} for e in steps],
                       "detail": str(h.get("detail") or "")[:300]})
     return found, unconfirmed
 
@@ -709,6 +846,7 @@ class ExplorationJob:
                          {"pages": sorted(self.surfaces.get("pages") or {}), "api": api, **({"state": state} if state else {})},
                          None).run()
         hyps = [dict(f, source="sweep") for f in sweep.findings]
+        ask_complete_views(rec, self.surfaces, "confirm")
         coverage: dict[str, int] = {}
         acked: dict[str, set] = {}
         ix_ops = {o["name"]: o for o in api}
@@ -729,6 +867,8 @@ class ExplorationJob:
             if action_problems(a, view):
                 refused += 1
                 continue
+            if a.get("op") == "restart":                       # what a list did not show until now was written before this restart
+                ask_complete_views(rec, self.surfaces, "confirm")
             obs = rec.act(a, "adaptive")
             used += 1
             tgt = _target(a) or a.get("op")
@@ -746,6 +886,7 @@ class ExplorationJob:
                 if ent:
                     acked.setdefault(ent, set()).add(rid)
             self.policy.observe(view, a, obs)
+        ask_complete_views(rec, self.surfaces, "confirm")
         hyps += self.policy.hypotheses()
         findings, unconfirmed = confirm(hyps, rec, self.surfaces)
         usage = self.policy.usage.as_record() if isinstance(getattr(self.policy, "usage", None), ModelUsage) else None

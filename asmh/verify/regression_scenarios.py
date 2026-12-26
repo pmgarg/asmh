@@ -13,7 +13,9 @@ reproduction steps"). This module closes that residual:
   NOT_CHECKED, never "fixed". A click re-fills the control's CURRENT fields the way a user would (recorded values for fields that
   still exist, synthetic values for new ones), so a renamed field cannot make a fixed build look broken. A recorded
   value that is not the synthetic one is the defect's own input: a renamed field gets it too, and when it could not be given the
-  answer is NOT_CHECKED unless the defect shows anyway (:func:`_refill`).
+  answer is NOT_CHECKED unless the defect shows anyway (:func:`_refill`). An id the old build made is no input: the replay uses the
+  id this build gives the same record, or a new one of its kind, and a refusal of an id it could not translate is NOT_CHECKED.
+  A lost record is fixed only when a view of this build shows the record that was written (a list may show one page).
 * :class:`RegressionSuite` keeps one scenario per ticket (id = the ticket's ``regression_test``). A scenario counts only after a
   human with the QA, reviewer or owner role REVIEWED it, bound it to a criterion of an APPROVED requirement and its obligation, and
   it was admitted to the protected test store with a GRANTED TEST_REVIEW approval (:meth:`RegressionSuite.admit_reviewed`). A
@@ -38,8 +40,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, ValidationError, bytes_digest, canonical_json, new_id, thaw
-from asmh.verify.explorer_job import CONFIRMABLE, Recorder, confirm, plain_name
-from asmh.verify.journeys import synth
+from asmh.verify.explorer_job import BOUNDARY, CONFIRMABLE, Recorder, _ack_id, _code, _Index, ask_complete_views, confirm, plain_name, still_there
+from asmh.verify.journeys import effect_of, synth, synth_alt
 from asmh.verify.native_explorer import CLASSES as NATIVE_CLASSES, REPEATS, confirm_native, decode, encode
 from asmh.verify.protected_store import CONTROLLER, SCENARIO_LANGUAGE
 
@@ -74,6 +76,13 @@ def scenario_from_ticket(ticket: Mapping) -> dict:
         a = s.get("action") if isinstance(s, Mapping) and isinstance(s.get("action"), Mapping) else s
         if isinstance(a, Mapping) and a.get("op") in STEP_OPS:
             steps.append({k: copy.deepcopy(a[k]) for k in ("op", "page", "control", "name", "body") if k in a})
+            made = _ack_id(s["observation"]) if a["op"] in ("click", "api") and isinstance(s.get("observation"), Mapping) else None
+            if made is not None:
+                steps[-1]["made"] = made
+    used = {str((st.get("body") or {}).get("id")) for st in steps}
+    for st in steps:
+        if st.get("made") not in used:             # only an id that a later step acts on
+            st.pop("made", None)
     if not any(st["op"] in ("click", "api", "page") for st in steps):
         raise ValidationError("the reproduction has no public action to replay")
     sc = {"id": str(ticket.get("regression_test")), "defect_key": ticket.get("defect_key"), "class": cls, "where": where,
@@ -150,14 +159,29 @@ def _absent(action: Mapping, obs: Mapping, surfaces: Mapping) -> bool:
     return code != 404 or "{" not in path
 
 
-def _exercised(cls: str, where: str, rec: Recorder, ran: list[int], surfaces: Mapping) -> bool:
-    """Did the replay run the check that found the defect (on the new build's own answers)?"""
+def _server_made(rid) -> bool:
+    """Whether a recorded id was given by the old build: not one that exploration makes up (synthetic and boundary values)."""
+    return rid not in (None, synth("id"), synth_alt("id"), *BOUNDARY["text"], *BOUNDARY["number"])
+
+
+def _new_record(rec: Recorder, step: Mapping, surfaces: Mapping) -> str | None:
+    """The id of a new record, with synthetic values, of the kind ``step`` acts on; None when this build cannot make one."""
+    ix = _Index(surfaces, rec.entries)
+    ent = (ix.api.get(step.get("name") or ix.control_op.get(str(step.get("control")))) or {}).get("entity")
+    op = next((o for _n, o in sorted(ix.api.items()) if ent and o.get("entity") == ent and effect_of(o) == "create"), None)
+    return None if op is None else _ack_id(rec.act({"op": "api", "name": op["name"], "body": {f: synth(f) for f in op.get("required") or []}},
+                                                   "replay"))
+
+
+def _exercised(cls: str, where: str, rec: Recorder, ran: list[int], surfaces: Mapping, foreign: Iterable[int] = ()) -> bool:
+    """Did the replay run the check that found the defect (on the new build's own answers)? ``foreign``: the entries that had to
+    use an id of the old build; this one refused the id, not the input."""
     es = [rec.entries[i] for i in ran]
     where = plain_name(where)                     # "create_order (invalid input)" is a finding on create_order
     tgt = [e for e in es if where in (e["action"].get("control"), e["action"].get("name"), e["action"].get("page"))]
     if not tgt:
         return False
-    if any(_absent(e["action"], e["observation"], surfaces) for e in tgt):
+    if any(_absent(e["action"], e["observation"], surfaces) or (e["i"] in foreign and 400 <= _code(e["observation"]) < 500) for e in tgt):
         return False
     if any("no such control" in str(e["observation"].get("error") or "") or "no HTTP binding" in str(e["observation"].get("error") or "")
            for e in tgt):
@@ -172,6 +196,8 @@ def _exercised(cls: str, where: str, rec: Recorder, ran: list[int], surfaces: Ma
             return False
         if cls == "STATE_LOST_ON_RESTART" and not any(e["action"].get("op") == "restart" and e["i"] > acked[0]["i"] for e in es):
             return False
+        ix = _Index(surfaces, rec.entries)
+        return all(still_there(cls, e, ix) for e in acked[-1:] if ix.made(e))
     return True
 
 
@@ -180,9 +206,10 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
     if _digest({k: v for k, v in scenario.items() if k != "digest"}) != scenario.get("digest"):
         raise ValidationError("regression scenario was changed after it was derived")
     rec = Recorder(act)
-    ran, lost = [], []
+    ran, lost, ids, foreign = [], [], {}, set()
     for st in scenario["steps"]:
-        a = copy.deepcopy(st)
+        a = {k: copy.deepcopy(v) for k, v in st.items() if k != "made"}
+        old_id = a["body"].get("id") if isinstance(a.get("body"), Mapping) else None
         if a["op"] == "click":
             now = _fields_now(rec, a.get("control"))
             if now is None:         # open the page that shows the control: the declared surfaces name it, else the recorded one
@@ -202,17 +229,28 @@ def replay(scenario: Mapping, act: Callable[[dict], dict], surfaces: Mapping) ->
             full, gone = _refill(a["body"], needs)           # maybe renamed: fields beside the required ones are kept as recorded
             a["body"] = {**a["body"], **full}
             lost += gone                                     # a recorded bad value whose field is not declared any more: maybe optional now
+        elif a["op"] == "restart":
+            ask_complete_views(rec, surfaces, "replay", every=True)
+        if _server_made(old_id) and isinstance(a.get("body"), Mapping) and a["body"].get("id") == old_id:
+            if str(old_id) not in ids and (rid := _new_record(rec, a, surfaces)) is not None:
+                ids[str(old_id)] = rid
+            a["body"]["id"] = ids.get(str(old_id), old_id)
         obs = rec.act(a, "replay")
         ran.append(len(rec.entries) - 1)
+        if _server_made(old_id) and str(old_id) not in ids:
+            foreign.add(ran[-1])
+        if "made" in st and _ack_id(obs) is not None:
+            ids[st["made"]] = _ack_id(obs)
         if a["op"] in ("click", "api"):
             hp = rec.act({"op": "probe", "what": "health"}, "replay")
             if hp.get("status") != "PASS" or obs.get("status") == "DOWN":
                 rec.act({"op": "start"}, "replay")
+    ask_complete_views(rec, surfaces, "replay", every=True)
     cls, where = scenario["class"], str(scenario["where"])
     found, _ = confirm([{"class": cls, "where": where, "source": "replay"}], rec, surfaces)
     if found:
         outcome = "RECURRED"
-    elif not lost and _exercised(cls, where, rec, ran, surfaces):
+    elif not lost and _exercised(cls, where, rec, ran, surfaces, foreign):
         outcome = "NOT_RECURRED"
     else:
         outcome = "NOT_CHECKED"
