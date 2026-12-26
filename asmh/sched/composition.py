@@ -83,7 +83,8 @@ from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_co
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.turns import LockOrderViolation
-from asmh.sched.waits import PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, parked_disposition_id, wait_binds
+from asmh.sched.waits import (PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, integration_incident_wait_key,
+                              parked_disposition_id, wait_binds)
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
 from asmh.sched.replanner import TASK_LIVE, Replanner, latest_announced, stable_id
@@ -136,13 +137,6 @@ class Clock:
 
     def iso(self) -> str:
         return self.now().strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def integration_incident_wait_key(inc: Mapping[str, Any]) -> str:
-    """WaitBounds key of an integration incident's owner escalation (checkpoint 23 pass 3): one per incident kind,
-    target branch and MERGE intent (or merge request), so the same incident again finds its own wait."""
-    subj = inc.get("intent") or inc.get("merge_request") or inc.get("merge_commit") or ""
-    return f"integration-incident:{inc.get('kind')}:{inc.get('target_branch')}:{subj}"
 
 
 def project_binds(view, project_id):

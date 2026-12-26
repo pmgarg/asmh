@@ -251,6 +251,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "candidate selection only (checkpoint 29): the newest GRANTED DISCOVERY approval of a project "
         "with a composed integration controller and no verified baseline is offered to D's record_intake_baseline, "
         "which decides (human or composed CR-0012 delegate, current report binds, A/B currency); nothing else reads it"),
+    "asmh/sched/integration/worker.py::_stopped": (
+        "AUTHORITY", "SW3-04: a stopped merge request moves on only by WaitBounds.owner_decision (this request's own "
+                     "escalation, binds = its digest, hold released), each decision used once (dispose)"),
     "asmh/sched/integration/controller.py::record_intake_baseline": (
         "AUTHORITY", "D's CR-0010 baseline 0: GRANTED DISCOVERY of this project by a human (or, checkpoint 29, by the "
         "CR-0012 operator only as the delegate the plane passes where operator_allowed holds), binds hold the CURRENT "

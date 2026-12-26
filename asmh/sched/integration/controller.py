@@ -96,6 +96,7 @@ class MergeRequest:
     reconciliation: Any = None
     version: int = 0                          # version of the stored record (0: not stored yet)
     fetched: dict | None = None               # the candidate commit brought into the host {branch, commit, created, source}
+    owner_rounds: int = 0                     # SW3-04: how often the owner's GRANT opened this stopped request again
 
     def as_data(self) -> dict:
         rc = self.reconciliation
@@ -112,7 +113,7 @@ class MergeRequest:
                                                            "merged_tree": rc.merged_tree,
                                                            "merge_commit": rc.merge_commit,
                                                            "problems": list(rc.problems)},
-                "fetched": self.fetched}
+                "fetched": self.fetched, **({"owner_rounds": self.owner_rounds} if self.owner_rounds else {})}
 
     @classmethod
     def from_record(cls, rid: str, version: int, d: Mapping) -> "MergeRequest":
@@ -125,7 +126,7 @@ class MergeRequest:
                                            commit=iv.get("commit")) if iv else None,
                    Reconciliation(**dict(thaw(rc), problems=tuple((rc or {}).get("problems") or ())))
                    if rc else None, version,
-                   thaw(d["fetched"]) if d.get("fetched") else None)
+                   thaw(d["fetched"]) if d.get("fetched") else None, int(d.get("owner_rounds") or 0))
 
 
 BASELINE_RECORD = "verified_baseline"
@@ -529,8 +530,9 @@ class IntegrationController:
         if mr is None or mr.status != "AUTHORISED":
             raise Conflict(f"merge request {mr_id} is not AUTHORISED")
         n = len(self.aborted_intents(mr_id))
-        why = f"MERGE intent {mr.intent} ABORTED: nothing merged ({n} of {MAX_ABORTED_INTENTS} aborted intents)"
-        if n >= MAX_ABORTED_INTENTS:
+        why = (f"MERGE intent {mr.intent} ABORTED: nothing merged ({n} of "
+               f"{MAX_ABORTED_INTENTS * (1 + mr.owner_rounds)} aborted intents)")
+        if n >= MAX_ABORTED_INTENTS * (1 + mr.owner_rounds):       # SW3-04: each owner GRANT allows one more round
             self.open_incident({"kind": "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch,
                                 "merge_request": mr_id, "intent": mr.intent, "aborted_intents": n})
             mr.status, mr.refusal = "INTENT_ABORTED", [why, "the bound of aborted MERGE intents is spent; the owner "
@@ -541,6 +543,35 @@ class IntegrationController:
         mr.status, mr.intent, mr.binding, mr.refusal = "AWAITING_VERIFICATION", None, None, [why]
         self._put(mr, f"reauthorise-{n}")
         return {"action": "REAUTHORISE", "intent": prior, "reason": why}
+
+    def reopen(self, mr_id: str, *, approval: str) -> None:
+        """SW3-04: the owner GRANTED the escalation (``approval``) of a stopped request: it goes back to
+        AWAITING_VERIFICATION without intent, binding or integration verification, so the worker integrates, verifies and
+        authorises it from the start on the current target. Every check of the merge decision is made again; the grant
+        only allows the round, it never stands in for one."""
+        mr = self._get(mr_id)
+        if mr is None or mr.status not in ("REFUSED", "INTENT_ABORTED"):
+            raise Conflict(f"merge request {mr_id} is not stopped")
+        mr.refusal = [f"opened again by the owner's decision {approval}", *mr.refusal][:10]
+        mr.status, mr.intent, mr.binding, mr.integration = "AWAITING_VERIFICATION", None, None, None
+        mr.owner_rounds += 1
+        self._put(mr, f"owner-round-{approval}")
+
+    def outside_commit(self, mr: "MergeRequest") -> str | None:
+        """CORE2-10: the head of the target branch when it is a commit this controller did not put there (neither a
+        verified baseline, the accepted intake state included, nor a merge it reconciled), else None. No baseline
+        recorded: nothing to compare with, None."""
+        if self.engine is None:
+            return None
+        with self.engine.store.read() as u:
+            known = {p.data.get("commit") for p in u.projections.list(f"record:{BASELINE_RECORD}")
+                     if p.data.get("project_id") == self.project_id
+                     and p.data.get("target_branch", mr.target_branch) == mr.target_branch}
+        if not known:
+            return None
+        known |= {r.reconciliation.merge_commit for r in self.project_requests().values() if r.reconciliation is not None}
+        head = self.host.head(mr.target_branch)
+        return head if head is not None and head not in known else None
 
     def recheck(self, binding: Mapping) -> list[str]:
         """I01 intent_authorization_current for MERGE: the whole decision again, and the same binding."""
