@@ -17,9 +17,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from asmh.core.api import AsmhError, Unavailable
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT
 
 SUITES_PATH, SUITES_FORMAT = "governance/acceptance-suites.json", "asmh-acceptance-suites/1"
@@ -32,15 +34,39 @@ class AcceptanceRefused(RuntimeError):
     pass
 
 
+class ProtectedRefUnavailable(Unavailable, AcceptanceRefused):
+    """The protected ref could not be read NOW. Before a trial opens this refuses it; inside a running trial it is an outage the
+    conductor waits out (EV2-01): nobody's signature is accepted meanwhile, and nothing already signed is refused."""
+
+
+FETCH_TIMEOUT_S, FETCH_PAUSES_S = 20, (1, 4)              # three attempts, about a minute at most: a turn holds the plane's lock
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=FETCH_TIMEOUT_S,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(args, 255, b"", type(exc).__name__.encode())
+
+
 def protected_file(path: str, root: Path = ROOT) -> bytes | None:
-    """A file of the protected governance ref as it is now (fetched read-only); None when the ref does not have it."""
+    """A file of the protected governance ref as it is now (fetched read-only); None when the ref does not have it. Raises
+    ProtectedRefUnavailable when the ref cannot be read: an older copy is never used in its place."""
     ref = f"refs/remotes/origin/{GOVERNANCE_REF}"
-    fetch = subprocess.run(["git", "-C", str(root), "fetch", "--no-tags", "--depth=1", "origin",
-                            f"+refs/heads/{GOVERNANCE_REF}:{ref}"], capture_output=True, text=True)
-    if fetch.returncode != 0:
-        raise AcceptanceRefused("the protected governance ref could not be fetched")
-    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True)
-    return show.stdout if show.returncode == 0 and show.stdout.strip() else None
+    for pause in (*FETCH_PAUSES_S, None):
+        if _git(root, "fetch", "--no-tags", "--depth=1", "origin", f"+refs/heads/{GOVERNANCE_REF}:{ref}").returncode == 0:
+            break
+        if pause is None:
+            raise ProtectedRefUnavailable("the protected governance ref could not be fetched")
+        time.sleep(pause)
+    show = _git(root, "show", f"{ref}:{path}")
+    if show.returncode == 0:
+        return show.stdout if show.stdout.strip() else None
+    listed = _git(root, "ls-tree", ref, "--", path)
+    if listed.returncode != 0 or listed.stdout.strip():
+        raise ProtectedRefUnavailable(f"{path} of the protected governance ref could not be read")
+    return None
 
 
 def recorded_suite(reservation: str, raw: bytes | None) -> dict | None:
@@ -70,7 +96,6 @@ def private_dir() -> Path:
 def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: Any = None, require_use: str = "QUALIFIED") -> dict:
     """What a protected trial needs, or AcceptanceRefused before anything is opened or spent. ``suites``, ``signers`` and
     ``require_use`` exist for tests and a local rehearsal; a dispatched run passes none."""
-    from asmh.core.api import AsmhError
     from asmh.evals.qa_review import load_suite
     from asmh.verify.api import QaSignerRegister
     row = recorded_suite(reservation, protected_file(SUITES_PATH) if suites is None else suites)
@@ -90,7 +115,11 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
     if signers is None:
         def signers():                                    # read again at every use: a key revoked during the run stops counting
             raw = protected_file(QA_SIGNERS_PATH)
-            return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
+            try:
+                return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
+            except (AsmhError, ValueError, KeyError, TypeError) as exc:
+                raise ProtectedRefUnavailable(f"{QA_SIGNERS_PATH} on {GOVERNANCE_REF} is not a valid register "
+                                              f"({type(exc).__name__}): the trial waits until the owner corrects it") from None
     return {"name": row["name"], "loaded": loaded, "signers": signers, "require_use": require_use}
 
 
@@ -153,27 +182,40 @@ _PARTS = {"policy_activation": ("name", "version", "digest", "author", "security
           "protocol_probe": ("ok", "usd"), "verifier_qualification": ("in_force",), "model_inventory": ("in_force",)}
 
 
-def _plain(x: Any) -> Any:
+def _hidden_ids(report: Mapping) -> re.Pattern | None:
+    """The ids of the suite's checks, wherever the report names them (VIR-01): an id can say what a hidden check tests."""
+    signed = (((report.get("acceptance") or {}).get("manifest") or {}).get("acceptance") or {}).get("checks")
+    ids = sorted((str(i) for i in signed if i), key=len, reverse=True) if isinstance(signed, (list, tuple)) else []
+    return re.compile(r"(?<![A-Za-z0-9_-])(?:" + "|".join(map(re.escape, ids)) + r")(?![A-Za-z0-9_-])") if ids else None
+
+
+def _plain(x: Any, hidden: re.Pattern | None = None) -> Any:
+    def shown(s: str) -> bool:
+        return bool(_WORD.match(s)) and not (hidden is not None and hidden.search(s))
     if x is None or isinstance(x, (bool, int, float)):
         return x
     if isinstance(x, str):
-        return x if _WORD.match(x) else "(withheld)"
+        return x if shown(x) else "(withheld)"
     if isinstance(x, Mapping):
-        return {k if _WORD.match(str(k)) else f"(withheld {n})": _plain(v) for n, (k, v) in enumerate(sorted(x.items(), key=str))}
-    return [_plain(v) for v in x] if isinstance(x, (list, tuple, set)) else "(withheld)"
+        return {k if shown(str(k)) else f"(withheld {n})": _plain(v, hidden) for n, (k, v) in enumerate(sorted(x.items(), key=str))}
+    return [_plain(v, hidden) for v in x] if isinstance(x, (list, tuple, set)) else "(withheld)"
 
 
 def public_summary(report: Mapping) -> dict:
     """The only thing a private run publishes. A field nobody listed here is not published, whatever a later report adds."""
+    hidden = _hidden_ids(report)
     out: dict[str, Any] = {"format": "asmh-private-trial-summary/1",
                            "report": "kept on the runner; it holds the independent reviewer's task, so only the owner reads it"}
-    out.update({k: _plain(report[k]) for k in _SCALARS[1:] if k in report})
-    out.update({k: _plain(report[k]) for k in _TREES if k in report})
+    out.update({k: _plain(report[k], hidden) for k in _SCALARS[1:] if k in report})
+    out.update({k: _plain(report[k], hidden) for k in _TREES if k in report})
     for part, names in _PARTS.items():
         if isinstance(report.get(part), Mapping):
-            out[part] = {k: _plain(report[part][k]) for k in names if k in report[part]}
+            out[part] = {k: _plain(report[part][k], hidden) for k in names if k in report[part]}
+    signed = (out.get("acceptance") or {}).get("manifest")
+    if isinstance(signed, dict) and isinstance(signed.get("acceptance"), dict) and isinstance(signed["acceptance"].get("checks"), list):
+        signed["acceptance"]["checks"] = len(signed["acceptance"]["checks"])                 # how many, never which
     out["calls"] = [{k: c.get(k) for k in ("s", "in", "out", "cache_read", "cache_write", "usd") if isinstance(c.get(k), (int, float))}
-                    | {"status": _plain(c.get("status")), "problem": bool(c.get("problem"))} for c in report.get("calls") or ()]
+                    | {"status": _plain(c.get("status"), hidden), "problem": bool(c.get("problem"))} for c in report.get("calls") or ()]
     out["counts"] = {k: len(report.get(k) or ()) for k in ("errors", "blockers", "actions")} | {
         "accounting_problems": len((report.get("accounting") or {}).get("problems") or ()),
         "verdict_packet_problems": len((report.get("acceptance") or {}).get("verdict_packet_problems") or ()),

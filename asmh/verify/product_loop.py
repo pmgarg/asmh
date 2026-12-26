@@ -147,6 +147,7 @@ class ProductValidation:
         # the owner-maintained QA signer register (protected file; QaSignerRegister.load). None: no QA key is
         # registered, so every pre-attestation is refused and the project waits for a human QA (fail closed)
         self.qa_signers = qa_signers
+        self._signers_outage: str | None = None
         self.image, self.browser_image, self.judge, self.store_of = image, browser_image, judge, store_of
         self.workdir, self.runner = workdir, runner      # runner: ProductValidationService's sandbox seam (default: Docker)
 
@@ -243,7 +244,7 @@ class ProductValidation:
         return self.registry(project_id).register_preattested(template, preattested, req, registrar=registrar,
                                                               approved_digests=approved_digests,
                                                               protocol_digest=ev["protocol_digest"],
-                                                              scope=ev["slice"], signers=self.qa_signers(),
+                                                              scope=ev["slice"], signers=self._register_now(),
                                                               operator_allowed=operator_allowed, criteria_texts=texts,
                                                               require_use="QUALIFIED" if ev.get("registration")
                                                               else None)
@@ -264,12 +265,15 @@ class ProductValidation:
             return criteria_texts(v, project_id), rules
         texts, rules = self._view(read)
         interfaces = [thaw(i) for i in req.approved_interfaces]
+        previous = self.registry(project_id).previous_obligations()
         cli = set(cli_only_criteria(interfaces))
         return thaw({"format": QA_PACKET_FORMAT, "project_id": project_id, "requirements_digest": req.digest,
                      "criteria": {c: texts[c] for c in sorted(set(req.mandatory_criteria) | cli) if c in texts},
                      "mandatory_criteria": sorted(req.mandatory_criteria), "cli_only_criteria": sorted(cli),
                      "prohibitions": {p: rules.get(p, "") for p in sorted(req.mandatory_prohibitions)},
-                     "design_state": design_state(interfaces), "interfaces": interfaces})
+                     "design_state": design_state(interfaces), "interfaces": interfaces,
+                     # EV2-02: what the new manifest must keep or list as replaced; absent for a project's first one
+                     **({"previous": previous} if previous else {})})
 
     def register_signed(self, project_id: str, manifest: Mapping, signed: Mapping, *, registrar: Mapping,
                         require_use: str | None = None):
@@ -280,20 +284,46 @@ class ProductValidation:
         if packet is None:
             raise PolicyDenied("signed QA manifest refused: no approved requirements with a current design")
         return self.registry(project_id).register_signed(manifest, signed, packet, self.requirements(project_id),
-                                                         registrar=registrar, signers=self.qa_signers(),
+                                                         registrar=registrar, signers=self._register_now(),
                                                          require_use=require_use)
 
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:
         """An ACTIVE manifest bound to the current requirements that still meets every registration rule over the
         requirements and design in force now (run 33: registered before the design, it had no CR-0018 journey and the
         merge was authorised); otherwise (False, why): the worker waits and QA registers a new version."""
-        why = self.registry(project_id).current_problems(self.requirements(project_id), signers=self.qa_signers())
+        try:
+            why = self.manifest_problems(project_id)
+        except Unavailable as e:
+            why = [f"the QA signer register cannot be read now: {e}"]
         return (False, "; ".join(why)) if why else (True, "")
+
+    def manifest_problems(self, project_id: str) -> list[str]:
+        """:meth:`manifest_ready` for whoever would ask a person for a manifest: raises Unavailable while the register cannot
+        be read, so an outage is never taken for a missing or stale manifest."""
+        return self.registry(project_id).current_problems(self.requirements(project_id), signers=self._register_now())
+
+    def _register_now(self):
+        """The QA signer register as it is now. Unavailable (EV2-01) when it cannot be read: whoever asked waits, no signature
+        counts meanwhile, and the outage is kept for :meth:`signers_outage`."""
+        try:
+            return self.qa_signers()
+        except Unavailable as e:
+            self._signers_outage = str(e)
+            raise
+
+    def signers_outage(self) -> str | None:
+        """Why the register could not be read at any time since the last call, None if it could. Something may have been held
+        back then although the register answers again: the trial takes another round instead of ending as stalled."""
+        kept, self._signers_outage = self._signers_outage, None
+        return kept
 
     def merge_check(self, project_id: str) -> Callable[[str, str], tuple]:
         def check(task_id: str, tree: str) -> tuple:
             req = self.requirements(project_id)
-            why = self.registry(project_id).current_problems(req, signers=self.qa_signers())
+            try:
+                why = self.registry(project_id).current_problems(req, signers=self._register_now())
+            except Unavailable as e:                   # EV2-01: no key counts while the register cannot be read (WAIT)
+                return False, Reason("PV_SIGNERS_UNAVAILABLE", f"K04: {e}"), None
             if why:
                 return False, Reason("PV_MANIFEST_NOT_CURRENT", "K04: " + "; ".join(why)), None
             try:

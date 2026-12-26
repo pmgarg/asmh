@@ -764,7 +764,8 @@ class Conductor:
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
                 {"kind": "OWNER_DENIED_ESCALATION", **d,
-                 "action": "the owner re-opens it (ControlPlane.reopen_wait) or changes the subject"}
+                 "action": "the owner re-opens it (tools/reviewer_cli.py owner-operation, WAIT_ESCALATION reopen, targets "
+                           f"wait={d['key']}, escalation={d['escalation']}, reason) or changes the subject"}
                 for d in waits.denied(pid)]
         return out
 

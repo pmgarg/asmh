@@ -370,7 +370,7 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 obs_j.append({"action": st.get("action"), "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
                               "unauthenticated": bool((st.get("action") or {}).get("unauthenticated"))})
             elif d == "check":
-                v, w = OR.evaluate(st.get("oracle"), obs_j)
+                v, w = OR.decide(st.get("oracle"), obs_j)
                 trace.append(("check", (st.get("oracle") or {}).get("type"), v))
                 if v != "PASS":
                     ok, why, unv = False, f"check {(st.get('oracle') or {}).get('type')}: {v} {w}", unv or v == "UNVERIFIABLE"

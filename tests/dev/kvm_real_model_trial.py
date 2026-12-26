@@ -751,6 +751,62 @@ def _requirement_review(report: dict, state: Path):
     return channel
 
 
+DATA_ADMISSION_DATASET = {"description": "the trial's own request (synthetic) and the product built from it",
+                          "source": "tests/dev/kvm_real_model_trial.py"}
+
+
+def _data_admission(report: dict, state: Path, channel):
+    """SW4-07 (CR-0029): with ASMH_DATA_ADMISSION=owner the project's data are admitted only by the owner's own signed file, put at
+    <state>/data-admission/<project>/admission.json while this generation waits ($ASMH_DATA_ADMISSION_WAIT_S, before its first
+    model call). Unset or `synthetic`: the driver's synthetic owner key admits the synthetic request, and the report says so."""
+    from asmh.evals.api import DataAdmissionChannel
+    mode = os.environ.get("ASMH_DATA_ADMISSION") or "synthetic"
+    if mode not in ("synthetic", "owner"):
+        raise RuntimeError(f"ASMH_DATA_ADMISSION is owner or synthetic, not {mode!r}")
+    if mode == "synthetic":
+        return None
+    if channel is None or not channel.principals:
+        raise RuntimeError("ASMH_DATA_ADMISSION=owner needs the governance register's owners (the requirement review channel)")
+    return DataAdmissionChannel(state / "data-admission", provenance="SYNTHETIC_FIXTURE", dataset=DATA_ADMISSION_DATASET,
+                                wait_s=float(os.environ.get("ASMH_DATA_ADMISSION_WAIT_S") or 3600))
+
+
+def _admission_signer(cp, project: str, channel) -> tuple[dict, dict | None, bool]:
+    """(who signed the project's committed admission, that key's entry in the plane's register, whether it is a synthetic one: not
+    a key of the register this driver was given)."""
+    from asmh.evals.reviewers import OWNER_APPROVER
+    with cp.store.read() as u:
+        rec = u.projections.get("record:data_admission", project)
+    by = thaw(rec.data)["statement"]["body"]["attested_by"] if rec is not None else {}
+    known = (by.get("identity"), OWNER_APPROVER, by.get("key_id"))
+    entry = cp.reviewer_trust.register.find(*known) if rec is not None and cp.reviewer_trust is not None else None
+    return by, entry, rec is not None and (channel is None or channel.trust.register.find(*known) is None)
+
+
+def _synthetic_owners(p, channel) -> list[dict]:
+    """The PUBLIC register entry of the synthetic key that admitted the project's data, for the next process: that key exists only
+    in the process that made it, and the admission is verified again at every use, so without the entry no resume could make a
+    model call. Kept in the trial's authenticated carry. Never an entry of the governance register: a key revoked there must stop."""
+    _, entry, synthetic = _admission_signer(p.cp, p.prj, channel)
+    return [dict(entry)] if synthetic and entry is not None else []
+
+
+def _known_synthetic_owners(cp, entries) -> None:
+    from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust
+    for e in entries:
+        t = cp.reviewer_trust
+        if t is None:
+            cp.reviewer_trust = ReviewerTrust(ReviewerRegister([e]))
+        elif t.register.find(e["identity"], OWNER_APPROVER, e["key_id"]) is None:
+            cp.reviewer_trust = ReviewerTrust(t.register.add(e), list(t._keys.values()))
+
+
+def _admission_report(cp, project: str, channel) -> dict:
+    by, _, synthetic = _admission_signer(cp, project, channel)
+    return {"attested_by": by, "key": "SYNTHETIC (made by the driver for its synthetic request)" if synthetic else "GOVERNANCE",
+            "problems": cp.data_admission_problems(project)}
+
+
 def _requirement_review_report(report: dict, channel, project: str | None, state: Path) -> None:
     """What the owner must sign now, with the exact reviewer_cli commands: in the report (the job log prints it) and in
     <review dir>/OWNER-STEPS.txt on the runner. Packets and commands only: no key, no requirement text."""
@@ -1028,7 +1084,12 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
     resume = res is not None
     gateways: list = []
     composed: list = []         # the plane once composed: also for an error raised while its sandboxes are closed
-    evidence = port = p = op = agents = channel = qa = None
+    evidence = port = p = op = agents = channel = qa = admission = None
+    kept_carry_of = carry_of
+
+    def carry_of(plane, agents):
+        c = kept_carry_of(plane, agents)
+        return c if c is None else {**c, "synthetic_owners": _synthetic_owners(plane, channel)}
     served: list = []                   # the plane's API server, when the deployment configures one
     try:
         if g["reconciliation"] is not None:          # applied once: a later resume never reuses it
@@ -1063,6 +1124,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         evidence = Evidence(producer, verifier, state / "evidence")
         port = source_review(report)
         channel = requirement_review(report, state)
+        admission = _data_admission(report, state, channel)
         if carry is not None:
             # P2-2: the carried state is from the last ORDERLY end; the store may hold later commits (a process lost
             # abruptly): the plane clock moves forward to the latest committed event, never backwards. The kept
@@ -1087,11 +1149,18 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             """Independent review CP33-IR02: the generation's first provider call comes only after everything that can refuse it."""
             # CORE-02 (a): the project and what a resume carries are kept as soon as they exist, not only at an orderly end; the
             # anchor's entry is written before the runtime's sandboxes are closed, which can outlast a cancelled job's grace
+            _known_synthetic_owners(new_plane.cp, (carry or {}).get("synthetic_owners") or ())
             first = carry_of(new_plane, None)
             if first is not None:
                 TR.keep_first_carry(state, reservation=reservation, project_id=new_plane.prj, carry_bytes=pickle.dumps(first))
             composed.append(new_plane)
-            new_plane.before_close = lambda: _anchor_entry(report, new_plane.store, anchor)
+            def before_close():
+                _stop_serving(report, served)
+                _anchor_entry(report, new_plane.store, anchor)
+            new_plane.before_close = before_close
+            if admission is not None:
+                admission.admit(new_plane.cp, new_plane.prj)
+            report["data_admission"] = _admission_report(new_plane.cp, new_plane.prj, channel)
             serve_api(new_plane.cp, report, served)
             report["pre_call_checks"] = pre_call_checks(new_plane, report, agent_side,
                                                         required=paid(agent_side) or data_protection_required,
@@ -1110,6 +1179,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                      resume=carry, conductor_opts=dict(conductor_opts),
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=anchor, requirement_review=channel,
+                                     project_owners=sorted(channel.principals) if admission is not None else None,
                                      **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
@@ -1131,6 +1201,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         except Exception as exc:              # unknown spend counts as the whole allowance, never as nothing
             report.update(spend_report_error=f"{type(exc).__name__}: {str(exc)[:300]}", charged_upper_usd=allowance)
         try:
+            _stop_serving(report, served)
             kept_store = p.store if p is not None else store
             if kept_store is not None:
                 _anchor_entry(report, kept_store, anchor)
@@ -1156,9 +1227,6 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                                state)
                 except Exception as exc:  # noqa: BLE001 - reported, never hides the run's outcome
                     report.setdefault("requirement_review", {})["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
-            for srv in served:
-                srv.shutdown()
-                srv.server_close()                              # its port is free for the next generation
             for closing in (evidence, store):
                 if closing is not None:
                     try:
@@ -1171,7 +1239,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
 
 def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy_digest: str | None = None) -> dict:
     """What must hold on the composed plane before a generation's first provider call (independent review CP33-IR02), in this
-    order: data protection holds; the durable recovery ran in this process and accepted the store against its signed log anchor
+    order: data protection holds; the project's data admission verifies against this plane's register (SW4-07); the durable recovery ran in this process and accepted the store against its signed log anchor
     and separate witness (FR-CP-05; a resume's owner-checkpointed witness, CR-0070, was verified before the store was opened);
     the policy in force is the activated, signed bundle (FR-POL-03/04; the owner's digest when the driver names one); the
     ledger's reservation admits this generation's allowance under the TRIAL purpose. Returns what held, for the report.
@@ -1182,6 +1250,7 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
     if not dp.get("holds"):
         problems.append("data protection does not hold")
     problems += p.cp.recovery_problems()
+    problems += p.cp.data_admission_problems(p.prj)
     active = p.policy_registry.active() if p.policy_registry is not None else None
     digest = active[0].digest if active else None
     if active is None:
@@ -1236,6 +1305,17 @@ def serve_api(cp, report: dict, served: list) -> None:
     if os.environ.get(A.API_CONFIG_ENV):
         srv, report["api"] = A.serve(cp, os.environ[A.API_CONFIG_ENV], checkout=ROOT)
         served.append(srv)
+
+
+def _stop_serving(report: dict, served: list) -> None:
+    """Nobody writes through the API any more: what comes after this fixes the store's last anchor in the archive (CORE-01)."""
+    while served:
+        srv = served.pop()
+        try:
+            srv.shutdown()
+            srv.server_close()                                  # its port is free for the next generation
+        except Exception as exc:  # noqa: BLE001 - reported; the entry is read back against the anchor anyway
+            report["api_shutdown_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
 
 
 def protected_evidence(evidence, dp) -> None:
