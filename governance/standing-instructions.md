@@ -21,3 +21,20 @@ says, a CR is raised instead of a silent addition.
 | 13 | Never trade mandatory checks for budget | budget exhaustion suspends (mandatory key), FR-EV-01 same controls in every configuration | Always |
 
 For this implementation work itself: deterministic tools are used wherever possible, and no agents are added.
+
+## SI-02 The owner approves in the project chat; GitHub merges (Prateek, 2026-12-26 15:42 UTC)
+Owner's words: "also try to fix github issue so you can do auto merge and no need to wait me for merge that".
+
+Where a record on `governance/phase1-controls` says it takes effect when "the owner merges" it, the owner's approval of
+that exact change in the project (a decision card option or a message he wrote) followed by the merge has the same
+effect as him pressing Merge. The date of effect is still the merge.
+
+1. The builder pushes the PR, shows the owner what it changes, and turns on auto-merge only after he has said yes.
+2. The PR description quotes the approval on one line, with its time and the commit he approved:
+   `Owner approval: "<his words or the option he picked>" YYYY-MM-DD HH:MM UTC commit <sha>`.
+   A later change to the content needs a new yes. Merging the base branch in does not.
+3. No new yes is needed to record the actual cost of a run that was already reserved, or to add an archive checkpoint
+   that the owner signed with his own key: the signature is the approval.
+4. The `governance-record` check enforces 2 and 3 and is required on this branch. It cannot prove that the owner said
+   the quoted words; the project chat holds the original.
+5. Unchanged: what needs the owner's signing key, the independent reviewer's acceptance, and formal phase acceptance.
