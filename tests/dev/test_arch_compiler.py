@@ -399,14 +399,15 @@ def test_signature_and_part_verdicts_match_reference():
         assert S.sr08_interface(a) == RS.sr08_interface(a)
 
 
-def test_sr08_differs_from_the_reference_only_where_an_empty_value_is_an_answer():
-    """DEV-AR-1: every required key of every kind with every value; the reference refuses each falsy one. It is accepted here unless it is
-    null, an empty string, or the empty value of a key that names the thing (or of a machine's states, a command's exit codes)."""
+def test_sr08_differs_from_the_reference_only_where_none_is_declared_and_allowed():
+    """DEV-AR-1, CR-0076: every required key of every kind with every value; the reference refuses each falsy one. Only an empty list or
+    object of a key that may be none is an answer, and the tolerance 0; a missing key is missing for every kind."""
     RS, _ = _ref()
     assert S.SIGNATURE_KEYS == RS.SIGNATURE_KEYS
-    never = {"layout_ref", "event_in", "operation", "event_out", "entity", "name", "message", "encoding", "command", "symbol", "bus",
-             "trigger", "states", "exit_codes"}
-    deviations = 0
+    may = {("UI_VIEW", "events_out"), ("UI_VIEW", "events_in"), ("PROTOCOL_MESSAGE", "fields"), ("NUMERIC_ROUTINE", "inputs"),
+           ("NUMERIC_ROUTINE", "units"), ("CLI_COMMAND", "arguments"), ("LIBRARY_API", "parameters"), ("LIBRARY_API", "returns"),
+           ("HARDWARE_INTERFACE", "registers"), ("DATA_PIPELINE_STAGE", "inputs"), ("DATA_PIPELINE_STAGE", "outputs")}
+    deviations = set()
     for kind, keys in S.SIGNATURE_KEYS.items():
         for key in keys:
             for v in ("x", ["x"], {"x": 1}, 1, True, None, "", [], {}, 0, 0.0, False, "ABSENT"):
@@ -415,13 +416,26 @@ def test_sr08_differs_from_the_reference_only_where_an_empty_value_is_an_answer(
                     del sig[key]
                 i = {"id": "IF-X", "kind": kind, "signature": sig, "semantics": sem()}
                 mine, ref = S.sr08_interface(i), RS.sr08_interface(i)
-                if key not in never and v is not None and v != "" and not v:
+                if v in ([], {}) and (kind, key) in may or key == "tolerance" and v == 0 and v is not False:
                     assert (mine, len(ref)) == ([], 1), (kind, key, v)
-                    deviations += 1
+                    deviations.add((kind, key))
                 else:
-                    assert mine == ref, (kind, key, v)
-    answers = sum(k not in never for ks in S.SIGNATURE_KEYS.values() for k in ks)
-    assert deviations == 5 * answers and answers == 19
+                    assert [m.split(" (if there are none")[0] for m in mine] == ref, (kind, key, v)
+                    assert ("empty list" in " ".join(mine)) == (bool(ref) and (kind, key) in may and v in (None, "", "ABSENT")), (kind, key, v)
+    assert deviations == may | {("NUMERIC_ROUTINE", "tolerance")}
+
+
+@pytest.mark.parametrize("kind, sig, lacks", [
+    ("CLI_COMMAND", {"command": "wc <file>", "arguments": [], "exit_codes": [0]}, "arguments"),
+    ("CLI_COMMAND", {"command": "tool [--all]", "arguments": [], "exit_codes": [0]}, "arguments"),
+    ("LIBRARY_API", {"symbol": "stats.mean(values)", "parameters": {}, "returns": "number"}, "parameters"),
+    ("LIBRARY_API", {"symbol": "stats.now()", "parameters": {}, "returns": "number"}, None),
+    ("LIBRARY_API", {"symbol": "int now( void )", "parameters": [], "returns": "int"}, None),
+    ("DATA_PIPELINE_STAGE", {"inputs": [], "outputs": [], "schedule": "daily"}, "outputs"),
+    ("DATA_PIPELINE_STAGE", {"inputs": [], "outputs": ["rows"], "schedule": "daily"}, None)])
+def test_none_is_no_answer_where_the_interface_itself_says_otherwise(kind, sig, lacks):
+    said = S.sr08_interface({"id": "IF-X", "kind": kind, "signature": sig, "semantics": sem()})
+    assert bool(said) == (lacks is not None) and (lacks is None or f"'{lacks}'" in said[0]), said
 
 
 def test_the_duplicate_guard_differs_from_the_reference_only_in_the_name_of_the_thing():

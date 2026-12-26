@@ -3803,6 +3803,8 @@ def dev_qa_register(pv, pid) -> list[str]:
     from asmh.verify.api import cli_only_criteria
     from asmh.verify.manifest import cli_observations
     cli = set(cli_only_criteria(list(req.approved_interfaces)))
+    if not cli <= set(req.known_criteria):
+        return []           # a requirement changed and the new design is still to come: the one in force names the superseded criteria
     ready = pv.manifest_ready(pid)[0]
     m = pv.registry(pid).active(req.digest).manifest if ready else {}
     if ready and all(c in _cli_journey_criteria(m) or any(cli_observations(m, c, checks=req.cli_checks, interfaces=req.approved_interfaces)) for c in cli):

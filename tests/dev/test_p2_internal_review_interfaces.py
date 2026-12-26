@@ -143,10 +143,13 @@ def test_p2a_03_an_ordinary_signature_is_complete(kind, sig):
     ("CLI_COMMAND", {"command": "hello", "arguments": None, "exit_codes": [0]}, "arguments"),
     ("CLI_COMMAND", {"command": "hello", "exit_codes": [0]}, "arguments"),
     ("CLI_COMMAND", {"command": "hello", "arguments": [], "exit_codes": []}, "exit_codes"),
-    ("STATE_MACHINE", {"states": [], "transitions": []}, "states"),
+    ("STATE_MACHINE", {"states": [], "transitions": [{"from": "A", "to": "B"}]}, "states"),
+    ("DATA_ENTITY", {"entity": "Order", "attributes": []}, "attributes"),
+    ("EVENT_MESSAGE", {"name": "order.shipped", "payload_schema": {}}, "payload_schema"),
     ("UI_VIEW", {"layout_ref": {}, "events_out": [], "events_in": []}, "layout_ref")])
 def test_p2a_03_a_signature_that_says_nothing_is_still_refused(kind, sig, lacks):
-    assert f"SR-08: IF-X signature lacks {[lacks]} for kind {kind}" in compiled(iface("IF-X", kind, sig, ["C1", "C2"])).problems
+    said = f"SR-08: IF-X signature lacks {[lacks]} for kind {kind}"
+    assert [x for x in compiled(iface("IF-X", kind, sig, ["C1", "C2"])).problems if x.split(" (if there are none")[0] == said]
 
 
 def test_p2a_03_two_events_with_one_payload_are_two_events():
@@ -157,6 +160,8 @@ def test_p2a_03_two_events_with_one_payload_are_two_events():
         assert r.problems == [] and r.pending_reviews == [] and len(r.compilation["interfaces"]) == 2
     (why,) = compiled(event("IF-E1", "order.shipped", "C1"), event("IF-E2", "Order.Shipped", "C2")).problems
     assert "IF-E2 duplicates IF-E1" in why and "signature.name" in why
+    twice = compiled(event("IF-E1", "order.shipped", "C1"), event("IF-E1", "order.shipped", "C2"))         # CR-0076: the same event again
+    assert twice.problems == [] and [(i["id"], len(i["realises"])) for i in twice.compilation["interfaces"]] == [("IF-E1", 2)]
 
 
 def test_p2a_03_two_functions_of_one_file_or_namespace_are_two_functions():
