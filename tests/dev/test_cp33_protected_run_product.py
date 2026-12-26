@@ -159,7 +159,10 @@ def test_the_scripted_loop_takes_it_to_a_verified_increment(evidence, base_regis
             (t.data.get("kind"), t.state) for t in p.tasks()), list(dict.fromkeys(seen))[-12:]))
         assert p.conductor.verified_increment() is True
         assert len(p.listing("requirement")) == len(P.REQUIREMENTS)
-        assert len(p.tasks("VERIFICATION_JOB")) == 6
+        # phase 2: the design compiler gives every criterion a request can observe a test of its own; none was sent back to its author
+        ordered = [thaw(t.data)["test_order"] for t in p.tasks("VERIFICATION_JOB")]
+        served = {i for i, (_t, c) in P.approved_cases(p).items() if c.calls}
+        assert {c for o in ordered for c in o["criteria"]} == served and len(ordered) == len({o["obligation_id"] for o in ordered})
         (sv,) = p.listing("record:system_verification")
         assert sv.data["outcome"] == "PASS"
         (man,) = p.listing("record:runtime_manifest")

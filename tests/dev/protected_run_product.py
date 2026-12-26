@@ -37,7 +37,7 @@ class Case(NamedTuple):
 
 
 RUNNING = "the service is running"
-INVALID, NOT_FOUND = {"error": "invalid seconds"}, {"error": "not found"}
+INVALID, NOT_FOUND, OK = {"error": "invalid seconds"}, {"error": "not found"}, {"status": "ok"}
 
 
 def _get(path, status=200, body=None):
@@ -51,6 +51,9 @@ def _hms(seconds):
 def _said(body):
     return json.dumps(body)
 
+
+# the health answer with its body: a test of "HTTP 200" alone passes on an empty product and is refused (vacuity)
+HEALTHY = f"the response is HTTP 200 with the JSON body {_said(OK)}"
 
 # (title, statement, request parts it states, criteria, prohibitions)
 REQUIREMENTS = (
@@ -89,13 +92,13 @@ REQUIREMENTS = (
      "an unknown path.", ("S9.a",),
      (Case(RUNNING, "a client sends GET /duration?seconds=60, GET /duration, GET /health and GET /unknown",
            "each of the four responses has a JSON body",
-           (_get("/duration?seconds=60", 200, _hms(60)), _get("/duration", 400, INVALID), _get("/health", 200, {"status": "ok"}),
+           (_get("/duration?seconds=60", 200, _hms(60)), _get("/duration", 400, INVALID), _get("/health", 200, OK),
             _get("/unknown", 404, NOT_FOUND)), "OTHER"),), ()),
     ("Listening port",
      "`server.py` shall listen on the port given by the environment variable PORT when it is set, and on port 8080 when it is not "
      "set.", ("S10.a", "S10.b"),
      (Case("server.py is started and no port is given to it", "a client sends GET /health on port 8080",
-           "the response is HTTP 200", (_get("/health"),), "HEALTH"),
+           HEALTHY, (_get("/health", 200, OK),), "HEALTH"),
       Case("server.py is started with $PORT set to 9090", "a client sends GET /duration?seconds=61 on port 9090",
            f"the response is HTTP 200 with the JSON body {_said(_hms(61))}", (_get("/duration?seconds=61", 200, _hms(61)),), "PORT")),
      ()),
@@ -103,7 +106,7 @@ REQUIREMENTS = (
      "The service shall be the single Python file `server.py`, and it shall import only modules of the Python standard library.",
      ("S10.a",),
      (Case("a Python 3 installation that holds only the Python standard library", "server.py is started and a client sends GET /health",
-           "the response is HTTP 200", (_get("/health"),), "HEALTH"),),
+           HEALTHY, (_get("/health", 200, OK),), "HEALTH"),),
      ("no module outside the Python standard library is imported by server.py",)),
     ("No login, database, outside service or web page",
      "The service shall answer GET /duration and GET /health without a login. It shall use no database and no outside service, and it "
@@ -135,7 +138,7 @@ REQUIREMENTS = (
     ("Start the installed service",
      "The installed service shall start with `python3 TARGET/server.py`.", ("S15.a",),
      (Case("install.sh has installed the service into TARGET", "`python3 TARGET/server.py` is run and a client sends GET /health",
-           "the response is HTTP 200", (_get("/health"),), "HEALTH"),), ()),
+           HEALTHY, (_get("/health", 200, OK),), "HEALTH"),), ()),
 )
 
 
@@ -282,6 +285,11 @@ def _interface(iid, kind, name, signature, realises, *, does, errors=(), effects
                           "state_effects": list(effects), "idempotent": True, "version": "1"}}
 
 
+def _served(iid, operation) -> dict:
+    """The signature the design compiler asks of a network operation (SR-08)."""
+    return {"event_in": f"{iid}.requested", "operation": operation, "event_out": f"{iid}.done"}
+
+
 def _obligation(oid, interfaces, criteria, trigger, assertions, *, polarity="POSITIVE", tier=2, effects=(), settings=()):
     return {"id": oid, "level": "END_TO_END", "interfaces": list(interfaces), "criteria": sorted(criteria), "tier": tier,
             "contract": {"preconditions": [], "inputs": {}, "trigger": trigger, "polarity": polarity, "cleanup": [],
@@ -306,15 +314,15 @@ def compilation(p) -> dict:
               if x.calls and (t == "Health answer" or all(c[1].startswith("/health") for c in x.calls))]
     duration = [i for i in cases if i not in {*build, *install, *health}]
     interfaces = [
-        _interface("IF-DURATION", "API_OPERATION", "GET /duration", {"operation": "GET /duration"}, duration,
+        _interface("IF-DURATION", "API_OPERATION", "GET /duration", _served("IF-DURATION", "GET /duration"), duration,
                    does="answers HTTP 200 with the JSON fields hours, minutes and seconds",
                    errors=[{"code": "400", "condition": "seconds is missing, not a whole number or outside 0 to 86399"},
                            {"code": "404", "condition": "the path is neither /duration nor /health"}]),
-        _interface("IF-HEALTH", "API_OPERATION", "GET /health", {"operation": "GET /health"}, health,
+        _interface("IF-HEALTH", "API_OPERATION", "GET /health", _served("IF-HEALTH", "GET /health"), health,
                    does="answers HTTP 200 once the service is ready"),
-        _interface("IF-BUILD", "CLI_COMMAND", "build.sh", {"argv": "build.sh"}, build,
+        _interface("IF-BUILD", "CLI_COMMAND", "build.sh", {"command": "build.sh", "arguments": ["the source tree (working directory)"], "exit_codes": [0]}, build,
                    does="dist/product.tar.gz contains server.py", effects=["writes dist/product.tar.gz"]),
-        _interface("IF-INSTALL", "CLI_COMMAND", "install.sh", {"argv": "install.sh ARTIFACT TARGET"}, install,
+        _interface("IF-INSTALL", "CLI_COMMAND", "install.sh", {"command": "install.sh", "arguments": ["ARTIFACT", "TARGET"], "exit_codes": [0]}, install,
                    does="TARGET/server.py is the server.py of ARTIFACT", effects=["writes TARGET/server.py"])]
     node = c["nodes"][0]
     refs = {r["id"]: r["version"] for r in c["requirement_versions"]}
@@ -338,7 +346,7 @@ def compilation(p) -> dict:
                     [("dist/product.tar.gz", "CONTAINS", "server.py")], tier=1),       # CR-0018: a product journey
         _obligation("TO-INSTALL", ["IF-INSTALL"], install, {"kind": "CLI", "ref": "install.sh"},
                     [("TARGET/server.py", "EQUALS", "the server.py of ARTIFACT")], tier=1)]
-    return dict(c, domain_profile="http-service", interfaces=interfaces, nodes=nodes, test_obligations=obligations,
+    return dict(c, domain_profile="GENERIC", interfaces=interfaces, nodes=nodes, test_obligations=obligations,
                 configuration=[{"name": "PORT", "channel": "ENV", "type": "integer", "default": "8080",
                                 "criteria": sorted(group["PORT"]), "sensitive": False}],
                 implementation_order=[{"interfaces": ["IF-DURATION", "IF-HEALTH"], "layer": "api", "step": 1},
@@ -377,7 +385,9 @@ def test_body(cases: list[Case]) -> bytes:
     out = [_CALL]
     for n, c in enumerate(cases, 1):
         out.append(f"\n\ndef test_{n}():\n    # Given {c.given}, when {c.when}, then {c.then}\n")
-        for method, path, status, body in c.calls:
+        # a refusal counts only from a running service: a product that refuses everything must not pass
+        works = () if any(status == 200 for _m, _p, status, _b in c.calls) else (_get("/duration?seconds=60", 200, _hms(60)),)
+        for method, path, status, body in (*works, *c.calls):
             out.append(f"    status, payload = call({method!r}, {path!r})\n")
             out.append(f"    assert status == {status}\n")
             if body is not None:
