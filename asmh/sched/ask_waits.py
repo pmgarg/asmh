@@ -76,8 +76,10 @@ class AskExpiry:
         for ask in [d for d in own if d.decision == "ASK"]:
             if not ask.target:
                 continue
-            out = self.approvals.scope_outcome(project_id, ask.action_type, ask.target, ask.params_digest,
-                                               binds_digest({"policy_bundle_digest": ask.bundle_digest}))
+            scope = (project_id, ask.action_type, ask.target, ask.params_digest,
+                     binds_digest({"policy_bundle_digest": ask.bundle_digest}))
+            # CR-0081: another run may have asked the question again meanwhile: that is no answer to this run's own request
+            out = self.approvals.expired_for(run_id, *scope) or self.approvals.scope_outcome(*scope)
             if not out or out[1] not in OUTCOME_REASON:
                 continue
             approval_id, state = out
