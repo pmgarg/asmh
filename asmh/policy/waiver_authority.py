@@ -294,11 +294,16 @@ EVIDENCE_REVOCATION = "EVIDENCE_REVOCATION"
 LEGAL_HOLD = "LEGAL_HOLD"
 USAGE_RESOLUTION = "USAGE_RESOLUTION"        # CR-0074: a model call booked at its maximum, accepted at that amount
 CONSULTATION = "CONSULTATION"                # RUN-05: the owner's answer to one question an agent asked (FR-RQ-06)
+WAIT_ESCALATION = "WAIT_ESCALATION"          # E2E-09: re-opens a wait whose escalation the owner denied
+REQUIREMENT_REVIEW_CONTROL = "REQUIREMENT_REVIEW_CONTROL"   # SW4-03: re-opens a requirement review whose grant they revoked
+INCREMENT_EXCLUSION = "INCREMENT_EXCLUSION"  # E2E-09: a verified build that is left out of the product for good
 # SEC-04: operations of the whole plane (its operations project records them), each about one project
 PLANE_OPERATIONS: Mapping[str, tuple[str, ...]] = {PROJECT_KEY_CONTROL: ("revoke", "reinstate", "shred"),
                                                    LEGAL_HOLD: ("place", "release")}
 OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke",), USAGE_RESOLUTION: ("accept",),
-                                                   CONSULTATION: ("answer",), **PLANE_OPERATIONS}
+                                                   CONSULTATION: ("answer",), WAIT_ESCALATION: ("reopen",),
+                                                   REQUIREMENT_REVIEW_CONTROL: ("reopen",),
+                                                   INCREMENT_EXCLUSION: ("exclude",), **PLANE_OPERATIONS}
 
 
 def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None

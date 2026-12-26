@@ -2889,6 +2889,12 @@ class ControlPlane:
             return [str(e)]
         return []
 
+    def data_admission_recorded(self, project_id: str) -> bool:
+        """An admission of the project was committed, valid now or not (it is written once: `admit_project_data`)."""
+        from asmh.core.api import ADMISSION_RECORD
+        with self.store.read() as u:
+            return u.projections.get(f"record:{ADMISSION_RECORD}", project_id) is not None
+
     def run_data_admission(self, run_id: Any, req: Any = None) -> dict[str, Any]:
         """The data admission a run is bound to (its committed project's verified admission plus the run's committed
         classes), or PolicyDenied: no committed run; a project not admitted; a class the phase refuses on the run's
@@ -4370,10 +4376,13 @@ class ControlPlane:
             raise PolicyDenied("only a human owner re-opens an escalation they denied (P3-RV-07)")
         return self.waits.reopen(project_id, key, by={"id": aid, "kind": "human"})
 
-    def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
+    def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str],
+                               candidate: str | None = None) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the
         project's increment (its merge was refused for good, or the owner drops the work). Only this record lets P10's
-        increment_tasks_succeeded pass a SUCCEEDED build task that has no MERGED request of its candidate."""
+        increment_tasks_succeeded pass a SUCCEEDED build task that has no MERGED request of its candidate. `candidate`: the
+        one the owner named (their signed operation, asmh.sched.owner_operations); another current one is refused. Safe to
+        repeat: a candidate already excluded keeps its first record."""
         aid = (actor or {}).get("id")
         if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
                 or "owner" not in set(self.directory.human_roles(aid)):
@@ -4387,6 +4396,12 @@ class ControlPlane:
         cand = (thaw(t.data.get("verification_job")) or {}).get("candidate")
         if t.state != "SUCCEEDED" or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR") or not cand:
             raise ValidationError(f"task {task_id} is not a SUCCEEDED build task with a verified candidate")
+        if candidate is not None and candidate != cand:
+            raise ValidationError(f"task {task_id}'s verified candidate is {cand}, not {candidate}")
+        with self.store.read() as u:
+            for r in u.projections.list(f"record:{EXCLUSION_RECORD}"):
+                if (r.data.get("project_id"), r.data.get("task"), r.data.get("candidate")) == (project_id, task_id, cand):
+                    return r.entity_id
         rid = new_id("art")
         self.engine.put_record(EXCLUSION_RECORD, rid, {"project_id": project_id, "task": task_id, "candidate": cand,
                                                        "reason": str(reason), "by": {"id": aid, "kind": "human"},

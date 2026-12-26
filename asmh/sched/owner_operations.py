@@ -25,6 +25,13 @@ CONSULTATION / ``answer``, target ``{consultation, digest, choice}`` (review fin
 question an agent asked (one of its options). It grants the question's ASK and records the choice; a task suspended for the
 question then resumes, and its next run reads the answer.
 
+WAIT_ESCALATION / ``reopen``, target ``{wait, escalation, reason}`` (review finding E2E-09): a wait whose escalation the owner
+DENIED counts from zero again. REQUIREMENT_REVIEW_CONTROL / ``reopen``, target ``{review, approval, reason}`` (SW4-03): the
+requirement review whose grant the owner revoked is asked again; only a new signed decision answers the new ask.
+INCREMENT_EXCLUSION / ``exclude``, target ``{task, candidate, reason}`` (E2E-09): a verified build whose merge is refused for good
+is left out of the product. Each names the one decision or candidate it is about, so a file signed for an earlier one never
+acts on a later one; the plane's own methods check the signer again (a human owner of its directory).
+
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
 OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
@@ -69,7 +76,10 @@ class OwnerOperations:
         self.handlers: dict[tuple[str, str], Callable[[str, dict, dict], dict]] = {
             ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence,
             ("USAGE_RESOLUTION", "accept"): self._accept_usage,
-            ("CONSULTATION", "answer"): self._answer_question}
+            ("CONSULTATION", "answer"): self._answer_question,
+            ("WAIT_ESCALATION", "reopen"): self._reopen_wait,
+            ("REQUIREMENT_REVIEW_CONTROL", "reopen"): self._reopen_review,
+            ("INCREMENT_EXCLUSION", "exclude"): self._exclude}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -173,6 +183,29 @@ class OwnerOperations:
         rec = self.cp.requirements.answer_question(project_id, target, {"id": grant["decided_by"], "kind": "human"})
         return {"consultation": rec["id"], "task": rec["task"], "answer": rec["answer"]}
 
+    def _reopen_wait(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "wait", "escalation", "reason")
+        cp, key, denied = self.cp, target["wait"], target["escalation"]
+        rec = cp.waits.record(project_id, key) or {}
+        if (rec.get("reopened") or {}).get("denied") == denied:       # a crash after the re-opening: only the record is owed
+            return {"wait": key, "generation": rec.get("generation")}
+        if denied not in [d["escalation"] for d in cp.waits.denied(project_id) if d["key"] == key]:
+            raise ValidationError(f"wait {key!r} of {project_id} is not held by your denial of escalation {denied}")
+        out = cp.reopen_wait(project_id, key, actor={"id": grant["decided_by"], "kind": "human"})
+        return {"wait": key, "generation": out["generation"]}
+
+    def _reopen_review(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "review", "approval", "reason")
+        review, ask = self.cp.requirements.reopen_quality_review(
+            project_id, by={"id": grant["decided_by"], "kind": "human"}, revoked=(target["review"], target["approval"]))
+        return {"review": review, "asked": ask}
+
+    def _exclude(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "task", "candidate", "reason")
+        return {"exclusion": self.cp.exclude_from_increment(
+            project_id, target["task"], candidate=target["candidate"], reason=target["reason"],
+            actor={"id": grant["decided_by"], "kind": "human"})}
+
     def _accept_usage(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.api.api import resolution_problem
         from asmh.core.api import ReadView
@@ -201,6 +234,11 @@ class OwnerOperations:
             store.notify_revoked(eid)
         cp.evidence_revoked(project_id, eid)
         return {"revoked": eid, "already_revoked": done}
+
+
+def _exactly(target: Mapping[str, Any], *names: str) -> None:
+    if set(target) != set(names) or not all(isinstance(v, str) and v.strip() for v in target.values()):
+        raise ValidationError(f"this operation names exactly {', '.join(names)}")
 
 
 def _parse(raw: bytes) -> Mapping[str, Any]:

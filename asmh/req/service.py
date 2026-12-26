@@ -525,7 +525,8 @@ class RequirementsService:
         revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in reopened)
         if revoked:
             raise ReviewRevoked(f"the owner revoked the REVIEW approval {revoked[-1]} of requirement review {rid}: "
-                                "not asked again until the owner re-opens it (reopen_quality_review) or the set "
+                                "not asked again until the owner re-opens it (signed owner operation "
+                                f"REQUIREMENT_REVIEW_CONTROL reopen: review={rid}, approval={revoked[-1]}) or the set "
                                 "is revised")
         if d.get("status") == "DECIDED":
             # Fcold-03: the decision is kept (the record is never decided twice), but its REVIEW approval lapsed
@@ -562,10 +563,13 @@ class RequirementsService:
                                      binds_digest=RV.review_binding(d), requested_by=ACTOR["id"], authors=authors)
         return rid, apr
 
-    def reopen_quality_review(self, project_id: str, *, by: Mapping[str, str]) -> tuple[str, str]:
+    def reopen_quality_review(self, project_id: str, *, by: Mapping[str, str],
+                              revoked: tuple[str, str] | None = None) -> tuple[str, str]:
         """P2-RV-03: the human OWNER re-opens the current set's requirement review whose REVIEW grant they revoked: a
         NEW ask (a new approval id) that only a NEW decision answers (a kept signature answers the ask it was signed
-        for, never this one). Returns (review id, the new ask)."""
+        for, never this one). `revoked`: the (review, revoked approval) the owner named in their signed operation
+        (asmh.sched.owner_operations): another current one is refused, and a repeat after a crash only completes the ask.
+        Returns (review id, the new ask)."""
         from asmh.req import review as RV
         who = self._authenticated_human(by, frozenset({"owner"}), "re-opening a revoked requirement review")
         entries, m, digest, _ = self._review_state(project_id)
@@ -575,17 +579,22 @@ class RequirementsService:
         if p is None:
             raise ValidationError(f"no requirement review of the current set of {project_id}")
         asks = self._review_approvals(rid)
-        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
-            raise ValidationError(f"requirement review {rid} has a live ask: nothing to re-open")
         d = thaw(p.data)
         done = {x.get("revoked") for x in d.get("reopened") or ()}
-        revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in done)
-        if not revoked:
+        if revoked is not None:
+            if revoked[0] != rid or revoked[1] not in {a.entity_id for a in asks if a.state == "REVOKED"}:
+                raise ValidationError(f"{revoked[1]} is not a revoked grant of the current requirement review {rid}")
+            if revoked[1] in done:
+                return self.open_quality_review(project_id)
+        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
+            raise ValidationError(f"requirement review {rid} has a live ask: nothing to re-open")
+        open_ = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in done)
+        if not open_:
             raise ValidationError(f"requirement review {rid} has no revoked ask to re-open")
         self.engine.put_record(RV.QUALITY_RECORD, rid, {
             **{k: x for k, x in d.items() if k != "project_id"},
-            "reopened": [*(d.get("reopened") or ()), *({"revoked": r, "by": who, "at": self.now()} for r in revoked)]},
-            project_id=project_id, actor=ACTOR, idempotency_key=f"requirement-review-reopen:{rid}:{revoked[-1]}",
+            "reopened": [*(d.get("reopened") or ()), *({"revoked": r, "by": who, "at": self.now()} for r in open_)]},
+            project_id=project_id, actor=ACTOR, idempotency_key=f"requirement-review-reopen:{rid}:{open_[-1]}",
             expected_version=p.version)
         return self.open_quality_review(project_id)
 
@@ -618,7 +627,8 @@ class RequirementsService:
             return [{"kind": "REQUIREMENT_REVIEW_REVOKED", "project_id": project_id, "review_id": rid,
                      "approval": revoked[-1],
                      "action": "the owner revoked the review's grant: the owner re-opens it "
-                               "(RequirementsService.reopen_quality_review) or the set is revised"}]
+                               f"(tools/reviewer_cli.py owner-operation, REQUIREMENT_REVIEW_CONTROL reopen, targets "
+                               f"review={rid}, approval={revoked[-1]}, reason) or the set is revised"}]
         return []
 
     def ensure_quality_review(self, project_id: str) -> list[str]:
