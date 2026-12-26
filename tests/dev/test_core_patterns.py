@@ -1,0 +1,43 @@
+"""asmh.core.patterns: a regular expression an agent wrote cannot hold the control plane (internal review: the pattern of a declared setting)."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from asmh.core.api import ValidationError, patterns
+from asmh.verify.launch import value_problem
+
+EVIL = r"^(a+)+$"
+LONG = "a" * 60 + "!"
+
+
+@pytest.mark.parametrize("pattern,slow", [
+    (EVIL, True), (r"(a|a)*b", True), (r"(?:foo|bar)+x", True), (r".*.*x", True), (r"(\w+)-\1+-\w+", True),
+    (r"\bfoo\b", False), (r"^feat: .+", False), (r"[a-z]{1,8}[0-9]+", False), (r"(?:foo|bar)", False), (r"(?i)^(add|fix)(\(\w{1,20}\))?: \S", False)])
+def test_what_can_backtrack_is_told_from_the_pattern(pattern, slow):
+    assert patterns.can_backtrack(pattern) is slow
+
+
+def test_a_search_in_the_child_answers_as_one_here():
+    texts = ["a b x", "q", "", "caf\u00e9 x", "a\nb x"]
+    assert patterns.matches(r"^(\w+\s)+x", texts) == [True, False, False, True, True]
+    assert patterns.matches(r"(a|b)+", ["ab", "abc"], whole=True) == [True, False]
+
+
+def test_a_search_that_does_not_end_is_ended():
+    t = time.monotonic()
+    with pytest.raises(patterns.PatternTooSlow, match="repetition inside a repetition"):
+        patterns.matches(EVIL, [LONG], seconds=1)
+    assert time.monotonic() - t < 10
+
+
+@pytest.mark.parametrize("pattern", ["(", "a{99999999999999999999}", "(" * 5000 + ")" * 5000])
+def test_what_is_no_pattern_is_refused_and_raises_nothing_else(pattern):
+    with pytest.raises(ValidationError, match="not a valid regular expression"):
+        patterns.compiled(pattern)
+
+
+def test_a_setting_whose_pattern_cannot_be_matched_in_time_is_a_problem():
+    s = {"name": "X", "type": "string", "pattern": EVIL}
+    assert value_problem(s, "aaa") is None and "does not match" in value_problem(s, "b") and "was not searched" in value_problem(s, LONG)

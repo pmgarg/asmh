@@ -1010,6 +1010,10 @@ def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path):
     assert exc.value.extensions["suspended"] is False                                # but the call stays refused
     assert sorted({f.split(":")[0].split("(")[0] for f in exc.value.extensions["suspension_failed"]}) == [
         "checkpoint_current"] and p.state("task", impl) == "RUNNING"
+
+    def told_of():
+        return [w.data["status"] for w in p.listing("record:persistent_wait") if f"budget-suspension:{impl}" in str(w.data)]
+    assert told_of() == ["ESCALATED"]                                        # the owner is told of the refused suspension
     p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "c" * 64)
     with pytest.raises(BudgetExhausted) as exc:
         p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-3")
@@ -1019,7 +1023,8 @@ def test_budget_exhaustion_suspends_the_run_and_escalates(store, tmp_path):
     assert p.state("execution_run", run) == "SUSPENDED"                         # R05 coupled
     with pytest.raises(Conflict):
         p.leases.lease_live(impl, tok)
-    esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"]
+    assert told_of() == ["CLEARED"]                                             # that question ends; T07 asks the one that counts
+    esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION" and impl in str(a.data.get("subject"))]
     assert len(esc) == 1 and esc[0].state == "REQUESTED"                        # B's escalation.create
     p.tick()
     assert p.state("task", impl) == "SUSPENDED"                                 # the scheduler never leases it
