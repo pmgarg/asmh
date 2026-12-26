@@ -141,14 +141,14 @@ def test_a_late_answer_of_the_session_driver_is_never_read_as_the_next_requests(
     answer, a MALFORMED one and a driver that ENDED are no observation, and the next request gets its own answer."""
     from asmh.verify.product_runtime import RUNNER_IMAGE, _GuestProcess
     from asmh.verify.product_vm import HostEngine
-    on = HostEngine().open()
+    on = HostEngine().open([RUNNER_IMAGE])
     name = f"asmh-pv-late-{os.getpid()}"
     code = ("import json, sys, time\n"
             "for line in sys.stdin:\n"
             "    r = json.loads(line); time.sleep(r.get('sleep', 0))\n"
             "    if r.get('end'): sys.exit(0)\n"
             "    print('no json' if r.get('bad') else json.dumps({'n': r['n']}), flush=True)\n")
-    assert on.docker("run", "-d", "--rm", "--network", "none", "--name", name, RUNNER_IMAGE, "sleep", "60").returncode == 0
+    assert on.docker("run", "-d", "--rm", "--network", "none", "--name", name, on.image(RUNNER_IMAGE), "sleep", "60").returncode == 0
     g = _GuestProcess(on, name, "python", code)
     try:
         assert g.ask({"n": 1}, 20) == {"n": 1}
