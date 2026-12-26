@@ -390,8 +390,9 @@ def protected_test(p, t) -> list:
     d = thaw(t.data)
     o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
     cases = approved_cases(p)
-    body = test_body([cases[c][1] for c in o["criteria"]])
-    c = o["criteria"][0]
+    ordered = list(d["test_order"]["criteria"])        # the obligation's, or the one no test exercises yet (E2E-04)
+    body = test_body([cases[c][1] for c in ordered])
+    c = ordered[0]
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     contract = o["contract"]
     name = {"IF-DURATION": "GET /duration", "IF-HEALTH": "GET /health"}[o["interfaces"][0]]
