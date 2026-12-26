@@ -41,15 +41,17 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, evaluation_of, thaw
+from asmh.verify.attempts import attempts_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, cli_observations
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 from asmh.verify.product_persist import product_evidence_stores
 from asmh.verify.capabilities import native_library
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
-from asmh.verify.service import RUNNER_IMAGE
+from asmh.verify.product_vm import HostEngine
+from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.integration import Reason
-from asmh.verify.product_validation import ProductValidationService, Session, digest
+from asmh.verify.product_validation import LIVE, ProductValidationService, Session, digest
 from asmh.verify.qa_signers import QaSignerRegister
 from asmh.verify.service import freeze
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
@@ -128,7 +130,11 @@ class ProductValidation:
                  publisher: Any = None, dependencies: Callable | None = None,
                  image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
                  phase2: Any = None, runs_on: Any = None):
-        self.runs_on = runs_on           # asmh.verify.product_vm engine of the product sessions; None: this machine's Docker engine
+        # CP33-IR01: the asmh.verify.product_vm engine of the product sessions; its identity ({"isolation": ...} and its pinned
+        # artefacts) is part of environment(pid). None: containers of this machine, development only, never MICROVM (reviewer
+        # decision, Dec 26 2026)
+        self.runs_on = runs_on or HostEngine()
+        self._sandbox_seen: tuple[Any, dict, float] | None = None
         self.compat = None               # phase 2 library compatibility of a merge tree (asmh.sched.phase2_compat.attach)
         self.phase2 = phase2             # asmh.verify.phase2_product.Phase2Product when the deployed phase is >= 2
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
@@ -191,15 +197,30 @@ class ProductValidation:
         return iid
 
     def environment(self, project_id: str) -> dict:
-        """The product-validation environment identity in force now: the runner and browser images by tag AND by
+        """The product-validation environment identity in force now: the sandbox the product runs in with its isolation class
+        (CP33-IR01: the registered executor identity of every session), the runner and browser images by tag AND by
         content id (Fverify-04: a rebuilt image under the same tag is another environment, so CLI-only criterion
         evidence and merge sessions of the old one read STALE), and the declared services. Raises Unavailable when an
         image cannot be inspected (product_suite is then None and the merge check waits)."""
         svcs = self.services_of(project_id) or {}
         browser = self._browser(project_id)
-        return {"image": self.image, "image_id": self._image_id(self.image or RUNNER_IMAGE),
+        sandbox = self._sandbox()
+        return {"executor": "product-sandbox", "isolation": str(sandbox.pop("isolation", None) or "UNDECLARED"),
+                "sandbox": sandbox, "image": self.image, "image_id": self._image_id(self.image or RUNNER_IMAGE),
                 "browser_image": browser, "browser_image_id": self._image_id(browser) if browser else None,
                 "services": {n: digest(repr(s)) for n, s in sorted(svcs.items())}, **self._phase2_identity(project_id)}
+
+    def _sandbox(self) -> dict:
+        """The engine's identity, compared with what is on disk at most ``image_id_ttl_s`` ago (as the image ids; every session
+        compares again before it boots). Raises Unavailable when it is not usable: no session, no evidence."""
+        now, seen = time.monotonic(), self._sandbox_seen
+        if seen is None or seen[0] is not self.runs_on or now - seen[2] > self.image_id_ttl_s:
+            try:
+                ident = thaw(dict(self.runs_on.identity()))
+            except ExecutorUnavailable as e:
+                raise Unavailable(f"the product sandbox is not usable: {e}") from e
+            self._sandbox_seen = seen = (self.runs_on, ident, now)
+        return dict(seen[1])
 
     def _phase2_identity(self, project_id: str) -> dict:
         if self.phase2 is None:
@@ -323,7 +344,7 @@ class ProductValidation:
         if env != session.environment:
             return [], [f"session {session.id} ran in another product-validation environment"]
         published, why = self._journey_records(
-            session, comp, reqs, ma, env, targets, candidate=candidate, candidate_digest=job["candidate_digest"],
+            project_id, session, comp, reqs, ma, env, targets, candidate=candidate, candidate_digest=job["candidate_digest"],
             details=lambda js: (f"product validation session {session.id} (MERGE_CANDIDATE): mandatory journeys "
                                 f"{js} PASS on the merge tree {session.record['binding']['artifact']} and on the "
                                 f"candidate alone {candidate} (CR-0018)"))
@@ -332,16 +353,18 @@ class ProductValidation:
             why += self._observe(task_id, [(ob, eid) for ob, _crit, eid in published], candidate)
         return ids, why
 
-    def _journey_records(self, session: Session, comp: Mapping, reqs: Mapping[str, int], ma: Any, env: str,
+    def _journey_records(self, project_id: str, session: Session, comp: Mapping, reqs: Mapping[str, int], ma: Any, env: str,
                          targets: Iterable[str], *, candidate: str, candidate_digest: str,
                          details: Callable[[list[str]], str]) -> tuple[list[tuple[str, str, str]], list[str]]:
         """One signed PASS record per (CLI-only obligation, criterion) of ``targets`` whose mandatory journeys that run a
         declared CLI command and then check its file all PASSED in ``session``: [(obligation, criterion, evidence id)]
-        and the reasons a criterion got none."""
+        and the reasons a criterion got none. CP33-IR01: the records are published as one ``product_evidence`` attempt of the
+        session, under the executor identity the session ran in. Idempotent: an earlier such attempt whose records are all
+        still held (verified, not revoked, same policy bundle and verifier version) is returned instead."""
         cli = cli_only_criteria(comp.get("interfaces"), phase=self.engine.deployed_phase)
         m = ma.manifest
         ran = {(k, j.get("id")): j.get("verdict") for k in ("journeys", "checks") for j in session.record.get(k) or []}
-        out, why = [], []
+        todo, why = [], []
         for crit in sorted(targets):
             rid = crit.partition(".")[0]
             if rid not in reqs:
@@ -361,13 +384,53 @@ class ProductValidation:
             if not obs:
                 why.append(f"{crit}: no CLI-only test obligation covers it in the current design")
                 continue
-            for ob in obs:
-                out.append((ob, crit, self.publisher.publish_journey(
-                    requirement={"id": rid, "version": reqs[rid], "criterion_id": crit}, candidate=candidate,
-                    candidate_digest=candidate_digest, suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest},
-                    environment_digest=env, obligation_id=ob, logs_digest=session.record["evidence_digest"],
-                    details=details(sorted(j["id"] for _k, j in js)))))
-        return out, why
+            todo += [(ob, crit, {"id": rid, "version": reqs[rid], "criterion_id": crit}, details(sorted(j["id"] for _k, j in js)))
+                     for ob in obs]
+        if not todo:
+            return [], why
+        ran_as = self._session_attempt(project_id, session)
+        if ran_as is None:
+            return [], why + [f"session {session.id} has no executed verification attempt in the project's history: nothing is signed"]
+        keys = {f"{ob}#{crit}": (ob, crit) for ob, crit, _req, _text in todo}
+        held = self._held(project_id, session, candidate, keys)
+        if held is not None:
+            return [(*keys[k], held[k]) for k in keys], why
+        recover_attempts(self.engine, project_id, kind="product_evidence", live=LIVE, clock=self.clock)
+        identity = ran_as["data"]["executor"]
+        aid = start_attempt(self.engine, project_id, subject={"kind": "product_evidence", "id": session.id}, run_id=None,
+                            candidate=candidate, clock=self.clock)
+        LIVE.add(aid)
+        ids: dict[str, str] = {}
+        try:
+            for ob, crit, requirement, text in todo:
+                ids[f"{ob}#{crit}"] = self.publisher.publish_journey(
+                    requirement=requirement, candidate=candidate, candidate_digest=candidate_digest,
+                    suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest}, environment_digest=env, obligation_id=ob,
+                    logs_digest=session.record["evidence_digest"], details=text, attempt_id=aid)
+        except BaseException as e:
+            finish_attempt(self.engine, project_id, aid, "ABORTED", clock=self.clock, reason=f"{type(e).__name__}: {e}",
+                           executor=identity, evidence_ids=ids)
+            raise
+        finally:
+            LIVE.discard(aid)
+        finish_attempt(self.engine, project_id, aid, "EXECUTED", clock=self.clock, executor=identity, evidence_ids=ids,
+                       outcome="PASS")
+        return [(*keys[k], ids[k]) for k in keys], why
+
+    def _session_attempt(self, project_id: str, session: Session) -> dict | None:
+        """The clean EXECUTED attempt ``session`` ran as, under exactly the environment the session is bound to."""
+        return next((a for a in attempts_of(self.engine, project_id) if a["id"] == session.attempt_id and not a["problems"]
+                     and a["status"] == "EXECUTED" and a["data"].get("environment_digest") == session.environment
+                     and (a["data"].get("product_session") or {}).get("id") == session.id), None)
+
+    def _held(self, project_id: str, session: Session, candidate: str, keys: Mapping[str, tuple]) -> dict[str, str] | None:
+        for a in reversed(attempts_of(self.engine, project_id)):
+            d = a["data"]
+            if a["status"] == "EXECUTED" and not a["problems"] and d.get("candidate") == candidate \
+                    and d.get("subject") == {"kind": "product_evidence", "id": session.id} \
+                    and set(d["evidence_ids"]) == set(keys) and all(self.publisher.holds(e) for e in d["evidence_ids"].values()):
+                return dict(d["evidence_ids"])
+        return None
 
     def publish_system_cli_evidence(self, project_id: str, *, tree: str | None, candidate: str, candidate_digest: str,
                                     criteria: Iterable[str]) -> tuple[dict[str, str], list[str]]:
@@ -414,7 +477,7 @@ class ProductValidation:
         cli = cli_only_criteria(comp.get("interfaces"), phase=self.engine.deployed_phase)
         why = [f"{c}: not a CLI-only criterion of the current design" for c in targets if c not in cli]
         published, more = self._journey_records(
-            session, comp, reqs, ma, env, [c for c in targets if c in cli], candidate=candidate,
+            project_id, session, comp, reqs, ma, env, [c for c in targets if c in cli], candidate=candidate,
             candidate_digest=candidate_digest,
             details=lambda js: (f"product validation session {session.id} (MERGE_CANDIDATE) of tree {tree}: mandatory "
                                 f"journeys {js} PASS; system verification of the integrated candidate {candidate} "
@@ -519,6 +582,8 @@ class ProductValidation:
         s = svc.current(tree, "MERGE_CANDIDATE", req, env)
         if s is not None and not svc.judged_review_decided(s):     # run 39: a decided source review is read anew
             return s
+        # CP33-IR01: a session an earlier process ended during is ABORTED (never current) before the tree runs again
+        recover_attempts(self.engine, project_id, kind="product_session", live=LIVE, clock=self.clock)
         mc = host.commit_tree(tree, [target_revision, candidate], f"prospective merge of {candidate[:12]} at "
                               f"{target_revision[:12]} (product validation)\n")
         work = Path(workdirs.make("pv", dir=self.workdir))

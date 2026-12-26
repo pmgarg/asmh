@@ -926,6 +926,9 @@ def _records_by(u: Any, project_id: str, record_type: str, writer: Mapping[str, 
     return out
 
 
+NO_ISOLATION_RECORD = "UNAUTHENTICATED:no isolation record"
+
+
 def _run_isolation_records(u: Any, project_id: str) -> dict[str, dict]:
     """Every run's latest record:run_isolation: {run id: {data, by_manager}}. `by_manager` is True only when every
     version of that record was committed by the sandbox manager service."""
@@ -938,7 +941,7 @@ def _agent_run_isolation(rec: Mapping[str, Any] | None) -> str:
     MICROVM on firecracker with the pinned firecracker and kernel digests, whose identity digest recomputes and whose
     VM had no network device (B's isolation_problems, applied to every agent run)."""
     if rec is None:
-        return "UNAUTHENTICATED:no isolation record"
+        return NO_ISOLATION_RECORD
     d = rec["data"]
     if not rec["by_manager"]:
         return "UNAUTHENTICATED:isolation record not written by the sandbox manager"
@@ -970,12 +973,24 @@ def _run_exposure(d: Mapping[str, Any]) -> list[str] | None:
 
 
 def _verification_isolation(cp: Any, project_id: str, store: Any, job: Mapping[str, Any], obs: Mapping[str, Any],
-                            isolation_of: Any) -> str:
+                            isolation_of: Any, product: Mapping[str, tuple[str, str]] | None = None) -> str:
     """A verification job's isolation: its every observed evidence id must verify in B's evidence store and bind the
     job's environment digest; the class is then D's executor identity recorded for that digest. The isolation string
-    in the job alone is never evidence."""
+    in the job alone is never evidence.
+
+    CP33-IR01: the observation set also names the CLI-only records of the whole-product session of the same candidate, which ran
+    in the product sandbox, not in the job's executor. ``product`` {evidence id: (candidate, class)} holds the records a
+    ``product_evidence`` attempt published, with that attempt's own class: each must be of the job's candidate and authenticated,
+    and is judged there (its own entry in the detail). Every other record must be the job's own."""
     env = job.get("environment_digest")
     ids = [o.get("evidence_id") for o in obs.get("observed") or [] if isinstance(o, Mapping) and o.get("evidence_id")]
+    for e in [e for e in ids if e in (product or {})]:
+        cand, cls = product[e]
+        if cand != job.get("candidate"):
+            return f"UNAUTHENTICATED:product evidence {e} is of candidate {cand}, not the job's {job.get('candidate')}"
+        if cls.startswith("UNAUTHENTICATED"):
+            return cls
+        ids.remove(e)
     if store is None or not ids or not env:
         return "UNAUTHENTICATED:no signed evidence for the verification job"
     try:
@@ -986,8 +1001,40 @@ def _verification_isolation(cp: Any, project_id: str, store: Any, job: Mapping[s
     return isolation_of(cp.engine, project_id, env)
 
 
+def _product_problem(a: Mapping[str, Any], sessions: Mapping[str, Mapping], attempts: Iterable[Mapping[str, Any]]) -> str | None:
+    """CP33-IR01: why an EXECUTED whole-product attempt is not backed by the controller's own session record (None when it is, or
+    for another kind of attempt). A ``product_session`` attempt names the one session record of its subject, environment, verdict
+    and evidence digest, which names the attempt back; a ``product_evidence`` attempt names the session of such an attempt with the
+    same environment, and that session PASSed."""
+    d = a["data"]
+    sub = d.get("subject") or {}
+    if a["status"] != "EXECUTED" or sub.get("kind") not in ("product_session", "product_evidence"):
+        return None
+    if sub["kind"] == "product_evidence":
+        ran = [x for x in attempts if (x["data"].get("subject") or {}).get("kind") == "product_session" and x["status"] == "EXECUTED"
+               and (x["data"].get("product_session") or {}).get("id") == sub.get("id")]
+        if len(ran) != 1:
+            return f"product evidence of session {sub.get('id')}, which {len(ran)} executed session attempts recorded"
+        if ran[0]["data"].get("environment_digest") != d.get("environment_digest"):
+            return "product evidence names another environment than the session it is of"
+        if ran[0]["data"]["product_session"]["verdict"] != "PASS":
+            return f"product evidence of a session whose verdict is {ran[0]['data']['product_session']['verdict']}"
+        why = ran[0]["problems"][:1] or [_product_problem(ran[0], sessions, attempts)]
+        return why[0]
+    ps = d.get("product_session") or {}
+    s = sessions.get(str(ps.get("id")))
+    if s is None or not s["by_writer"]:
+        return f"no session record of the verification controller for product session {ps.get('id')}"
+    rec = s["data"].get("record") or {}
+    got = (s["data"].get("attempt_id"), (rec.get("binding") or {}).get("artifact"), s["data"].get("environment"),
+           rec.get("evidence_digest"), rec.get("verdict"))
+    if got != (a["id"], sub.get("id"), d.get("environment_digest"), ps.get("evidence_digest"), ps.get("verdict")):
+        return f"the record of product session {ps.get('id')} is not of this attempt"
+    return None
+
+
 def _attempt_isolation(cp: Any, project_id: str, store: Any, a: Mapping[str, Any], isolation_of: Any,
-                       evidence_attempt_problems: Any) -> str | None:
+                       evidence_attempt_problems: Any, product_problem: str | None = None) -> str | None:
     """The isolation class of one immutable verification attempt (D's record:verification_attempt), from
     authenticated data only. None for an attempt that never executed (NOT_EXECUTED: it failed before the verifier was
     called, so it names no executor and no evidence)."""
@@ -1004,7 +1051,10 @@ def _attempt_isolation(cp: Any, project_id: str, store: Any, a: Mapping[str, Any
     if not isinstance(ex, Mapping) or not env:
         return f"UNAUTHENTICATED:{st} attempt names no executor identity (it may have run in unknown isolation)"
     ev = dict(d.get("evidence_ids") or {})
-    if st == "EXECUTED" and not ev:
+    # CP33-IR01: a whole-product session signs nothing itself; the controller's session record authenticates it
+    if product_problem is not None:
+        return f"UNAUTHENTICATED:{product_problem}"
+    if st == "EXECUTED" and not ev and (d.get("subject") or {}).get("kind") != "product_session":
         return "UNAUTHENTICATED:executed attempt without signed evidence"
     # checkpoint 17 review CP17-02: every evidence the attempt names is signed evidence of THIS attempt's project,
     # obligation, candidate and environment (a foreign, substituted or re-labelled record is refused)
@@ -1056,6 +1106,22 @@ def _evidence_binding_problem(rec: Mapping[str, Any], *, project_id: str, obliga
     return None
 
 
+# isolation_detail keys: run:<agent run>, attempt:<verification attempt>, product-session:<whole-product validation>,
+# product-evidence:<its signed records>, verification:<task> (the current job); evidence:/evidence_store only for a problem
+ATTEMPT_KEYS = {"product_session": "product-session", "product_evidence": "product-evidence"}
+
+
+def isolation_problems(detail: Mapping[str, str], *, needs: Iterable[str] = (), not_started: Iterable[str] = ()) -> list[str]:
+    """CP33-IR01: why a trial's executions did not all run in microVMs, from ``trial_state(...)["isolation_detail"]``, entry by entry:
+    every agent run, verification attempt and whole-product session must be MICROVM (never only one of them). ``needs``: the kinds
+    of execution (key prefixes) that must exist. ``not_started``: agent runs the plane never started, which have no isolation
+    record because nothing was executed; any other class of theirs still counts."""
+    idle = {f"run:{r}" for r in not_started}
+    out = [f"{k}: {v}" for k, v in sorted(detail.items())
+           if v != REQUIRED_ISOLATION and not (k in idle and v == NO_ISOLATION_RECORD)]
+    return out + [f"no {k} execution is recorded" for k in needs if not any(x.startswith(f"{k}:") for x in detail)]
+
+
 def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[str, Any]:
     """Checkpoint 16 review CP16-01: the project's COMPLETE verification execution history, from immutable committed
     records, never from current projections alone. Every attempt (D's record:verification_attempt, read from the
@@ -1071,17 +1137,26 @@ def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[st
     detail: dict[str, str] = {}
     hist: list[dict] = []
     claimed: dict[str, list[str]] = {}
+    product: dict[str, tuple[str, str]] = {}
+    with cp.store.read() as u:
+        sessions = {str((r["data"].get("record") or {}).get("session")): r
+                    for r in _records_by(u, project_id, "product_validation_session",
+                                         {"id": "asmh-verification-controller", "kind": "service"}).values()}
     for a in attempts:
         d = a["data"]
         for e in (d.get("evidence_ids") or {}).values():
             claimed.setdefault(str(e), []).append(a["id"])
-        cls = _attempt_isolation(cp, project_id, store, a, isolation_of, evidence_attempt_problems)
+        cls = _attempt_isolation(cp, project_id, store, a, isolation_of, evidence_attempt_problems,
+                                 _product_problem(a, sessions, attempts))
+        kind = (d.get("subject") or {}).get("kind")
+        if kind == "product_evidence" and cls is not None:
+            product.update({str(e): (str(d.get("candidate")), cls) for e in (d.get("evidence_ids") or {}).values()})
         hist.append({"id": a["id"], "status": a["status"], "subject": d.get("subject"), "run_id": d.get("run_id"),
                      "candidate": d.get("candidate"), "environment_digest": d.get("environment_digest"),
                      "evidence_ids": d.get("evidence_ids"), "events": [v["event_id"] for v in a["versions"]],
                      "isolation": cls})
         if cls is not None:
-            detail[f"attempt:{a['id']}"] = cls
+            detail[f"{ATTEMPT_KEYS.get(kind, 'attempt')}:{a['id']}"] = cls
     for e, aids in claimed.items():
         if len(aids) > 1:
             detail[f"evidence:{e}"] = f"UNAUTHENTICATED:evidence claimed by attempts {sorted(aids)}"
@@ -1106,7 +1181,7 @@ def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[st
         if probs:
             detail[f"verification:{tid}"] = f"UNAUTHENTICATED:{probs[0]}"
         else:
-            detail[f"verification:{tid}"] = _verification_isolation(cp, project_id, store, job, obs, isolation_of)
+            detail[f"verification:{tid}"] = _verification_isolation(cp, project_id, store, job, obs, isolation_of, product)
     executed = any(h["isolation"] is not None for h in hist)
     return {"detail": detail, "attempts": hist, "jobs": len(jobs), "executed": executed,
             "digest": record_digest({"project_id": project_id, "attempts": hist})}
@@ -1243,7 +1318,7 @@ def check_records_match(resolved: ResolvedBatch, records: Mapping[str, Any] | No
         raise PolicyDenied(f"arm accounting differs from the costs recomputed from the trial executions: {diff}")
 
 
-__all__ = ["verification_history", "no_product_problem", "qa_manifest_problem", "execution_eligibility_problems", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
+__all__ = ["verification_history", "isolation_problems", "no_product_problem", "qa_manifest_problem", "execution_eligibility_problems", "execution_compliance_problems", "slice_configuration_digests", "TRIAL_AUTHORIZATION_RECORD", "TrialAuthorization", "authorize_qualified_trial", "MANDATORY_CONTROLS", "REQUIRED_ISOLATION", "REQUIRED_MODEL", "USAGE_KEYS", "arm_configuration",
            "criteria_digest", "mandatory_configuration_problems",
            "EXECUTION_FORMAT", "HEAD_FORMAT", "ISOLATION_CLASSES", "MODEL_SOURCES", "PREREG_FORMAT", "Preregistration",
            "ResolvedBatch", "batch_arms", "check_records_match", "execution_body", "expected_inventory",

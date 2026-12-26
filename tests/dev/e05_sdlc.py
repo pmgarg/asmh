@@ -881,10 +881,16 @@ def run_e05(*, producer, verifier, policy_bundle, monkeypatch, microvm=None, rep
                         crit = ((v.record.get("subject") or {}).get("requirement") or {}).get("criterion_id")
                         signed.setdefault(crit, []).append(eid)
                 missing = sorted(set(sv["criteria"]) - set(signed))
-                iso = trial_state(p.cp, prj)["isolation"]
-                pe.update(signed_criteria=len(signed), missing=missing, signers=sorted(signers), isolation=iso)
-                if microvm:     # KVM: the agent runs and the verification behind this evidence ran in microVMs
-                    assert "MICROVM" in iso and "CONTAINER_NOT_MICROVM" not in iso, iso
+                from asmh.evals.api import isolation_problems
+                det = trial_state(p.cp, prj)["isolation_detail"]
+                iso = sorted(set(det.values()))
+                pe.update(signed_criteria=len(signed), missing=missing, signers=sorted(signers), isolation=iso, isolation_detail=det)
+                # CP33-IR01: every execution is authenticated wherever it ran, and on KVM every one of them ran in a microVM: agent
+                # runs, verification attempts and the whole-product sessions
+                assert not [k for k, v in det.items() if v.startswith("UNAUTHENTICATED")], det
+                if microvm:
+                    bad = isolation_problems(det, needs=("run", "attempt", "verification", "product-session"))
+                    assert bad == [], bad
                 assert signers and all(signers), signers
                 assert not missing, missing
             with sc.run("archive_replay") as ar:

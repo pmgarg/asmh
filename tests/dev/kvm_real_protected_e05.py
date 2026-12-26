@@ -113,6 +113,5 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     assert report["data_protection"]["holds"], report["data_protection"]
     assert report.get("requirement_review", {}).get("dir"), report.get("requirement_review")
     assert report.get("source_review", {}).get("dir"), report.get("source_review")
-    assert "MICROVM" in report["isolation"] and not any(i.startswith(("CONTAINER", "UNAUTH")) and "run:" in i
-                                                         for i in report["isolation"]), report["isolation"]
+    assert K.microvm_problems(report) == [], K.microvm_problems(report)
     thaw(report)

@@ -11,7 +11,7 @@ from asmh.evals.runner import (ComparisonSpec, EvalConfiguration, TrialExecutor,
                                render_markdown, run_comparison, verify_report_digest, UNDIGESTED_KEYS)
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, TrialRegister
 from asmh.evals.results import (Preregistration, ResolvedBatch, TrialAuthorization, authorize_qualified_trial,
-                                execution_body, preregistration_body, register_head_body, resolve_batch, trial_state,
+                                execution_body, isolation_problems, preregistration_body, register_head_body, resolve_batch, trial_state,
                                 verify_preregistration)
 from asmh.evals.promotion import SR23_BASELINES, sr23_promotion
 from asmh.evals.replay_gate import ReplayGateError, require_paid_composition
@@ -28,7 +28,7 @@ __all__ = ["ReplayGateError", "require_paid_composition", "RequirementReviewChan
            "AdmissionAuthority", "AdmissionVerifier", "ReviewAttestation", "ReviewerCredential", "SignedAdmission",
            "TaskAdmission", "SR23_BASELINES", "sr23_promotion", "verify_report_digest", "UNDIGESTED_KEYS",
            "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister", "Preregistration", "ResolvedBatch",
-           "execution_body", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
+           "execution_body", "isolation_problems", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
            "verify_preregistration"]
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic  # noqa: E402  (signed owner decisions)
 __all__ += ["move_aside", "refuse_aside", "write_json_atomic"]
