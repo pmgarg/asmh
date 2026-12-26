@@ -167,12 +167,8 @@ def _requirement_verdicts(packet: dict, ask) -> list[str]:
     for g, items in groups.items():
         r, names = reqs.get(g), ", ".join(i.split(":", 1)[-1] for i in items)
         if r:
-            ask_text = f"\nRequirement {g}: {r.get('title')}\n  {r.get('statement')}\n" + "".join(
-                f"  - given {c.get('given')}; when {c.get('when')}; then {c.get('then')}\n"
-                if isinstance(c, dict) else f"  - {c}\n" for c in r.get("acceptance_criteria") or ()) + "".join(
-                f"  - never: {x.get('rule') if isinstance(x, dict) else x} (you check it in the source review)\n"
-                for x in r.get("prohibitions") or ()) + "".join(
-                f"  {k.replace('_', ' ')}: {r[k]}\n" for k in ("quality_characteristic", "target") if r.get(k))
+            ask_text = "\n" + "\n".join(CLI._requirement_lines(r)) + "\n" + (
+                "  (you check what it must not do in the source review)\n" if r.get("prohibitions") else "")
         else:
             ask_text = f"\nThe whole set of {len(reqs)} requirements ({g})\n"
         note = ""

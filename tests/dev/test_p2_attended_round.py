@@ -199,7 +199,8 @@ def test_the_questions_show_everything_the_signature_covers():
            "prohibitions": [{"id": "req_1.PR1", "rule": "no write outside its folder"}], "quality_characteristic": "speed"}
     asked = []
     O._requirement_verdicts({"requirements": [req], "items": ["req_1:complete"]}, lambda t: (asked.append(t), "PASS read it")[1])
-    assert "never: no write outside its folder" in asked[0] and "target: p95 <= 5 ms" in asked[0] and "speed" in asked[0]
+    assert "Must not: no write outside its folder" in asked[0] and "Quality: speed, target p95 <= 5 ms" in asked[0]
+    assert "you check what it must not do in the source review" in asked[0]
 
 
 def test_the_requirement_questions_cover_every_item():
