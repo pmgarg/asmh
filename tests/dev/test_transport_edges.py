@@ -79,7 +79,15 @@ def test_every_checked_address_is_tried():
         if ":" in a:
             raise OSError("no IPv6 route")
         return "connection"
-    assert connect_any(["2606:4700::1", "8.8.8.8"], 443, connect) == ("8.8.8.8", "connection") and len(tried) == 2
+    assert connect_any(["2606:4700::1", "8.8.8.8"], 443, connect) == ("8.8.8.8", "connection")
+    assert tried == ["8.8.8.8"]                                     # P2C-04: no IPv6 timeout is paid when IPv4 answers
+
+    def only_v6(a, p):
+        tried.append(a)
+        if ":" not in a:
+            raise OSError("no IPv4 route")
+        return "connection"
+    assert connect_any(["8.8.8.8", "2606:4700::1", "2606:4700::2"], 443, only_v6)[0] == "2606:4700::1"
     with pytest.raises(OSError, match="no IPv6"):
         connect_any(["2606:4700::1"], 443, connect)
     with pytest.raises(OSError):

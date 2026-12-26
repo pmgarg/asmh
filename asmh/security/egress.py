@@ -184,9 +184,10 @@ class EgressPolicy:
 def connect_any(addresses: Sequence[str], port: int, connect: Callable[[str, int], Any]) -> tuple[str, Any]:
     """(the address that answered, its connection): each of the CHECKED addresses in turn (decide_resolved refuses the
     whole set when one is not public). A host whose first address is IPv6 was unreachable from an IPv4-only machine
-    while only the first was tried (SEC-12). The last failure is raised when none answers."""
+    while only the first was tried (SEC-12). IPv4 comes first: a host without an IPv6 route that drops the packets instead of
+    refusing them would otherwise cost one connect timeout per IPv6 address (P2C-04). The last failure is raised when none answers."""
     failed: OSError = OSError("no address to connect to")
-    for a in addresses:
+    for a in sorted(addresses, key=lambda x: ":" in x):
         try:
             return a, connect(a, port)
         except OSError as e:
