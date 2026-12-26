@@ -6,11 +6,13 @@ through the real root file system, guest agent and host code on a stand-in machi
 is proven by tests/dev/kvm_product_vm.py on the KVM runner."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import socket
 import subprocess
+import tarfile
 import threading
 import time
 from pathlib import Path
@@ -291,7 +293,6 @@ PROBE = ("import socket,sys\nfor fam,at in ((socket.AF_INET,('1.1.1.1',53)),(soc
 
 @needs_grader
 def test_the_whole_product_runs_through_the_vms_own_engine(stand_in, tmp_path):
-    host_before = subprocess.run(["docker", "ps", "-aq", "--filter", "label=asmh.product-session"], capture_output=True).stdout
     with ProductSandbox(sample(tmp_path), manifest(), SERVICES, engine=stand_in) as sb:
         for op in ({"op": "build"}, {"op": "install"}, {"op": "start"}, {"op": "probe", "what": "ready"}, {"op": "probe", "what": "dependency", "name": "ledger"}):
             o = sb.act(op)
@@ -313,7 +314,7 @@ def test_the_whole_product_runs_through_the_vms_own_engine(stand_in, tmp_path):
             sb.act({"op": "api", "method": "GET", "path": "/api/expenses"})
         with pytest.raises(ExecutorUnavailable):
             sb.act({"op": "restart"})
-    assert subprocess.run(["docker", "ps", "-aq", "--filter", "label=asmh.product-session"], capture_output=True).stdout == host_before
+    assert subprocess.run(["docker", "ps", "-aq", "--filter", mine], capture_output=True).stdout == b""
 
 
 @needs_grader
@@ -333,3 +334,29 @@ def test_a_tree_changed_in_the_vm_is_seen(stand_in, tmp_path):
         assert (tmp_path / "t" / "f").read_text() == "two\n" and sorted(p.name for p in (tmp_path / "t").iterdir()) == ["f", "g"]
     finally:
         on.close()
+
+
+def test_an_image_named_by_an_index_of_many_platforms_is_found_by_its_configuration(tmp_path):
+    """A machine whose engine names images by their manifest (containerd store): an index lists every platform and an attestation, and
+    the saved archive holds only this machine's."""
+    blobs = {}
+
+    def put(doc: dict) -> str:
+        data = json.dumps(doc).encode()
+        blobs[(d := hashlib.sha256(data).hexdigest())] = data
+        return "sha256:" + d
+    config = put({"architecture": "amd64", "os": "linux", "config": {"Cmd": ["sh"]}, "rootfs": {}})
+    seen = put({"architecture": "unknown", "os": "unknown", "config": {}})
+    index = put({"manifests": [{"digest": "sha256:" + "a" * 64, "platform": {"os": "linux", "architecture": "arm64"}},
+                               {"digest": put({"config": {"digest": seen}}), "platform": {"os": "unknown"}},
+                               {"digest": put({"config": {"digest": config}}), "platform": {"os": "linux", "architecture": "amd64"}}]})
+    saved = tmp_path / "images.tar"
+    with tarfile.open(saved, "w") as t:
+        for name, data in [("manifest.json", json.dumps([{"Config": f"blobs/sha256/{config[7:]}"}]).encode()),
+                           *((f"blobs/sha256/{d}", b) for d, b in blobs.items())]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    assert PV.saved_configs(saved, [index, config]) == {index: config, config: config}
+    with pytest.raises(ExecutorUnavailable, match="not in what the machine's engine saved"):
+        PV.saved_configs(saved, ["sha256:" + "b" * 64])

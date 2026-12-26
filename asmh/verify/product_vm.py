@@ -455,25 +455,24 @@ def saved_configs(saved: Path, ids: Iterable[str]) -> dict[str, str]:
     """{image id on this machine: the id a classic Docker engine gives the same image (its configuration's digest)}. The two are equal
     unless the machine's engine names images by their manifest (its containerd store)."""
     with tarfile.open(saved) as t:
-        def blob(digest: str) -> dict:
-            f = t.extractfile(f"blobs/{digest.replace(':', '/')}")
-            return json.load(f)
         names = {str(m.get("Config", "")).split("/")[-1].removesuffix(".json") for m in json.load(t.extractfile("manifest.json"))}
+
+        def config_of(digest: str, depth: int = 3) -> set[str]:
+            """index (of several platforms: only this machine's is in the archive) -> manifest -> configuration"""
+            if digest.removeprefix("sha256:") in names:
+                return {digest}
+            try:
+                m = json.load(t.extractfile(f"blobs/{digest.replace(':', '/')}")) if depth else {}
+            except (KeyError, ValueError):
+                return set()
+            below = [m.get("config") or {}, *(m.get("manifests") or [])]
+            return {c for x in below if x.get("digest") for c in config_of(x["digest"], depth - 1)}
         out = {}
         for i in ids:
-            at = i
-            for _ in range(3):                    # index -> manifest -> configuration
-                if at.removeprefix("sha256:") in names:
-                    break
-                try:
-                    m = blob(at)
-                except (KeyError, ValueError):
-                    break
-                subs = [x["digest"] for x in m.get("manifests") or [] if (x.get("platform") or {}).get("os") not in (None, "unknown")]
-                at = (m.get("config") or {}).get("digest") or (subs[0] if len(subs) == 1 else "")
-            if at.removeprefix("sha256:") not in names:
+            found = config_of(i)
+            if len(found) != 1:
                 raise ExecutorUnavailable(f"product microVM: image {i} is not in what the machine's engine saved")
-            out[i] = at
+            (out[i],) = found
         return out
 
 

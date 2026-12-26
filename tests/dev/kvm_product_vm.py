@@ -68,7 +68,10 @@ def test_a_session_opens_and_its_engine_is_not_this_machines(engine):
 
 def test_the_whole_product_with_its_browser_runs_inside(engine, tmp_path):
     m = manifest()
-    with _timed("product session set up", ProductSandbox(sample(tmp_path), m, SERVICES, browser_image=BROWSER_IMAGE, engine=engine).__enter__) as sb:
+    box = ProductSandbox(sample(tmp_path), m, SERVICES, browser_image=BROWSER_IMAGE, engine=engine)
+    t0 = time.monotonic()
+    with box as sb:
+        FACTS.setdefault("seconds", {})["product session set up"] = round(time.monotonic() - t0, 2)
         phases = _timed("lifecycle", lambda: run_lifecycle(sb.act, m))
         assert set(phases.values()) == {"PASS"}, (phases, sb.log[-1])
         assert sb.act({"op": "sitemap"})["pages"] is not None
