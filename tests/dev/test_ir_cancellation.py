@@ -148,6 +148,7 @@ def _stopped_while(start, began) -> None:
         if not over.is_set():
             os.kill(os.getpid(), signal.SIGINT)
     t = threading.Thread(target=press, daemon=True)
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)          # a job of a script's background ignores it from birth
     t.start()
     try:
         with pytest.raises(KeyboardInterrupt):
@@ -156,6 +157,7 @@ def _stopped_while(start, began) -> None:
     finally:
         over.set()
         t.join()
+        signal.signal(signal.SIGINT, old)
 
 
 @needs_grader
