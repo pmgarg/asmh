@@ -64,6 +64,8 @@ from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDen
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
 TASK_DONE = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED"})
+# E2E-08: the states whose recorded failure is the task's present one; a retry keeps the record of the attempt before it
+TASK_FAILED = frozenset({"FAILED_RETRYABLE", "FAILED_TERMINAL"})
 BUDGET_REASONS = frozenset({"BUDGET_EXHAUSTED", "budget.exhausted"})
 # cp22 Fe2e-03: ENVIRONMENT counts toward the infra limit (LLD C03.5) and D routes it to T10 INFRA_LIMIT
 INFRA_FAILURES = frozenset({"SANDBOX_OR_INFRA", "INFRA_LIMIT", "INFRASTRUCTURE", "ENVIRONMENT"})
@@ -196,8 +198,8 @@ class Conductor:
     `launcher`: C's RunLauncher over cp.engine (None = no agent runs: the trial can only advance as far as the
     humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: the project's periodic
     maintenance (lease reaper, approval and waiver expiry, intent reconciliation); None = cp.maintenance(project_id)
-    when the plane composes it (a trial without them left a run with no accepted result RUNNING forever: real-model
-    run 9). `stop_states`: project states that end the trial without a verified increment (the terminal states).
+    when the plane composes it, with the plane's data-protection jobs (trial_maintenance). (A trial without them left a
+    run with no accepted result RUNNING forever: real-model run 9.) `stop_states`: project states that end the trial without a verified increment (the terminal states).
     The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
     ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
     until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
@@ -220,7 +222,11 @@ class Conductor:
                  keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False,
                  audit: Callable[[str], Mapping[str, Any]] | None = None):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
-            jobs = cp.maintenance(project_id)
+            from asmh.evals.deployment import trial_maintenance
+            # SEC-07: every trial on a plane with data protection runs its backup, drill and retention jobs, not only a
+            # qualified one (a paid development run made no backup at all)
+            jobs = cp.maintenance(project_id) if getattr(cp, "data_protection", None) is None \
+                else trial_maintenance(cp, project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -679,7 +685,7 @@ class Conductor:
             return "BUDGET_EXHAUSTED"
         if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
                for e in rec.errors) or any(
-                t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
+                t.state in TASK_FAILED and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
                 or self.lost_runs():
             # CP25-05: a run whose lease ran out and that nothing reclaimed (no reaper, or the reaper refused) is a
             # lost runtime: an infrastructure failure, never a stall of the product's work
@@ -711,6 +717,8 @@ class Conductor:
         req = getattr(self.cp, "requirements", None)
         if callable(getattr(req, "review_needs", None)):
             out["requirement review"] = req.review_needs
+        if callable(getattr(req, "open_questions", None)):
+            out["question to the owner"] = req.open_questions               # RUN-05
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change

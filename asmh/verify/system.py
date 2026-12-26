@@ -32,9 +32,9 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
-from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
+from asmh.verify.attempts import (level_selection, attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
                                    start_attempt)
-from asmh.verify.build_jobs import SUITE_ID
+from asmh.verify.build_jobs import SUITE_ID, security_trigger
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, derive_obligations, expected_obligations
@@ -123,6 +123,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
             candidate, tree = integrated_baseline(view, pid)
             prj = view.projection("project", pid)
             comp, _why = _compilation(current_design_record(view, pid))
+            security = security_trigger(view, pid, criteria, comp)
         repo, product, store = repo_of(pid), product_of(pid), protected_store_of(pid)
         if not criteria or not candidate or repo is None or not product or not product.get("build_command") \
                 or store is None or comp is None:
@@ -136,7 +137,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",
-            criteria=scope["level2"], build_command=tuple(product["build_command"]),
+            security_relevant=security[0], security_reason=security[1], criteria=scope["level2"], build_command=tuple(product["build_command"]),
             pythonpath=tuple(product.get("pythonpath") or (".",)), timeout_s=int(product.get("timeout_s", 300)),
             service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
@@ -241,7 +242,7 @@ class SystemVerification:
         record_environment(self.engine, project_id, dict(run.executor))
         finish_attempt(self.engine, project_id, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
                        evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run),
-                       regression=attempt_regression(run))             # checkpoint 24: FR-VR-07
+                       regression=attempt_regression(run), levels=level_selection(run))      # FR-VR-07; VER-06
         crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
         outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
                                                           tuple(uncovered), tree)
@@ -286,6 +287,7 @@ class SystemVerification:
                 "verified_at": self.clock(), "attempt_id": aid,
                 # checkpoint 24 (FR-VR-07): the release-scope regression run (scope, suite, per-test level 1 outcome)
                 "regression": attempt_regression(run),
+                "level_selection": level_selection(run),                                     # VER-06
                 # checkpoint 24 (FR-VR-29): the test plan in force and its domain-mandatory check outcomes
                 **({"test_plan": plan_rec} if plan_rec is not None else {})}
         rid = "art_" + request_id.split("_", 1)[-1]

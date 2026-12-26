@@ -62,7 +62,9 @@ PATH_KEYS: Mapping[str, str] = {
     "kms_custody_root": "the KMS custodian target, on a dm-crypt volume SEPARATE from data, backups and drills",
 }
 KEY_FILE = "kms_custodian_key_file"
+MASTER_KEY_FILE = "kms_master_key_file"          # optional until the owner decides (SEC-09)
 OPERATIONS_PROJECT = "operations_project"
+RETENTION = "retention_days"
 # the operations project's jobs a qualified trial needs from the production root (NFR-PR-02/07, Fpolicy-05)
 DATA_PROTECTION_JOBS = ("backup", "data_lifecycle", "data_protection_check", "kms_backup", "restore_drill")
 
@@ -124,35 +126,70 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
         elif _inside(Path(v), checkout):
             out.append(f"{k} ({v}) lies inside the dispatched checkout")
     out += _key_file_problems(doc.get(KEY_FILE), checkout)
+    if doc.get(MASTER_KEY_FILE) is not None:
+        out += _key_file_problems(doc[MASTER_KEY_FILE], checkout, MASTER_KEY_FILE)
+        if isinstance(doc[MASTER_KEY_FILE], str) and isinstance(doc.get("data_root"), str) \
+                and _inside(Path(doc[MASTER_KEY_FILE]), doc["data_root"]):
+            out.append(f"{MASTER_KEY_FILE} lies inside data_root: it must not be copied with what it protects")
+    out += _retention(doc.get(RETENTION))[1]
     return doc, out
 
 
-def _key_file_problems(path: Any, checkout: Path | str | None) -> list[str]:
+def _retention(doc: Any) -> tuple[dict[tuple[str, str], int], list[str]]:
+    """The file's optional `retention_days` (NFR-PR-02 "configured per data class and project"; SEC-01):
+    {"*" or a project id: {data class: whole days}} as ((project, class) -> days, problems)."""
+    from asmh.security.api import DEFAULT_RETENTION_DAYS
+    if doc is None:
+        return {}, []
+    want = f"{RETENTION} is {{\"*\" or a project id: {{data class: whole days, at least 1}}}}"
+    if not isinstance(doc, dict) or not all(isinstance(v, dict) for v in doc.values()):
+        return {}, [want]
+    out, bad = {}, []
+    for project, classes in doc.items():
+        for tag, days in classes.items():
+            if (project != "*" and not project.startswith("prj_")) or tag not in DEFAULT_RETENTION_DAYS \
+                    or type(days) is not int or days < 1:
+                bad.append(f"{want}; not {project!r}: {tag!r}: {days!r}")
+            else:
+                out[(project, tag)] = days
+    return out, bad
+
+
+def key_bytes(doc: Mapping[str, Any]) -> tuple[bytes, bytes | None]:
+    """(the custodian key, the KMS master key or None) of a data-protection file without problems."""
+    master = doc.get(MASTER_KEY_FILE)
+    return Path(doc[KEY_FILE]).read_bytes(), None if master is None else Path(master).read_bytes()
+
+
+def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_FILE) -> list[str]:
     if not isinstance(path, str) or not os.path.isabs(path):
-        return [f"OWNER: {KEY_FILE}: the KMS custodian key file ({CUSTODIAN_KEY_BYTES} random bytes, mode 0600, "
+        return [f"OWNER: {name}: the key file ({CUSTODIAN_KEY_BYTES} random bytes, mode 0600, "
                 "outside the checkout, on another volume than the data)"]
     p = Path(path)
     if _inside(p, checkout):
-        return [f"{KEY_FILE} ({path}) lies inside the dispatched checkout: never a custodian key"]
+        return [f"{name} ({path}) lies inside the dispatched checkout: never a key"]
     try:
         st = p.stat()
     except OSError:
-        return [f"OWNER: {KEY_FILE} ({path}) does not exist (the custodian key ceremony has not provided it)"]
+        return [f"OWNER: {name} ({path}) does not exist (no key ceremony has provided it)"]
     if not stat.S_ISREG(st.st_mode):
-        return [f"{KEY_FILE} ({path}) is not a regular file"]
+        return [f"{name} ({path}) is not a regular file"]
     if st.st_mode & 0o077:
-        return [f"{KEY_FILE} ({path}) is readable or writable by others (mode {oct(st.st_mode & 0o777)}): 0600 only"]
+        return [f"{name} ({path}) is readable or writable by others (mode {oct(st.st_mode & 0o777)}): 0600 only"]
     if st.st_size != CUSTODIAN_KEY_BYTES:
-        return [f"{KEY_FILE} ({path}) holds {st.st_size} bytes, not a {CUSTODIAN_KEY_BYTES}-byte custodian key"]
+        return [f"{name} ({path}) holds {st.st_size} bytes, not a {CUSTODIAN_KEY_BYTES}-byte key"]
     return []
 
 
 def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, signer: Any, qualified: bool,
                             checkout: Path | str | None, owner_authorizer: Callable[..., Any] | None = None,
                             encryption_status: Callable[..., Any] | None = None,
-                            retention_days: Mapping[tuple[str, str], int] | None = None) -> DataProtectionStatus:
+                            retention_days: Mapping[tuple[str, str], int] | None = None,
+                            owner_trust_of: Callable[[], Any] | None = None) -> DataProtectionStatus:
     """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
-    lifecycle manager's signing service (deletion proofs); `owner_authorizer`: the owner's key-operation verifier;
+    lifecycle manager's signing service (deletion proofs); `owner_trust_of`: the owner's reviewer register (ReviewerTrust) read
+    from the protected governance ref at every use: the verifier of the owner's key operations and legal holds is built
+    on it (SEC-04; `owner_authorizer` replaces it in tests); without either, a qualified deployment is refused;
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
     asmh.security.data_protection.encryption_status). Qualified: PolicyDenied while anything is missing or
     data_protection_problems() is non-empty. Development: the status carries the problems (logged, never silent)."""
@@ -160,15 +197,22 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
     doc, problems = data_protection_config_problems(config_path, checkout=checkout)
     if signer is None:
         problems.append("no lifecycle manager signing service is composed (its signed deletion proofs, NFR-PR-02)")
+    if owner_authorizer is None and owner_trust_of is not None:
+        from asmh.policy.api import data_protection_authorizer
+        owner_authorizer = data_protection_authorizer(owner_trust_of, clock=cp.clock.dt)
+    if owner_authorizer is None:
+        problems.append("no register of the owner's keys is composed (owner_trust_of): a legal hold and a project key "
+                        "revocation or crypto-shred could not be ordered (NFR-PR-03/04)")
     if not problems:
-        key = Path(doc[KEY_FILE]).read_bytes()
+        key, master = key_bytes(doc)
         status.operations_project = doc[OPERATIONS_PROJECT]
         cp.compose_data_protection(
             data_root=doc["data_root"], signer=signer, operations_project=doc[OPERATIONS_PROJECT],
             backups_root=doc["backups_root"], drills_root=doc["drills_root"],
-            kms_custody_root=doc["kms_custody_root"], kms_custodian_key=key, evidence_root=doc["evidence_root"],
+            kms_custody_root=doc["kms_custody_root"], kms_custodian_key=key, kms_master_key=master, evidence_root=doc["evidence_root"],
             artifacts_root=doc["artifacts_root"], temp_dir=doc["temp_dir"], logs_dir=doc["logs_dir"],
-            owner_authorizer=owner_authorizer, encryption_status=encryption_status, retention_days=retention_days,
+            owner_authorizer=owner_authorizer, encryption_status=encryption_status,
+            retention_days=retention_days if retention_days is not None else _retention(doc.get(RETENTION))[0],
             **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
         problems = list(cp.data_protection_problems())

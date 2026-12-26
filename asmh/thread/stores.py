@@ -271,9 +271,16 @@ class EvidenceStore:
         self._insert((rec["revocation_id"], "REVOCATION", rec["evidence_id"], "", None, v.signer_identity,
                       v.payload_digest, canonical_json(envelope).decode("utf-8")))
         if new:
-            for listener in list(self._listeners):
-                listener(rec["evidence_id"])
+            self.notify_revoked(rec["evidence_id"])
         return rec["revocation_id"]
+
+    def notify_revoked(self, evidence_id: str) -> None:
+        """Tell every listener that `evidence_id` is revoked. A caller that finds its revocation already stored (it was ended
+        before the listeners had all run) calls this again; the listeners are safe to repeat (V-IB-01)."""
+        if evidence_id not in self.revoked_ids():
+            raise NotFound(f"evidence {evidence_id} is not revoked")
+        for listener in list(self._listeners):
+            listener(evidence_id)
 
     def _row(self, evidence_id: str, kind: str):
         row = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE evidence_id = ? AND kind = ? ORDER BY seq "

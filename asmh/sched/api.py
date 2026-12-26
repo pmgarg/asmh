@@ -12,6 +12,7 @@ Implementation status is tracked per story in governance/implementation-ledger.j
 from asmh.sched.admission import (MAX_OBJECTIVES, PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems,
                                   kahn_acyclic, split_planning_proposal)
 from asmh.sched.maintenance import MaintenanceJobs
+from asmh.sched.owner_operations import OwnerOperations
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.task_effects import TaskRunEffects, resumable, task_binding, task_binds
@@ -63,3 +64,13 @@ def verification_plane(cp, project_id, **ports):
 
 
 __all__ += ["latest_verified_baseline", "verification_plane"]
+
+
+def data_protection_plane(store, directory, now):
+    """The composition a store's data-protection jobs run on while no trial holds it (SEC-07; asmh.evals.standing_maintenance);
+    `now` is a callable returning the time."""
+    from asmh.sched.composition import Clock, ControlPlane
+    return ControlPlane(store, directory, Clock(now))
+
+
+__all__ += ["data_protection_plane"]

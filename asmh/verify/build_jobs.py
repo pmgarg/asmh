@@ -221,6 +221,68 @@ def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:
     return sorted(out)
 
 
+# ISO/IEC 25010 security and its sub-characteristics (a NON_FUNCTIONAL requirement names one)
+SECURITY_CHARACTERISTICS = ("security", "confidentiality", "integrity", "non-repudiation", "accountability",
+                            "authenticity", "resistance")
+
+
+def _models_in_force(view: Any, project_id: str) -> list[Mapping]:
+    """The newest reviewed threat model and every model submitted after it that nobody has reviewed yet (V-IB-02): an open
+    model adds what it names and never takes away what the reviewed one says. No review yet: every model."""
+    from asmh.verify.threat_model import ThreatModelRegistry
+    log = ThreatModelRegistry.from_view(view, project_id)._log
+    submitted = {r.id: r.seq for r in reversed(log)}                    # a review is a second record of the same id
+    reviewed = [r for r in log if r.reviewed_by is not None]
+    done = {r.id for r in reviewed}
+    newest = max(reviewed, key=lambda r: submitted[r.id], default=None)
+    after = submitted[newest.id] if newest is not None else 0
+    return ([newest.model] if newest is not None else []) + [r.model for r in log if r.id not in done and r.seq > after]
+
+
+def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | None) -> tuple[bool, str]:
+    """LLD C13.4 "security-relevant change" (level 3), read from committed facts: (whether verifying `criteria` is one, why or
+    why not); the plan carries the sentence into the attempt's record. It is when a criterion belongs to a requirement whose
+    ISO/IEC 25010 characteristic is a security one, or when an obligation of the approved design covers a criterion at an
+    interface that a threat model in force puts at a trust boundary or names in an abuse case. The model is made before the
+    design, and nothing makes the design keep its interface names: while an exposed interface of the model is not in the design,
+    an obligation at an interface the model does not know may be the one meant, so it counts (never a silent no). VER-06: the
+    LLD names the trigger and not its test; this definition is proposed as a CR."""
+    wanted = set(criteria or ())
+    for rid in sorted({criterion_requirement(c) for c in wanted}):
+        p = view.projection("requirement", rid)
+        words = str(p.data.get("quality_characteristic") or "").lower().replace("_", "-") if p is not None else ""
+        hit = next((c for c in SECURITY_CHARACTERISTICS if c in words), None)
+        if hit:
+            return True, f"requirement {rid} has quality characteristic {hit}"
+    none = "no criterion belongs to a security requirement"
+    models = _models_in_force(view, project_id)
+    if not models:
+        return False, f"{none}; the project has no threat model, so no interface was looked at"
+    if comp is None:
+        return False, f"{none}; no design in force, so no interface was looked at"
+    exposed, known = set(), set()
+    for tm in models:
+        known |= {i["id"] for i in tm["interfaces"]}
+        exposed |= {a["interface"] for a in tm["abuse_cases"] if a.get("interface")} | {
+            f["interface"] for f in tm["data_flows"] if f.get("interface") and f["crosses"]} | {
+            i["id"] for i in tm["interfaces"] if i["exposure"] == "EXTERNAL"}
+    obligations = [o for o in comp.get("test_obligations") or []]
+    designed = {i["id"] for i in comp.get("interfaces") or [] if i.get("id")} | {
+        i for o in obligations for i in o.get("interfaces") or ()}
+    unmatched = sorted(exposed - designed)
+    for o in obligations:
+        if not wanted & set(o.get("criteria") or ()):
+            continue
+        hit = sorted(exposed & set(o.get("interfaces") or ()))
+        if hit:
+            return True, f"obligation {o['id']} covers interface {hit[0]} of the threat model"
+        unknown = sorted(set(o.get("interfaces") or ()) - known)
+        if unmatched and unknown:
+            return True, (f"obligation {o['id']} covers interface {unknown[0]}, which the threat model does not name, and its "
+                          f"exposed interfaces {unmatched} are not in the design: they may be the same")
+    return False, f"{none}, and none is covered at an exposed interface of the threat model"
+
+
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
                protected_store_of: Callable[[str], Any],
                run_result_of: Callable[[Any, Mapping, str], Mapping | None] = default_run_result
@@ -243,6 +305,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
                         if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
             open_reviews = awaited_reviews_open(view, d)
+            security = security_trigger(view, d["project_id"], d.get("acceptance_criteria_refs"), comp)
             # CP22-05: every expected obligation still has a route under the CURRENT approved criteria (the same
             # texts P07, submit and the TEST_REVIEW analysis route with)
             if comp is not None and expected:
@@ -319,6 +382,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
             obligations=tuple(sorted(mine | regression)),
+            security_relevant=security[0], security_reason=security[1],             # level 3 (VER-06)
             project_id=pid)                                                         # level 4 review binding
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
@@ -330,5 +394,5 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
     return job
 
 
-__all__ = ["SUITE_ID", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria", "regression_obligations",
-           "task_expected", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "security_trigger", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria",
+           "regression_obligations", "task_expected", "claims_of", "default_run_result", "verification_versions"]

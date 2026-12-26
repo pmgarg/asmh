@@ -158,12 +158,14 @@ class Evidence:
         self.producer, self.verifier, self.root = producer, verifier, root
         self.stores: dict = {}
         self.current: dict = {}
+        self.opener = None                 # a protected plane's own store (its data protection's evidence_store)
 
     def store(self, pid):
         """One store per project (B's project-scoped EvidenceStore, review A11)."""
         from asmh.thread.api import EvidenceStore
         if pid not in self.stores:
-            self.stores[pid] = EvidenceStore(self.root / f"{pid}.sqlite", self.verifier, project_id=pid)
+            self.stores[pid] = self.opener(pid, self.verifier) if self.opener else \
+                EvidenceStore(self.root / f"{pid}.sqlite", self.verifier, project_id=pid)
         return self.stores[pid]
 
     def revoked(self):

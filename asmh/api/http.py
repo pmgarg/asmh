@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from asmh.core.api import body_length
+
 MAX_BODY = 4 * 1024 * 1024
 
 
@@ -58,8 +60,14 @@ def make_server(app: Any, host: str = "127.0.0.1", port: int = 0, *,
 
         def _go(self) -> None:
             u = urlsplit(self.path)
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = body_length(self.headers)
+            except ValueError as e:
+                self.close_connection = True
+                return self._send(400, {"type": "urn:asmh:problem:validation", "title": "Validation failed",
+                                        "status": 400, "detail": str(e)}, problem=True)
             if n > MAX_BODY:
+                self.close_connection = True         # the body stays unread: it is not the next request
                 return self._send(413, {"type": "urn:asmh:problem:validation", "title": "Payload too large",
                                         "status": 413, "detail": f"body above {MAX_BODY} bytes"}, problem=True)
             raw = self.rfile.read(n) if n else b""

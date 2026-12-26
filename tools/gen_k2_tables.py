@@ -9,6 +9,7 @@ Owner-approved overlays (governance/change-requests/CR-*.yaml, runtime copies as
 here independently: CR-0027 replaces the trigger text of task T07 (the rejection limit named as a cause); CR-0042
 narrows the guard text of task T16 (owner decision 7; no table column changes). The entry's
 `from` must equal the baseline text exactly, else generation fails."""
+import argparse
 import json
 import os
 import sys
@@ -38,6 +39,8 @@ def apply_overlays(doc):
 
 
 def main():
+    # V-IA-03: an unknown argument is refused, never a rewrite
+    argparse.ArgumentParser(description="Write the K2 state machine tables").parse_args()
     doc = apply_overlays(yaml.safe_load(open(SRC)))
     os.makedirs(OUT, exist_ok=True)
     for name in MACHINES:

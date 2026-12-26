@@ -14,7 +14,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from asmh.core.api import ValidationError
 
@@ -179,6 +179,19 @@ class EgressPolicy:
             if r:
                 return Decision(False, f"resolved address {a} refused ({r})", d.host)
         return Decision(True, "allow-listed; every resolved address public", d.host)
+
+
+def connect_any(addresses: Sequence[str], port: int, connect: Callable[[str, int], Any]) -> tuple[str, Any]:
+    """(the address that answered, its connection): each of the CHECKED addresses in turn (decide_resolved refuses the
+    whole set when one is not public). A host whose first address is IPv6 was unreachable from an IPv4-only machine
+    while only the first was tried (SEC-12). The last failure is raised when none answers."""
+    failed: OSError = OSError("no address to connect to")
+    for a in addresses:
+        try:
+            return a, connect(a, port)
+        except OSError as e:
+            failed = e
+    raise failed
 
 
 # Deny floor for cloud instance-metadata endpoints (FR-POL-09 amendment A-P26-4; reference kernel semantic.is_metadata_host,

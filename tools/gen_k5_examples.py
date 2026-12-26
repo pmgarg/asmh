@@ -13,6 +13,7 @@ re-expressed as data. Output is deterministic; CI regenerates and fails on any d
 """
 from __future__ import annotations
 
+import argparse
 import copy
 import json
 import os
@@ -420,6 +421,8 @@ def generic_negatives(key, base):
 
 
 def main():
+    # V-IA-03: an unknown argument is refused, never a rewrite
+    argparse.ArgumentParser(description="Write the K5 examples (the folder is made anew)").parse_args()
     if os.path.isdir(OUT):
         shutil.rmtree(OUT)
     manifest = {"generator": "tools/gen_k5_examples.py", "schemas": {}}

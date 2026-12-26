@@ -190,9 +190,9 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
                        "tools": [{"name": "answer", "description": "Give the answer.", "input_schema": {
                            "type": "object", "properties": {"sum": {"type": "integer"}}, "required": ["sum"]}}],
                        "messages": [{"role": "user", "content": "What is 2 + 2? Give the answer with the answer tool."}]}).encode()
-    for wait_s in (5, 20, None):                        # a busy provider (429, 5xx) is asked again, twice at most; each is booked
+    for wait_s in (5, 20, None):                        # a busy provider (429, 5xx) is asked again, twice at most
         status, _ctype, _body = g.handle("/v1/messages", {"content-type": "application/json"}, body)
-        if wait_s is None or not (status == 429 or status >= 500) or not g.records or g.records[-1].usage_status != "ERROR":
+        if wait_s is None or not (status == 429 or status >= 500) or not g.records or g.records[-1].usage_status not in ("ERROR", "COMPLETE"):
             break
         time.sleep(wait_s)
     last = g.records[-1]
@@ -200,8 +200,8 @@ def protocol_probe(rm: dict, calls: list, *, transports=None) -> dict:
            "usd": round(sum(r.charged_usd for r in g.records), 6), "protocol": last.usage_protocol}
     if status != 200:                                   # the probe's own fixed question: its refusal says nothing private
         out["answer"] = bytes(_body)[:400].decode("utf-8", "replace")
-    if last.usage_status != "COMPLETE":
-        raise RuntimeError(f"PROTOCOL PROBE: the provider's answer does not settle measured, no agent run is started: {out}")
+    if status != 200 or last.usage_status != "COMPLETE":
+        raise RuntimeError(f"PROTOCOL PROBE: the provider gave no answer that settles measured, no agent run is started: {out}")
     return out
 
 
@@ -1017,6 +1017,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
     gateways: list = []
     composed: list = []         # the plane once composed: also for an error raised while its sandboxes are closed
     evidence = port = p = op = agents = channel = qa = None
+    served: list = []                   # the plane's API server, when the deployment configures one
     try:
         if g["reconciliation"] is not None:          # applied once: a later resume never reuses it
             g["reconciliation"].rename(state / f"reconciliation-applied-{meta['generation']}.json")
@@ -1061,7 +1062,11 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
 
         def protect(new_plane):
             """The composed plane's data protection, before its first write; a paid generation is refused without it."""
-            return _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required)
+            new_plane.cp.owner_operations = owner_operations(new_plane.cp, state)
+            st = _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required)
+            if st.composed:                                 # SEC-02: sealed, in the evidence root and so in every backup
+                protected_evidence(evidence, new_plane.cp.data_protection)
+            return st
 
         def before_first_call(new_plane):
             """Independent review CP33-IR02: the generation's first provider call comes only after everything that can refuse it."""
@@ -1071,10 +1076,19 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             if first is not None:
                 TR.keep_first_carry(state, reservation=reservation, project_id=new_plane.prj, carry_bytes=pickle.dumps(first))
             composed.append(new_plane)
-            new_plane.before_close = lambda: _anchor_entry(report, new_plane.store, anchor)
+            def before_close():
+                _stop_serving(report, served)
+                _anchor_entry(report, new_plane.store, anchor)
+            new_plane.before_close = before_close
+            serve_api(new_plane.cp, report, served)
             report["pre_call_checks"] = pre_call_checks(new_plane, report, agent_side,
                                                         required=paid(agent_side) or data_protection_required,
                                                         policy_digest=(report.get("policy_activation") or {}).get("digest"))
+            if acceptance is not None:                       # EV2-08 (FR-VR-19): stated, never assumed
+                from tests.dev.acceptance_run import verifier_qualification
+                report["verifier_qualification"] = verifier_qualification(
+                    new_plane.cp.verification_executor(**(agent_side.get("microvm") or {})))
+                print(f"VERIFIER QUALIFICATION: {report['verifier_qualification']}", flush=True)
             if paid(agent_side):
                 report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
@@ -1104,6 +1118,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         except Exception as exc:              # unknown spend counts as the whole allowance, never as nothing
             report.update(spend_report_error=f"{type(exc).__name__}: {str(exc)[:300]}", charged_upper_usd=allowance)
         try:
+            _stop_serving(report, served)
             kept_store = p.store if p is not None else store
             if kept_store is not None:
                 _anchor_entry(report, kept_store, anchor)
@@ -1174,6 +1189,56 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
     return out
 
 
+def owner_operations(cp, state: Path):
+    """SW4-02: where the owner's signed single operations (tools/reviewer_cli.py owner-operation; a revocation of signed evidence)
+    are put for this trial: <state>/owner-operations/<project>/. Their signatures are checked against the reviewer
+    register of the protected governance ref, fetched when a file is there."""
+    from asmh.sched.api import OwnerOperations
+    return OwnerOperations(cp, state / "owner-operations", trust_of=owner_trust)
+
+
+def owner_trust():
+    """The reviewer register as it is now on the protected governance ref (ReviewerTrust: the owner's OWNER_APPROVER key signs their
+    operations); Unavailable when the ref cannot be read, so an operation of the owner waits instead of being refused."""
+    from asmh.core.api import Unavailable
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    from tests.dev.owner_policy import OwnerPolicyRefused, protected_register
+    try:
+        return ReviewerTrust(ReviewerRegister(json.loads(protected_register(path="governance/reviewers/register.json"))["entries"]))
+    except OwnerPolicyRefused as e:
+        raise Unavailable(str(e)) from None
+
+
+def serve_api(cp, report: dict, served: list) -> None:
+    """SEC-08: the plane's K4 API for people, when the deployment's owner configured one ($ASMH_API_CONFIG); an incomplete
+    configuration refuses the generation, so nobody waits for an answer through a server that is not there."""
+    from asmh.api import deployment as A
+    if os.environ.get(A.API_CONFIG_ENV):
+        srv, report["api"] = A.serve(cp, os.environ[A.API_CONFIG_ENV], checkout=ROOT)
+        served.append(srv)
+
+
+def _stop_serving(report: dict, served: list) -> None:
+    """Nobody writes through the API any more: what comes after this fixes the store's last anchor in the archive (CORE-01)."""
+    while served:
+        srv = served.pop()
+        try:
+            srv.shutdown()
+        except Exception as exc:  # noqa: BLE001 - reported; the entry is read back against the anchor anyway
+            report["api_shutdown_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+
+
+def protected_evidence(evidence, dp) -> None:
+    """The trial's evidence goes into the plane's own encrypted stores (SEC-02, SEC-03): before, it lay in clear beside the
+    trial's state, outside the evidence root, so no backup held it. A trial begun that way is not continued."""
+    from asmh.core.api import PolicyDenied
+    old = sorted(Path(evidence.root).glob("*.sqlite"))
+    if old:
+        raise PolicyDenied(f"the kept trial state holds unencrypted evidence ({old[0].name}), written before the evidence was "
+                           "part of the plane's data protection: start a new trial")
+    evidence.opener = dp.evidence_store
+
+
 def _data_protection(report: dict, plane, producer, *, required: bool = False):
     """Checkpoint 24 round 4 (S1.13.1/S1.13.4): the production root's data protection in DEVELOPMENT mode, from the
     runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
@@ -1189,7 +1254,7 @@ def _data_protection(report: dict, plane, producer, *, required: bool = False):
         # the check, and the count is reported (never silently)
         report["temp_leftovers_deleted"] = len(workdirs.sweep(tempfile.gettempdir()))
     st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
-                                   signer=getattr(producer, "signer", None))
+                                   signer=getattr(producer, "signer", None), owner_trust_of=owner_trust)
     report["data_protection"] = st.as_report()
     if required and not report["data_protection"]["holds"]:
         from asmh.core.api import PolicyDenied
@@ -1251,6 +1316,9 @@ def _plane_report(report: dict, p, op, *, settle_s: float = 120.0) -> None:
                   isolation_detail=st["isolation_detail"],
                   budget_account_usd=st["model_usd"])
     report.update(_evidence_classes(p, report))
+    # EV2-05 (FR-POL-12, S1.17.3): a development trial may run without the model inventory gate; its report says so
+    inventory = p.cp.model_inventory_problems()
+    report["model_inventory"] = {"in_force": not inventory, "problems": inventory}
     report["usage"] = _usage(p, [r.entity_id for r in runs])
     report["accounting"] = _accounting(p, report, [r.entity_id for r in runs])
     report["runs_unrecorded"] = {r.entity_id: r.state for r in runs

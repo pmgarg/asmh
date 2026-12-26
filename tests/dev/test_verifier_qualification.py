@@ -140,3 +140,60 @@ def test_sandbox_written_files_are_released_and_the_work_tree_removed(tmp_path):
     assert all(p.stat().st_mode & 0o002 for p in made)            # the controller's uid can now remove them
     Q.remove_tree(tmp_path / "work", ex)
     assert not (tmp_path / "work").exists()
+
+
+def test_the_verifier_version_covers_every_code_that_decides_a_verdict(tmp_path, monkeypatch):
+    """VER-08: a change of the core (tree archive), the schemas, the design facts or the evidence code, not only of
+    asmh/verify, is another verifier version, so an old qualification no longer counts."""
+    import shutil
+    from asmh.verify import qualification as Q
+    src = Q.VERIFY_ROOT.parent
+    for d in ("verify", *Q.VERDICT_ROOTS):
+        shutil.copytree(src / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(Q, "VERIFY_ROOT", tmp_path / "verify")
+
+    class Ex:
+        def identity(self):
+            return {"image": "x"}
+    base = Q.verifier_version(Ex())
+    for f in ("verify/service.py", "core/api.py", "thread/evidence.py", "arch/api.py", "security/dsse.py", "security/agent_vm.py",
+              "gates/api.py", "policy/risk.py", "req/api.py"):
+        old = (tmp_path / f).read_bytes()
+        (tmp_path / f).write_bytes(old + b"\n# changed")
+        assert Q.verifier_version(Ex()) != base, f
+        (tmp_path / f).write_bytes(old)
+    schema = next((tmp_path / "schemas").rglob("*.schema.json"))
+    schema.write_bytes(schema.read_bytes() + b" ")
+    assert Q.verifier_version(Ex()) != base
+
+
+def test_every_package_the_verifier_imports_is_part_of_its_version():
+    """VER-08: the list of packages is the imports of asmh/verify, at any depth, not somebody's memory of them."""
+    import ast
+
+    from asmh.verify import qualification as Q
+    got = set()
+    for f in Q.VERIFY_ROOT.rglob("*.py"):
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            names = [n.module or ""] if isinstance(n, ast.ImportFrom) else [a.name for a in n.names] if isinstance(n, ast.Import) else []
+            if isinstance(n, ast.ImportFrom) and n.module == "asmh":
+                names = [f"asmh.{a.name}" for a in n.names]
+            got |= {x.split(".")[1] for x in names if x.startswith("asmh.")}
+    assert got - {"verify"} == set(Q.VERDICT_ROOTS)
+
+
+def test_release_time_functions_are_listed_as_not_running():
+    """VER-08: these work on their own and have no caller on a running path before phase 4: they are listed, so nobody counts
+    them as working in a plane. Once one is called, this test asks for the list to be corrected."""
+    import ast
+
+    from asmh.verify import qualification as Q
+    from asmh.verify.registers import RELEASE_TIME_ONLY
+    called = set()
+    for f in Q.VERIFY_ROOT.parent.rglob("*.py"):
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Call):
+                called.add(getattr(n.func, "attr", None) or getattr(n.func, "id", None))
+    names = {x.rsplit(".", 1)[-1].split(":")[-1] for x in RELEASE_TIME_ONLY}
+    assert names == {"level_usable", "promotable", "validation_ok", "apv_items", "product_evidence_current", "assurance_report"}
+    assert not names & called
