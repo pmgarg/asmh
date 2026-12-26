@@ -139,7 +139,7 @@ def run_qualification(analyzer: AbiAnalyzer, at: str, cases=None) -> dict:
     results = []
     with workdirs.held("abi-qual") as d:
         old = _revision(Path(d) / "old", [])
-        pkg = install_package(old, MANIFEST)
+        pkg = install_package(old, MANIFEST, engine=analyzer.engine)
         try:
             for name, (kind, why, edits) in cases.items():
                 r = analyze_library_change(old, _revision(Path(d) / name, edits), MANIFEST, MANIFEST, interface_id="IF-SEED",

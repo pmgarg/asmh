@@ -31,7 +31,8 @@ from asmh.core.api import AsmhError, ValidationError
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
 from asmh.verify.capabilities import NATIVE_PHASE
-from asmh.verify.cli_runtime import _docker, _rel
+from asmh.verify.cli_runtime import _rel
+from asmh.verify.product_vm import CONTAINER, HostEngine, host_image_id
 from asmh.verify.testhost_runtime import TestHostSandbox
 
 NATIVE_IMAGE = os.environ.get("ASMH_CXX_VERIFIER_IMAGE", "asmh-cxx-verifier:dev")   # asmh/verify/images/cxx-verifier/build.sh
@@ -64,18 +65,22 @@ class NativeToolchain:
     stop: Callable[[], bool] | None = None
     # owner decision 6: place(admission_id, target, subject=) of the project's source archive controller (None: none composed)
     place_archive: Callable[..., Any] | None = None
+    runs_on: Any = field(default_factory=HostEngine)      # asmh.verify.product_vm engine of the candidate's containers
     calibrations: Any = None            # asmh.verify.performance_calibration; None: every PERFORMANCE oracle is refused (CR-0022)
 
     def identity(self) -> dict:
         from asmh.verify.service import ExecutorUnavailable
         try:
-            r = _docker("image", "inspect", "-f", "{{.Id}}", self.image, timeout=60)
+            got = host_image_id(self.image)
         except (OSError, subprocess.SubprocessError) as e:
             raise ExecutorUnavailable(f"native toolchain image {self.image} unavailable ({type(e).__name__})") from e
-        got = r.stdout.decode(errors="replace").strip()
-        if r.returncode != 0 or not _ID.match(got):
+        except ExecutorUnavailable:
+            got = ""
+        if not _ID.match(got):
             raise ExecutorUnavailable(f"native toolchain image {self.image} unavailable (asmh/verify/images/cxx-verifier/build.sh)")
-        return {"native_image": self.image, "native_image_id": got}
+        where = self.runs_on.identity()          # a microVM the candidate's containers ran in is part of the environment
+        return {"native_image": self.image, "native_image_id": got,
+                **({} if where["isolation"] == CONTAINER else {"native_runs_on": where["identity"]})}
 
     def stoppable(self, stop: Callable[[], bool]) -> "NativeToolchain":
         return replace(self, stop=stop)
@@ -118,7 +123,7 @@ class NativeSession:
         man = {"build": {"command": list(self.native["build_command"]), "artifact": self.native["artifact"]},
                "install": {"script": self.native["install_script"]}}
         self._sb = TestHostSandbox(self.fc, man, image=self.tool.identity()["native_image_id"], mutant=self.mutant,
-                                   instrument=self.instrument, members=True)
+                                   instrument=self.instrument, members=True, engine=self.tool.runs_on)
         self._sb.__enter__()
         return self
 

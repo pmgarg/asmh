@@ -65,9 +65,9 @@ def _body_digest(d: Mapping) -> str:
 
 class LibraryCompat:
     def __init__(self, engine: Any, approvals: Any, clock: Callable[[], str], pv: Any, host: Any,
-                 analyzer: Callable[[], Any] = AbiAnalyzer):
+                 analyzer: Callable[[], Any] | None = None):
         self.engine, self.approvals, self.clock, self.pv, self.host = engine, approvals, clock, pv, host
-        self.analyzer = analyzer
+        self.analyzer = analyzer or (lambda: AbiAnalyzer(engine=getattr(pv, "runs_on", None)))      # as the product itself runs
 
     # ------------------------------------------------------------------ committed facts
     def _view(self, fn):

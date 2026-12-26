@@ -44,6 +44,7 @@ from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
 from asmh.verify import product_deps as PD
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
+from asmh.verify.product_vm import HostEngine, ran_on
 from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
                                  snapshot_problems, tree_view_problems)
 
@@ -56,7 +57,6 @@ HARDENING = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids
              "--user", PRODUCT_USER)
 BROWSER_IMAGE = "asmh-browser-adapter:dev"   # asmh/verify/images/browser (pinned Playwright + Chromium); build.sh builds it
 BROWSER_LIMITS = ("--memory", "1g", "--shm-size", "256m")
-_ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
 
 # Bodies are parsed whole (W4-D1: parsing a 4,000-character prefix silently lost rows and controls); what is STORED in an
 # observation is only an excerpt. A body over MAX_BODY is marked truncated and never parsed as a page (fail closed).
@@ -139,13 +139,6 @@ def _stored(o: dict) -> dict:
     return o
 
 
-def _docker(*args: str, timeout: int = 120, check: bool = False, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-    r = subprocess.run(["docker", *args], capture_output=True, timeout=timeout, env=_ENV, input=stdin)
-    if check and r.returncode != 0:
-        raise ExecutorUnavailable(f"docker {args[0]} failed: {r.stderr.decode(errors='replace')[-500:]}")
-    return r
-
-
 def file_digest(p: Path) -> str:
     h = hashlib.sha256()
     if p.is_dir():
@@ -217,14 +210,14 @@ class _GuestProcess:
     object ends the process (so a late answer can never be read as the next request's) and is no observation; the next request starts
     a new one."""
 
-    def __init__(self, container: str, python: str, code: str):
-        self.container, self._cmd, self._p = container, [python, "-I", "-c", code], None
+    def __init__(self, runtime, container: str, python: str, code: str):
+        self.runtime, self.container, self._cmd, self._p = runtime, container, [python, "-I", "-c", code], None
 
     def ask(self, request: Mapping, timeout: float) -> dict | None:
         if self._p is None or self._p.poll() is not None:
             self.close()
-            self._p = subprocess.Popen(["docker", "exec", "-i", self.container, *self._cmd], stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_ENV)
+            self._p = self.runtime.popen("exec", "-i", self.container, *self._cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL)
         p, late = self._p, threading.Event()
 
         def expire():
@@ -241,6 +234,7 @@ class _GuestProcess:
             return got
         except (OSError, ValueError):
             self.close()
+            self.runtime.require_alive()         # a lost microVM is no observation of the product
             return None
         finally:
             t.cancel()
@@ -263,7 +257,9 @@ class ProductSandbox:
     packaged: bool = True
     image: str = RUNNER_IMAGE
     browser_image: str | None = None        # BROWSER adapter (S1.18.3): every rendered page is also loaded in Chromium and captured
+    engine: object = field(default_factory=HostEngine)      # where the containers run (asmh.verify.product_vm)
     session: str = field(default_factory=lambda: "pvs-" + uuid.uuid4().hex[:12])
+    _run_on: object = None                  # the engine's session: a fresh microVM, or this machine's Docker engine
     _work: Path | None = None
     _net: str | None = None
     _product: str | None = None
@@ -286,35 +282,51 @@ class ProductSandbox:
 
     # ------------------------------------------------------------------ setup and teardown
     def __enter__(self) -> "ProductSandbox":
-        if _docker("image", "inspect", self.image, timeout=60).returncode != 0:
-            raise ExecutorUnavailable(f"product runtime image {self.image} unavailable")
-        if self.browser_image and _docker("image", "inspect", self.browser_image, timeout=60).returncode != 0:
-            raise ExecutorUnavailable(f"browser adapter image {self.browser_image} unavailable")
-        self._work = Path(workdirs.make("pv"))
-        self._net = f"asmh-pv-{self.session}"
-        _docker("network", "create", "--internal", "--label", f"asmh.product-session={self.session}", self._net, check=True)
-        self._adapter = self._run_idle("adapter", [])
-        if self.browser_image:
-            self._browser = self._run_idle("browser", [], image=self.browser_image, extra=BROWSER_LIMITS)
+        wanted = {s.image for n, s in self.services.items() if n in self._dependency_names()}
+        self._run_on = self.engine.open([self.image, *([self.browser_image] if self.browser_image else []), *sorted(wanted)])
+        try:
+            self.image = self._run_on.image(self.image, "product runtime image")
+            if self.browser_image:
+                self.browser_image = self._run_on.image(self.browser_image, "browser adapter image")
+            self._work = Path(workdirs.make("pv"))
+            self._net = f"asmh-pv-{self.session}"
+            self._docker("network", "create", "--internal", "--label", f"asmh.product-session={self.session}", self._net, check=True)
+            self._adapter = self._run_idle("adapter", [])
+            if self.browser_image:
+                self._browser = self._run_idle("browser", [], image=self.browser_image, extra=BROWSER_LIMITS)
+        except BaseException:
+            self.close()
+            raise
         return self
 
     def __exit__(self, *exc) -> None:
         self.close()
 
+    def _docker(self, *args: str, timeout: int = 120, check: bool = False) -> subprocess.CompletedProcess:
+        r = self._run_on.docker(*args, timeout=timeout)
+        if check and r.returncode != 0:
+            raise ExecutorUnavailable(f"docker {args[0]} failed: {r.stderr.decode(errors='replace')[-500:]}")
+        return r
+
     def close(self) -> None:
-        for g in (self._driver, self._caller):
-            if g is not None:
-                g.close()
-        self._driver = self._caller = None
-        for c in [self._product, self._adapter, self._browser, *self._deps.values()]:
-            if c:
-                _docker("rm", "-f", c, timeout=60)
-        if self._net:
-            _docker("network", "rm", self._net, timeout=60)
-        if self._work:
-            shutil.rmtree(self._work, ignore_errors=True)
-        self._product = self._adapter = self._browser = self._net = None
-        self._deps = {}
+        on, self._run_on = self._run_on, None
+        if on is None:
+            return
+        try:
+            for g in (self._driver, self._caller):
+                if g is not None:
+                    g.close()
+            for c in [self._product, self._adapter, self._browser, *self._deps.values()]:
+                if c and not on.ends_with_it:
+                    on.docker("rm", "-f", c, timeout=60)
+            if self._net and not on.ends_with_it:
+                on.docker("network", "rm", self._net, timeout=60)
+        finally:
+            on.close()
+            if self._work:
+                workdirs.release(self._work)
+            self._driver = self._caller = self._product = self._adapter = self._browser = self._net = None
+            self._deps = {}
 
     def _run_idle(self, role: str, mounts: list[str], alias: str | None = None, image: str | None = None,
                   command: tuple[str, ...] = ("sleep", "infinity"), env: Mapping[str, str] | None = None,
@@ -326,7 +338,7 @@ class ProductSandbox:
             args += ["--network-alias", alias]
         for k, v in (env or {}).items():
             args += ["-e", f"{k}={v}"]
-        _docker(*args, image or self.image, *command, check=True)
+        self._docker(*args, image or self.image, *command, check=True)
         return name
 
     # ------------------------------------------------------------------ adapter contract
@@ -349,7 +361,7 @@ class ProductSandbox:
     def _shoot(self, route: str) -> dict:
         """Load ``route`` in the browser adapter: screenshot (PNG, base64, sha256 digest), requests, console errors, live DOM."""
         if self._driver is None:
-            self._driver = _GuestProcess(self._browser, "python3", _SHOT)
+            self._driver = _GuestProcess(self._run_on, self._browser, "python3", _SHOT)
         seen = self._driver.ask({"url": self._url(route), "timeout_ms": 30000}, timeout=90)       # a busy host is no missing page
         if seen is None:
             return {"route": route, "error": "browser adapter produced no observation"}
@@ -368,13 +380,13 @@ class ProductSandbox:
 
     def _http(self, url: str, method: str = "GET", body=None, timeout: float = 5) -> dict:
         if self._caller is None:
-            self._caller = _GuestProcess(self._adapter, "python", _HTTP)
+            self._caller = _GuestProcess(self._run_on, self._adapter, "python", _HTTP)
         got = self._caller.ask({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}, int(timeout) + 30)
         return got if got is not None else {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
 
     def _tcp(self, send=(), timeout: float = 5) -> dict:
         """The messages ``send`` on one TCP connection to the product's port; ``message`` is the list of its answers."""
-        r = _docker("exec", self._adapter, "python", "-I", "-c", _TCP, json.dumps(
+        r = self._docker("exec", self._adapter, "python", "-I", "-c", _TCP, json.dumps(
             {"host": "product", "port": int(self._readiness().get("port", 8080)), "send": list(send), "timeout": timeout,
              "max": MAX_BODY}), timeout=int(timeout) * (len(send) + 1) + 30)
         try:
@@ -405,13 +417,14 @@ class ProductSandbox:
         bout = self._work / "build-out"
         bout.mkdir()
         bout.chmod(0o777)
-        r = _docker("run", "--rm", "--network", "none", *HARDENING, "-v", f"{src}:/ws:ro",
-                    "-v", f"{bout}:/out", "-w", "/ws", "-e", "HOME=/tmp", "-e", "ASMH_BUILD_OUT=/out",
+        r = self._docker("run", "--rm", "--network", "none", *HARDENING, *self._run_on.mount(src, "/ws", ro=True),
+                    *self._run_on.mount(bout, "/out", ro=False), "-w", "/ws", "-e", "HOME=/tmp", "-e", "ASMH_BUILD_OUT=/out",
                     "-e", "PYTHONPYCACHEPREFIX=/out/pycache",
                     self.image, "timeout", "-s", "KILL", str(int(b.get("timeout_s", 300))), *cmd, timeout=int(b.get("timeout_s", 300)) + 60)
-        why = tree_view_problems(src, want) + snapshot_problems(self.snapshot)
+        why = self._run_on.view_problems(src) + tree_view_problems(src, want) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])
+        self._run_on.collect(bout)
         art = bout / out
         # the artifact is a regular file INSIDE the output folder (a build-made symlink is never followed out of it)
         inside = not any(p.is_symlink() for p in [art, *art.parents] if p.is_relative_to(bout) and p != bout)
@@ -442,18 +455,19 @@ class ProductSandbox:
         except ValidationError as e:
             return {"status": "FAIL", "class": PD.FAILURE, "error": str(e)[-600:]}
         arg = "/src" if not self.packaged else f"/artifact/{self.artifact_path.name}"
-        mounts = ["-v", f"{src}:/src:ro"] + ([] if not self.packaged else ["-v", f"{self.artifact_path.parent}:/artifact:ro"])
+        mount = self._run_on.mount
+        mounts = mount(src, "/src", ro=True) + ([] if not self.packaged else mount(self.artifact_path.parent, "/artifact", ro=True))
         if self._installed.admissions:
             self._installed.place(self._work / "product-deps")
-            mounts += ["-v", f"{self._work / 'product-deps' / PD.DEPS_DIR}:{PD.PRODUCT_DEPS_ROOT}/{PD.DEPS_DIR}:ro"]
+            mounts += mount(self._work / "product-deps" / PD.DEPS_DIR, f"{PD.PRODUCT_DEPS_ROOT}/{PD.DEPS_DIR}", ro=True)
         for name in self._dependency_names():
             spec = self.services.get(name)
             if spec is not None and name not in self._deps:
-                m = ["-v", f"{spec.files}:/svc:ro"] if spec.files else []
-                self._deps[name] = self._run_idle(f"dep-{name}", m, alias=name, image=spec.image, command=spec.command)
+                m = mount(spec.files, "/svc", ro=True) if spec.files else []
+                self._deps[name] = self._run_idle(f"dep-{name}", m, alias=name, image=self._run_on.image(spec.image), command=spec.command)
         self._product = self._run_idle("product", mounts, alias="product")
-        r = _docker("exec", self._product, "sh", f"/src/{script}", arg, INSTALL_ROOT, timeout=600)
-        why = tree_view_problems(src, self._src_digests) + snapshot_problems(self.snapshot)
+        r = self._docker("exec", self._product, "sh", f"/src/{script}", arg, INSTALL_ROOT, timeout=600)
+        why = self._run_on.view_problems(src) + tree_view_problems(src, self._src_digests) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])
         return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
@@ -475,7 +489,7 @@ class ProductSandbox:
         argv = [x.replace("{artifact}", art).replace("{target}", INSTALL_ROOT).replace("{source}", "/src")
                 for x in cmd["argv"]]
         t = min(int(cmd.get("timeout_s", 120)), CLI_MAX_TIMEOUT_S)
-        r = _docker("exec", "--user", PRODUCT_USER, "-w", INSTALL_ROOT, self._product, "timeout", "-s", "KILL", str(t),
+        r = self._docker("exec", "--user", PRODUCT_USER, "-w", INSTALL_ROOT, self._product, "timeout", "-s", "KILL", str(t),
                     *self._with_deps(argv), timeout=t + 30)
         return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
                 "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
@@ -490,7 +504,7 @@ class ProductSandbox:
         path = a.get("path")
         if not _safe_relpath(path):
             return {"status": "FAIL", "error": f"path {path!r} is not relative to the install target"}
-        r = _docker("exec", "--user", PRODUCT_USER, self._product, "python", "-I", "-c", _FILE,
+        r = self._docker("exec", "--user", PRODUCT_USER, self._product, "python", "-I", "-c", _FILE,
                     json.dumps({"root": INSTALL_ROOT, "path": path, "contains": a.get("contains"), "max": MAX_BODY}),
                     timeout=60)
         try:
@@ -510,7 +524,7 @@ class ProductSandbox:
         envs = []
         for k, v in self._start_env().items():
             envs += ["-e", f"{k}={v}"]
-        _docker("exec", "-d", "-w", INSTALL_ROOT, *envs, self._product, "sh", "-c",
+        self._docker("exec", "-d", "-w", INSTALL_ROOT, *envs, self._product, "sh", "-c",
                 f"echo $$ > {PID_FILE}; exec {cmd} >> {LOG_FILE} 2>&1", timeout=60)
 
     def _with_deps(self, argv) -> list[str]:
@@ -518,7 +532,7 @@ class ProductSandbox:
         return PD.with_dependencies([str(x) for x in argv], self._installed, root=PD.PRODUCT_DEPS_ROOT)
 
     def _alive(self) -> bool:
-        r = _docker("exec", self._product, "sh", "-c", f"test -s {PID_FILE} && kill -0 $(cat {PID_FILE})", timeout=30)
+        r = self._docker("exec", self._product, "sh", "-c", f"test -s {PID_FILE} && kill -0 $(cat {PID_FILE})", timeout=30)
         return r.returncode == 0
 
     def _wait_started(self) -> dict:
@@ -546,7 +560,7 @@ class ProductSandbox:
         """Restart the product process (the container's disk is kept): durable state must survive."""
         if self._product is None:
             return {"status": "DOWN"}
-        _docker("restart", "-t", "2", self._product, timeout=90)
+        self._docker("restart", "-t", "2", self._product, timeout=90)
         self._launch()
         o = self._wait_started()
         return {**o, "status": "PASS" if o.get("status") == "PASS" and not o.get("ready_timeout") else "FAIL"}
@@ -753,7 +767,7 @@ class ProductSandbox:
         if st.get("kind") != "sqlite" or not isinstance(ent, Mapping) or self._product is None:
             return {"status": "FAIL", "error": "no readable durable store declared for this entity"}
         q = {"path": st.get("path"), "table": ent.get("table"), "id": ent.get("id", "id")}
-        r = _docker("exec", self._product, "python", "-I", "-c", _DB, json.dumps(q), timeout=60)
+        r = self._docker("exec", self._product, "python", "-I", "-c", _DB, json.dumps(q), timeout=60)
         try:
             out = json.loads(r.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -764,7 +778,7 @@ class ProductSandbox:
         return {"status": "PASS", "rows": sorted(recs), "records": recs}
 
     def _tail(self) -> str:
-        r = _docker("exec", self._product, "sh", "-c", f"tail -c 2000 {LOG_FILE} 2>/dev/null", timeout=30)
+        r = self._docker("exec", self._product, "sh", "-c", f"tail -c 2000 {LOG_FILE} 2>/dev/null", timeout=30)
         return r.stdout.decode(errors="replace")
 
     def _logs(self, _a) -> dict:
@@ -775,9 +789,9 @@ class ProductSandbox:
         """Observed (docker inspect), not declared: the product container's network is internal and private to this session, it
         runs unprivileged with no capabilities, no Docker socket and only the read-only frozen snapshot and artifact mounted."""
         def inspect(c):
-            r = _docker("inspect", c, timeout=60)
+            r = self._docker("inspect", c, timeout=60)
             return json.loads(r.stdout)[0] if r.returncode == 0 else {}
-        net = json.loads(_docker("network", "inspect", self._net, timeout=60).stdout or "[{}]")[0]
+        net = json.loads(self._docker("network", "inspect", self._net, timeout=60).stdout or "[{}]")[0]
         p = inspect(self._product) if self._product else {}
         mounts = [{"dest": m.get("Destination"), "rw": m.get("RW")} for m in p.get("Mounts") or []]
         hc = p.get("HostConfig") or {}
@@ -792,7 +806,7 @@ class ProductSandbox:
             browser = {"user": (b.get("Config") or {}).get("User"), "cap_drop": bh.get("CapDrop"), "privileged": bh.get("Privileged"),
                        "mounts": [m.get("Destination") for m in b.get("Mounts") or []],
                        "networks": sorted((b.get("NetworkSettings") or {}).get("Networks") or {})}
-        return {"network_internal": bool(net.get("Internal")), "network_members": members, "members_expected": members == allowed,
+        return {**ran_on(self._run_on), "network_internal": bool(net.get("Internal")), "network_members": members, "members_expected": members == allowed,
                 "user": (p.get("Config") or {}).get("User"), "cap_drop": hc.get("CapDrop"), "privileged": hc.get("Privileged"),
                 "mounts": mounts, "docker_socket": any("docker.sock" in str(m["dest"]) for m in mounts),
                 "writable_mounts": [m["dest"] for m in mounts if m["rw"]],

@@ -43,6 +43,7 @@ from typing import Mapping
 from asmh.core.api import workdirs
 from asmh.verify import journeys as J
 from asmh.verify.native_explorer import encode
+from asmh.verify.product_vm import HostEngine, ran_on
 from asmh.core.api import ValidationError
 from asmh.verify.service import (ExecutorUnavailable, FrozenCandidate, candidate_view, snapshot_problems,
                                  tree_view_problems)
@@ -59,7 +60,6 @@ MAX_OUTPUT = 1024 * 1024
 EXCERPT = 4000
 DEFAULT_TIMEOUT_MS = 10_000
 BUILD_TIMEOUT_S = 900
-_ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
 
 # Measuring runner: fork/exec the product command with stdin/stdout/stderr files, kill it at the deadline, report wall time,
 # peak RSS of the child, exit status, signal and timeout as one JSON line. Compiled by the controller, never by the product.
@@ -109,10 +109,6 @@ int main(int argc, char **argv) {
 """
 
 
-def _docker(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
-    return subprocess.run(["docker", *args], capture_output=True, timeout=timeout, env=_ENV)
-
-
 def _digest_file(p: Path) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -132,6 +128,7 @@ class CliSandbox:
     manifest: Mapping
     packaged: bool = True
     image: str = CXX_IMAGE
+    engine: object = field(default_factory=HostEngine)      # where the containers run (asmh.verify.product_vm)
     session: str = field(default_factory=lambda: "cli-" + uuid.uuid4().hex[:12])
     log: list = field(default_factory=list)
     artifact: str | None = None
@@ -140,6 +137,8 @@ class CliSandbox:
     # adds the switches after the command's own ones, and sanitizer reports are written to the session's ``san`` folder. With "recorder"
     # (a script) every compiler program starts through it and it writes to /cc, the session's ``cc`` folder, until ``take_records``
     instrument: Mapping | None = None
+    _run_on: object = None           # the engine's session: a fresh microVM, or this machine's Docker engine
+    _image: str | None = None        # ``image`` as that engine names it
     _spec_path: str | None = None
     _recording: bool = False
     _work: Path | None = None
@@ -149,8 +148,16 @@ class CliSandbox:
 
     # ------------------------------------------------------------------ setup
     def __enter__(self) -> "CliSandbox":
-        if _docker("image", "inspect", self.image, timeout=60).returncode != 0:
-            raise ExecutorUnavailable(f"CLI product image {self.image} unavailable")
+        self._run_on = self.engine.open([self.image])
+        try:
+            self._image = self._run_on.image(self.image, "CLI product image")
+            self._set_up()
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def _set_up(self) -> None:
         self._work = workdirs.make("cli")
         for d in ("tool", "out", "prefix", "io"):
             (self._work / d).mkdir()
@@ -166,11 +173,16 @@ class CliSandbox:
         _src, self._src_digests = candidate_view(self.snapshot, self._work / "src", mutant=self.mutant)
         for d in ("out", "prefix", "io"):
             os.chmod(self._work / d, 0o777)
-        return self
 
     def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        on, self._run_on = self._run_on, None
+        if on is not None:
+            on.close()
         if self._work is not None:
-            shutil.rmtree(self._work, ignore_errors=True)
+            workdirs.release(self._work)
 
     def _instrument(self) -> None:
         """Make the image's own compiler specs with the controller's switches in ``self_spec`` (the driver appends them to every
@@ -213,24 +225,37 @@ class CliSandbox:
     def _run(self, cmd: list[str], mounts: list[tuple[str, str, bool]], timeout: int = 120, env: Mapping | None = None,
              workdir: str | None = None, trees: Mapping[str, Path] | None = None) -> subprocess.CompletedProcess:
         """``mounts``: (folder of the session, path in the container, read-only). ``trees``: other frozen trees, by their place, read-only."""
-        args = ["run", "--rm", "--name", f"asmh-{self.session}-{uuid.uuid4().hex[:6]}", *HARDENING, *LIMITS, "--tmpfs", "/tmp"]
+        name, on, writable = f"asmh-{self.session}-{uuid.uuid4().hex[:6]}", self._run_on, []
+        args = ["run", "--rm", "--name", name, *HARDENING, *LIMITS, "--tmpfs", "/tmp"]
+
+        def mount(path: Path, dest: str, ro: bool) -> None:
+            args.extend(on.mount(path, dest, ro=ro))
+            if not ro:
+                writable.append(path)
         for sub, dest, ro in mounts:
-            args += ["-v", f"{self._work / sub}:{dest}{':ro' if ro else ''}"]
+            mount(self._work / sub, dest, ro)
         for dest, root in sorted((trees or {}).items()):
-            args += ["-v", f"{Path(root).resolve()}:{dest}:ro"]
+            mount(Path(root).resolve(), dest, True)
         if self._spec_path is not None:
-            args += ["-v", f"{self._work / 'specs'}:{self._spec_path}:ro", "-v", f"{self._work / 'san'}:/san"]
+            mount(self._work / "specs", self._spec_path, True)
+            mount(self._work / "san", "/san", False)
             if self.instrument.get("recorder") is not None:
-                args += ["-v", f"{self._work / 'recorder'}:/asmh-cc:ro", *(["-v", f"{self._work / 'cc'}:/cc"] if self._recording else [])]
+                mount(self._work / "recorder", "/asmh-cc", True)
+                if self._recording:
+                    mount(self._work / "cc", "/cc", False)
             env = {**(env or {}), **self.instrument.get("env", {})}
         for k, v in (env or {}).items():
             args += ["-e", f"{k}={v}"]
         if workdir:
             args += ["-w", workdir]
         try:
-            return _docker(*args, self.image, *cmd, timeout=timeout)
+            r = on.docker(*args, self._image, *cmd, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return subprocess.CompletedProcess(cmd, 124, b"", b"timed out")
+            on.docker("rm", "-f", name, timeout=60)               # the client ended, the container did not
+            r = subprocess.CompletedProcess(cmd, 124, b"", b"timed out")
+        for path in writable:
+            on.collect(path)
+        return r
 
     # ------------------------------------------------------------------ act
     def act(self, action: Mapping) -> dict:
@@ -257,7 +282,8 @@ class CliSandbox:
         mounts = [("src", "/src", True), (out, "/out", False), *([(data, "/test-data", True)] if data else [])]
         r = self._run(list(cmd), mounts, timeout=timeout, workdir="/src",
                       env={**(env or {}), "HOME": "/tmp", "ASMH_BUILD_OUT": "/out", **({"ASMH_TEST_DATA": "/test-data"} if data else {})})
-        why = tree_view_problems(self._work / "src", self._src_digests) + snapshot_problems(self.snapshot)
+        src = self._work / "src"
+        why = self._run_on.view_problems(src) + tree_view_problems(src, self._src_digests) + snapshot_problems(self.snapshot)
         if why:
             raise ValidationError(why[0])
         return r
@@ -415,7 +441,7 @@ class CliSandbox:
         return dest
 
     def separation(self) -> dict:
-        return {"runtime": "CLI_PRODUCT_SANDBOX", "network": "none", "cap_drop": ["ALL"], "user": PRODUCT_USER,
+        return {**ran_on(self._run_on), "runtime": "CLI_PRODUCT_SANDBOX", "network": "none", "cap_drop": ["ALL"], "user": PRODUCT_USER,
                 "no_new_privileges": True, "docker_socket": False, "image": self.image,
                 "mounts_read_only": ["/opt/product", "/tool"], "agent_workspace_mounted": False}
 
@@ -434,10 +460,10 @@ def cli_isolated(sep: Mapping) -> list[str]:
     return p
 
 
-def cli_runner(image: str | None = None, judge=None, extend=None):
+def cli_runner(image: str | None = None, judge=None, extend=None, engine=None):
     """``ProductValidationService(runner=cli_runner())``: one session of a CLI product -> (obs, verdict, separation, artifact, log)."""
     def run(snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
-        kw = {"image": image} if image else {}
+        kw = {**({"image": image} if image else {}), **({"engine": engine} if engine is not None else {})}
         with CliSandbox(snapshot, manifest, packaged=packaged, **kw) as sb:
             t0 = time.monotonic()
             obs = J.validate(manifest, sb.act, judge)

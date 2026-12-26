@@ -297,3 +297,11 @@ from asmh.verify.behaviour import stated_on_wire, submitted_behaviour, submitted
 from asmh.verify.native_coverage import SCRIPT_DIGEST as NATIVE_COLLECTOR_DIGEST  # noqa: E402  (S2.5.1)
 from asmh.verify.own_coverage import COLLECTOR_DIGEST  # noqa: E402  (S2.5.1)
 __all__ += ["stated_on_wire", "submitted_behaviour", "submitted_steps", "COLLECTOR_DIGEST", "NATIVE_COLLECTOR_DIGEST", "OBSERVER_DIGEST", "behaviour_stated", "expectation_digest", "expectations"]
+# where product sessions run, and the images one may use
+from asmh.verify.product_vm import PlaneEngine, engine_for  # noqa: E402
+from asmh.verify.abi_analyzer import ABI_IMAGE  # noqa: E402
+from asmh.verify.cli_runtime import CXX_IMAGE  # noqa: E402
+from asmh.verify.native_verify import NATIVE_IMAGE  # noqa: E402
+from asmh.verify.service import RUNNER_IMAGE  # noqa: E402
+PRODUCT_SESSION_IMAGES = (RUNNER_IMAGE, BROWSER_IMAGE, CXX_IMAGE, NATIVE_IMAGE, ABI_IMAGE)
+__all__ += ["PRODUCT_SESSION_IMAGES", "PlaneEngine", "engine_for"]

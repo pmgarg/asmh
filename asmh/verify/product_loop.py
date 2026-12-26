@@ -127,7 +127,8 @@ class ProductValidation:
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
                  publisher: Any = None, dependencies: Callable | None = None,
                  image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
-                 phase2: Any = None):
+                 phase2: Any = None, runs_on: Any = None):
+        self.runs_on = runs_on           # asmh.verify.product_vm engine of the product sessions; None: this machine's Docker engine
         self.compat = None               # phase 2 library compatibility of a merge tree (asmh.sched.phase2_compat.attach)
         self.phase2 = phase2             # asmh.verify.phase2_product.Phase2Product when the deployed phase is >= 2
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
@@ -212,7 +213,7 @@ class ProductValidation:
                                         dict(self.services_of(project_id) or {}), human_roles=self.human_roles,
                                         image=self.image, browser_image=self._browser(project_id), judge=self.judge,
                                         runner=self.runner, engine=self.engine, dependencies=self.dependencies,
-                                        phase2=self.phase2)
+                                        phase2=self.phase2, runs_on=self.runs_on)
 
     def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str,

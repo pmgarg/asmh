@@ -291,3 +291,21 @@ def test_memory_of_a_child_the_command_does_not_wait_for_is_measured(tmp_path, m
         assert sb.act({"op": "build"})["status"] == "PASS" and sb.act({"op": "install"})["status"] == "PASS"
         o = sb.act(cli("1"))
         assert o["stdout"] == "42\n" and o["mem_mb"] >= 300, o
+
+
+def test_a_command_line_product_of_a_microvm_plane_never_runs_on_this_machine(tmp_path, monkeypatch):
+    """The plane's executor is the microVM one and no product VM is configured: the session is unavailable, nothing is run here."""
+    from asmh.verify import product_vm as PV
+    from asmh.verify.service import ExecutorUnavailable
+    monkeypatch.delenv(PV.ROOTFS_ENV, raising=False)
+    ran = []
+    monkeypatch.setattr(PV, "_host_docker", lambda *a, **k: ran.append(a))
+
+    class Executor:
+        artefacts = tmp_path
+
+        def identity(self):
+            return {"isolation": "MICROVM"}
+    with pytest.raises(ExecutorUnavailable, match="product sessions must too"):
+        CliSandbox(None, {}, engine=PV.PlaneEngine(Executor(), lambda: ())).__enter__()
+    assert ran == []

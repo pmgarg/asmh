@@ -85,9 +85,9 @@ class Phase2Product:
     def suite(self, project_id: str) -> RegressionSuite:
         return RegressionSuite(project_id, self.clock, human_roles=self.human_roles, engine=self.engine)
 
-    def runner_for(self, manifest: Mapping, *, judge=None, extend=None) -> Callable | None:
+    def runner_for(self, manifest: Mapping, *, judge=None, extend=None, engine=None) -> Callable | None:
         a = native_adapter(manifest)
-        return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend) if a else None
+        return {"CLI": cli_runner, "TEST_HOST": testhost_runner}[a](judge=judge, extend=extend, engine=engine) if a else None
 
     # ------------------------------------------------------------------ inside one session
     def extend(self, project_id: str, open_tests: Iterable[str], obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:

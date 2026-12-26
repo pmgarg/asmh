@@ -139,15 +139,17 @@ def test_browser_image_is_pinned():
 def test_a_late_answer_of_the_session_driver_is_never_read_as_the_next_requests():
     """The controller's drivers live as long as the session (S2.8.4: one process per page took most of its time). Probes: a LATE
     answer, a MALFORMED one and a driver that ENDED are no observation, and the next request gets its own answer."""
-    from asmh.verify.product_runtime import RUNNER_IMAGE, _docker, _GuestProcess
+    from asmh.verify.product_runtime import RUNNER_IMAGE, _GuestProcess
+    from asmh.verify.product_vm import HostEngine
+    on = HostEngine().open()
     name = f"asmh-pv-late-{os.getpid()}"
     code = ("import json, sys, time\n"
             "for line in sys.stdin:\n"
             "    r = json.loads(line); time.sleep(r.get('sleep', 0))\n"
             "    if r.get('end'): sys.exit(0)\n"
             "    print('no json' if r.get('bad') else json.dumps({'n': r['n']}), flush=True)\n")
-    _docker("run", "-d", "--rm", "--network", "none", "--name", name, RUNNER_IMAGE, "sleep", "60", check=True)
-    g = _GuestProcess(name, "python", code)
+    assert on.docker("run", "-d", "--rm", "--network", "none", "--name", name, RUNNER_IMAGE, "sleep", "60").returncode == 0
+    g = _GuestProcess(on, name, "python", code)
     try:
         assert g.ask({"n": 1}, 20) == {"n": 1}
         assert g.ask({"n": 2, "sleep": 3}, 1) is None
@@ -156,7 +158,7 @@ def test_a_late_answer_of_the_session_driver_is_never_read_as_the_next_requests(
         assert g.ask({"n": 6, "end": True}, 20) is None and g.ask({"n": 7}, 20) == {"n": 7}
     finally:
         g.close()
-        _docker("rm", "-f", name)
+        on.docker("rm", "-f", name)
 
 
 @pytest.mark.parametrize("fails,error,shots", [

@@ -91,6 +91,7 @@ class ProductValidationService:
     browser_image: str | None = BROWSER_IMAGE   # S1.18.3: pages are captured in a real browser; None only for API-only products
     judge: Callable | None = None
     runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
+    runs_on: object | None = None           # asmh.verify.product_vm engine of the sessions; None: this machine's Docker engine
     dependencies: Callable | None = None    # B's DependencyController.install: the product's admitted dependencies (section 9)
     sessions: list[Session] = field(default_factory=list)
     tickets: dict[str, Ticket] = field(default_factory=dict)
@@ -154,13 +155,15 @@ class ProductValidationService:
         runner, kw = self.runner, {} if extend is None else {"extend": extend}
         if runner is None and extend is not None:
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
-            runner, kw = self.phase2.runner_for(manifest, judge=judge, extend=extend), {}
+            runner, kw = self.phase2.runner_for(manifest, judge=judge, extend=extend, engine=self.runs_on), {}
         if runner is not None:
             obs, v, *rest = runner(snapshot, manifest, packaged, **kw)
             return (obs, v if extend is None else self.phase2.verdict(obs, v), *rest)
         kw = {"image": self.image} if self.image else {}
         if self.dependencies is not None:
             kw["dependencies"] = self.dependencies
+        if self.runs_on is not None:
+            kw["engine"] = self.runs_on
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
             obs = J.validate(manifest, sb.act, judge)

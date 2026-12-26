@@ -36,24 +36,20 @@ from typing import Mapping
 
 from asmh.core.api import workdirs
 from asmh.verify.cli_runtime import CXX_IMAGE, HARDENING, LIMITS
-from asmh.verify.service import ExecutorUnavailable, FrozenCandidate
+from asmh.verify.service import FrozenCandidate
+from asmh.verify.product_vm import HostEngine, MicrovmEngine, PlaneEngine, host_image_id
 from asmh.verify.testhost_runtime import TestHostSandbox, library_spec
 
 ANALYZER_CLASS = "ABI_API"
 TOOL = "libabigail-abidiff"
 ABI_IMAGE = os.environ.get("ASMH_ABI_IMAGE", "asmh-abi-analyzer:dev")
 MAX_REPORT = 64 * 1024
-_ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
 # abidiff exit status bits (libabigail abidiff(1)): 1 error, 2 usage error, 4 ABI change, 8 incompatible ABI change
 ABIDIFF_ERROR, ABIDIFF_USAGE, ABIDIFF_CHANGE, ABIDIFF_INCOMPATIBLE = 1, 2, 4, 8
 _SUMMARY = re.compile(r"(\d+) Removed(?: \(\d+ filtered out\))?, (\d+) Changed(?: \(\d+ filtered out\))?, (\d+) Added")
 BREAKING_MARKERS = ("type size changed", "offset changed", "was removed", "was added", "has been removed", "vtable")
 _BREAKING = re.compile("|".join(re.escape(m) for m in BREAKING_MARKERS))
 RANK = {"COMPATIBLE": 0, "UNKNOWN": 1, "BREAKING": 2}
-
-
-def _docker(*args: str, timeout: int = 300) -> subprocess.CompletedProcess:
-    return subprocess.run(["docker", *args], capture_output=True, timeout=timeout, env=_ENV)
 
 
 def _canon(x) -> str:
@@ -97,14 +93,14 @@ class InstalledPackage:
 
 
 def install_package(snapshot: FrozenCandidate, manifest: Mapping, consumer_api: Mapping | None = None,
-                    image: str = CXX_IMAGE) -> InstalledPackage:
+                    image: str = CXX_IMAGE, engine: HostEngine | MicrovmEngine | PlaneEngine | None = None) -> InstalledPackage:
     """Build and install ``snapshot`` as product validation does; with ``consumer_api`` (an OLD ``interfaces.library``), also check
     that the host generated from it builds against this installation (the source API side of the comparison)."""
     m = json.loads(json.dumps(manifest))
     if consumer_api is not None:
         m.setdefault("interfaces", {})["library"] = json.loads(json.dumps(consumer_api))
     tmp = workdirs.make("abi")
-    with TestHostSandbox(snapshot, m, packaged=True, image=image) as sb:
+    with TestHostSandbox(snapshot, m, packaged=True, image=image, engine=engine or HostEngine()) as sb:
         ph = {"BUILD": sb.act({"op": "build"}).get("status")}
         ph["INSTALL"] = sb.act({"op": "install"}).get("status") if ph["BUILD"] == "PASS" else "NOT_RUN"
         pkg = InstalledPackage(snapshot.commit, sb.artifact, None, ph, _tmp=tmp)
@@ -121,23 +117,25 @@ def install_package(snapshot: FrozenCandidate, manifest: Mapping, consumer_api: 
 class AbiAnalyzer:
     """Runs abidiff in the analyzer image on two installed packages."""
 
-    def __init__(self, image: str = ABI_IMAGE):
-        self.image = image
-        r = _docker("image", "inspect", "--format", "{{.Id}}", image, timeout=60)
-        if r.returncode != 0:
-            raise ExecutorUnavailable(f"ABI analyzer image {image} unavailable (asmh/verify/images/abi/build.sh)")
-        self.image_id = r.stdout.decode().strip()
+    def __init__(self, image: str = ABI_IMAGE, engine: HostEngine | MicrovmEngine | PlaneEngine | None = None):
+        """``engine``: where the tool and the packages' own build and installation run (asmh.verify.product_vm)."""
+        self.image, self.engine = image, engine or HostEngine()
+        self.image_id = host_image_id(image, "ABI analyzer image (asmh/verify/images/abi/build.sh)")
         v = self._run(["cat", "/etc/asmh-abi-tool-version"], {})
         self.tool_version = v.stdout.decode().strip() or "unknown"
 
     def _run(self, cmd: list[str], mounts: Mapping[str, Path], timeout: int = 300) -> subprocess.CompletedProcess:
         args = ["run", "--rm", *HARDENING, *LIMITS, "--read-only", "--tmpfs", "/tmp"]
-        for dest, src in mounts.items():
-            args += ["-v", f"{src}:{dest}:ro"]
+        on = self.engine.open([self.image])
         try:
-            return _docker(*args, self.image, *cmd, timeout=timeout)
+            image = on.image(self.image)
+            for dest, src in mounts.items():
+                args += on.mount(src, dest, ro=True)
+            return on.docker(*args, image, *cmd, timeout=timeout)
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(cmd, 124, b"", b"timed out")
+        finally:
+            on.close()
 
     def inventory(self, old: Path, new: Path) -> dict[str, list[dict]]:
         """Shared libraries of each prefix: path, SONAME and whether DWARF type information is present."""
@@ -208,8 +206,9 @@ def analyze_library_change(old: FrozenCandidate, new: FrozenCandidate, old_manif
                            old_package: InstalledPackage | None = None) -> dict:
     """Install both revisions (the new one with the OLD declared API as its consumer) and :func:`compare` them."""
     api = library_spec(old_manifest) or None
-    op = old_package or install_package(old, old_manifest)
-    np = install_package(new, new_manifest, consumer_api=api)
+    analyzer = analyzer or AbiAnalyzer()
+    op = old_package or install_package(old, old_manifest, engine=analyzer.engine)
+    np = install_package(new, new_manifest, consumer_api=api, engine=analyzer.engine)
     try:
         return compare(op, np, interface_id=interface_id, old_digest=old_digest, new_digest=new_digest, at=at, analyzer=analyzer)
     finally:

@@ -33,6 +33,7 @@ from asmh.verify.api import (NATIVE_PHASE, NativeToolchain, PerformanceCalibrati
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, cxx_profile, discovery_toolchains, test_plan, verification_config, verification_versions)
 from asmh.verify.api import HttpTimingCalibrations, executor_digest
+from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine
 from asmh.verify.api import COLLECTOR_DIGEST, NATIVE_COLLECTOR_DIGEST, OBSERVER_DIGEST
 
 PLANE_FORMAT = "asmh-verification-plane/1"
@@ -166,7 +167,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         if put is None:
             raise ValidationError(f"project {project_id} has no source archive controller (fail closed)")
         return put(admission_id, target, subject=subject)
-    native = NativeToolchain(place_archive=place) if phase >= NATIVE_PHASE else None
+    # a product session runs where the verifier does: with the microVM executor in a microVM of its own, and never elsewhere
+    runs_on = PlaneEngine(executor, lambda: [
+        *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})])
+    native = NativeToolchain(place_archive=place, runs_on=runs_on) if phase >= NATIVE_PHASE else None
     calibrations = None
 
     def qualified() -> bool:
@@ -176,7 +180,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if native is not None and qa_signers is not None:           # owner decision 9: no signer register, no calibrated performance
         calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: NativeToolchain().identity()["native_image_id"],
                                                cp.clock.dt, qualified_of=qualified)
-        native = NativeToolchain(place_archive=place, calibrations=calibrations)
+        native = NativeToolchain(place_archive=place, runs_on=runs_on, calibrations=calibrations)
         calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), cp.clock.dt,
                                                    qualified_of=qualified)
         cp.calibration_ports[project_id] = calibrations
@@ -281,7 +285,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
                            publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
                            dependencies=dependencies,                    # B section 9: PV installs admitted deps too
-                           phase2=product2,
+                           phase2=product2, runs_on=runs_on,
                            store_of=None if product2 is None else product_evidence_stores(       # S2.8.4: reviewable evidence
                                cp.clock.iso, human_roles=human_roles, root=getattr(cp, "protected_root", None),
                                sandbox_roots=_roots(cp)))
