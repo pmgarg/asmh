@@ -36,12 +36,12 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ValidationError, bytes_digest, canonical_json, record_digest
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, record_digest
 from asmh.thread.api import EvidenceRejected
 from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record
-from asmh.verify.validation import MANDATORY_LEVELS, SEEDING_METHODS, SuiteCandidate, VerifierValidation
+from asmh.verify.validation import MANDATORY_LEVELS, SEEDING_METHODS, SuiteCandidate, VerifierValidation, derive_verifier_validation
 from asmh.core.api import workdirs
 
 SUITE_FORMAT = "asmh-verifier-suite/1"
@@ -283,12 +283,33 @@ def qualification_problems(envelope: Mapping, executor: Any, approved_suites: It
     return result_problems(rep, b, executor, approved_suites, required_isolation=required_isolation)
 
 
+def count_problems(rep: Mapping) -> list[str]:
+    """VIR-02: the status recomputed from the report's own signed counts (SR-18, the policy's thresholds or stricter ones the
+    report names). A status, a rate or a threshold that the counts do not give is never believed."""
+    try:
+        rows, th, status = derive_verifier_validation(rep.get("per_level") or [], (rep.get("suite") or {}).get("known_good_candidates"),
+                                                      rep.get("thresholds"))
+        levels = [r["level"] for r in rows]
+        same = rows == [{k: r.get(k) for k in ("level", "detected", "missed", "false_alarms", "fnr", "fpr")} for r in rep["per_level"]] \
+            and th == dict(rep.get("thresholds") or {}) and len(set(levels)) == len(levels)
+        seeded = sum(r["detected"] + r["missed"] for r in rows)
+    except (AsmhError, AttributeError, KeyError, TypeError, ValueError) as e:
+        return [f"the qualification's counts are malformed ({type(e).__name__})"]
+    out = [] if status == "VALID" else ["the qualification's counts do not meet the policy's thresholds: its status is INVALID"]
+    if not same:
+        out.append("the qualification's rates or thresholds are not the ones its counts and the policy give")
+    if seeded != (rep.get("suite") or {}).get("seeded_defect_candidates"):
+        out.append("the qualification's levels do not count every seeded candidate of its suite")
+    return out
+
+
 def result_problems(rep: Mapping, b: Mapping, executor: Any, approved_suites: Iterable[str], *, required_isolation: str) -> list[str]:
     """Why an AUTHENTICATED report ``rep``, bound to ``b`` (suite, verifier_version, executor), does not qualify the current
     verifier. The caller has verified the signature over both (K3 evidence here, the owner's in asmh.evals.heldout_approval)."""
     out = []
     if rep.get("status") != "VALID":
         out.append(f"the qualification is not VALID ({rep.get('status')})")
+    out += count_problems(rep)
     if rep.get("verifier_version") != b.get("verifier_version") or b.get("verifier_version") != verifier_version(executor):
         out.append("the qualification was measured on another verifier version (code or executor changed since)")
     ex = dict(b.get("executor") or {})
