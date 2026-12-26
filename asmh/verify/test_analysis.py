@@ -430,32 +430,80 @@ _BOUND = re.compile(r"\b(?:at (?:most|least)|(?:more|less|fewer|greater|longer|s
 
 
 def _constants(tree: ast.Module) -> set:
-    """Every literal of the body but docstrings and other texts that stand alone."""
+    """Every literal of the body but docstrings, other texts that stand alone and the messages of assertions (V-SAA-03). A
+    minus belongs to its number (V-SAA-05)."""
     alone = {id(x.value) for x in ast.walk(tree) if isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant)}
+    alone |= {id(y) for x in ast.walk(tree) if isinstance(x, ast.Assert) and x.msg is not None for y in ast.walk(x.msg)}
+    minus = [x for x in ast.walk(tree) if isinstance(x, ast.UnaryOp) and isinstance(constant_of(x, {}), (int, float)) and id(x.operand) not in alone]
+    alone |= {id(x.operand) for x in minus}
     out = {x.value for x in ast.walk(tree) if isinstance(x, ast.Constant) and id(x) not in alone and isinstance(x.value, (str, int, float))}
     out |= {x.value.decode("utf-8", "replace") for x in ast.walk(tree) if isinstance(x, ast.Constant) and isinstance(x.value, bytes)}
+    out |= {constant_of(x, {}) for x in minus}
     return out | {k.arg for x in ast.walk(tree) if isinstance(x, ast.Call) for k in x.keywords if k.arg}
 
 
-def request_values(when: str) -> list[str]:
-    """The explicit values of the request a When states: of its query, and of its JSON body. Placeholders are none."""
-    import json
-    from urllib.parse import parse_qsl
-    out: list[str] = []
+_STATED = re.compile(r"(?<![\w?&/])([A-Za-z_][\w.-]*)\s*(?:=|\bset\s+to\b|\bequal\s+to\b)\s*(-?\d+(?:\.\d+)?|\"[^\"]+\")(?=\s*(?:$|[.,;)](?:\s|$)|(?:and|then|to|on|in|for)\b))")
 
-    def leaves(v: Any) -> None:
-        for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
-            leaves(x) if isinstance(x, (dict, list)) else out.append(str(x)) if x is not None and not isinstance(x, bool) else None
+
+def _requests(when: str) -> list[list[tuple[str, tuple[str, ...]]]]:
+    """The explicit parts of every request a When states: its query, its JSON body, and "c set to -300". Each is a list of
+    (name of the field or "", the ways to write the value: decoded, and as it stands in the query). Placeholders are none.
+    LIMIT: a value that prose only describes ("an empty text", "twenty degrees") is left to the reviewer of the test."""
+    import json
+    from urllib.parse import unquote_plus
+    out: list[list[tuple[str, tuple[str, ...]]]] = []
+
+    def leaves(v: Any, name: str, into: list) -> None:
+        for k, x in v.items() if isinstance(v, dict) else ((name, y) for y in v) if isinstance(v, list) else ():
+            leaves(x, str(k), into) if isinstance(x, (dict, list)) else \
+                into.append((str(k), (str(x),))) if x is not None and not isinstance(x, bool) else None
     for m in re.finditer(r"/[^\s?\"']*\?([^\s\"',;]+)", when):
-        out += [v for _k, v in parse_qsl(m.group(1).rstrip(".)"))]
+        pairs = [p.partition("=") for p in m.group(1).rstrip(".)").split("&")]
+        out.append([(unquote_plus(k), tuple(dict.fromkeys((unquote_plus(v), v)))) for k, _e, v in pairs if v])
     dec, pos = json.JSONDecoder(), 0
     while (m := re.compile(r"[{\[]").search(when, pos)) is not None:
         try:
             v, pos = dec.raw_decode(when, m.start())
-            leaves(v)
+            out.append([])
+            leaves(v, "", out[-1])
         except ValueError:
             pos = m.end()
-    return [v for v in dict.fromkeys(out) if v.strip() and not re.search(r"[<{…]|\.\.\.", v)]
+    out.append([(m.group(1), (m.group(2).strip('"'),)) for m in _STATED.finditer(when)])
+    real = [[(k, v) for k, v in r if v[0].strip() and not re.search(r"[<{…]|\.\.\.", v[0])] for r in out]
+    return [r for r in real if r]
+
+
+def request_values(when: str) -> list[str]:
+    """The explicit values of the requests a When states (see _requests)."""
+    return list(dict.fromkeys(v[0] for r in _requests(when) for _k, v in r))
+
+
+def _unsent(when: str, tree: ast.Module, flow: Flow, extra: str) -> list[str]:
+    """The explicit values of the When that the test does not send. V-SAA-03: when the test asserts the answer of the When's
+    own operation, that call has to carry them; a value in another call, another field or a message is not sent. When it
+    asserts something else (POST a note, then assert what GET shows), any call of the file may carry them. Of several requests
+    of one When ("sends A and then B"), the asserted call carries one and the others may stand anywhere."""
+    from urllib.parse import unquote_plus
+
+    def lacks(request: list, have: set, names: set) -> list[str]:
+        have = have | {unquote_plus(x) for x in have if isinstance(x, str) and re.search(r"%[0-9A-Fa-f]{2}|\+", x)}
+        out = []
+        for field, forms in request:
+            there = any(carried(x, have) for x in forms)
+            if carried(forms[0], [extra]) or there and (not field or carried(field, names)):
+                continue
+            out.append(f"{field}={forms[0]}" if there else forms[0])
+        return out
+    requests = _requests(when)
+    anywhere = _constants(tree) | flow.sent | flow.observed
+    asked = re.search(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/[^\s?\"',;]*", when)
+    missing = [v for r in requests for v in lacks(r, anywhere, anywhere)]
+    if not missing and asked and value_present(asked.group(0).rstrip(".)"), flow):
+        sent = flow.sent | flow.observed            # observed: the file cannot always tell an argument from what is compared
+        by_request = [lacks(r, sent, sent | anywhere) for r in requests]
+        if by_request and all(by_request):
+            missing = min(by_request, key=len)
+    return list(dict.fromkeys(missing))
 
 
 def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapping | None = None, *,
@@ -517,10 +565,9 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                             "candidate's answer in every run of the test (a comment, an unused literal, one side of an `or`, one of several "
                             f"allowed values, a check in a branch that depends on the answer or whose failure is caught do not count){hint}"
                             if miss else ""}
-        have = _constants(tree)
-        sent = [v for v in request_values(str(crit.get("when") or "")) if not carried(v, have) and not carried(v, [extra])]
-        checks["request"] = {"ok": not sent, "detail": f"the When's request values are not in the test: {sent}: send the request the "
-                             "criterion states" if sent else ""}
+        sent = _unsent(str(crit.get("when") or ""), tree, flow, extra)
+        checks["request"] = {"ok": not sent, "detail": f"the When's request values are not in the request whose answer the test asserts: {sent}: send the "
+                             "request the criterion states, with these fields and values" if sent else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
         # what the values check followed counts too, however the test writes it: (s, b) == (400, {...}), a client class, all(...)
         followed = {str(v) for v in flow.observed if type(v) is int and _error_status(v, frozenset(states))}

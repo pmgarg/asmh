@@ -79,8 +79,10 @@ _UNIT_ALIASES = {"milliseconds": "ms", "millisecond": "ms", "sec": "s", "secs": 
                  "mins": "min", "minutes": "min", "minute": "min", "hours": "h", "hour": "h", "day": "days",
                  "bytes": "b", "percent": "%", "characters": "chars"}
 _UNIT_RE = "|".join(sorted(map(re.escape, UNITS), key=len, reverse=True))
-_NUMBER = re.compile(r"(?<![\w.$/<=&?])(\d+(?:\.\d+)?)(?:\s?(" + _UNIT_RE + r")(?![\w]))?(?![\w.]*\w)", re.IGNORECASE)
-_ANY_NUMBER = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s?(" + _UNIT_RE + r")(?![\w]))?(?![\w.]*\w)", re.IGNORECASE)
+# a minus that is a sign ("answers -5", "(-5)"), not a dash of a range, a date or a name ("20-30", "2026-12-26", "utf-8"): V-SAA-05
+_MINUS = r"(?:(?<![^\s(\[=:,\"'])-(?=\d)|(?<![\s(\[=:,\"']-))"
+_NUMBER = re.compile(r"(?:(?<![\w.$/<=&?])|(?<==)(?=-\d))(" + _MINUS + r"\d+(?:\.\d+)?)(?:\s?(" + _UNIT_RE + r")(?![\w]))?(?![\w.]*\w)", re.IGNORECASE)
+_ANY_NUMBER = re.compile(r"(?<![\w.])(" + _MINUS + r"\d+(?:\.\d+)?)(?:\s?(" + _UNIT_RE + r")(?![\w]))?(?![\w.]*\w)", re.IGNORECASE)
 _NEGATION = re.compile(r"(?<![\w-])(?:no|not|never|none|nor|neither|nothing|nobody|without|cannot|[a-z]+n['’]t|refuses?|forbidden"
                        r"|prohibited)(?![\w-])", re.IGNORECASE)
 _CONDITION = re.compile(r"\b(?:if|when|whenever|unless|except|otherwise|by default|default)\b", re.IGNORECASE)
@@ -225,7 +227,7 @@ def statement_values(text: str) -> list[str]:
     paths (dist/product.tar.gz), file names, URL paths (without the query), HTTP methods and numbers with their unit
     ("5 s", "8080")."""
     out: list[str] = []
-    rest = str(text)
+    rest = str(text).replace("\u2212", "-")               # the minus sign of a typeset text
 
     def take(v: str) -> None:
         v = v.strip()
@@ -473,7 +475,7 @@ def placeholder_pattern(value: str) -> re.Pattern[str]:
 
 def _digits(text: str) -> str:
     """`text` with the number words two to twelve as digits ("five minutes" states 5 min)."""
-    return _NUMBER_WORD.sub(lambda m: _NUMBER_WORDS[m.group(0).lower()], text)
+    return _NUMBER_WORD.sub(lambda m: _NUMBER_WORDS[m.group(0).lower()], text.replace("\u2212", "-"))
 
 
 def _number_spans(text: str, value: str) -> list[tuple[int, int]]:
