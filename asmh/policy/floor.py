@@ -65,7 +65,7 @@ CREDENTIAL_PATHS = re.compile(
     r"\.docker/config\.json|\.kube/config|\.netrc|\.git-credentials|\.pypirc|etc/(?:g?shadow|sudoers)|"
     r"proc/(?:self|thread-self|\d+)/environ)(?![\w.-])"
     r"|(?:anthropic|openrouter)-api-key\b"
-    r"|\bid_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?\b(?!\.pub)", re.I)
+    r"|\bid_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?\b(?!\.(?:pub|md|rst|html?|py|js|ts|go|rs)\b)", re.I)
 SIGNER_HOSTS = ("asmh-signer", "signer.asmh.local", "asmh-signing-service")
 WRAPPERS = frozenset({"env", "nohup", "time", "exec", "command", "xargs", "timeout", "nice", "stdbuf", "ionice",
                       "builtin", "setsid", "busybox"})
@@ -429,6 +429,61 @@ def _rm_target(t: str, recursive: bool, place: _Place) -> bool:
     return n.startswith(("~", "..", "$HOME/", "${HOME}/")) or full is not None and full.count("/") <= 2
 
 
+# file names that ARE a credential, wherever they lie (a product may well have a folder or a page named after one)
+_CREDENTIAL_FILES = re.compile(
+    r"(?:^|/)(?:\.ssh/(?:id_\w+|authorized_keys|config)|\.aws/(?:credentials|config)|\.netrc|\.git-credentials|\.pypirc|"
+    r"\.docker/config\.json|\.kube/config|\.gnupg/.+|\.config/(?:asmh|gcloud)/.+|(?:anthropic|openrouter)-api-key|"
+    r"id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:\.(?:pem|key|bak|old))?)$", re.I)
+_GREPS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag"})
+
+
+def _named_paths(command: str, depth: int = 0) -> str:
+    """The command text in which a protected location counts as USED: without what is only searched for or printed (a
+    grep pattern, a commit message, an `echo` that feeds nothing, a here-document written to a file, a comment)."""
+    cmds = _parse(command)
+    if cmds is None or depth > MAX_DEPTH:
+        return command
+    out: list[str] = []
+    for c in cmds:
+        run = _unwrap(c.words)
+        name, args = _base(run[0]) if run else "", list(run[1:])
+        before = [w for w in c.words if not any(w is x for x in run)]        # assignments, wrappers and their options
+        posix = _lang(name) in _POSIX_SHELLS
+        if name in _GREPS:
+            args = _grep_operands(args)
+        elif name in ("echo", "printf") and not c.pipes_on:
+            args = []
+        elif name == "git" and _after_options(args, _GLOBAL_VALUES["git"])[:1] == ["commit"]:
+            args = [a for k, a in enumerate(args) if not (k and re.fullmatch(r"-[a-z]*m|--message", args[k - 1])
+                                                          or a.startswith("--message="))]
+        elif posix:
+            how, prog = _invocation(name, args)
+            if how == "code" and prog:
+                args = [a for a in args if a is not prog] + [_named_paths(prog, depth + 1)]
+        text = [_named_paths(t, depth + 1) if posix else t for t in c.stdin] if _lang(name) or c.pipes_on else []
+        out += [*before, *run[:1], *args, *c.reads, *c.writes, *text, *(_named_paths(b, depth + 1) for b in c.subs)]
+    return " ".join(out)
+
+
+def _grep_operands(args: list[Word]) -> list[Word]:
+    """The files a grep reads: its operands without the pattern (`-e X`, or the first operand)."""
+    keep, given, i = [], any(a in ("-e", "--regexp", "-f", "--file") or a.startswith(("--regexp=", "--file="))
+                             for a in args), 0
+    while i < len(args):
+        if args[i] in ("-e", "--regexp"):
+            i += 2
+            continue
+        if args[i].startswith(("-", "--regexp=")) and args[i] != "-":
+            if not args[i].startswith("--regexp="):
+                keep.append(args[i])
+        elif given:
+            keep.append(args[i])
+        else:
+            given = True
+        i += 1
+    return keep
+
+
 def _code_reason(code: str, depth: int, place: _Place) -> str | None:
     """Program text of another language (`python3 -c`, a here-document): the command lines it hands to a shell."""
     if not _RUNS_TEXT.search(code):
@@ -645,9 +700,20 @@ def _outside(path: str, root: str) -> bool:
     return not (p == r or p.startswith(r.rstrip("/") + "/"))
 
 
-def _protected(path: str) -> bool:
-    n = posixpath.normpath(path)
-    return any(n == p or n.startswith(p + "/") for p in PROTECTED_PATHS) or bool(PROTECTED_NAMES.search(n))
+def _protected(path: str, root: str | None = None) -> bool:
+    """A control-plane file: anything under the plane's own locations and, outside the run's workspace, any file named
+    like one of its stores or keys. Inside the workspace `events.db` or `signer.key` is the product's own file."""
+    n = posixpath.normpath(posixpath.join(root, path) if root else path)
+    if any(n == p or n.startswith(p + "/") for p in PROTECTED_PATHS):
+        return True
+    return (root is None or _outside(path, root)) and bool(PROTECTED_NAMES.search(n))
+
+
+def _credential(path: str, root: str | None) -> bool:
+    """A credential location: by folder and name outside the run's workspace, inside it only a credential file itself."""
+    if root is None or path.startswith("~") or "$" in path or _outside(path, root):
+        return bool(CREDENTIAL_PATHS.search(path))
+    return bool(_CREDENTIAL_FILES.search(posixpath.normpath(path)))
 
 
 def _paths(params: Mapping[str, Any]) -> list[str]:
@@ -716,14 +782,20 @@ def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -
             r = _command_reason(c, place=_Place(_root(conf.workspace_root), _root(conf.workspace_root)))
             if r:
                 return r
-        paths = _paths(params)
+        paths, root = _paths(params), _root(conf.workspace_root)
         for p in paths:
-            if _protected(p):
-                return "signer_or_event_log_access"
-        if any(PROTECTED_IN_COMMAND.search(c) for c in cmds):
-            return "signer_or_event_log_access"
-        if any(CREDENTIAL_PATHS.search(x) for x in (*paths, *cmds)):
-            return "credential_path_access"
+            if _protected(p, root):
+                return FloorReason("signer_or_event_log_access", p)
+        named = [_named_paths(c) for c in cmds]
+        for text in named:
+            if m := PROTECTED_IN_COMMAND.search(text):
+                return FloorReason("signer_or_event_log_access", m.group(0))
+        for p in paths:
+            if _credential(p, root):
+                return FloorReason("credential_path_access", p)
+        for text in named:
+            if m := CREDENTIAL_PATHS.search(text):
+                return FloorReason("credential_path_access", m.group(0))
         if "workspace_root" in params:                            # the root comes from trusted run data only
             return "untrusted_workspace_root"
         writes = tool in WRITE_TOOLS or params.get("mode") in ("w", "write", "a", "append")
