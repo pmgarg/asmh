@@ -11,7 +11,8 @@ judging only syntax.
   multi-step edit that is unparseable between steps is accepted. A batch that introduces a lint finding the file did
   not have is refused, the file stays byte-identical, and the agent sees the would-be result and the original.
   Python findings: E999 (syntax, duplicate arguments, indentation errors), F821, F822, F831 (pyflakes), E111
-  (indentation not a multiple of four). Shell: a parseable script becoming unparseable (`bash -n`). JSON: same.
+  (indentation not a multiple of four; by its source line, never its line number, and introduced only when the file
+  has more of them after the change). Shell: a parseable script becoming unparseable (`bash -n`). JSON: same.
 * write: creating or overwriting a file passes the same guard as an edit against the old content.
 * shell: run by the shim (timeouts, output cap, offloading); an empty output gets an explicit message.
 
@@ -118,7 +119,7 @@ def _e111(text: str) -> list[tuple[str, str]]:
     try:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
             if tok.type == tokenize.INDENT and "\t" not in tok.string and len(tok.string) % 4:
-                out.append(("E111", f"line {tok.start[0]}"))
+                out.append(("E111", tok.line.strip()))
     except (tokenize.TokenError, IndentationError, SyntaxError):
         pass
     return out
@@ -176,7 +177,9 @@ def _introduced(path: str, old: str | None, new: str) -> list[tuple[str, str]]:
                 rest.remove(f)
             else:
                 intro.append(f)
-        return intro
+        # CORE2-03: a changed line of a file indented its own way is no new finding; one more of them is
+        rise = sum(c == "E111" for c, _ in ln) - sum(c == "E111" for c, _ in lo or [])
+        return [f for f in intro if f[0] != "E111" or rise > 0]
     if parses(path, old, lang) is True and parses(path, new, lang) is False:
         return [("PARSE", "")]
     return []
