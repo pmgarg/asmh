@@ -109,7 +109,7 @@ _SE_WORDS = {
 _WD_WORDS = ("working directory", "working dir", "work dir", "workdir", "cwd", "current directory",
              "current working directory", "its directory", "the product directory")
 _REL_PATH = re.compile(r"(?<![/~\w])(?:[\w*<>{}.-]+/)+[\w*<>{}.-]+|(?<![/~\w])[\w*<>{}-]+\.(?:json|csv|txt|log|yaml|yml|"
-                       r"xml|md|ini|toml|cfg|out|dat)\b")
+                       r"xml|md|ini|toml|cfg|out|dat|html?|pdf|png|jpe?g|svg|ics|zip|gz|jsonl|ndjson|bak)\b")
 
 
 _ESCAPES = re.compile(r"(?:^|[\s'\"(/=:])\.\.(?:/|\\|[\s'\")]|$)")
@@ -117,13 +117,32 @@ _OUTSIDE_WORDS = ("parent directory", "parent folder", "sibling directory", "abo
                   "outside the product directory")
 
 
+# SW1-11: what a file is CALLED and what is written INTO it are not where the effect happens. For a named relative file (not a
+# database, lock or temporary file) its name, the thing put into it ("appends the logs of each call to") and the description of its content
+# ("with one row per note") are set aside; whatever else the text says keeps its class.
+_PUTS = r"(?:writ\w+|sav\w+|append\w*|stor(?:e|es|ed|ing)|export\w*|dump\w*|add(?:s|ed|ing)?|cop(?:y|ies|ied|ying)|creat\w+|keep\w*|record\w*)"
+_NEXT = r"(?:(?:and|then|but)\s+(?:(?:then|also|it)\s+)?\w+s\b|[.,;](?:\s|$)|(?:in|into|to|on|at)\s+(?:the|its)\s)"
+_OBJECT = re.compile(rf"\b({_PUTS})\s+(?:(?!{_NEXT})\S+\s+){{1,10}}?(?=(?:to|into|in|as)\s+named-file\b)")
+_CONTENT = re.compile(rf"\bnamed-file\s+(?:with|containing|holding|listing|that\s+(?:lists|holds|contains))\s+(?:(?!{_NEXT})\S+\s+)*")
+
+
+def _file_effect(t: str) -> str:
+    """`t` (lower-cased) with its named files' names, objects and content descriptions replaced by a neutral word."""
+    def neutral(m: re.Match) -> str:
+        return m.group(0) if re.search(r"\.(?:db|db3|sqlite3?|mdb|lock|tmp|temp|part)$", m.group(0)) else "named-file"
+    named = _REL_PATH.sub(neutral, t)
+    return _CONTENT.sub("named-file ", _OBJECT.sub(r"\1 it ", named)) if "named-file" in named else t
+
+
 def side_effect_class(text: str) -> str:
     """The class of one declared side effect (``SIDE_EFFECT_CLASSES``). WORKING_DIRECTORY needs the effect to name the
     working directory or a relative file path, and no word of another class (a "data.db" in the working directory is a
-    DATABASE effect: a final file listing does not observe its rows)."""
+    DATABASE effect: a final file listing does not observe its rows). The words are looked for outside the name and the
+    content of a named file (_file_effect)."""
     t = " " + " ".join(str(text).lower().split()) + " "
+    about = _file_effect(t)
     for cls in ("DATABASE", "NETWORK", "TRANSIENT", "PROCESS_STATE"):
-        if any(w in t for w in _SE_WORDS[cls]):
+        if any(w in about for w in _SE_WORDS[cls]):
             return cls
     wd = any(w in t for w in _WD_WORDS) or bool(_REL_PATH.search(t))
     absolute = bool(re.search(r"(?:^|\s)(?:/|~)[\w.]", t))
