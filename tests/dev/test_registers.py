@@ -250,6 +250,15 @@ def _probe_derive_product_verdict():
     return bad
 
 
+def _probe_recurrence():
+    """A replaced obligation's defect is NOT_RECURRED only where the replacement and the replaced obligation both PASS (decision 13)."""
+    from itertools import product
+
+    from asmh.verify.product_validation import _recurrence
+    return [f"{r}/{o} counted as gone" for r, o in product(("PASS", "FAIL", "NOT_RUN"), repeat=2)
+            if (_recurrence({"replacement": r, "original": o}) == "NOT_RECURRED") != (r == o == "PASS")]
+
+
 def _probe_exercised_regressions():
     bad = []
     tk = [{"regression_test": "RT-1", "class": c, "where": "w"} for c in ("JOURNEY_FAILED", "CONTROL_NO_EFFECT", "UNKNOWN_CLASS")]
@@ -967,6 +976,7 @@ PROBES = {
     "verify.journeys:journey_restart_ops": _probe_journey_restart_ops,
     "verify.product_runtime:runtime_verdict": _probe_runtime_verdict,
     "verify.product_runtime:sandbox_isolated": _probe_sandbox_isolated,
+    "verify.product_validation:_recurrence": _probe_recurrence,
     "verify.product_validation:ProductValidationService.validation_ok": _probe_validation_ok_and_apv,
     "verify.product_validation:ProductValidationService.apv_items": _probe_validation_ok_and_apv,
     "verify.manifest:runtime_manifest_current": _probe_runtime_manifest_current,

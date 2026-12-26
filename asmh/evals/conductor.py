@@ -33,7 +33,8 @@ expires and the next round's reaper reclaims it (R14 + T05/T08/T10, the retry po
 ran out before a round and that the round did not reclaim is LOST (an infrastructure failure, never a stall).
 
 When nothing moved and no run is live the conductor classifies why (E09), in this order:
-BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result), INFRASTRUCTURE_FAILURE
+BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result; AWAITING_HUMAN where the owner can
+raise it, CR-0082), INFRASTRUCTURE_FAILURE
 (the launcher raised, a task failed for an infrastructure class, or a run was lost), AWAITING_HUMAN (an open approval of the project
 or a declared human dependency such as the slice's QA manifest: the conductor keeps waiting, within `human_wait_s`
 and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
@@ -58,6 +59,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
+from asmh.evals.open_requests import needless, put_otherwise
 from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation, maintenance_questions
 from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
@@ -765,7 +767,7 @@ class Conductor:
         with self.cp.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
         if any(t.state == "SUSPENDED" and t.data.get("suspension_reason") in BUDGET_REASONS for t in tasks):
-            return "BUDGET_EXHAUSTED"
+            return "AWAITING_HUMAN" if self._budget_needs(self.project_id) else "BUDGET_EXHAUSTED"
         if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
                for e in rec.errors) or any(
                 t.state in TASK_FAILED and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
@@ -781,10 +783,11 @@ class Conductor:
         """What only a person can do now: the project's open approvals and each declared human dependency. A SPEC
         approval held back by the requirement review (never put to anyone until the review allows it) is not a
         person's pending work (checkpoint 23 fix wave Fruntime-02)."""
-        needless = _needless(self.cp, self.project_id)
+        settled = needless(self.cp, self.project_id)
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                 "expires_at": a.get("expires_at")} for a in self.open_approvals()
-               if a["id"] not in needless and not self._held_for_requirement_review(a) and not self._asked_as_question(a)]
+               if a["id"] not in settled and not self._held_for_requirement_review(a)
+               and not put_otherwise(self.cp, self.project_id, a)]
         for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
             try:
                 out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
@@ -811,9 +814,12 @@ class Conductor:
             out["refused constraint"] = req.constraint_needs                # SW3-05
         if callable(getattr(req, "open_questions", None)):
             out["question to the owner"] = lambda pid: [*req.open_questions(pid), *req.denied_questions(pid)]      # RUN-05, V-SEE-03
+            from asmh.req.api import pending_owner_changes
+            out["refused requirement change"] = lambda pid: pending_owner_changes(req, pid)       # CR-0083
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        out["task budget to raise"] = self._budget_needs                    # SW3-12, CR-0082
         if getattr(self.cp, "phase2_research", None) is not None:
             out["research"] = self.cp.phase2_research.human_needs     # C09.15 sources, SR-12 claim checks: a person's, no approval
         pv = (getattr(self.cp, "products", None) or {}).get(self.project_id)
@@ -824,6 +830,8 @@ class Conductor:
             out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation
         if callable(getattr(self.cp, "intent_needs", None)):
             out["unresolved side effect"] = self.cp.intent_needs            # SW3-11
+        if callable(getattr(self.cp, "charge_needs", None)):
+            out["model charge without proof"] = self.cp.charge_needs        # CR-0074
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
@@ -832,6 +840,12 @@ class Conductor:
                            f"wait={d['key']}, escalation={d['escalation']}, reason) or changes the subject"}
                 for d in waits.denied(pid)]
         return out
+
+    def _budget_needs(self, project_id: str) -> list[dict]:
+        """The tasks stopped by their own budget that the owner can raise on this plane; none where no signed operation is taken."""
+        if getattr(self.cp, "owner_operations", None) is None:
+            return []
+        return self.cp.budget_raises.needs(project_id)
 
     def _seq(self) -> int:
         with self.cp.store.read() as u:
@@ -1042,11 +1056,6 @@ class Conductor:
             q = u.projections.get("requirement", str(subj.get("id")))
         ptr = thaw(q.data).get("quality_review") if q is not None else None
         return f":{record_digest(ptr)}" if ptr else ""
-
-    def _asked_as_question(self, a: Mapping[str, Any]) -> bool:
-        """V-SEE-03: an approval that belongs to an agent's question, which `open_questions` names already."""
-        told = getattr(getattr(self.cp, "requirements", None), "asked_as_question", None)
-        return callable(told) and told(a)
 
     def _held_for_requirement_review(self, a: Mapping[str, Any]) -> bool:
         """A SPEC approval of a requirement whose independent requirement-quality review (C06.7) does not allow it
@@ -1294,7 +1303,7 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
         systems = sorted((thaw(x.data) for x in mine("record:system_verification")),
                          key=lambda d: str(d.get("verified_at")))
         tickets = [thaw(x.data) for x in mine("record:defect_ticket")]
-        upkeep = maintenance_questions(ReadView(u), pid) | _needless(cp, pid)
+        upkeep = maintenance_questions(ReadView(u), pid) | needless(cp, pid)
         sessions = [d.get("record") or {} for d in sorted(
             (thaw(x.data) for x in mine("record:product_validation_session")), key=lambda d: d.get("order") or 0)]
     out = dict.fromkeys(COMPLETION_FACTS, "")
@@ -1339,12 +1348,6 @@ def completion_facts(cp: Any, project_id: str) -> dict[str, str]:
     if waiting:
         out["no_open_approvals"] = f"open approvals {waiting}"
     return out
-
-
-def _needless(cp: Any, project_id: str) -> set[str]:
-    """The open escalations nothing waits for any more (asmh.sched.lapsed): no person's pending work."""
-    told = getattr(getattr(cp, "lapsed_questions", None), "needless", None)
-    return told(project_id) if callable(told) else set()
 
 
 TASK_ENDED = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})

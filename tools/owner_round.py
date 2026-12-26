@@ -42,6 +42,7 @@ SETTLE_S = 10.0
 QUESTION = "owner-question"             # an agent's blocking question (RUN-05): answered with one signed owner operation
 CHARGE = "unclear-charge"               # a model call whose cost is not known (CR-0074): accepted at its maximum with one signed owner operation
 ADMISSION = "data-admission"            # the data the project may use (CR-0029), before the run's first model call
+BUDGET = "task-budget"                  # a task its own budget stopped (CR-0082): goes on with the new amounts of one signed owner operation
 TICKET = "defect-ticket"                # a defect that did not come back (VER-04): closed with one signed owner operation
 
 
@@ -109,7 +110,8 @@ def _questions(state: Path) -> dict[str, dict]:
         doc = _read(f)
         for kind, about, q in [(QUESTION, q["consultation"], q) for q in doc["questions"]] + [
                 (TICKET, f"{t['ticket']}/{t['session']}", t) for t in doc.get("tickets") or ()] + [
-                (CHARGE, str(c["usage_record"]), c) for c in doc.get("charges") or ()]:
+                (CHARGE, str(c["usage_record"]), c) for c in doc.get("charges") or ()] + [
+                (BUDGET, f"{b['task']}/{b['digest']}", b) for b in doc.get("budgets") or ()]:
             answer = f.with_name(f"answer-{hashlib.sha256(about.encode()).hexdigest()[:12]}.json")
             if not answer.exists():
                 out[f"{kind}/{doc['project']}/{about}"] = {
@@ -274,16 +276,54 @@ def _question_argv(q: dict, ask) -> list[str]:
             "--ref", f"the owner's signing round, question of task {q['task']}"]
 
 
+_ORIGINAL = {"PASS": "it passes on the new build too.",
+             "FAIL": "IT STILL FAILS on the new build. Close the ticket only if the replaced check itself was wrong; otherwise the defect is still there.",
+             "NOT_RUN": "it could not be run on the new build, so nothing shows that the defect is gone."}
+
+
 def _ticket_argv(t: dict, ask) -> list[str]:
     """The owner operation that closes one defect ticket, with the owner's reason. Not closing it: Ctrl-D leaves it open."""
-    text = (f"\nA check of the product failed earlier and did not fail again in the later passing session of the same version:\n"
-            f"  defect: {t['class']} at {t.get('where')}\n  ticket: {t['ticket']}\n  passing session: {t['session']}\n"
-            "Closing it says that this was no defect of the product. To leave it open press Ctrl-D.\n")
+    r = t.get("replacement")
+    text = ("\nA check of the product failed earlier and did not fail again in the later passing session of the same version:\n" if r is None else
+            "\nA check of the product failed earlier. QA replaced this check, and the replacement passes on a later build:\n")
+    text += f"  defect: {t['class']} at {t.get('where')}\n  ticket: {t['ticket']}\n  passing session: {t['session']}\n"
+    if r is not None:
+        text += (f"  replaced by: {', '.join(map(str, r.get('by') or ())) or '?'}\n  QA's reason: {r.get('reason')}\n"
+                 f"  the replaced check itself: {_ORIGINAL.get(str(r.get('original')), 'nobody knows how it does on the new build.')}\n")
+    text += "Closing it says that this was no defect of the product. To leave it open press Ctrl-D.\n"
     note = ""
     while (a := ask(f"{note}{text}Type CLOSE and why, on the same line ")).partition(" ")[0].upper() != "CLOSE" or not a.partition(" ")[2].strip():
         note = _not_taken(a, ("CLOSE",))
     return ["owner-operation", "--capability", "DEFECT_TICKET", "--operation", "close", "--project", t["project"], "--target", f"ticket={t['ticket']}",
             "--target", f"session={t['session']}", "--target", f"reason={a.partition(' ')[2].strip()}", "--ref", "the owner's signing round, defect ticket"]
+
+
+_AMOUNTS = {"cost_usd": "USD", "tokens": "tokens", "wall_seconds": "seconds"}
+
+
+def _budget_argv(b: dict, ask) -> list[str]:
+    """The owner operation that raises one stopped task's budget: the new whole amounts, within what the project has left."""
+    def number(text: str) -> float | None:
+        try:
+            v = float(text)
+        except ValueError:
+            return None
+        return v if v == v and abs(v) != float("inf") else None
+    ask_for = {k: (v, b["project_has_left"].get(k)) for k, v in b["at_least"].items()}
+    print(f"\nA task stopped because its own budget is used up:\n  task: {b['task']}\n"
+          + "".join(f"  {_AMOUNTS.get(k, k)}: {b['budget'].get(k)} now, at least {low} to go on, the project has {left} left\n" for k, (low, left) in ask_for.items())
+          + "The project's budget does not change. To leave the task stopped press Ctrl-D.", file=sys.stderr)
+    target = []
+    for k, (low, left) in ask_for.items():
+        note = ""
+        while (v := number(a := ask(f"{note}Type the task's new budget in {_AMOUNTS.get(k, k)} ").strip())) is None or not low <= v <= left \
+                or k != "cost_usd" and v != int(v):
+            note = f"\n>>> Not taken: type a number from {low} to {left}.\n" if a else ""
+        target += ["--target", f"{k}={a if k == 'cost_usd' else int(v)}"]
+    while not (why := ask("Type why, on one line ").strip()):
+        pass
+    return ["owner-operation", "--capability", "TASK_BUDGET", "--operation", "raise", "--project", b["project"], "--target", f"task={b['task']}",
+            "--target", f"digest={b['digest']}", *target, "--target", f"reason={why}", "--ref", "the owner's signing round, task budget"]
 
 
 def _charge_argv(c: dict, ask) -> list[str]:
@@ -360,6 +400,8 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
         argv = _ticket_argv(item["packet"], ask)
     elif kind == CHARGE:
         argv = _charge_argv(item["packet"], ask)
+    elif kind == BUDGET:
+        argv = _budget_argv(item["packet"], ask)
     elif kind in OWNER_KINDS:
         (work / "request.json").write_text(json.dumps(item["request"]), encoding="utf-8")
         argv = ["sign-offline", "--request", str(work / "request.json"), "--expect-digest", item["request_digest"]]

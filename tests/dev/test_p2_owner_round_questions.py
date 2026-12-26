@@ -20,6 +20,7 @@ from asmh.sched.api import OwnerOperations
 from tests.dev.k5_fixtures import typed_phrase
 from tests.dev.owner_signing import owner_key, owner_register
 from tests.dev.test_cp27_phase1_data_admission import _world
+from tests.dev.test_cp33_h2_budget_raise import World
 from tests.dev.test_ir2_run05_owner_answers import KEY, Asked
 from tests.dev.test_p2_real_trial_people import ROOT
 from tests.dev.test_req_proposals import OWNER, p, store  # noqa: F401 (fixtures)
@@ -201,3 +202,39 @@ def test_the_owner_accepts_an_unclear_charge_and_its_amount_stays(tmp_path, monk
     assert (body["capability"], body["operation"], body["projects"]) == ("USAGE_RESOLUTION", "accept", ["prj_1"]), body
     assert body["target"] == {"usage_record": "usg_1", "digest": CHARGE["digest"], "reason": "the invoice shows no second call"}, body
     assert O.pending(tmp_path / "state", tmp_path / "reviews") == {}
+
+
+# ------------------------------------------------------------------------------------- a task its own budget stopped (CR-0082)
+def test_a_budget_stop_is_one_item_and_its_new_amount_lets_the_task_go_on(tmp_path, monkeypatch):
+    (tmp_path / "w").mkdir()
+    w = World(tmp_path / "w")
+    w.cp.owner_operations = OwnerOperations(w.cp, tmp_path / "state/owner-operations", trust_of=lambda: owner_register(KEY[0], owner_key()[0]),
+                                            clock=lambda: datetime.now(timezone.utc))
+    w.stop()
+    port = _Port(SimpleNamespace(p=w.p), tmp_path)
+    w.cp.owner_operations.step(w.p.prj)
+    port.turn()
+    assert _offered(tmp_path) == ["task-budget"]                     # not the escalation too: approving that resumes nothing
+    (need,) = w.cp.budget_raises.needs(w.p.prj)
+    new = int(need["at_least"]["tokens"]) + 1000
+    _, said, signed, out = _round(tmp_path, monkeypatch, "5", "many", str(new), "", "one more try")
+    assert out["delivered"] == signed["signed"] and "Not taken: type a number from" in "\n".join(said), (signed, out)
+    (line,) = w.cp.owner_operations.step(w.p.prj)
+    assert ": applied (" in line, line
+    assert w.data()["budget"]["tokens"] == new and w.data()["budget_raises"][0]["reason"] == "one more try"
+    w.cp.triggers.advance(w.p.prj)
+    port.turn()
+    assert w.p.state("task", w.task) != "SUSPENDED" and _offered(tmp_path) == []
+
+
+@pytest.mark.parametrize("original, says", [("FAIL", "IT STILL FAILS on the new build"), ("PASS", "passes on the new build too"),
+                                            ("NOT_RUN", "nothing shows that the defect is gone")])
+def test_a_ticket_of_a_replaced_check_says_how_the_replaced_check_does_now(tmp_path, monkeypatch, original, says):
+    d = tmp_path / "state/owner-operations/prj_1"
+    d.mkdir(parents=True)
+    ticket = {"ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1",
+              "replacement": {"by": ["C1b"], "reason": "the check asked for a wrong total", "replacement": "PASS", "original": original}}
+    (d / "questions.json").write_text(json.dumps({"project": "prj_1", "questions": [], "tickets": [ticket]}))
+    _, said, signed, out = _round(tmp_path, monkeypatch, "CLOSE the total was wrong")
+    shown = "\n".join(said)
+    assert out["delivered"] == signed["signed"] and says in shown and "the check asked for a wrong total" in shown and "C1b" in shown

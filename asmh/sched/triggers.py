@@ -109,8 +109,10 @@ class TriggerRouter:
 
 
 def _changed_since(u: Any, project: Any, reqs: list) -> bool:
-    """A requirement was superseded or withdrawn after the project last left REQUIREMENTS (the event log decides)."""
-    changed = [r for r in reqs if r.state in CHANGED]
+    """An approved requirement was superseded or withdrawn after the project last left REQUIREMENTS (the event log decides). A
+    draft withdrawn before anybody approved it changed nothing the work rests on."""
+    changed = [r for r in reqs if r.state in CHANGED and any(e.transition_id in ("Q02", "Q06")
+                                                             for e in u.events.of_subject("requirement", r.entity_id))]
     if not changed:
         return False
     left = max((e.seq for e in u.events.of_subject("project", project.entity_id)

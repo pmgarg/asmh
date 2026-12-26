@@ -19,7 +19,7 @@ record, an open or recovered reservation, an uncertain (MAXIMUM-basis) or overru
 recorded, a superseded protocol, a draft.3 record (migrated as settlement.basis UNRECORDED, never qualified) or a call
 the producer could not record (`record:usage_gap`) is reported (`ok` False) and blocks paid-run authorization
 (`paid_accounting_problems`, checked by ControlPlane.model_gateway_for) until resolved by the owner (CR-0074: a signed
-USAGE_RESOLUTION for an uncertain charge; the first LOST_ANSWERS lost answers do not block). Every reader
+USAGE_RESOLUTION for an uncertain charge; no such charge is tolerated without it). Every reader
 also checks CR-0028 rule 2 (checkpoint 27 cold review 2): the record's pinned `settlement.pricing.profile_ref` resolves
 in the plane's model-profile store (C05.2, the `profiles=` argument; ControlPlane.model_profiles) to the profile whose
 digest is `profile_digest` and whose pricing of the tokens is `estimated_cost_usd`; a record whose profile cannot be
@@ -56,13 +56,9 @@ EXACT_USD = 1e-9
 UNRECORDED = "UNRECORDED"
 GAP_RECORD = "usage_gap"                  # a reserved call the producer could not record, and why (write-once)
 SETTLEMENT_RECORD = "usage_settlement"    # the pre-CR interim's side record (legacy; no longer written)
-# CR-0074 (review finding RUN-10): a call whose answer was LOST (the connection broke, or an error came instead of the rest) is
-# booked and reconciled at its maximum, so it can hide no spend. LOST_ANSWERS of them on a plane do not stop its next paid
-# run; one more does, until the owner resolves each with a signed USAGE_RESOLUTION (asmh.sched.owner_operations). An answer
-# that arrived and cannot be measured (INCOMPLETE, INVALID, UNSUPPORTED) can come back with every call: it blocks at once, as
-# before. Every report keeps naming them all.
-LOST = ("TRANSPORT_ERROR", "ERROR")
-LOST_ANSWERS = 2
+# CR-0074 (owner decision 15, 2026-12-26): a call no complete usage proves (a lost answer, or one that cannot be measured) stays booked at
+# its maximum and stops every further paid call and run of the plane until the owner resolves it with a signed USAGE_RESOLUTION
+# (asmh.sched.owner_operations). None is tolerated without it.
 UNCERTAIN = "settled at the reserved MAXIMUM or unmeasured"
 RESOLUTION = "USAGE_RESOLUTION"
 TERMINAL_RUN_STATES = ("REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED")
@@ -751,15 +747,18 @@ def owner_resolved(view: Any) -> set[str]:
             if p.entity_id in signed and record_digest(_body(p)) == signed[p.entity_id]}
 
 
-def _accepted(view: Any) -> set[str]:
-    """The usage records whose uncertain charge does not stop a paid run (CR-0074): resolved by the owner, and the plane's first
-    LOST_ANSWERS lost answers."""
-    out, lost = owner_resolved(view), []
+def uncertain_charges(view: Any) -> list[dict[str, Any]]:
+    """The charges booked at their maximum that the owner has not resolved: while there is one, no paid call or run is authorized.
+    Each with what the owner's USAGE_RESOLUTION names (the record and its digest) and what he needs to judge it."""
+    done, out = owner_resolved(view), []
     for p in view.projections(f"record:{USAGE_RECORD}"):
         st = p.data.get("settlement") or {}
-        if p.entity_id not in out and st.get("basis") == "MAXIMUM" and st.get("usage_status") in LOST:
-            lost.append(p.entity_id)
-    return out | set(lost if len(lost) <= LOST_ANSWERS else ())
+        if st.get("basis") == "MAXIMUM" and p.entity_id not in done:
+            out.append({"usage_record": p.entity_id, "digest": record_digest(_body(p)), "project": p.data.get("project_id"),
+                        "call": p.data.get("call_id"), "run": p.data.get("run_id"), "reserved_usd": st.get("reserved_usd"),
+                        "charged_usd": st.get("charged_usd"),
+                        "problem": st.get("usage_status")})
+    return out
 
 
 def settlement_problems(view: Any, run_id: str, *, profiles: Any = None, accepted: Iterable[str] = ()) -> list[str]:
@@ -812,10 +811,10 @@ def paid_accounting_problems(view: Any, *, profiles: Any = None) -> list[str]:
     paid gateway while this is not empty; CR-0028 C17.4): every usage record on the plane that is rewritten, misbound,
     not a valid draft.4 record or not a clean settlement (UNRECORDED, uncertain, overrun, aggregate not recorded,
     superseded protocol), every usage gap, and every ENDED run whose calls do not reconcile exactly
-    (settlement_problems; a run still in flight is checked record by record). CR-0074: an uncertain charge the owner resolved, and
-    the plane's first LOST_ANSWERS lost answers, stay booked at their maximum and block nothing."""
+    (settlement_problems; a run still in flight is checked record by record). CR-0074: an uncertain charge the owner resolved
+    stays booked at its maximum and blocks nothing."""
     out: list[str] = []
-    accepted = _accepted(view)
+    accepted = owner_resolved(view)
     runs: set[str] = set()
     for p in view.projections(f"record:{USAGE_RECORD}"):
         _, _, probs = _load(p, profiles)

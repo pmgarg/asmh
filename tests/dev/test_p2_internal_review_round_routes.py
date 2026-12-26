@@ -36,9 +36,11 @@ NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-cat
          "REQUIREMENT_REVIEW_REVOKED": "ENDS", "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS",
          "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",
          "REFUSED_CONSTRAINT": "ENDS", "INTENT_MISMATCH": "API",
-         "OWNER_QUESTION": "owner-question", "DEFECT_TICKET": "defect-ticket",
+         "OWNER_QUESTION": "owner-question", "DEFECT_TICKET": "defect-ticket", "UNCERTAIN_CHARGE": "unclear-charge",
+         "TASK_BUDGET": "task-budget", "OWNER_CHANGE_REFUSED": "API",
          "QA_SIGNER_REGISTER": "NETWORK"}                # nobody's work: the run goes on when the register can be read again
-SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operation"}          # the command of the CLI that signs it, where its name differs
+SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operation", "unclear-charge": "owner-operation",
+             "task-budget": "owner-operation"}          # the command of the CLI that signs it, where its name differs
 # approvals that have a channel of their own
 OWN_CHANNEL = {("REVIEW", "judged_review"): "source-review", ("REVIEW", "requirement_review"): "requirement-review"}
 # who may be asked by an approval: a role with a key, or one nobody holds a key for (named at once: P2C-05)

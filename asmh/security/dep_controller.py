@@ -390,7 +390,7 @@ class DependencyController:
                             view: Mapping[str, Any]) -> tuple[str | None, str]:
         """(granted id or None, pending/new request id). `view` is what `view_digest` names."""
         binds = {"policy_bundle_digest": decision["bundle"]["digest"]}
-        from asmh.policy.api import binds_digest
+        from asmh.policy.api import asker, binds_digest
         gid = self.approvals.find_grant(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
                                         binds_digest(binds))
         if gid:
@@ -398,6 +398,9 @@ class DependencyController:
         # cp22 Fpolicy-02: a review asked under a superseded bundle is STALE, never "waiting" or a refusal now
         prior = self.approvals.scope_outcome(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
                                              binds_digest(binds))
+        who, author = asker(subject), str(subject.get("principal") or "unknown")
+        if prior and prior[1] == "EXPIRED" and self.approvals.may_ask_again(prior[0], who):   # CR-0081
+            return None, self.approvals.ask_again(prior[0], asked_for=who, requested_by=dict(CONTROLLER_ACTOR), authors=[author])
         if prior and prior[1] in ("DENIED", "EXPIRED"):
             raise InstallRefused(f"the review of this exact dependency view was {prior[1].lower()} "
                                  "(expiry counts as deny)")
@@ -407,7 +410,7 @@ class DependencyController:
             project_id=self.project_id, kind="ASK", required_role=self.review_role,
             scope={"action": ADMIT_SCOPE[0], "target": ADMIT_SCOPE[1], "params_digest": view_digest},
             binds=binds, subject=("policy_scope", view_digest), requested_by=dict(CONTROLLER_ACTOR),
-            authors=[str(subject.get("principal") or "unknown")], expires_in_s=86400)
+            authors=[author], expires_in_s=86400, asked_for=who)
         return None, rid
 
     # ---- the two entry points

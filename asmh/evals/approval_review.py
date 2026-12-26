@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
+from asmh.evals.open_requests import needless, put_otherwise
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
@@ -55,7 +56,8 @@ STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligat
 SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
                            "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP", "OWNER_DENIED_QUESTION",      # the last two: the owner's no was the answer
                            "REFUSED_CONSTRAINT"})                                    # SW3-05: no agent writes requirements any more
-STATED_BY_API = frozenset({"INTENT_MISMATCH"})                  # SW3-11: the owner states it through K4 or the CLI, in their own session
+# no item of the signing round: the owner states it through K4 or the CLI (SW3-11), or signs an operation of its own (CR-0083)
+STATED_BY_API = frozenset({"INTENT_MISMATCH", "OWNER_CHANGE_REFUSED"})
 EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
            "budget, a suspended one is resumed; DENY leaves it stopped",
            ("ESCALATION", "persistent_wait"): "when the reason says what GRANT and DENY do, APPROVE is GRANT; else "
@@ -270,7 +272,7 @@ class RunnerApprovalReviewer:
         if item.get("kind") in SCOPE_CHANGES:
             return f"{item['kind']}: {item.get('action')}. No signature answers this: the project's requirements or its review have to change"
         if item.get("kind") in STATED_BY_API:
-            return f"{item['kind']}: {item.get('action')}. No signed file answers this; the run is resumed after it"
+            return f"{item['kind']}: {item.get('action')}. The signing round has no item for this; the run is resumed after it"
         return next((w["sign"] for w in self.waiting() if w["approval"] == item.get("approval") and not w["signer_roles"]), "")
 
     @staticmethod
@@ -296,10 +298,8 @@ class RunnerApprovalReviewer:
         return None                                             # applied there, with the signed item, not by the conductor
 
     def _not_a_packet(self, a: Mapping[str, Any]) -> bool:
-        """V-SEE-03: the round puts it as a question with its options, or its task does not wait for an answer any more."""
-        told = getattr(getattr(self.p.cp, "requirements", None), "asked_as_question", None)
-        needless = getattr(getattr(self.p.cp, "lapsed_questions", None), "needless", None)
-        return callable(told) and told(a) or callable(needless) and a["id"] in needless(str(a.get("project_id")))
+        pid = str(a.get("project_id"))
+        return put_otherwise(self.p.cp, pid, a) or a["id"] in needless(self.p.cp, pid)
 
     def _withdraw_packets(self, project_id: str) -> None:
         """V-SEE-03: a packet nobody has answered, whose approval or question is not open any more (decided elsewhere, run out, the

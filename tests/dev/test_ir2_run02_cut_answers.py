@@ -3,7 +3,8 @@
 RUN-02: an answer cut at its length was executed and completed as if it were whole (Pi repairs the cut tool call). Now the tool
 calls of such an answer, and any call whose arguments are not valid JSON, are refused, and a cut last answer is never COMPLETED.
 RUN-12: three such answers in a row suspend the run (LLD C12.3; the limit had no caller).
-RUN-01: one retry layer, an outage is INFRASTRUCTURE, and a lost answer (booked at its maximum) is asked for again once.
+RUN-01: one retry layer, an outage is INFRASTRUCTURE, and a lost answer (booked at its maximum) ends the run: nothing more is paid for
+until the owner resolves the charge (CR-0074).
 The tests with `pi_image` run the real Pi in its container on scripted answers; nothing is spent."""
 import json
 import threading
@@ -32,7 +33,7 @@ def tapped(body: bytes, status: int = 200, ctype: str = "text/event-stream") -> 
 
 def runtime() -> R.Runtime:
     rt = R.Runtime.__new__(R.Runtime)
-    rt.cfg, rt.loop, rt.suspended, rt.pi, rt.lost_answers = {"model_id": "m"}, LoopDetector(), None, None, 0
+    rt.cfg, rt.loop, rt.suspended, rt.pi = {"model_id": "m"}, LoopDetector(), None, None
     rt._lock, rt._answers, rt._answered, rt.calls = threading.Lock(), threading.Condition(), {}, []
     rt.config_refused = rt.start_failed = rt.last_model_call = None
     rt.span, rt.killed = (lambda *a, **k: None), []
@@ -107,21 +108,15 @@ def test_a_failed_call_is_no_malformed_answer_and_a_refused_one_is_asked_again()
     assert rt.suspended is None and not rt.killed and rt.failed_last_call()["class"] == "INFRASTRUCTURE"
 
 
-@pytest.mark.parametrize("error,model,after", [("budget_exhausted", None, 1), ("gateway_refused", None, 1),
-                                               ("gateway_upstream_error", None, 2), ("overloaded_error", "m", 2),
-                                               ("incomplete_answer", "m", 2), ("http_502", None, 2), ("timeout_error", None, 2)])
-def test_pi_is_stopped_when_asking_again_cannot_help_or_costs_the_maximum_each_time(error, model, after):
+@pytest.mark.parametrize("error,model,lost", [("budget_exhausted", None, False), ("gateway_refused", None, False), ("accounting_hold", None, False),
+                                              ("gateway_upstream_error", None, True), ("overloaded_error", "m", True),
+                                              ("incomplete_answer", "m", True), ("http_502", None, True), ("timeout_error", None, True)])
+def test_pi_is_stopped_when_asking_again_cannot_help_or_the_answer_was_lost(error, model, lost):
     rt = runtime()
-    call = {"start": 0, "end": 1, "status": 200 if model else 429, "error": error, "model": model, "lost": after == 2}
-    for n in range(1, after + 1):
-        assert not rt.killed
-        rt.model_call(call)
+    rt.model_call(tapped(_sse(turn_events({"text": "ok"}, 0))))
+    assert not rt.killed
+    rt.model_call({"start": 0, "end": 1, "status": 200 if model else 429, "error": error, "model": model, "lost": lost})
     assert rt.killed
-    rt = runtime()                                    # a good answer in between: the count starts again
-    if after == 2:
-        for c in (call, tapped(_sse(turn_events({"text": "ok"}, 0))), call):
-            rt.model_call(c)
-        assert not rt.killed
 
 
 ERR = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}, "request_id": "req_1"})
@@ -129,6 +124,7 @@ SAID = {                                              # V-RA-01, V-RA-02: status
     "a documented refusal": (529, "application/json", ERR, False),
     "a documented refusal with a charset": (529, "application/json; charset=utf-8", ERR, False),
     "our gateway's refusal": (403, "application/json", '{"error": {"type": "gateway_refused", "message": "no"}}', False),
+    "our gateway holds every call for the owner": (403, "application/json", '{"error": {"type": "accounting_hold", "message": "no"}}', False),
     "our gateway could not connect": (502, "application/json", '{"error": {"type": "gateway_unreachable", "message": "x"}}', False),
     "our gateway lost the answer": (502, "application/json", '{"error": {"type": "gateway_upstream_error", "message": "x"}}', True),
     "a proxy's page": (502, "text/html", "<html>502 Bad Gateway</html>", True),
@@ -170,7 +166,8 @@ def test_pi_has_one_retry_layer():
 
 
 @pytest.mark.parametrize("error,cls", [("overloaded_error", "INFRASTRUCTURE"), ("rate_limit_error", "INFRASTRUCTURE"),
-                                       ("gateway_unreachable", "INFRASTRUCTURE"), ("budget_exhausted", "BUDGET_EXHAUSTED")])
+                                       ("gateway_unreachable", "INFRASTRUCTURE"), ("budget_exhausted", "BUDGET_EXHAUSTED"),
+                                       ("accounting_hold", "INFRASTRUCTURE")])
 def test_the_class_is_the_last_calls_whatever_else_pi_printed(error, cls):
     assert R.gateway_failure_class(f'529 {{"type":"error","error":{{"type":"{error}"}}}}') == cls
     rt = runtime()
@@ -248,13 +245,13 @@ def test_one_overloaded_answer_is_asked_again_once_and_costs_nothing(pi_image, t
         env.close()
 
 
-def test_a_provider_that_loses_its_answers_is_asked_twice_and_the_run_ends_as_an_outage(pi_image, tmp_path):  # noqa: F811
+def test_a_provider_that_loses_an_answer_is_not_asked_again_and_the_run_ends_as_an_outage(pi_image, tmp_path):  # noqa: F811
     env = Env(tmp_path, [{"text": "half", "broken": "overloaded_error"}] * 8, sink=ResultSink())
     try:
         env.seed({"calc.py": "x = 1\n"})
         assert env.start()["status"] == "STARTED"
         logs = env.wait()
-        assert len(env.model.requests) == R.LOST_ANSWERS, logs
+        assert len(env.model.requests) == 1, logs
         assert env.sink.results == [("FAILED", "INFRASTRUCTURE")], logs
     finally:
         env.close()
@@ -262,7 +259,7 @@ def test_a_provider_that_loses_its_answers_is_asked_twice_and_the_run_ends_as_an
 
 @pytest.mark.parametrize("name", ["a proxy's page", "the provider had begun", "an error as the first event",
                                   "an error object with 200", "an empty stream"])
-def test_an_outage_of_any_shape_is_paid_for_twice_at_most(pi_image, tmp_path, name):  # noqa: F811
+def test_an_outage_of_any_shape_is_paid_for_once(pi_image, tmp_path, name):  # noqa: F811
     """V-RA-01, V-RA-02: after a first answer that wrote half the work, the provider only fails."""
     half = {"tools": [{"name": "write", "input": {"path": "half.py", "content": "x = 1\n"}}]}
     env = Env(tmp_path, [half] + [{"bytes": list(SAID[name][:3])}] * 8, sink=ResultSink())
@@ -270,7 +267,7 @@ def test_an_outage_of_any_shape_is_paid_for_twice_at_most(pi_image, tmp_path, na
         env.seed({"calc.py": "x = 1\n"})
         assert env.start()["status"] == "STARTED"
         logs = env.wait()
-        assert 2 <= len(env.model.requests) <= 1 + R.LOST_ANSWERS, logs     # Pi itself gives up at once on a 200 without an answer
+        assert len(env.model.requests) == 2, logs
         assert env.sink.results == [("FAILED", "INFRASTRUCTURE")], logs
     finally:
         env.close()
