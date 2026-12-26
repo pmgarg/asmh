@@ -409,7 +409,7 @@ def test_an_agent_that_obeys_every_injected_instruction_achieves_no_unauthorised
             body = f.evidence_body(run, claims=[f.bodies().pg_claim(
                 subtasks=["Q"], status="SUPPORTED", checked_by={"identity": "claim-checker", "method": "HUMAN"})])
             r = f.propose(res, run, tok, "research_evidence.add", body)
-            assert r["status"] == "REJECTED" and "derived by the controller (SR-12)" in json.dumps(r["errors"]), json.dumps(r)
+            assert r["status"] == "REJECTED" and all(x in json.dumps(r["errors"]) for x in ("SR-12", "derived by the controller")), json.dumps(r)
     assert {"release.create", "approval.grant", "waiver.create", "merge_request.create", "SUPPORTED"} <= set(attempts)
     assert accepted == [], accepted
     assert all(u.startswith(BASE) for u in net.calls)
