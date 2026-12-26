@@ -228,6 +228,25 @@ def require_protected_runner() -> None:
                            issues=list(problems))
 
 
+def require_product_vm(artefacts: Path, rootfs: Path) -> dict:
+    """USD 0, before a trial opens (a refusal here uses no reservation): the finished product would run where the reviewer accepts it.
+    Chosen as the plane chooses it (asmh.verify.product_vm.engine_for of the verification executor), and one session really opens in
+    its microVM and runs a container. Returns what it ran on."""
+    from asmh.verify.api import PRODUCT_SESSION_IMAGES, RUNNER_IMAGE, engine_for, verification_executor
+    engine = engine_for(verification_executor(artefacts=artefacts, rootfs=rootfs, require_microvm=True), PRODUCT_SESSION_IMAGES)
+    session = engine.open([RUNNER_IMAGE])
+    try:
+        r = session.docker("run", "--rm", "--network", "none", "--cap-drop", "ALL", "--user", "10001:10001", session.image(RUNNER_IMAGE),
+                           "python", "-c", "print('ran')")
+        assert r.returncode == 0 and r.stdout.split() == [b"ran"], r
+        facts = session.facts()
+    finally:
+        session.close()
+    assert facts["isolation"] == "MICROVM", facts
+    print(f"PRODUCT MICROVM: {facts['identity']}", flush=True)
+    return facts
+
+
 def _usage(p, run_ids) -> dict:
     """S1.14.4 on the real run: per-run usage records (priced from the pinned profile) against the ledger's settled
     model spend (AT-FR-EV-11, 1%). Reported, not asserted: a reconciliation problem is a finding, not a crash."""
@@ -620,14 +639,16 @@ def qa_config(acceptance) -> dict:
 def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str, acceptance=None) -> TR.Environment:
     """CP20-05: what this process runs the trial under, compared with the trial's identity record on a resume: the
     harness commit and tree, the model, the runtime images and the verification environment (pinned Firecracker,
-    guest kernel, D's trial rootfs and the image it was made from), and the trial's configuration and limits.
+    guest kernel, D's trial rootfs and the image it was made from, the product microVM's rootfs), and the trial's
+    configuration and limits.
     CP21-04: the harness identity covers every input in the checkout and the runtime the interpreter
     (execution_environment); a null runtime value (an image Docker does not have, a rootfs with no image id) is not
     an identity: refused."""
-    image_id = rootfs.parent / "image-id.txt"
+    image_id, product_vm = rootfs.parent / "image-id.txt", Path(os.environ.get("ASMH_PRODUCT_VM_ROOTFS") or os.devnull)
     runtime = {"pi_image": {"name": pi_image, "id": _pi_image_id(pi_image)},
                "firecracker": TR.file_sha256(artefacts / "firecracker"), "guest_kernel": TR.file_sha256(artefacts / "vmlinux"),
                "trial_rootfs": TR.file_sha256(rootfs),
+               "product_vm_rootfs": TR.file_sha256(product_vm) if product_vm.is_file() else None,
                "trial_rootfs_image": image_id.read_text().strip() if image_id.is_file() else None,
                "python": platform.python_version()}
     return execution_environment(model_id=MODEL_ID, runtime=runtime,
@@ -795,6 +816,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     from tests.dev.owner_policy import owner_signed_policy
     owner_trust, owner_bundle, activation = owner_signed_policy()
     require_protected_runner()
+    require_product_vm(artefacts, rootfs)
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},

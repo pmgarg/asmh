@@ -142,7 +142,7 @@ def rt(runtime):
 def _env(rt, extra: dict | None = None) -> dict:
     drop = {"PYTHONPATH", "VIRTUAL_ENV", "ASMH_LEDGER_RUN", "ASMH_DEV_KEY_ROOT", "PYTHONPYCACHEPREFIX", *LOADER_ENV}
     env = {k: v for k, v in os.environ.items() if k not in drop}
-    env.update(ASMH_RUN_STATE_ROOT=str(rt.base / "rs"))     # the runner key: this test's (runner_key_file)
+    env.update(ASMH_PRODUCT_VM_ROOTFS=str(rt.art / "rootfs.ext4"), ASMH_RUN_STATE_ROOT=str(rt.base / "rs"))     # the runner key: this test's (runner_key_file)
     env.update(extra or {})
     return env
 

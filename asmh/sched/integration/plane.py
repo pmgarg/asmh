@@ -29,6 +29,7 @@ from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_versions)
+from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -130,6 +131,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
+    # a product session runs where the verifier does: with the microVM executor in a microVM of its own, and never elsewhere
+    runs_on = PlaneEngine(executor, lambda: [
+        *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})])
     env = EnvironmentCurrency(cp.engine, project_id, executor, lockfile=dependency_lockfile,
                               config_of=verification_config_of, harness_version=harness_version, clock=cp.clock.iso,
                               **({"ttl_s": environment_ttl_s} if environment_ttl_s is not None else {}))
@@ -191,7 +195,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                            workdir=work / "product", qa_signers=qa_signers,
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
                            publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
-                           dependencies=dependencies)                    # B section 9: PV installs admitted deps too
+                           dependencies=dependencies,                    # B section 9: PV installs admitted deps too
+                           runs_on=runs_on)
     system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
     plane.product = pv
     # the product-validation suite is in force only in its own environment (B's suite_environments): P12 and the merge

@@ -484,9 +484,11 @@ def test_declared_dependency_without_environment_service_is_unverifiable(tmp_pat
 def test_product_sandbox_has_no_route_to_the_signing_service(tmp_path):
     """FR-VR-39: a stand-in signing service on the host's Docker network is reachable from an ordinary container (positive control)
     and unreachable from inside the product sandbox."""
-    from asmh.verify.product_runtime import ProductSandbox, _docker
+    from asmh.verify.product_runtime import ProductSandbox
+    from asmh.verify.product_vm import HostEngine
+    _docker = HostEngine().open().docker
     signer = "asmh-test-signer-" + tmp_path.name[-8:].replace("_", "")
-    _docker("run", "-d", "--name", signer, "-v", f"{SAMPLE / 'services'}:/svc:ro", RUNNER_IMAGE, "python", "-I", "/svc/ledger.py", check=True)
+    _docker("run", "-d", "--name", signer, "-v", f"{SAMPLE / 'services'}:/svc:ro", RUNNER_IMAGE, "python", "-I", "/svc/ledger.py")
     try:
         ip = json.loads(_docker("inspect", signer).stdout)[0]["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
         probe = ("import socket,sys\ntry:\n socket.create_connection((sys.argv[1], 9000), timeout=3); print('OPEN')\n"

@@ -35,7 +35,7 @@ from asmh.verify import oracles as OR
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
 from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
 from asmh.verify.product_store import ProductEvidenceStore
-from asmh.verify.service import CONTROLLER, FrozenCandidate
+from asmh.verify.service import CONTROLLER, ExecutorUnavailable, FrozenCandidate
 
 SESSION_RECORD = "product_validation_session"
 TICKET_RECORD = "defect_ticket"
@@ -98,6 +98,7 @@ class ProductValidationService:
     browser_image: str | None = BROWSER_IMAGE   # S1.18.3: pages are captured in a real browser; None only for API-only products
     judge: Callable | None = None
     runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
+    runs_on: object | None = None           # asmh.verify.product_vm engine of the sessions; None: this machine's Docker engine
     dependencies: Callable | None = None    # B's DependencyController.install: the product's admitted dependencies (section 9)
     sessions: list[Session] = field(default_factory=list)
     tickets: dict[str, Ticket] = field(default_factory=dict)
@@ -162,6 +163,8 @@ class ProductValidationService:
         kw = {"image": self.image} if self.image else {}
         if self.dependencies is not None:
             kw["dependencies"] = self.dependencies
+        if self.runs_on is not None:
+            kw["engine"] = self.runs_on
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
             obs = J.validate(manifest, sb.act, judge)
@@ -214,6 +217,10 @@ class ProductValidationService:
                   candidate_alone: FrozenCandidate | None, attempt_id: str | None) -> Session:
         m = ma.manifest
         obs, v, sep, artifact, log = self._run(snapshot, m, packaged=stage in ("RELEASE_CANDIDATE", "STAGING"))
+        # the sandbox says where it really ran; an attempt registered as something else is no evidence (CP33-IR01)
+        ran, registered = sep.get("isolation"), environment.get("isolation")
+        if ran is not None and registered is not None and ran != registered:
+            raise ExecutorUnavailable(f"the product sandbox ran as {ran}, not as the registered {registered}")
         defects = J.defects_from(obs)
         extra, comps = {}, set()
         if stage in ("RELEASE_CANDIDATE", "STAGING"):

@@ -44,7 +44,8 @@ from asmh.verify.attempts import attempts_of, finish_attempt, recover_attempts, 
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, design_state, runs_cli_then_file
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
-from asmh.verify.service import ISOLATION_CLASS as CONTAINER_ISOLATION, RUNNER_IMAGE
+from asmh.verify.product_vm import HostEngine
+from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.integration import Reason
 from asmh.verify.product_validation import LIVE, ProductValidationService, Session, digest
@@ -127,7 +128,12 @@ class ProductValidation:
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
                  publisher: Any = None, dependencies: Callable | None = None,
                  image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S,
-                 sandbox_identity: Callable[[], Mapping] = lambda: {"isolation": CONTAINER_ISOLATION}):
+                 runs_on: Any = None):
+        # CP33-IR01: the asmh.verify.product_vm engine of the product sessions; its identity ({"isolation": ...} and its pinned
+        # artefacts) is part of environment(pid). None: containers of this machine, development only, never MICROVM (reviewer
+        # decision, Dec 26 2026)
+        self.runs_on = runs_on or HostEngine()
+        self._sandbox_seen: tuple[Any, dict, float] | None = None
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
         # checkpoint 23 full review Fverify-04: image tag -> content id (default: `docker image inspect {{.Id}}`), read
         # live and reused for at most image_id_ttl_s; an image that cannot be inspected raises Unavailable
@@ -136,9 +142,6 @@ class ProductValidation:
         self.image_id_of = image_id_of or docker_image_id
         self.image_id_ttl_s = float(image_id_ttl_s)
         self._image_ids: dict[str, tuple[str, float]] = {}
-        # CP33-IR01: what the product sandbox runs in ({"isolation": ...} and its pinned artefacts), part of environment(pid).
-        # The default is the Docker sandbox on the host: development only, never MICROVM (reviewer decision, Dec 26 2026)
-        self.sandbox_identity = sandbox_identity
         self.dependencies = dependencies   # B's DependencyController.install (section 9): the product's admitted deps
         self.publisher = publisher       # asmh.verify.signed_evidence.EvidencePublisher (CLI-only criterion evidence)
         # the owner-maintained QA signer register (protected file; QaSignerRegister.load). None: no QA key is
@@ -192,18 +195,31 @@ class ProductValidation:
         image cannot be inspected (product_suite is then None and the merge check waits)."""
         svcs = self.services_of(project_id) or {}
         browser = self._browser(project_id)
-        sandbox = thaw(dict(self.sandbox_identity()))
+        sandbox = self._sandbox()
         return {"executor": "product-sandbox", "isolation": str(sandbox.pop("isolation", None) or "UNDECLARED"),
                 "sandbox": sandbox, "image": self.image, "image_id": self._image_id(self.image or RUNNER_IMAGE),
                 "browser_image": browser, "browser_image_id": self._image_id(browser) if browser else None,
                 "services": {n: digest(repr(s)) for n, s in sorted(svcs.items())}}
+
+    def _sandbox(self) -> dict:
+        """The engine's identity, compared with what is on disk at most ``image_id_ttl_s`` ago (as the image ids; every session
+        compares again before it boots). Raises Unavailable when it is not usable: no session, no evidence."""
+        now, seen = time.monotonic(), self._sandbox_seen
+        if seen is None or seen[0] is not self.runs_on or now - seen[2] > self.image_id_ttl_s:
+            try:
+                ident = thaw(dict(self.runs_on.identity()))
+            except ExecutorUnavailable as e:
+                raise Unavailable(f"the product sandbox is not usable: {e}") from e
+            self._sandbox_seen = seen = (self.runs_on, ident, now)
+        return dict(seen[1])
 
     def service(self, project_id: str) -> ProductValidationService:
         store = self.store_of(project_id) or ProductEvidenceStore(project_id, self.clock, human_roles=self.human_roles)
         return ProductValidationService(project_id, self.clock, self.registry(project_id), store,
                                         dict(self.services_of(project_id) or {}), human_roles=self.human_roles,
                                         image=self.image, browser_image=self._browser(project_id), judge=self.judge,
-                                        runner=self.runner, engine=self.engine, dependencies=self.dependencies)
+                                        runner=self.runner, engine=self.engine, dependencies=self.dependencies,
+                                        runs_on=self.runs_on)
 
     def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str,

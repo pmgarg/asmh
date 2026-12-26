@@ -113,18 +113,20 @@ def debugfs_stat(image: Path, path: str) -> dict | None:
     return {"type": fields.get("Type"), "mode": int(fields.get("Mode", "0"), 8), "uid": uid, "gid": gid}
 
 
-def make_verify_rootfs(trial_rootfs: Path, dest: Path) -> Path:
+def make_verify_rootfs(trial_rootfs: Path, dest: Path, guest_files: Mapping[str, tuple[Path, str]] | None = None,
+                       mount_points: tuple[str, ...] = MOUNT_POINTS) -> Path:
     """Copy of the trial rootfs with the verification guest files and mount points (root-owned), written by debugfs
-    without root. Every guest file is read back and compared."""
+    without root. Every guest file is read back and compared. ``guest_files``: another guest's files (path -> source, mode)."""
+    guest_files = GUEST_FILES if guest_files is None else guest_files
     if dest.exists() or dest.with_suffix(".part").exists():
         raise ExecutorUnavailable(f"verification rootfs {dest} already exists: never reused, always derived anew")
     tmp = dest.with_suffix(".part")
     shutil.copyfile(trial_rootfs, tmp)
     reqs = []
-    for d in ("/opt/asmh", *MOUNT_POINTS):
+    for d in ("/opt/asmh", *mount_points):
         if "Inode:" not in _debugfs(tmp, f"stat {d}").stdout:
             reqs += [f"mkdir {d}", f"sif {d} uid 0", f"sif {d} gid 0", f"sif {d} mode 040755"]
-    for path, (src, mode) in sorted(GUEST_FILES.items()):
+    for path, (src, mode) in sorted(guest_files.items()):
         if "Inode:" in _debugfs(tmp, f"stat {path}").stdout:
             reqs.append(f"rm {path}")
         reqs.append(f"write {src} {path.lstrip('/')}")
@@ -134,12 +136,12 @@ def make_verify_rootfs(trial_rootfs: Path, dest: Path) -> Path:
         if r.returncode != 0 or "rror" in r.stderr.replace("debugfs ", ""):
             tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs: debugfs {req!r}: {r.stderr.strip()[-300:]}")
-    for path, (src, _mode) in GUEST_FILES.items():
+    for path, (src, _mode) in guest_files.items():
         st = debugfs_stat(tmp, path)
         if debugfs_cat(tmp, path) != src.read_text() or not st or st["uid"] != 0:
             tmp.unlink(missing_ok=True)
             raise ExecutorUnavailable(f"verification rootfs: {path} did not round-trip")
-    for d in MOUNT_POINTS:
+    for d in mount_points:
         st = debugfs_stat(tmp, d)
         if not st or st["type"] != "directory" or st["uid"] != 0:
             tmp.unlink(missing_ok=True)

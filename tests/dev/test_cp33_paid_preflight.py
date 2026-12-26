@@ -287,4 +287,22 @@ def test_no_driver_probes_before_protection():
     assert not hasattr(K, "probed_real_model")
     src = inspect.getsource(K._drive) + inspect.getsource(E)
     assert "protocol_probe(" not in src and "require_protected_runner()" in inspect.getsource(K._drive)
+    for of in (K._drive, E):                     # the finished product's microVM is tried before the trial opens
+        text = inspect.getsource(of)
+        assert text.index("require_protected_runner()") < text.index("require_product_vm(") < text.index("drive_trial(ledger_run"), of
     assert "require_protected_runner()" in inspect.getsource(E) and "data_protection_required=True" in inspect.getsource(E)
+
+
+def test_a_product_that_would_not_run_in_a_microvm_stops_the_trial_before_it_opens(monkeypatch, tmp_path):
+    """No root file system of the product VM, or an engine whose session did not run in a microVM: refused, never a container."""
+    from asmh.verify import api as V
+    from asmh.verify.product_vm import HostEngine
+    from asmh.verify.service import ExecutorUnavailable
+    microvm = type("E", (), {"identity": lambda self: {"isolation": "MICROVM"}, "artefacts": tmp_path})()
+    monkeypatch.setattr(V, "verification_executor", lambda **kw: microvm)
+    monkeypatch.delenv("ASMH_PRODUCT_VM_ROOTFS", raising=False)
+    with pytest.raises(ExecutorUnavailable, match="product sessions must too"):
+        K.require_product_vm(tmp_path, tmp_path / "rootfs.ext4")
+    monkeypatch.setattr(V, "engine_for", lambda executor, images: HostEngine())
+    with pytest.raises(AssertionError, match="CONTAINER_NOT_MICROVM"):
+        K.require_product_vm(tmp_path, tmp_path / "rootfs.ext4")

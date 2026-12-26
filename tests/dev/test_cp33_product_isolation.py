@@ -17,7 +17,8 @@ from asmh.evals import results
 from asmh.evals.api import isolation_problems
 from asmh.verify.attempts import RECORD, attempts_of
 from asmh.verify.product_validation import SESSION_RECORD
-from asmh.verify.service import CONTROLLER
+from asmh.verify.product_vm import HostEngine
+from asmh.verify.service import CONTROLLER, ExecutorUnavailable
 from tests.dev import kvm_real_model_trial as K
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_run32_cli_journey_evidence import World
@@ -41,6 +42,22 @@ def detail(w, store=None) -> dict:
 
 def product(det) -> dict:
     return {k.partition(":")[0]: v for k, v in det.items() if k.startswith("product-")}
+
+
+class Labelled(HostEngine):
+    """This machine's Docker engine under another label: not a microVM."""
+
+    def __init__(self, identity: dict, ran: str | None = None):
+        self._says, self._ran = identity, ran
+
+    def identity(self) -> dict:
+        return dict(self._says)
+
+    def open(self, images=()):
+        s = super().open(images)
+        facts = {**s.facts(), "isolation": self._ran or self._says.get("isolation")}
+        s.facts = lambda: dict(facts)
+        return s
 
 
 def session_and_evidence(w):
@@ -69,14 +86,25 @@ def test_the_product_session_and_its_evidence_are_recorded_attempts_with_the_iso
 @needs_grader
 def test_the_registered_sandbox_decides_the_class_and_another_sandbox_is_another_environment(w):
     before = w.pv.environment(w.p.prj)
-    w.pv.sandbox_identity = lambda: {"isolation": "MICROVM", "kernel": "sha256:" + "1" * 64}        # a label, not a microVM
+    w.pv.runs_on = Labelled({"isolation": "MICROVM", "kernel": "sha256:" + "1" * 64})
     after = w.pv.environment(w.p.prj)
     assert (before["isolation"], after["isolation"]) == (CONTAINER, "MICROVM") and after["sandbox"] == {"kernel": "sha256:" + "1" * 64}
     snap, s, _ids = session_and_evidence(w)
     assert product(detail(w)) == {"product-session": "MICROVM", "product-evidence": "MICROVM"}
-    w.pv.sandbox_identity = lambda: {}
+    w.pv.runs_on = Labelled({})
     assert w.pv.environment(w.p.prj)["isolation"] == "UNDECLARED"
     assert w.pv.current_merge_session(w.p.prj, "tree-" + snap.commit[:12]) is None     # the session ran in another environment
+
+
+@needs_grader
+def test_a_session_that_ran_elsewhere_than_registered_is_no_session(w):
+    snap = w.snapshot()
+    w.verified(snap)
+    w.pv.runs_on = Labelled({"isolation": "MICROVM"}, ran=CONTAINER)
+    with pytest.raises(ExecutorUnavailable, match="ran as CONTAINER_NOT_MICROVM, not as the registered MICROVM"):
+        w.session(snap)
+    (a,) = [a for a in attempts_of(w.p.eng, w.p.prj) if a["data"]["subject"]["kind"] == "product_session"]
+    assert a["status"] == "ABORTED"
 
 
 @needs_grader
