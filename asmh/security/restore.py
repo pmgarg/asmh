@@ -8,17 +8,19 @@ Trees only grow, so a file that the previous backup held and this one does not i
 the drill FAILs on it. `restore_drill` restores the latest backup
 into a CLEAN directory, then proves it usable: the event chain verifies, projections rebuilt from the restored log
 equal the restored projections, the evidence and data stores open and their row counts match the backup manifest.
-It measures RTO (wall time from start of restore to verified) and RPO (age of the newest committed event in the
-backup relative to the live store's newest event at drill time, i.e. the data a restore from this backup would lose)
-and compares both with the targets. A drill whose checks fail is FAIL regardless of timing. The monthly schedule
-is a scheduler job (workstream A); continuous event-log shipping (RPO 0) is the core event log's (not here).
+It measures RTO (wall time from start of restore to verified) and RPO, and compares both with the targets. The events
+after the backup come from the continuous event-log shipping (SEC-07, asmh.security.event_shipping): the drill restores
+them too, and the RPO is the age of the oldest committed event that is not shipped when the drill begins. The other
+stores are as of the full backup: evidence recorded after it is named by the shipped events and has to be produced
+again. A drill whose checks fail is FAIL regardless of timing. After a loss, `restore_backup` is the operator's restore
+(tools/restore.md).
 
 `BackupSchedule` is the job pair the control plane's maintenance jobs run once the plane's data protection is composed
 (`ControlPlane.compose_data_protection(backups_root=...)`, cp22 Fpolicy-05; CP19-07): `backup()` (daily) takes a full
 backup of the plane's stores into a new directory and records it (`record:backup`); `drill()` (monthly, or the
 `ControlPlane.maintenance(restore=)` override) restores the newest recorded backup into a fresh clean
 directory, records the report (`record:restore_drill`) and raises on FAIL, so the job shows FAILED and is retried.
-No backup at all, or a newest backup older than the RPO target, is a FAIL: a drill never passes on nothing.
+No backup at all, or a newest backup older than `full_every_s`, is a FAIL: a drill never passes on nothing.
 """
 from __future__ import annotations
 
@@ -28,16 +30,19 @@ import os
 import shutil
 import sqlite3
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import SqliteStateStore, ValidationError, new_id, rebuild, thaw
+from asmh.core.api import PolicyDenied, SqliteStateStore, ValidationError, new_id, rebuild, thaw
+from asmh.security.event_shipping import EventShipper, LogDiverged, apply_shipped
 
 BACKUP_RECORD = "backup"
 DRILL_RECORD = "restore_drill"
 ACTOR = {"id": "asmh-backup", "kind": "service"}
 DAY_S = 86400.0
+RPO_TARGET_S = 5.0            # how long a committed event may exist only on the data volume (shipping takes a fraction of 1 s)
 
 
 def _copy(src: Path, dest: Path) -> None:
@@ -131,26 +136,16 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
     return manifest
 
 
-def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *, live_state: str | os.PathLike,
-                  rpo_target_s: float, rto_target_s: float, clock: Callable[[], float] = time.time,
-                  parse_ts: Callable[[str], float],
-                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
-                  restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None) -> dict[str, Any]:
-    """`verify_restored(clean_dir, manifest)` (cp22 Fpolicy-08): store-specific proof that the restored copies are
-    usable beyond their row counts (e.g. a sample of the restored protected records decrypts to its digest); its
-    problems make the drill FAIL. `restored_cipher(clean_dir, manifest)` (cp23 B1): the per-project content cipher
-    over a KMS RESTORED from its backup (never the live KMS); the restored state store's sealed events and
-    projections are opened with it, so the projection rebuild proves every readable project's content decrypts."""
-    b, clean = Path(backup_dir), Path(clean_dir)
+def _restore_files(b: Path, clean: Path) -> tuple[dict[str, Any], list[str]]:
+    """Copy a backup's stores and trees into the empty directory `clean`: (manifest, problems)."""
     if clean.exists() and any(clean.iterdir()):
         raise ValidationError("restore target must be a clean (empty) directory")
     manifest = json.loads((b / "manifest.json").read_text())
     problems: list[str] = []
-    t0 = time.monotonic()
     clean.mkdir(parents=True, exist_ok=True)
     for name, m in manifest["stores"].items():
         src = b / m["file"]
-        if hashlib.sha256(src.read_bytes()).hexdigest() != m["sha256"]:
+        if _sha256(src) != m["sha256"]:
             problems.append(f"{name}: backup file digest differs from the manifest")
             continue
         shutil.copyfile(src, clean / m["file"])
@@ -166,38 +161,116 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
             shutil.copyfile(src, dest)
             if "counts" in m and _counts(dest) != m["counts"]:
                 problems.append(f"{name}/{rel}: restored row counts differ from the manifest")
+    return manifest, problems
+
+
+def _open_restored(clean: Path, opener: Callable[[Path, Mapping[str, Any]], Any] | None, manifest: Mapping[str, Any],
+                   *, after_events: bool = False) -> tuple[SqliteStateStore, Any, list[str]]:
+    """The restored state store: its chain verified and its projections rebuilt from the log with the restored keys.
+    Without `after_events` the rebuilt projections must be the restored ones."""
+    problems: list[str] = []
     state = SqliteStateStore(clean / "state.db", verify_on_open=False)
     chain = state.verify_chain()
     if not chain.ok:
         problems.append(f"event chain does not verify: {[p for p in chain.problems][:3]}")
     try:
-        if restored_cipher is not None:
-            state.content_cipher = restored_cipher(clean, manifest)
+        if opener is not None:
+            state.content_cipher = opener(clean, manifest)
         with state.read() as u:
             before = u.projections.digest()
-        if rebuild(state) != before:
+        if rebuild(state) != before and not after_events:
             problems.append("projections rebuilt from the restored log differ from the restored projections")
     except Exception as e:  # noqa: BLE001 - content that does not open with the restored KMS: FAIL
         problems.append(f"restored state store content could not be opened and rebuilt: {e!r}"[:300])
+    return state, chain, problems
+
+
+def restore_backup(backup_dir: str | os.PathLike, dest: str | os.PathLike, *, shipped: str | os.PathLike | None = None,
+                   cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None) -> dict[str, Any]:
+    """The operator's restore (tools/data_protection_job.py restore; tools/restore.md): the backup into the empty directory
+    `dest`, then every shipped event after it, the chain verified and the projections rebuilt. PolicyDenied when anything
+    does not verify: `dest` is then kept for inspection and is no store to start from."""
+    b, clean = Path(backup_dir), Path(dest)
+    manifest, problems = _restore_files(b, clean)
+    added = 0
+    if not problems and shipped is not None:
+        try:
+            added = apply_shipped(clean / "state.db", shipped)
+        except (LogDiverged, sqlite3.Error, OSError) as e:
+            problems.append(f"the shipped events do not continue the backup: {e}"[:300])
+    if not problems:
+        state, chain, problems = _open_restored(clean, cipher, manifest, after_events=True)
+        newest = _newest_event_ts(state)
+        state.close()
+    if problems:
+        raise PolicyDenied(f"the restore of {b.name} does not verify: " + "; ".join(problems[:5]), issues=problems)
+    return {"backup": b.name, "taken_at": manifest["taken_at"], "events": chain.events, "events_shipped": added,
+            "newest_event": newest, "trees": {k: len(v) for k, v in (manifest.get("trees") or {}).items()}}
+
+
+def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *, live_state: str | os.PathLike,
+                  rpo_target_s: float, rto_target_s: float, clock: Callable[[], float] = time.time,
+                  parse_ts: Callable[[str], float],
+                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
+                  restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None,
+                  shipped: "Shipped | None" = None) -> dict[str, Any]:
+    """`shipped` (SEC-07): the plane's event-log shipping: the events after the backup are restored from it, and the RPO is
+    the age of the oldest committed event it does not hold now (without it: of what the backup alone does not hold).
+    `verify_restored(clean_dir, manifest)` (cp22 Fpolicy-08): store-specific proof that the restored copies are
+    usable beyond their row counts (e.g. a sample of the restored protected records decrypts to its digest); its
+    problems make the drill FAIL. `restored_cipher(clean_dir, manifest)` (cp23 B1): the per-project content cipher
+    over a KMS RESTORED from its backup (never the live KMS); the restored state store's sealed events and
+    projections are opened with it, so the projection rebuild proves every readable project's content decrypts."""
+    b, clean = Path(backup_dir), Path(clean_dir)
+    t0 = time.monotonic()
+    manifest, problems = _restore_files(b, clean)
+    state, chain, more = _open_restored(clean, restored_cipher, manifest)
+    problems += more
+    from_backup = chain.events
     if verify_restored is not None:
         try:
             problems += list(verify_restored(clean, manifest))
         except Exception as e:  # noqa: BLE001 - a check that cannot run proves nothing: FAIL
             problems.append(f"restored stores could not be verified: {e!r}"[:300])
+    shipped_events, unshipped, lag = 0, 0, 0.0
+    if shipped is not None:
+        unshipped, lag = shipped.lag                         # as it was when the drill began: nothing is caught up for it
+        try:
+            if shipped.path is None or not Path(shipped.path).is_file():
+                raise LogDiverged("no shipped event log")
+            state.close()
+            shipped_events = apply_shipped(clean / "state.db", shipped.path)
+            state, chain, more = _open_restored(clean, shipped.cipher, manifest, after_events=True)
+            problems += [f"with the shipped events: {p}" for p in more]
+        except (LogDiverged, sqlite3.Error, OSError) as e:
+            problems.append(f"the shipped events could not be restored: {e}"[:300])
     rto = time.monotonic() - t0
     live = SqliteStateStore(live_state, verify_on_open=False)
     newest_live, newest_backup = _newest_event_ts(live), manifest.get("newest_event")
-    if newest_live is None:
+    if shipped is not None:
+        rpo = lag
+    elif newest_live is None:
         rpo = 0.0
     elif newest_backup is None:
         rpo = float("inf")
     else:
         rpo = max(0.0, parse_ts(newest_live) - parse_ts(newest_backup))
     lost_events = max(0, sum(1 for _ in live.iter_events()) - manifest["events"])
+    state.close()
+    live.close()
     verdict = "PASS" if not problems and rpo <= rpo_target_s and rto <= rto_target_s else "FAIL"
     return {"verdict": verdict, "problems": problems, "rto_s": round(rto, 3), "rto_target_s": rto_target_s,
-            "rpo_s": rpo, "rpo_target_s": rpo_target_s, "events_restored": chain.events,
-            "events_after_backup": lost_events, "drill_at": clock(), "backup_taken_at": manifest["taken_at"]}
+            "rpo_s": rpo, "rpo_target_s": rpo_target_s, "events_restored": from_backup,
+            "events_after_backup": lost_events, "events_shipped": shipped_events, "events_unshipped": unshipped, "drill_at": clock(), "backup_taken_at": manifest["taken_at"]}
+
+
+@dataclass(frozen=True)
+class Shipped:
+    """What a drill needs of the event-log shipping: the shipped file, (events, age of the oldest) not shipped, and the
+    content cipher over the newest custodian keys (a project begun after the backup has its key only there)."""
+    path: Path | None
+    lag: tuple[int, float]
+    cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None
 
 
 def event_ts(s: str) -> float:
@@ -238,13 +311,20 @@ class BackupSchedule:
     record of `project_id` (the operations project the maintenance jobs run under)."""
 
     def __init__(self, engine: Any, project_id: str, *, stores: Mapping[str, str | os.PathLike],
-                 backups_root: str | os.PathLike, drills_root: str | os.PathLike, rpo_target_s: float = DAY_S,
+                 backups_root: str | os.PathLike, drills_root: str | os.PathLike, rpo_target_s: float = RPO_TARGET_S,
                  rto_target_s: float = 300.0, keep: int = 7, clock: Callable[[], float] = time.time,
                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
                  notes: Mapping[str, Any] | None = None, kms_custody: Callable[[], str] | None = None,
                  restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None,
-                 trees: Mapping[str, str | os.PathLike] | None = None):
-        """`trees` (SEC-02): the store directories whose every file is backed up (evidence, artifacts, protected tests).
+                 trees: Mapping[str, str | os.PathLike] | None = None, full_every_s: float = DAY_S,
+                 keep_keys: Callable[[Any], None] | None = None,
+                 newest_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None):
+        """The plane's event log is shipped to `backups_root` from here on (SEC-07, asmh.security.event_shipping), so
+        `rpo_target_s` is about the shipping and `full_every_s` about the age of the newest full backup. `keep_keys` and
+        `newest_cipher`: a new project's key goes to the custodian before its events are shipped, and the drill opens
+        them with the newest custodian copy.
+
+        `trees` (SEC-02): the store directories whose every file is backed up (evidence, artifacts, protected tests).
 
         `kms_custody` (cp22d Fpolicy-05/08): takes the KMS key backup at the separate custodian target right after
         each data backup and returns its name, recorded with the backup (`kms_custody`); the drill then passes it to
@@ -264,6 +344,8 @@ class BackupSchedule:
         self.verify_restored, self.notes = verify_restored, dict(notes or {})
         self.kms_custody = kms_custody
         self.trees = {k: os.fspath(v) for k, v in dict(trees or {}).items()}
+        self.full_every_s, self.newest_cipher = full_every_s, newest_cipher or restored_cipher
+        self.shipper = EventShipper(engine.store, backups_root, keep_keys=keep_keys)
         self.restored_cipher = restored_cipher          # cp23 B1: open the restored state store's sealed content
 
     def _put(self, record: str, data: Mapping[str, Any]) -> str:
@@ -302,10 +384,28 @@ class BackupSchedule:
         rows = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"] / "manifest.json").is_file()]
         return max(rows, key=lambda r: (r["taken_at"], r["events"])) if rows else None
 
+    def _lag(self) -> tuple[int, float]:
+        """What the shipping has not copied now, after the pass that is under way (a commit is shipped within a fraction
+        of a second, on another thread)."""
+        for _ in range(20):
+            n, age = self.shipper.lag()
+            if n == 0 or self.shipper.problem is not None:
+                break
+            time.sleep(0.1)
+        return n, age
+
+    def shipping_problems(self) -> list[str]:
+        """Why a loss now would cost more than the RPO target (the plane's data-protection check)."""
+        n, age = self._lag()
+        if self.shipper.problem is not None and n:
+            return [f"event-log shipping fails, {n} events exist only on the data volume: {self.shipper.problem}"]
+        return [f"{n} events are not shipped, the oldest for {age:.0f} s"] if n and age > self.rpo_target_s else []
+
     def drill(self) -> dict[str, Any]:
         now = self.clock()
         problems: list[str] = []
         report: dict[str, Any] = {}
+        lag = self._lag()
         try:
             live = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"]).is_dir()]
         except Exception as e:  # noqa: BLE001 - cp23 B1: the plane's own sealed records do not open (key lost)
@@ -339,7 +439,8 @@ class BackupSchedule:
                     report = restore_drill(b, clean, live_state=self.stores["state"],
                                            rpo_target_s=self.rpo_target_s, rto_target_s=self.rto_target_s,
                                            clock=lambda: now, parse_ts=event_ts,
-                                           verify_restored=verify, restored_cipher=opener)
+                                           verify_restored=verify, restored_cipher=opener,
+                                           shipped=Shipped(self.shipper.path(), lag, self.newest_cipher))
                 finally:
                     shutil.rmtree(clean, ignore_errors=True)    # the drill proves the restore; it keeps no copy
                 problems += report["problems"]
@@ -350,8 +451,8 @@ class BackupSchedule:
                                     f"newest backup does not hold them: {', '.join(gone[:5])}")
                 age = now - newest["taken_at"]
                 report["backup_age_s"] = age
-                if age > self.rpo_target_s:
-                    problems.append(f"newest backup is {age:.0f} s old (RPO target {self.rpo_target_s:.0f} s)")
+                if age > self.full_every_s:
+                    problems.append(f"newest full backup is {age:.0f} s old (one is due every {self.full_every_s:.0f} s)")
         verdict = "PASS" if not problems and report.get("verdict") == "PASS" else "FAIL"
         data = {"project_id": self.project_id, **report, "verdict": verdict, "problems": problems, "drill_at": now}
         if data.get("rpo_s") == float("inf"):

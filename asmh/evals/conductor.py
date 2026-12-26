@@ -196,8 +196,8 @@ class Conductor:
     `launcher`: C's RunLauncher over cp.engine (None = no agent runs: the trial can only advance as far as the
     humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: the project's periodic
     maintenance (lease reaper, approval and waiver expiry, intent reconciliation); None = cp.maintenance(project_id)
-    when the plane composes it (a trial without them left a run with no accepted result RUNNING forever: real-model
-    run 9). `stop_states`: project states that end the trial without a verified increment (the terminal states).
+    when the plane composes it, with the plane's data-protection jobs (trial_maintenance). (A trial without them left a
+    run with no accepted result RUNNING forever: real-model run 9.) `stop_states`: project states that end the trial without a verified increment (the terminal states).
     The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
     ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
     until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
@@ -220,7 +220,11 @@ class Conductor:
                  keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False,
                  audit: Callable[[str], Mapping[str, Any]] | None = None):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
-            jobs = cp.maintenance(project_id)
+            from asmh.evals.deployment import trial_maintenance
+            # SEC-07: every trial on a plane with data protection runs its backup, drill and retention jobs, not only a
+            # qualified one (a paid development run made no backup at all)
+            jobs = cp.maintenance(project_id) if getattr(cp, "data_protection", None) is None \
+                else trial_maintenance(cp, project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)

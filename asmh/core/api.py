@@ -81,4 +81,6 @@ __all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataP
             "DATA_ADMISSION_PACKET_FORMAT", "DATA_ADMISSION_STATEMENT_FORMAT", "data_admission_packet",
             "check_data_packet", "sign_data_statement", "data_statement_of", "data_statement_summary",
             "verify_data_statement", "DATA_ADMISSION_SIGNER_ROLES", "phase_profile_digest", "request_ref_digest"]
-__all__ += ["workdirs", "SharedConnection", "body_length"]
+from asmh.core.store import EVENT_COLUMNS, OUTBOX_COLUMNS, state_store_ddl  # noqa: F401,E402
+
+__all__ += ["workdirs", "SharedConnection", "body_length", "EVENT_COLUMNS", "OUTBOX_COLUMNS", "state_store_ddl"]

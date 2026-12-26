@@ -1234,21 +1234,38 @@ class ControlPlane:
                 sealed_log.append(pid, dict(e))           # the content of the event: sealed under its project's key
         store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
                                log=lifecycle_log)
-        restored_kms: dict[str, Any] = {}
+        restored_kms: dict[tuple[str, str], Any] = {}
 
         def kms_of_backup(clean: Any, m: Mapping[str, Any]) -> Any:
             if custody is None:
                 return kms
             if not m.get("kms_custody"):
                 raise PolicyDenied("no KMS custodian backup to restore the data keys from")
-            key = os.fspath(clean)
-            if key not in restored_kms:                   # one restored KMS per drill, never the live KMS
-                restored_kms.clear()
-                restored_kms[key] = custody.restore(m["kms_custody"], clean / "kms-restored.sqlite")
+            key = (os.fspath(clean), m["kms_custody"])
+            if key not in restored_kms:                   # one restored KMS per drill and custodian copy, never the live KMS
+                if not any(k[0] == key[0] for k in restored_kms):
+                    restored_kms.clear()
+                restored_kms[key] = custody.restore(m["kms_custody"], clean / f"kms-restored-{len(restored_kms)}.sqlite")
             return restored_kms[key]
 
         def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
             return ProjectCipher(kms_of_backup(clean, m))
+
+        in_custody: set[str] = set()
+
+        def keep_keys(projects: Iterable[str]) -> None:
+            """SEC-07: a project's key is at the custodian before its events are shipped (and only once per project)."""
+            if custody is None or set(projects) <= in_custody:
+                return
+            names = custody.backups()
+            if names:
+                in_custody.update(custody.projects(names[-1]))
+            if not set(projects) <= in_custody:
+                custody.export(kms)
+                in_custody.update(projects)
+
+        def newest_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
+            return restored_cipher(clean, m if custody is None else {**m, "kms_custody": (custody.backups() or [""])[-1]})
 
         def verify_restored(clean: Any, m: Mapping[str, Any]) -> list[str]:
             data_file = clean / m["stores"]["data"]["file"]
@@ -1268,7 +1285,7 @@ class ControlPlane:
                 # the custodian copy is taken, so a KMS lost after it is recovered with every key the backup needs
                 kms_custody=(lambda: (kms.project_content_key(operations_project, create=True),
                                       custody.export(kms))[1]) if custody is not None else None,
-                restored_cipher=restored_cipher,
+                restored_cipher=restored_cipher, keep_keys=keep_keys, newest_cipher=newest_cipher,
                 notes={"kms": "not in data backups: the KMS's keys are backed up only at the separate custodian "
                               "target under the custodian's key (KmsCustody) and in its own snapshots (Kms.backup), "
                               f"both rotated after {kms_backup_window_s:.0f} s, so a destroyed data key leaves every "
@@ -1768,6 +1785,8 @@ class ControlPlane:
             out.append("the state store is not a durable file store (it cannot be backed up or checked at rest)")
         if dp.backups is None:
             out.append("no backup schedule is composed (NFR-PR-07)")
+        else:
+            out += dp.backups.shipping_problems()          # SEC-07: the events only the data volume holds
         if dp.custody is None:
             out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
                        "backup)")

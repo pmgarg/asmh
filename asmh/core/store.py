@@ -269,6 +269,9 @@ class StateStore(ABC):
         # sequence numbers, timestamps, data classes and project ids stay in clear. The port: seal_json(project, aad,
         # value) -> sealed, open_json(project, aad, sealed) -> value, readable(project) -> bool.
         self.content_cipher = None
+        # SEC-07: called after each commit (outside the store's lock) and before the store closes: event-log shipping
+        self.after_commit: list[Callable[[], None]] = []
+        self.before_close: list[Callable[[], None]] = []
         self._anchor_mark: str | None = None
 
     # checkpoint 23 fix wave 2 (Fpolicy-09): installing the cipher fixes the point from which every event and every
@@ -306,6 +309,10 @@ class StateStore(ABC):
     def enter_read_only(self, reason: str) -> None:
         """Fail closed: stop accepting writes (chain verification failure, disk full). Clearing needs a human restore."""
         self.read_only_reason = self.read_only_reason or reason
+
+    def now(self) -> datetime:
+        """The time an event written now would carry."""
+        return self._clock()
 
     def _check_writable(self) -> None:
         if self.read_only_reason:
@@ -712,6 +719,15 @@ _LATER_INDEXES = (("events_subject", "CREATE INDEX IF NOT EXISTS events_subject 
 _EVENT_COLS = ("seq", "id", "project_id", "type", "subject_type", "subject_id", "subject_version", "actor",
                "causation_id", "correlation_id", "idempotency_key", "fencing_token", "transition_id", "payload",
                "payload_digest", "prev_hash", "hash", "ts")
+
+
+# what a copy of the log elsewhere is made of (asmh.security.event_shipping): the tables' definition and their columns
+EVENT_COLUMNS = _EVENT_COLS
+OUTBOX_COLUMNS = ("event_id", "effect", "args", "args_digest", "attempts", "next_at", "state", "last_error")
+
+
+def state_store_ddl() -> str:
+    return _DDL
 
 
 def _text(value: Any) -> str:
@@ -1421,6 +1437,8 @@ class SqliteStateStore(StateStore):
             finally:
                 uow._open = False
                 self._in_txn = False
+        for hook in self.after_commit:
+            hook()
 
     @contextmanager
     def read(self) -> Iterator[_SqliteUoW]:
@@ -1596,6 +1614,9 @@ class SqliteStateStore(StateStore):
                     self._ckpt_conn = None
 
     def close(self) -> None:
+        hooks, self.before_close = self.before_close, []
+        for hook in hooks:
+            hook()
         lock = self.__dict__.get("_ckpt_lock")
         if lock is not None:
             with lock:

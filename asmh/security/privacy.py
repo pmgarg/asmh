@@ -413,7 +413,13 @@ class KmsCustody:
             raise PolicyDenied(f"KMS custodian backup {name} does not decrypt with the custodian key") from e
 
     def backups(self) -> list[str]:
-        return sorted(p.name for p in self.root.glob("kms-custody-*.bin"))
+        """Oldest first; two taken in the same millisecond in the order they were written."""
+        return [p.name for p in sorted(self.root.glob("kms-custody-*.bin"),
+                                       key=lambda p: (p.name.rsplit("-", 1)[0], p.stat().st_mtime_ns, p.name))]
+
+    def projects(self, name: str) -> set[str]:
+        """The projects whose content key this custodian copy holds."""
+        return {p for r, p, _w in self._open(name)["dek"] if r == CONTENT_KEY_PREFIX + p}
 
     def restore(self, name: str, dest: str | os.PathLike) -> "Kms":
         if Path(dest).exists():
