@@ -189,6 +189,7 @@ jobs:
           bash tools/build_pi_image.sh
       - name: Product microVM (the finished product is built, installed, started and used in it; a container is refused)
         run: |
+          free -m; nproc; df -h "$RUNNER_TEMP" /srv/asmh/data | cat
           bash asmh/verify/images/product-vm/build.sh "$RUNNER_TEMP/rootfs"
           bash asmh/verify/images/browser/build.sh
           bash asmh/verify/images/abi/build.sh

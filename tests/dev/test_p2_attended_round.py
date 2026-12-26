@@ -78,6 +78,16 @@ def _round(state: Path, reviews: Path, cred: Path, register: Path, machine: Path
     return out["delivered"]
 
 
+def _why(report: dict) -> str:
+    """What stopped a generation, short enough for a test log that cuts the whole report."""
+    d = report.get("diagnostics") or {}
+    refused = [a for a in d.get("proposal_acks") or [] if a.get("status") not in ("ACCEPTED", None)]
+    out = {**{k: report.get(k) for k in ("outcome", "final_state", "exception", "errors", "plane_report_error", "research_waiting")},
+           "tasks": [{k: t.get(k) for k in ("kind", "state", "reason", "blocker") if t.get(k)} for t in report.get("tasks") or []],
+           "approvals": d.get("approvals"), "runs_with_errors": [r for r in d.get("runs") or [] if r.get("errors")][-5:], "refused": refused[-5:]}
+    return json.dumps(out, indent=1, default=str)
+
+
 def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, Path, Path]:
     """One generation that waits for its owner, who answers every round the moment it is asked."""
     root, cred, register = P.people(tmp_path)
@@ -104,7 +114,7 @@ def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, P
         over.set()
         t.join(60)
     assert not err, err
-    assert g["report"]["outcome"] == "DONE", (g["report"], rounds)
+    assert g["report"]["outcome"] == "DONE", f"{_why(g['report'])}\nrounds: {rounds}"
     assert not TR.resumable(g["record"]) and g["report"]["generation"] == 0, g["record"]      # no continuation was needed
     assert not O.pending(state, reviews)
     return g, rounds, root, register
