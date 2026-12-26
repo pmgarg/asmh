@@ -348,9 +348,13 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         unconfirmed = p2p.reason[:300]
     failed = with_pass_to_pass(failed, obs, p2p)
     p, _ = _dispute_tests(engine, p, failed, obs, store, clock)
-    # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records)
+    # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records). E2E-06:
+    # each sets the run aside ONCE; the obligation was verified again since (build_jobs waits for its usable test), so
+    # a failure now is the reworked test's and takes the normal route (defect report, T13), never another wait
+    answered = {o for x in d.get("superseded_obligation_sets") or [] if isinstance(x, Mapping) and x.get("run_id") == run_id
+                for o in x.get("disputed") or ()}
     disputed = sorted({r["obligation_id"] for r in _disputed_records(engine, d["project_id"])
-                       if r.get("task") == task_id and run_id in (r.get("runs") or [])})
+                       if r.get("task") == task_id and run_id in (r.get("runs") or [])} - answered)
     if disputed and all(f["obligation_id"] in disputed for f in failed):
         return _set_aside(engine, p, obs, disputed, clock)
     failed = [f for f in failed if f["obligation_id"] not in disputed]
