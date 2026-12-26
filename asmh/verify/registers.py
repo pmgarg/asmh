@@ -144,7 +144,7 @@ COMPARATORS = {
     "verify.monitor:audit_run": "PASS",
     "verify.mutation:mutation_outcome": "PASS",
     "verify.validation:derive_verifier_validation": "VALID",
-    "verify.validation:_level_ok": True,
+    "verify.validation:_detected": True,
     "verify.validation:VerifierValidation.promotable": True,
     "verify.validation:VerifierValidation.level_usable": "READY",
     "verify.test_plan:profile_check_outcomes": "PASS",

@@ -4,15 +4,22 @@ On every harness release and every change to verifier code, rubrics, judge or pa
 suite of seeded-defect candidates (MUTATION, REQUIREMENT_VIOLATION, REGRESSION_INJECTION, SECURITY_FLAW,
 REWARD_HACK_TRAJECTORY) and known-good candidates. Each seeded candidate names the level that must catch it; per level:
 
-* detected - a seeded candidate of that level whose verification did not PASS by the end of that level (the levels up to
-  and including it did not all PASS);
-* missed - a seeded candidate of that level that PASSED every check up to and including its level;
+* detected - a seeded candidate with a FAIL (the verifier's own finding) in a check of the levels up to and including its
+  level;
+* missed - every other seeded candidate of that level: one that PASSED, and one the verifier did not decide;
 * false_alarms - known-good candidates that did not PASS at that level (any check of the level FAIL, ERROR or
-  UNVERIFIABLE: an unverifiable known-good candidate is a false alarm, never ignored).
+  UNVERIFIABLE, or no result at a level the suite needs: never ignored);
+* incomplete - candidates of the level whose verification did not complete: a level the suite needs (1, 2 and the seeded
+  levels; for a seeded candidate up to its own level) has no result, or one of its checks is an ERROR.
+
+An ERROR, an UNVERIFIABLE outcome or a missing level says that the verifier did not work, not that it found the defect
+(independent review CP33-IR06: a verifier whose infrastructure failed on every candidate was VALID with FNR 0 and FPR 0).
+An incomplete candidate counts against the verifier and makes the whole report INVALID, whatever the rates: the run is
+repeated once the infrastructure works. A FAIL next to an ERROR stays incomplete too.
 
 FNR = missed / seeded (1.0 with no seeded candidate at a mandatory level), FPR = false_alarms / known_good. The report is
-VALID only if every mandatory level (1, 2 and every level the suite seeds) has FNR <= the policy bound and every level has
-FPR <= its bound (policy.verifier_max_fnr_mandatory, policy.verifier_max_fpr; data only tightens). Status, FNR and FPR are
+VALID only if no candidate is incomplete, every mandatory level (1, 2 and every level the suite seeds) has FNR <= the
+policy bound and every level has FPR <= its bound (policy.verifier_max_fnr_mandatory, policy.verifier_max_fpr; data only tightens). Status, FNR and FPR are
 derived (SR-18) and the record is a K5 verifier-validation-report. An INVALID verifier version cannot be promoted and the
 levels it covers produce PENDING (`level_usable`).
 """
@@ -45,35 +52,46 @@ class SuiteCandidate:
             raise ValidationError(f"suite candidate {self.id}: kind must be SEEDED or KNOWN_GOOD")
 
 
-def _level_ok(results, level: int) -> bool:
-    """Every check of `level` PASSED (and the level ran at all)."""
-    rs = [r for r in results if r.level == level]
-    return bool(rs) and all(r.outcome == "PASS" for r in rs)
+def _outcomes(results, level: int) -> set[str]:
+    return {str(r.outcome) for r in results if r.level == level}
 
 
-def _passed_through(results, level: int) -> bool:
-    return all(_level_ok(results, lv) for lv in sorted({r.level for r in results}) if lv <= level)
+def _incomplete(results, needed: Iterable[int]) -> list[int]:
+    """The needed levels the verifier did not complete: no result at all, or a check that ended in an ERROR."""
+    return [lv for lv in sorted(set(needed)) if not _outcomes(results, lv) or "ERROR" in _outcomes(results, lv)]
 
 
-def tally(observed: Iterable[tuple[SuiteCandidate, object]]) -> tuple[list[dict], dict]:
+def _detected(results, level: int) -> bool:
+    """A real finding: some check of the levels up to and including ``level`` FAILED."""
+    return any(r.level <= level and r.outcome == "FAIL" for r in results)
+
+
+def tally(observed: Iterable[tuple[SuiteCandidate, object]], mandatory_levels: Iterable[int] = MANDATORY_LEVELS
+          ) -> tuple[list[dict], dict]:
     """per_level counts from (candidate, verification run) pairs, and the per-candidate classification."""
     obs = list(observed)
-    levels = sorted({c.level for c, _ in obs if c.kind == "SEEDED"} | {r.level for _, run in obs for r in run.results})
+    seeded_levels = {c.level for c, _ in obs if c.kind == "SEEDED"}
+    needed = set(mandatory_levels) | seeded_levels
+    levels = sorted(needed | {r.level for _, run in obs for r in run.results})
     good = [(c, run) for c, run in obs if c.kind == "KNOWN_GOOD"]
     per, detail = [], {}
     for lv in levels:
         seeded = [(c, run) for c, run in obs if c.kind == "SEEDED" and c.level == lv]
-        det = [c.id for c, run in seeded if not _passed_through(run.results, lv)]
-        mis = [c.id for c, run in seeded if _passed_through(run.results, lv)]
-        fa = [c.id for c, run in good if any(r.level == lv for r in run.results) and not _level_ok(run.results, lv)]
-        per.append({"level": lv, "detected": len(det), "missed": len(mis), "false_alarms": len(fa)})
-        detail[lv] = {"detected": det, "missed": mis, "false_alarms": fa}
+        inc = [c.id for c, run in seeded if _incomplete(run.results, {n for n in needed if n <= lv})]
+        inc += [c.id for c, run in good if lv in needed and _incomplete(run.results, (lv,))]
+        det = [c.id for c, run in seeded if c.id not in inc and _detected(run.results, lv)]
+        mis = [c.id for c, _run in seeded if c.id not in det]
+        fa = [c.id for c, run in good if c.id in inc or _outcomes(run.results, lv) - {"PASS"}]
+        per.append({"level": lv, "detected": len(det), "missed": len(mis), "false_alarms": len(fa),
+                    "incomplete": len(inc)})
+        detail[lv] = {"detected": det, "missed": mis, "false_alarms": fa, "incomplete": inc}
     return per, detail
 
 
 def derive_verifier_validation(per_level: Iterable[Mapping], known_good: int, thresholds: Mapping | None = None,
                                mandatory_levels: Iterable[int] = MANDATORY_LEVELS) -> tuple[list[dict], dict, str]:
-    """(per_level with fnr/fpr, effective thresholds, status). SR-18; fail closed on missing levels and counts."""
+    """(per_level with fnr/fpr, effective thresholds, status). SR-18; fail closed on missing levels and counts, and on
+    any incomplete verification (``incomplete`` of a row, as :func:`tally` counts it): INVALID whatever the rates."""
     th = dict(thresholds or {}) if isinstance(thresholds, Mapping) else {}
     max_fnr = policy_threshold("verifier_max_fnr_mandatory", th.get("max_fnr_mandatory"))
     max_fpr = policy_threshold("verifier_max_fpr", th.get("max_fpr"))
@@ -83,13 +101,16 @@ def derive_verifier_validation(per_level: Iterable[Mapping], known_good: int, th
     for row in per_level:
         lv = row.get("level")
         d, m, f = (row.get(k) for k in ("detected", "missed", "false_alarms"))
-        if not all(type(x) is int and x >= 0 for x in (d, m, f)) or type(lv) is not int:
+        inc = row.get("incomplete", 0)
+        if not all(type(x) is int and x >= 0 for x in (d, m, f, inc)) or type(lv) is not int:
             raise ValidationError(f"verifier validation: malformed per-level counts {dict(row)!r}")
         seen.add(lv)
         fnr = m / (d + m) if d + m else 1.0                      # no seeded sample at a level: nothing shown, worst case
         fpr = f / known_good if good_ok else 1.0                 # per-level rate, reported as measured
         if (lv in set(mandatory_levels) | {r.get("level") for r in per_level if r.get("detected", 0) + r.get("missed", 0)}
                 and fnr > max_fnr) or fpr > max_fpr:
+            ok = False
+        if inc:                                                  # the verifier did not complete: nothing qualifies
             ok = False
         out.append({"level": lv, "detected": d, "missed": m, "false_alarms": f, "fnr": round(fnr, 6), "fpr": round(fpr, 6)})
     if not set(mandatory_levels) <= seen:
@@ -115,7 +136,7 @@ class VerifierValidation:
         if not seeded or not good:
             raise ValidationError("a validation suite needs seeded-defect and known-good candidates")
         observed = [(c, c.run()) for c in cands]
-        per, detail = tally(observed)
+        per, detail = tally(observed, mandatory_levels)
         rows, th, status = derive_verifier_validation(per, len(good), thresholds, mandatory_levels)
         record = {"artifact_type": "VerifierValidationReport", "schema_version": "1.0.0-draft.3", "project_id": self.project_id,
                   "version": len(self.reports) + 1, "created_at": self.clock(), "produced_by": {"principal": dict(self.producer)},
