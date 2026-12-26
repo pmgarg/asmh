@@ -163,6 +163,9 @@ class SystemVerification:
     # checkpoint 23 B7: A's route of a system result K2 has no transition for (UNVERIFIABLE: one automatic re-run, then
     # the owner's escalation and a project hold; ControlPlane.route_system_limitation), run after every round too
     on_limitation: Callable[[str], Any] | None = None
+    # CORE2-09: A's route of a PASS whose evidence is no longer CURRENT (one automatic re-run per change of what is in
+    # force, then the owner's escalation; ControlPlane.route_system_staleness), run after every round too
+    on_stale: Callable[[str], Any] | None = None
     # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds: observe/clear/held). A request whose inputs stay
     # missing is counted per request and escalated to the owner at the bound; once escalated it is not run until the
     # owner releases it (no accidental progress). None = not composed: the wait is reported only (old behaviour)
@@ -371,7 +374,7 @@ class SystemVerification:
             if self.waits is not None:
                 self.waits.clear(project_id, key)
             out.append({"request": r["request_id"], "action": "VERIFIED", "outcome": rec["outcome"], "record": rec["id"]})
-        for route in (self.on_failure, self.on_limitation):
+        for route in (self.on_failure, self.on_limitation, self.on_stale):
             if route is None:
                 continue
             # every round, not only right after a FAIL: a crash between the record and P11 is routed on the next round
@@ -480,8 +483,44 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
             out.append(e["result"]["outcome"] if st == "CURRENT" and e["subject"]["source_commit"] == rec["candidate"]
                        else st)
         return out if rec["evidence"] else out + ["NO_EVIDENCE"]
+    def basis(view: Any, project_id: str) -> str | None:
+        """CORE2-09: one digest over everything ``outcomes`` compares the latest record with. None: the live environment is
+        unknown or not the pinned one, so nothing can be verified against it now."""
+        rec = _latest(view, project_id)
+        store = evidence_store_of(project_id)
+        env = environment_digest_of() if environment_digest_of is not None else None
+        if rec is None or store is None or env is None:
+            return None
+        product = product_suite_of(project_id) if product_suite_of is not None else None
+        cur = system_versions(view, project_id, rec, protected_store_of(project_id), policy_digest_of(project_id), env, product)
+        return record_digest({
+            "criteria": sorted(in_scope_criteria(view, project_id)[0]), "candidate": integrated_candidate(view, project_id),
+            "requirements": dict(cur.requirements), "suites": dict(cur.suites), "policy": cur.policy_bundle_digest,
+            "environment": env, "product": list(product) if product is not None else None,
+            "revoked": sorted(set(rec["evidence"].values()) & set(store.revoked_ids()))})
     outcomes.environment_digest_of = environment_digest_of      # Fverify-03: what the qualified runner checks
+    outcomes.basis = basis
     return outcomes
+
+
+def system_staleness(view: Any, project_id: str, outcomes: Callable[[Any, str], list[str]]) -> dict | None:
+    """CORE2-09: the project's latest system verification when it PASSED, serves the latest system request, and its
+    evidence is no longer all CURRENT (``outcomes``, the P12 reader): a protected test, policy bundle, verifier image,
+    requirement or integrated candidate changed since, or evidence was revoked. K2 has no transition for it and nothing
+    else runs a served request again. ``basis``: digest of what is in force now (None: unknown); ``rerun_basis``: the
+    one for which this record itself was a re-run (None: it was not). None: nothing stale."""
+    rec = _latest(view, project_id)
+    if rec is None or rec["outcome"] != "PASS" or latest_system_request(view, project_id) != rec["request_id"]:
+        return None
+    bad = sorted({str(x) for x in outcomes(view, project_id)} - {"PASS"})
+    if not bad:
+        return None
+    basis = getattr(outcomes, "basis", None)
+    req = view.projection(f"record:{REQUEST_RECORD}", rec["request_id"])
+    mine = req is not None and req.data.get("by") == CONTROLLER["id"]
+    return {"record": rec["id"], "request_id": rec["request_id"], "candidate": rec.get("candidate"), "outcomes": bad,
+            "basis": basis(view, project_id) if callable(basis) else None,
+            "rerun_basis": req.data.get("rerun_basis") if mine else None}
 
 
 def system_failure(view: Any, project_id: str) -> dict | None:
@@ -523,10 +562,11 @@ def system_limitation(view: Any, project_id: str) -> dict | None:
 
 
 def request_system_rerun(engine: Any, project_id: str, record_id: str, *, clock: Callable[[], str], reason: str,
-                         generation: int = 0) -> str:
+                         generation: int = 0, basis: str | None = None) -> str:
     """Checkpoint 23 B7: a new project-subject verification request (as P10's ``verification.enqueue(system)`` records
     it) to run system verification again after record ``record_id``; deterministic id per (record, generation), created
-    once (expected version 0: a concurrent second request is refused, never doubled). Returns the request id."""
+    once (expected version 0: a concurrent second request is refused, never doubled). ``basis`` (CORE2-09): the digest of
+    what is in force that the re-run answers. Returns the request id."""
     import hashlib
     rid = new_id("art", ms=0, rand=hashlib.sha256(f"rerun\x00{record_id}\x00{generation}".encode()).digest()[:10])
     with engine.store.read() as u:
@@ -536,7 +576,8 @@ def request_system_rerun(engine: Any, project_id: str, record_id: str, *, clock:
         engine.put_record(REQUEST_RECORD, rid, {"subject": {"machine": "project", "id": project_id}, "transition_id": "P10",
                                                 "event_id": None, "scope": "system", "run_id": None,
                                                 "enqueued_at": clock(), "by": CONTROLLER["id"], "reason": str(reason)[:300],
-                                                "rerun_of": record_id, "rerun_generation": int(generation)},
+                                                "rerun_of": record_id, "rerun_generation": int(generation),
+                                                **({"rerun_basis": basis} if basis else {})},
                           project_id=project_id, actor=dict(CONTROLLER), idempotency_key=f"system-rerun:{record_id}:{generation}")
     except Conflict:
         pass                                   # a concurrent route created it
@@ -551,5 +592,5 @@ def system_failed(view: Any, project_id: str) -> bool:
 
 __all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
            "latest_system_request", "not_current_system_record", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
-           "system_jobs", "system_limitation", "system_scope", "system_versions"]
+           "system_jobs", "system_limitation", "system_scope", "system_staleness", "system_versions"]
 

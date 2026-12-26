@@ -1,6 +1,7 @@
 """Internal review of phases 0 to 2: decisions that must stay reachable, on the composed plane. SW3-01 and CORE2-01 (a
-question nobody answered in time is asked again while the work waits for it) and SW3-02 (the owner's answer moves a
-suspended task)."""
+question nobody answered in time is asked again while the work waits for it), SW3-02 (the owner's answer moves a
+suspended task), SW3-03 (no runtime left), SW3-07 (a reopened task's bounds), CORE2-09 (system evidence that went stale)
+and CORE2-11 (a defect of a rejected build)."""
 from __future__ import annotations
 
 import subprocess
@@ -15,12 +16,15 @@ from asmh.context.loop import RunLoopMonitor
 from asmh.evals.conductor import Conductor
 from asmh.sched.integration.controller import BaselineSources, IntegrationController, MergeChecks
 from asmh.sched.integration.githost import GitHost
-from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from asmh.verify.api import DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
+from tests.dev import test_verify_service as TVS
+from tests.dev.test_cp21_system_failure_route import _place, _request
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import OWNER, SVC, evidence  # noqa: F401
 from tests.dev.test_verification_failure_route import b, failing  # noqa: F401
 from tests.dev.test_verify_service import needs_grader
+from tests.dev.test_verify_system import outcomes, s  # noqa: F401
 
 
 @pytest.fixture
@@ -339,3 +343,89 @@ def test_sw3_07_a_stop_between_the_cap_and_its_t10_is_finished_by_the_next_round
     monkeypatch.setattr(E, "_terminal", real)
     (a,) = b.vc.work(p.prj, build_job=b.jobs())
     assert (a["route"]["action"], p.state("task", b.task)) == ("T10", "FAILED_TERMINAL")
+
+
+# ------------------------------------------------------------------------------------------------------------ CORE2-11
+@needs_grader
+def test_core2_11_a_defect_of_a_rejected_merge_candidate_does_not_keep_the_repaired_product_from_done(
+        evidence, base_registry, tmp_path):  # noqa: F811
+    p, rec, _op, _ = F.trial(InMemoryStateStore(), evidence=evidence, rounds=60, work=tmp_path / "w", merges=True,
+                             policy_registry=base_registry)
+    assert rec.outcome == "DONE", rec.completion
+    fact = lambda: p.conductor.completion()["no_open_mandatory_defects"]  # noqa: E731
+    base = max((thaw(x.data) for x in p.listing("record:verified_baseline")), key=lambda d: d["sequence"])
+    sess = max((x for x in p.listing("record:product_validation_session")
+                if thaw(x.data)["record"]["binding"]["artifact"] == base["tree"]), key=lambda x: x.data["order"])
+
+    def ticket(n, **over):
+        rid = new_id("art")
+        r = {"mandatory": True, "stage": "MERGE_CANDIDATE", "subject": "0" * 40, "affected": ["0" * 40], **over}
+        p.eng.put_record("defect_ticket", rid, {"project_id": p.prj, "ticket_id": n, "status": "OPEN", "order": 9, "record": r},
+                         project_id=p.prj, actor=SVC, idempotency_key=rid)
+    ticket("dt_rejected")
+    assert fact() == "" and p.conductor.verified_increment()                     # the build before the repair: history
+    ticket("dt_recurred", affected=["0" * 40, base["tree"]])                     # found in the merged product too
+    ticket("dt_stage", stage="STAGING")
+    ticket("dt_unknown", subject=None, affected=[])
+    assert fact() == "OPEN mandatory defects ['dt_recurred', 'dt_stage', 'dt_unknown']"
+    d = thaw(sess.data)
+    p.eng.put_record("product_validation_session", sess.entity_id, {**d, "record": {**d["record"], "verdict": "FAIL"}},
+                     project_id=p.prj, actor=SVC, idempotency_key="fail", expected_version=sess.version)
+    assert "dt_rejected" in fact()                                               # its own product did not pass: counted
+
+
+# ------------------------------------------------------------------------------------------------------------ CORE2-09
+def _more_tests(s, body, critical=True):
+    """One more protected test of the criterion, proposed only: the suite in force changes."""
+    rec = TVS.ptest(s.crit, body, "TO-ADD")
+    rec.update(project_id=s.p.prj, requirement={"id": s.rid, "version": 1})
+    s.store.admit(CONTROLLER, rec, body, critical=critical, approved_criteria=[s.crit],
+                  obligation={"id": "TO-ADD", "criteria": [s.crit], "contract": {"polarity": "POSITIVE"}})
+
+
+@pytest.fixture
+def system(s):  # noqa: F811
+    _place(s.p, "VERIFICATION")
+    _request(s.p)
+    cp = s.p.cp
+    cp.register_currency(s.p.prj, lambda pid, d: None, s.read)
+    s.sys.on_failure, s.sys.on_limitation, s.sys.on_stale = (cp.route_system_failure, cp.route_system_limitation,
+                                                             cp.route_system_staleness)
+    s.sys.waits = cp.waits
+
+    def rounds(n=3):
+        out = []
+        for _ in range(n):
+            s.p.clock.advance(minutes=10)
+            out += [a["action"] for a in s.sys.work(s.p.prj, system_job=s.sjobs)]
+        return out
+    s.rounds = rounds
+    return s
+
+
+@needs_grader
+def test_core2_09_a_passed_system_verification_that_went_stale_runs_again_once_per_change(system):
+    s = system
+    assert s.rounds() == ["VERIFIED"] and outcomes(s) == ["PASS"]
+    _more_tests(s, b"def test_more():\n    assert True\n")
+    assert outcomes(s) == ["STALE"]
+    assert s.rounds() == ["SYSTEM_RERUN", "VERIFIED"] and outcomes(s) == ["PASS"]
+    _more_tests(s, b"def test_yet_more():\n    assert True\n")
+    assert s.rounds() == ["SYSTEM_RERUN", "VERIFIED"] and outcomes(s) == ["PASS"]
+    assert not [a for a in asks(s.p, "ESCALATION") if a.state == "REQUESTED"]
+
+
+@needs_grader
+def test_core2_09_a_rerun_that_is_stale_at_once_asks_the_owner_and_an_unknown_environment_is_waited_for(system):
+    s = system
+    assert s.rounds(1) == ["VERIFIED"]
+    real = s.read
+
+    def never_current(view, pid):                               # e.g. a signer the store no longer trusts
+        return ["STALE"]
+    never_current.basis = real.basis
+    s.p.cp.register_currency(s.p.prj, lambda pid, d: None, never_current)
+    assert s.rounds(5) == ["SYSTEM_RERUN", "VERIFIED", *["SYSTEM_STALE"] * 4]
+    (ask,) = [a for a in asks(s.p, "ESCALATION") if a.state == "REQUESTED"]             # asked once, no loop of runs
+    never_current.basis = lambda view, pid: None
+    assert s.rounds(2) == ["SYSTEM_STALE_WAITING"] * 2

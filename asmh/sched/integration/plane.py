@@ -163,6 +163,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # checkpoint 23 B7: UNVERIFIABLE (no K2 transition) is re-run once, then held and escalated by the control plane;
     # a request whose inputs stay missing is a bounded, durable wait
     system.on_limitation = getattr(cp, "route_system_limitation", None)
+    system.on_stale = getattr(cp, "route_system_staleness", None)     # CORE2-09: a PASS that is no longer CURRENT
     system.waits = getattr(cp, "waits", None)
     # checkpoint 24 (S1.17.6, FR-VR-29): the release-scope run applies the project's risk-based test plan (risks from B's
     # RiskRegister, NFRs from asmh.req, the active executable domain profile read from committed project state) with the

@@ -105,7 +105,7 @@ from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, 
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
-from asmh.verify.api import request_system_rerun, system_limitation
+from asmh.verify.api import request_system_rerun, system_limitation, system_staleness
 from asmh.verify.api import PROTECTED_SUITE_ID
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
@@ -4064,6 +4064,38 @@ class ControlPlane:
                                        "candidate": lim["candidate"], "rerun_of": lim["rerun_of"],
                                        "problems": lim["problems"]})
         return None if esc is None else {"action": "SYSTEM_UNVERIFIABLE", "record": lim["record"], **esc}
+
+    def route_system_staleness(self, project_id: str) -> dict | None:
+        """CORE2-09 (K2 P12 needs CURRENT system evidence; no new transition): the project's latest system verification
+        PASSED, but what it was verified against changed since (a new protected test, policy bundle or verifier image, a
+        revoked record). It runs again once per change (the request names the digest of what is in force); a re-run whose
+        own evidence is not CURRENT although nothing changed since is not repeated: the project is held and the owner is
+        asked. An unknown or changed environment is waited for, bounded: nothing can be verified there."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            port = self.currency_ports.get(project_id)
+            reader = port[1] if port else self.system_evidence
+            old = system_staleness(view, project_id, reader) if prj is not None and prj.state == "VERIFICATION" \
+                and reader is not None else None
+        env_key = f"system-stale-environment:{project_id}"
+        if old is None:
+            self.waits.clear(project_id, env_key)
+            return None
+        why = f"system verification {old['record']} PASSED, but its evidence is now {old['outcomes']}"
+        if old["basis"] is None:
+            b = self.waits.observe(project_id, env_key, f"{why}; the verification environment is unknown or not the pinned one")
+            return {"action": "SYSTEM_STALE_WAITING", "record": old["record"], "reason": why, "bound": b}
+        self.waits.clear(project_id, env_key)
+        key = f"system-stale:{old['record']}"
+        if old["basis"] != old["rerun_basis"] and self.waits.record(project_id, key) is None:
+            req = request_system_rerun(self.engine, project_id, old["record"], clock=self.clock.iso, basis=old["basis"],
+                                       reason=f"{why}: run again on what is in force (CORE2-09)")
+            return {"action": "SYSTEM_RERUN", "record": old["record"], "request": req}
+        esc = self._system_escalation(project_id, key, old["record"], f"{why}, again right after its re-run", {
+            "system_record": old["record"], "system_request": old["request_id"], "candidate": old["candidate"],
+            "outcomes": old["outcomes"]})
+        return None if esc is None else {"action": "SYSTEM_STALE", "record": old["record"], **esc}
 
     def _system_escalation(self, project_id: str, key: str, record_id: str, reason: str,
                            details: Mapping[str, Any]) -> dict | None:

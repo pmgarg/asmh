@@ -119,10 +119,11 @@ from asmh.verify.build_jobs import SUITE_ID as PROTECTED_SUITE_ID  # noqa: E402 
 __all__ += ["build_jobs", "verification_versions", "PROTECTED_SUITE_ID"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
 from asmh.verify.system import (SystemVerification, request_system_rerun, system_evidence, system_failed,  # noqa: E402
-                                system_failure, system_jobs, system_limitation, system_scope)
+                                system_failure, system_jobs, system_limitation, system_scope,
+                                system_staleness)
 
 __all__ += ["SystemVerification", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
-            "system_jobs", "system_limitation", "system_scope"]
+            "system_jobs", "system_limitation", "system_scope", "system_staleness"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
 from asmh.verify.product_loop import (PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation,  # noqa: E402
                                      criteria_texts, requirements_view)
