@@ -3437,11 +3437,21 @@ class ControlPlane:
             return any(r.state == "CANCELLING" and r.data.get("project_id") == project_id
                        for r in u.projections.list("execution_run"))
 
+    def _maintenance_failing(self, project_id: str, name: str, record: Mapping[str, Any]) -> None:
+        """SW2-06: a maintenance job (backup, restore drill, chain check, lease reaper ...) that keeps failing is asked
+        about once per streak of failures: an ask-only owner escalation, the project's work goes on."""
+        key = f"maintenance-job:{name}:{int(record['failing_since'])}"
+        if self.waits.record(project_id, key) is None:
+            self.waits.escalate(project_id, key, f"the maintenance job {name} has failed {record['failures']} times in a "
+                                f"row: {record['last_error']}. GRANT: seen, the work goes on while it is retried",
+                                details={"job": name, "failures": record["failures"]}, hold=False)
+
     def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
-        jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts)
+        jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts,
+                               on_failing=lambda name, rec: self._maintenance_failing(project_id, name, rec))
         # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
         # (process gone, result refused, a budget refusal with nothing to checkpoint) leaves its task to R14 + T05/T08/
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)

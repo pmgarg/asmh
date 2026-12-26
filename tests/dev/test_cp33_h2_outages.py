@@ -1,12 +1,17 @@
 """Internal review of phases 0 to 2, class SW2: an outage or one unexpected input stops one turn, never the trial."""
 from __future__ import annotations
 
+import dataclasses
+import json
+
 import pytest
 
-from asmh.core.api import Unavailable
+from asmh.core.api import Outage, PolicyDenied, Unavailable, new_id
 from asmh.evals import conductor as C
+from asmh.verify import product_deps
 from asmh.verify.api import ExecutorUnavailable
 from tests.dev.test_cp26_runtime_stall import _conductor, _plane
+from tests.dev.test_dep_controller import AGENT, LOCK, env, publish  # noqa: F401
 
 
 def _drive(fault, until_s, **kw):
@@ -73,3 +78,99 @@ def test_sw2_03_an_unexpected_exception_ends_one_turn_not_the_trial(fault):
 def test_sw2_03_a_process_stop_still_leaves_the_loop():
     with pytest.raises(KeyboardInterrupt):
         _drive(KeyboardInterrupt(), 10 ** 9)
+
+
+# ------------------------------------------------------------------------------------------------------------ SW2-04
+def _down(kind):
+    import http.client
+
+    def get(self, url, **k):
+        if kind == "refused":
+            raise ConnectionRefusedError(111, "Connection refused")
+        if kind == "cut":
+            raise http.client.IncompleteRead(b"{", 900)
+        return {"503": (503, b"upstream error", url), "429": (429, b"slow down", url),
+                "html": (200, b"<html>maintenance</html>", url)}[kind]
+    return get
+
+
+@pytest.mark.parametrize("kind", ["refused", "cut", "503", "429", "html", "dns"])
+def test_sw2_04_an_outage_of_the_package_index_is_no_fault_of_the_product(env, tmp_path, monkeypatch, kind):  # noqa: F811
+    ctl, reg, _w, _ = env
+    publish(reg)
+    out = ctl.request(LOCK, root="asmhdemo", subject=AGENT)
+    ca = ctl.admissions.load(out.admission_id)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "asmh.deps.json").write_text(json.dumps({"format": "asmh-deps/1", "dependencies": [
+        {"name": a.name, "version": a.version, "sha256": a.sha256, "admission_id": out.admission_id} for a in ca.artifacts]}))
+    with monkeypatch.context() as m:
+        if kind == "dns":
+            m.setattr(reg, "dns", {})
+        else:
+            m.setattr(type(ctl.registry.fetcher), "get", _down(kind))
+        with pytest.raises(Outage):
+            product_deps.install_declared(tree, {}, ctl.install, tmp_path / "down", subject=AGENT)
+        with pytest.raises(Outage):
+            ctl.merge_check(tree, subject=AGENT)
+        with pytest.raises(Outage):
+            ctl.request(LOCK, root="asmhdemo", subject=AGENT)
+    assert product_deps.install_declared(tree, {}, ctl.install, tmp_path / "up", subject=AGENT).admissions
+    assert ctl.merge_check(tree, subject=AGENT) == []           # nothing of the outage was recorded against it
+
+
+def test_sw2_04_a_refusal_by_the_index_is_still_a_refusal(env, monkeypatch):  # noqa: F811
+    ctl, reg, _w, _ = env
+    publish(reg)
+    monkeypatch.setattr(type(ctl.registry.fetcher), "get", lambda self, url, **k: (403, b"no", url))
+    with pytest.raises(PolicyDenied):
+        ctl.request(LOCK, root="asmhdemo", subject=AGENT)
+
+
+def test_sw2_04_the_merge_decision_waits_out_the_outage_and_the_claim_recheck_refuses(tmp_path):
+    from tests.dev import test_integration_controller as TIC
+    w = TIC.World(tmp_path)
+    sha = w.repo.commit("work", {"calc/x.py": "X = 1\n"})
+    task = new_id("tsk")
+    mr = w.ctl.request(task, {"source_branch": "work", "target_branch": "main", "commit": sha}, requester=TIC.BUILDER)
+
+    def down(task_id, tree):
+        raise Outage("the index is down")
+    w.ctl.checks = dataclasses.replace(w.ctl.checks, dependencies=down)
+    with pytest.raises(Outage):
+        w.ctl._dependency_problems(w.ctl.checks, task, w.repo.host.tree_of(sha))
+    r = w.ctl._get(mr)
+    r.status, r.binding = "AUTHORISED", {"merge_request": mr}
+    w.ctl._put(r, "a")
+    w.ctl.merge_decision = lambda i: down(None, None)
+    assert "cannot be taken again now" in w.ctl.recheck({"merge_request": mr})[0]
+
+
+def test_sw2_04_an_outage_ends_the_trial_as_an_infrastructure_failure_only_when_it_lasts():
+    rec, waits, calls = _drive(Outage("the index is down"), 10 ** 9)
+    assert rec.outcome == "INFRASTRUCTURE_FAILURE" and calls[-1] > 400
+
+
+# ------------------------------------------------------------------------------------------------------------ SW2-06
+def test_sw2_06_a_job_that_keeps_failing_is_logged_and_asked_about_once(monkeypatch, caplog):
+    p, _impl, clock = _plane()
+    monkeypatch.setattr(p.cp, "_projection_consistency", lambda: (_ for _ in ()).throw(OSError(28, "No space left")))
+    jobs = p.cp.maintenance(p.prj)
+
+    def asks():
+        return [a for a in p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION"]
+    with caplog.at_level("WARNING"):
+        jobs.run_due()
+    assert "projection_consistency" in caplog.text and "No space left" in caplog.text
+    for _ in range(2):
+        assert asks() == []                                 # a short outage of the job is nobody's question
+        clock.advance(seconds=301)
+        jobs.run_due()
+    for _ in range(4):
+        clock.advance(seconds=301)
+        jobs.run_due()
+    assert len(asks()) == 1 and not p.proj("project", p.prj).data.get("on_hold")
+    monkeypatch.undo()
+    clock.advance(seconds=301)
+    p.cp.maintenance(p.prj).run_due()
+    assert jobs.state("projection_consistency")[1]["failures"] == 0
