@@ -938,7 +938,7 @@ class Flow:
             for x in [*e.keys, *e.values]:
                 if x is not None:
                     go(x)
-        elif isinstance(e, (ast.JoinedStr, ast.BinOp)):
+        elif isinstance(e, (ast.JoinedStr, ast.BinOp, ast.UnaryOp)):       # -5 is one number, not a minus and 5 (V-SAA-05)
             worth = self._number(e, sc)
             if worth is not None:
                 self._emit(worth, mode)
