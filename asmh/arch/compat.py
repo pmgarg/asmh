@@ -20,14 +20,25 @@ enum and const; minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf
 only); minItems, maxItems, uniqueItems, items (single schema); properties, required, additionalProperties (boolean or schema),
 minProperties, maxProperties; annotations (title, description, default, examples, deprecated, readOnly, writeOnly, $comment).
 Any other keyword makes the pair UNKNOWN unless the two schemas are identical.
+
+Bounded (P2C-02; a deviation from the reference, which has the same code without a bound). The comparison runs inside the plane's own store
+transaction on schemas an agent wrote, so it always ends: patterns are matched by :func:`_matches`, whose work grows with the pattern times the
+text and never by backtracking; no candidate is larger than MAX_CANDIDATE; and one comparison has WORK units for everything it builds, matches and
+validates. What does not fit, and a schema that cannot be read within the memory or the recursion limit, is UNKNOWN: no size or pattern is ever
+COMPATIBLE for want of a look. A reference to another document is not fetched, so it stays undecided.
 """
 from __future__ import annotations
 
 import json
 import math
 import re
+from contextvars import ContextVar
+from functools import lru_cache
+from itertools import chain, islice
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
+from jsonschema.validators import extend
+from jsonschema_specifications import REGISTRY
 
 ANNOTATIONS = {"title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment"}
 FRAGMENT = {"type", "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength",
@@ -112,6 +123,114 @@ def safe_pattern(p):
     return depth == 0
 
 
+# ------------------------------------------------------------------------------------------------ bounds (P2C-02)
+MAX_CANDIDATE = 100_000     # characters of the JSON text of one candidate instance
+WORK = 5_000_000            # units of one comparison (a character built, a position matched, a value validated): a few seconds at most
+_LEFT: ContextVar = ContextVar("work left of this comparison", default=None)
+
+
+class TooCostly(Exception):
+    """The comparison used up its work: undecided."""
+
+
+def _spend(n):
+    left = _LEFT.get()
+    if left is not None:
+        left[0] -= n
+        if left[0] < 0: raise TooCostly("the comparison is larger than its bound")
+
+
+@lru_cache(maxsize=256)
+def _parsed(p):
+    """The tree of a pattern of the safe fragment: ("set", negated, ranges) | ("rep", least, most, node) | ("alt", [[node, ...], ...]) | ("^",) | ("$",)."""
+    if not safe_pattern(p): raise ValueError("a pattern outside the safe fragment is not matched")
+    i = 0
+
+    def char():
+        nonlocal i
+        i += 2 if p[i] == "\\" else 1
+        return p[i - 1]
+
+    def alternatives():
+        nonlocal i
+        alts = [[]]
+        while i < len(p) and p[i] != ")":
+            ch, seq = p[i], alts[-1]
+            if ch == "|": i += 1; alts.append([])
+            elif ch in "^$": i += 1; seq.append((ch,))
+            elif ch == "(":
+                i += 3 if p.startswith("(?:", i) else 1
+                seq.append(alternatives()); i += 1
+            elif ch in "*+?{":
+                if ch == "{":
+                    m = _QUANT.match(p, i)
+                    lo, comma, hi = m.group()[1:-1].partition(",")
+                    lo, hi, i = int(lo), int(hi) if hi else math.inf if comma else int(lo), m.end()
+                else: lo, hi, i = int(ch == "+"), 1 if ch == "?" else math.inf, i + 1
+                if i < len(p) and p[i] == "?": i += 1             # lazy: another order, the same language
+                seq.append(("rep", lo, hi, seq.pop()))
+            elif ch == ".": i += 1; seq.append(("set", True, [(x, x) for x in "\n\r\u2028\u2029"]))
+            elif ch == "[":
+                i += 1
+                neg, ranges = p[i] == "^", []
+                i += neg
+                while p[i] != "]":
+                    lo = hi = char()
+                    if p[i] == "-" and p[i + 1] != "]": i += 1; hi = char()
+                    ranges.append((lo, hi))
+                i += 1; seq.append(("set", neg, ranges))
+            else: c = char(); seq.append(("set", False, [(c, c)]))
+        return ("alt", alts)
+    return alternatives()
+
+
+def _ends(node, text, at):
+    """Every position a match of node can end at that starts at one of ``at``: all ways at once, so no way is tried twice."""
+    _spend(len(at) + 1)
+    if not at: return at
+    if node[0] == "set":
+        _, neg, ranges = node
+        return {i + 1 for i in at if i < len(text) and any(lo <= text[i] <= hi for lo, hi in ranges) != neg}
+    if node[0] == "^": return at & {0}
+    if node[0] == "$": return at & {len(text)}
+    if node[0] == "alt":
+        out = set()
+        for seq in node[1]:
+            here = at
+            for x in seq: here = _ends(x, text, here)
+            out |= here
+        return out
+    _, least, most, x = node
+    for _ in range(least):
+        nxt = _ends(x, text, at)
+        if nxt == at: break                                       # every further round is this one again
+        at = nxt
+        if not at: return at
+    out, new, n = set(at), at, least
+    while new and n < most:
+        new = _ends(x, text, new) - out
+        out |= new; n += 1
+    return out
+
+
+def _matches(p, text):
+    """re.search(p, text) is not None for a pattern of the safe fragment, without backtracking."""
+    return bool(_ends(_parsed(p), text, set(range(len(text) + 1))))
+
+
+def _pattern(_validator, p, inst, _schema):
+    if isinstance(inst, str) and not _matches(p, inst): yield ValidationError(f"{inst[:80]!r} does not match {p!r}")
+
+
+_Validator = extend(Draft202012Validator, {"pattern": _pattern})
+
+
+def _names_bounded(s):
+    """The library matches the names of patternProperties itself, by backtracking: at most one quantifier each, which is quadratic at worst."""
+    return all(len(re.findall(r"[*+?{]", re.sub(r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\(\?", "", str(k)))) <= 1
+               for d in _walk(s) if isinstance(d.get("patternProperties"), dict) for k in d["patternProperties"])
+
+
 def _walk(x):
     if isinstance(x, dict):
         yield x
@@ -163,7 +282,10 @@ def _types(s):
 
 
 def _valid(schema, inst):
-    try: return Draft202012Validator(schema).is_valid(inst)
+    """Whether inst is valid; None: undecided (a schema the validator cannot use, a reference to another document, or no work left)."""
+    try:
+        _spend(len(_canon(inst)))
+        return _Validator(schema, registry=REGISTRY).is_valid(inst)
     except Exception: return None
 
 
@@ -280,36 +402,41 @@ SAMPLES = [None, True, False, 0, 1, -1, 2, 0.5, -0.5, 1e9, -1e9, "", "a", "x" * 
 
 
 def _candidates(S, depth=0):
-    """A finite set of instances, many of them valid under S, that exercise S's boundaries (used only to look for a witness)."""
-    out = list(SAMPLES)
-    if not isinstance(S, dict) or depth > 3: return out
+    """A finite set of instances, many of them valid under S, that exercise S's boundaries (used only to look for a witness). A size
+    beyond MAX_CANDIDATE is not built (maxLength 2147483647 is ordinary), so there is no witness of it: UNKNOWN. One at a time: an early
+    witness costs only what comes before it."""
+    yield from SAMPLES
+    if not isinstance(S, dict) or depth > 3: return
     for k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
         v = S.get(k)
-        if _num(v): out += [v, v + 1, v - 1, v + 0.5, v - 0.5, int(v)]
+        if _num(v): yield from (v, v + 1, v - 1, v + 0.5, v - 0.5, int(v))
     for k in ("minLength", "maxLength"):
-        if isinstance(S.get(k), int): out += ["a" * S[k], "a" * max(0, S[k] - 1), "a" * (S[k] + 1)]
-    out += list(S.get("enum", [])) + ([S["const"]] if "const" in S else [])
+        if _int(S.get(k)) and S[k] < MAX_CANDIDATE:
+            _spend(3 * max(0, S[k]))
+            yield from ("a" * S[k], "a" * max(0, S[k] - 1), "a" * (S[k] + 1))
+    yield from [*S.get("enum", []), *([S["const"]] if "const" in S else [])]
     if "items" in S or "minItems" in S or "maxItems" in S:
-        for v in _candidates(S.get("items", {}), depth + 1)[:40]:
+        for v in islice(_candidates(S.get("items", {}), depth + 1), 40):
             n = max(1, S.get("minItems", 1) if isinstance(S.get("minItems"), int) else 1)
-            out.append([v] * n)
+            if n * (size := len(_canon(v)) + 1) > MAX_CANDIDATE: continue
+            _spend(n * size)
+            yield [v] * n
     props = S.get("properties", {}) if isinstance(S.get("properties"), dict) else {}
     base = {}
     for k in S.get("required", []):
-        cs = [v for v in _candidates(props.get(k, {}), depth + 1) if _valid(props.get(k, {}), v)]
-        base[k] = cs[0] if cs else None
-    out.append(dict(base))
+        base[k] = next((v for v in _candidates(props.get(k, {}), depth + 1) if _valid(props.get(k, {}), v)), None)
+    yield dict(base)
     keys = list(props) + ["zz_extra"]
     for k in keys:
-        for v in _candidates(props.get(k, {}), depth + 1)[:60]:
-            out.append(dict(base, **{k: v}))
-    return out
+        for v in islice(_candidates(props.get(k, {}), depth + 1), 60):
+            _spend(len(base) + 1)
+            yield dict(base, **{k: v})
 
 
 def witness(A, B, extra=()):
     """An instance valid under B and invalid under A (so B is NOT contained in A), or None. Checked with the real validator."""
     seen = set()
-    for inst in list(_candidates(B)) + list(_candidates(A)) + list(extra):
+    for inst in chain(_candidates(B), _candidates(A), extra):
         key = json.dumps(inst, sort_keys=True, default=str)
         if key in seen: continue
         seen.add(key)
@@ -322,12 +449,15 @@ def compare(old, new, direction="INPUT"):
     if direction not in ("INPUT", "OUTPUT"): return "UNKNOWN", None
     outer, inner = (new, old) if direction == "INPUT" else (old, new)
     if not isinstance(outer, (dict, bool)) or not isinstance(inner, (dict, bool)): return "UNKNOWN", None
-    # review round 18: a schema that is not a valid 2020-12 schema, or uses a pattern outside the dialect-safe fragment, is never decided
-    # (no proof and no witness from a validator that may disagree with the declared ECMA-262 dialect)
-    if not (well_formed(outer) and well_formed(inner)): return "UNKNOWN", None
+    token = _LEFT.set([WORK])
     try:
+        # review round 18: a schema that is not a valid 2020-12 schema, or uses a pattern outside the dialect-safe fragment, is never decided
+        # (no proof and no witness from a validator that may disagree with the declared ECMA-262 dialect)
+        if not (well_formed(outer) and well_formed(inner)): return "UNKNOWN", None
         if contains(outer, inner): return "COMPATIBLE", None
-        w = witness(outer, inner)
-    except (TypeError, ValueError, OverflowError, RecursionError):
+        w = witness(outer, inner) if _names_bounded(outer) and _names_bounded(inner) else None
+    except (TypeError, ValueError, OverflowError, RecursionError, MemoryError, re.error, TooCostly):
         return "UNKNOWN", None          # input the checker cannot decide is never COMPATIBLE (fail closed, J07 type 7)
+    finally:
+        _LEFT.reset(token)
     return ("BREAKING", w) if w is not None else ("UNKNOWN", None)
