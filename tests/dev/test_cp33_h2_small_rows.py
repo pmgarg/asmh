@@ -4,12 +4,14 @@ CORE2-02 to CORE2-06 and CORE2-08."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
 import tests.dev.test_integration_flow as F
+from asmh.adapters import tools as TOOLS
 from asmh.adapters.container.adapter import ContainerAdapter
 from asmh.adapters.runflow import RunLauncher
 from asmh.context.bundle import BundleStore
@@ -366,3 +368,58 @@ def test_core2_08_a_checkpoint_is_restored_over_a_nested_repository(tmp_path, co
     ContainerAdapter._restore_checkpoint(tmp_path, head)
     assert sorted(x.name for x in tmp_path.iterdir()) == [".git", ".gitignore", "a.py", "cache"]
     assert (tmp_path / "a.py").read_text() == "x = 1\n" and (tmp_path / "cache" / "kept").exists()
+
+
+# ------------------------------------------------------------------- CORE2-03, CORE2-04: the builder's file tools
+def _tool(root, tool, **args):
+    return TOOLS.run_tool(root, tool, args)
+
+
+def test_core2_03_an_added_line_is_no_lint_finding_and_one_more_odd_indentation_is(tmp_path):
+    f = tmp_path / "two.py"
+    f.write_text("import os\n\ndef f(x):\n  if x:\n    return os.sep\n  return undefined_before\n")
+    assert _tool(tmp_path, "edit", path="two.py", old="import os\n", new="import os\nimport sys\n")["applied"]
+    assert _tool(tmp_path, "edit", path="two.py", old="  if x:", new="  if not x:")["applied"]
+    assert _tool(tmp_path, "edit", path="two.py", edits=[[1, 0, "# a first line"]])["applied"]
+    before = f.read_bytes()
+    more = _tool(tmp_path, "edit", path="two.py", old="  return undefined_before\n",
+                 new="  return undefined_before\n\ndef g():\n  return 1\n")
+    assert not more["applied"] and more["findings"] == [("E111", "return 1")]
+    name = _tool(tmp_path, "edit", path="two.py", old="return os.sep", new="return undefined_now")
+    assert not name["applied"] and name["findings"] == [("F821", "undefined_now")] and f.read_bytes() == before
+
+
+def test_core2_04_a_file_keeps_its_own_line_endings(tmp_path):
+    f = tmp_path / "run.bat"
+    f.write_bytes(b"echo 1\r\necho 2\r\necho 3")
+    assert _tool(tmp_path, "view", path="run.bat")["lines"] == ["1:echo 1", "2:echo 2", "3:echo 3"]
+    assert _tool(tmp_path, "edit", path="run.bat", old="echo 1\necho 2", new="echo 1\necho two\necho 2b")["applied"]
+    assert f.read_bytes() == b"echo 1\r\necho two\r\necho 2b\r\necho 3"
+    assert _tool(tmp_path, "write", path="run.bat", content="echo 9\necho 8\n")["applied"]
+    assert f.read_bytes() == b"echo 9\r\necho 8\r\n"
+    mixed = tmp_path / "mixed.txt"
+    mixed.write_bytes(b"a\r\nb\nc\r\nd\n")
+    assert _tool(tmp_path, "edit", path="mixed.txt", edits=[[2, 2, "B\nB2"]])["applied"]
+    assert mixed.read_bytes() == b"a\r\nB\nB2\nc\r\nd\n"
+    lf = tmp_path / "lf.txt"
+    lf.write_bytes(b"a\nb\n")
+    assert _tool(tmp_path, "edit", path="lf.txt", old="b", new="c")["applied"] and lf.read_bytes() == b"a\nc\n"
+    # the permission request names the lines as the tool shows them
+    assert TOOLS.permission_requests(TOOLS.reader(tmp_path), "edit", {"path": "run.bat", "edits": [[1, 2, "x"]]}) == [
+        ("edit_file", {"path": "run.bat", "old": "echo 9\necho 8", "new": "x"})]
+
+
+def test_core2_04_correct_files_are_written_and_viewed_and_wrong_ones_still_refused(tmp_path):
+    good = {"tsconfig.json": '{\n  // strict\n  "url": "https://a//b", /* x */\n  "strict": true,\n}\n',
+            ".vscode/settings.json": '{ "a": [1, 2,], } // end\n',
+            "SConstruct": "env = Environment()\nenv.Program('a.c')\n",
+            "a.ipynb": json.dumps({"cells": [{"cell_type": "code", "source": "display(1)"}]})}
+    for name, text in good.items():
+        assert _tool(tmp_path, "write", path=name, content=text)["applied"], name
+    bad = {"tsconfig.build.json": '{ "strict": true // no end\n', "package.json": '{ // no comments here\n "a": 1 }',
+           "SConscript": "env = (\n", "b.ipynb": json.dumps({"cells": [{"cell_type": "code", "source": "nothing(1)"}]}),
+           "c.py": "display(1)\n"}
+    for name, text in bad.items():
+        assert not _tool(tmp_path, "write", path=name, content=text)["applied"], name
+    (tmp_path / "lat.txt").write_bytes("caf\xe9 \n".encode("latin-1"))
+    assert _tool(tmp_path, "view", path="lat.txt")["lines"][0] == "1:caf\ufffd "
