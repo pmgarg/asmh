@@ -3457,7 +3457,9 @@ class ControlPlane:
                 return                       # the owner DENIED it and released the hold: durable, listed
             self.waits.escalate(project_id, key,
                                 f"integration incident {inc.get('kind')} on {inc.get('target_branch')}: the owner "
-                                "decides (GRANT + hold release: the project continues; DENY: it stays held)",
+                                "decides (GRANT + hold release: the project continues, and the merge request is "
+                                "integrated and verified again on the branch as it is now, or goes back to planning "
+                                "when its evidence is no longer current; DENY: it stays stopped)",
                                 details={"incident": thaw(dict(inc))},      # held, as before, with its own reason
                                 hold_reason=f"{inc.get('kind')}: {inc.get('target_branch')}")
         ctl = IntegrationController(host, checks, engine=self.engine, project_id=project_id, open_incident=incident,

@@ -542,12 +542,12 @@ class IntegrationController:
         return {"action": "REAUTHORISE", "intent": prior, "reason": why}
 
     def reopen(self, mr_id: str, *, approval: str) -> None:
-        """SW3-04: the owner GRANTED the escalation (``approval``) of a stopped request: it goes back to
+        """SW3-04, V-H2-02: the owner GRANTED the escalation (``approval``) of a stopped request: it goes back to
         AWAITING_VERIFICATION without intent, binding or integration verification, so the worker integrates, verifies and
         authorises it from the start on the current target. Every check of the merge decision is made again; the grant
         only allows the round, it never stands in for one."""
         mr = self._get(mr_id)
-        if mr is None or mr.status not in ("REFUSED", "INTENT_ABORTED"):
+        if mr is None or mr.status not in ("REFUSED", "INTENT_ABORTED", "MISMATCH", "EVIDENCE_NOT_CURRENT"):
             raise Conflict(f"merge request {mr_id} is not stopped")
         mr.refusal = [f"opened again by the owner's decision {approval}", *mr.refusal][:10]
         mr.status, mr.intent, mr.binding, mr.integration = "AWAITING_VERIFICATION", None, None, None
