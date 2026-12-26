@@ -50,7 +50,7 @@ ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}     
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # question kind -> verdict -> the fields the person states with it
 STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",),
-                                      "NOT_A_DEFECT": ("reason",)},
+                                      "NOT_A_DEFECT": ("reason", "basis")},
               "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
 # needs whose only answer is a change of the project itself (the requirement change path), never a decision about a packet
 SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
@@ -111,6 +111,12 @@ def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
         return f"{body['verdict']} states exactly {list(need)}"
     if "criterion" in need and {k: said[k] for k in ("criterion", "obligation_id")} not in list((packet.get("content") or {}).get("bindings") or ()):
         return "the criterion and obligation are none of the packet's bindings"
+    if "basis" in need:
+        n = (packet.get("content") or {}).get("no_defect") or {}
+        if not n.get("possible"):
+            return f"this cannot be called no defect: {n.get('why_not')}"
+        if said["basis"] not in [b["ref"] for b in n["bases"]]:
+            return "the basis is no criterion or interface the packet names"
     if body["verdict"] == "APPROVE":
         if not packet.get("content"):
             return "the packet shows no content of what is under review: it can only be denied"

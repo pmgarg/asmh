@@ -33,7 +33,7 @@ from asmh.core.api import RUNTIME_PHASE, ReadView, Unavailable, ValidationError,
 from asmh.sched import phase2_adaptation as AD
 from asmh.sched.design_stage import MAX_REWORK
 from asmh.sched.project import is_control_plane_task, open_planning_task
-from asmh.verify.api import (NOT_A_DEFECT, PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
+from asmh.verify.api import (DECIDABLE_FINDINGS, NOT_A_DEFECT, PHASE2_PRODUCT, SESSION_RECORD, TICKET_RECORD, VERIFICATION_CONTROLLER,
                              Phase2Product, committed_writes, request_test_review, route_work_item)
 
 ROUTE_RECORD = "defect_route"
@@ -98,10 +98,16 @@ class ProductDefects:
 
     # ------------------------------------------------------------------ the human review of a scenario
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
-               obligation_id: str | None = None) -> dict:
+               obligation_id: str | None = None, basis: str | None = None) -> dict:
         """A human's decision on a PROPOSED scenario. ACCEPT names the criterion of an APPROVED requirement (its version in force
         is read here, never taken from the caller) and an obligation of the current design that covers it."""
-        requirement = None
+        requirement, no_defect = None, {}
+        if decision == NOT_A_DEFECT:
+            if why := self.not_dismissible(scenario_id):
+                raise ValidationError(f"CR-0077: {why}")
+            if basis not in {b["ref"] for b in self.bases()}:
+                raise ValidationError(f"CR-0077: {basis!r} is no criterion of an approved requirement and no interface of the design in force")
+            no_defect = {"versions": self.phase2.versions_of(self.pid), "basis": basis, "observed": self.observed(scenario_id)}
         if decision == "ACCEPT":
             if criterion not in set(self.cp._approved_criteria(self.pid)):
                 raise ValidationError(f"criterion {criterion!r} is not in an APPROVED requirement of this project")
@@ -112,8 +118,34 @@ class ProductDefects:
             p = self._view(lambda v: v.projection("requirement", rid))
             requirement = {"id": rid, "version": p.data.get("version", p.version)}
         return self.phase2.suite(self.pid).review(scenario_id, principal, decision=decision, reason=reason, criterion=criterion,
-                                                  obligation_id=obligation_id, requirement=requirement,
-                                                  versions=self.phase2.versions_of(self.pid) if decision == NOT_A_DEFECT else None)
+                                                  obligation_id=obligation_id, requirement=requirement, **no_defect)
+
+    # what a person needs to call a finding no defect (CR-0077), all of it read from the committed records
+    def bases(self) -> list[dict]:
+        """What can make the observed behaviour right: a criterion of an APPROVED requirement or an interface of the design in force."""
+        design = self.cp._compilation(self.pid) or {}
+        return [{"ref": c, "kind": "criterion"} for c in sorted(self.cp._approved_criteria(self.pid))] + [
+            {"ref": str(i["id"]), "kind": "interface"} for i in design.get("interfaces") or ()]
+
+    def observed(self, scenario_id: str) -> dict:
+        """The candidates and the sessions (with the digest of their signed evidence) that showed the finding."""
+        records = {d["record"]["session"]: d["record"] for _rid, _v, d in self._view(lambda v: self._committed(v, SESSION_RECORD))}
+        ids = [o["session"] for t in self._of(scenario_id) for o in t["record"]["occurrences"] if o["session"] in records]
+        return {"sessions": [{"session": s, "evidence": records[s]["evidence_digest"], "candidate": records[s]["binding"]["artifact"]} for s in dict.fromkeys(ids)]}
+
+    def not_dismissible(self, scenario_id: str) -> str:
+        """Why this finding cannot be called no defect now ('' = it can): while the session that showed it last also failed something mandatory
+        (a start, a journey, a check, a comparison), that is repaired first, so no genuine defect is explained away beside it."""
+        sessions = self.observed(scenario_id)["sessions"]
+        if not sessions:
+            return "no recorded session shows this finding"
+        last = sessions[-1]["session"]
+        bad = sorted({f"{t['record']['class']} {t['record'].get('where')}" for t in self.tickets().values() if t["record"].get("mandatory", True)
+                      and t["record"]["class"] not in DECIDABLE_FINDINGS and any(o["session"] == last for o in t["record"]["occurrences"])})
+        return f"the same session also failed what is mandatory, which is repaired first: {'; '.join(bad[:5])}" if bad else ""
+
+    def _of(self, scenario_id: str) -> list[dict]:
+        return [t for t in self.tickets().values() if t["record"].get("regression_test") == scenario_id]
 
     def withdraw(self, scenario_id: str, principal: Mapping, *, reason: str) -> dict:
         """CR-0068. Whether the defect is closed is read from the committed tickets and sessions, never taken from the caller: a person

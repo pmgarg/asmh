@@ -58,6 +58,16 @@ REVIEW_ROLES = frozenset({"qa", "reviewer", "owner"})
 OWNERS_FINDINGS = frozenset({"CRASH", "HANG", "EXITED", "SERVER_ERROR", "NOT_PERSISTED", "STATE_LOST_ON_RESTART", "UNEXPECTED_STATE"})
 DECIDABLE_FINDINGS = OWNERS_FINDINGS | {"VIEW_MISMATCH", "CONTROL_NO_EFFECT", "OBSERVATION_FAILED", "INTERFACE_MISMATCH", "NONDETERMINISTIC"}
 NOT_A_DEFECT = "NOT_A_DEFECT"
+
+
+def seen(finding: Mapping) -> str:
+    """CR-0077: what the exploration observed, for "the same finding in a later candidate": its class and place, the last thing it did there and how
+    the product answered. Not the way there and not the record ids and times in it, which differ from one session to the next."""
+    last = (list(finding.get("reproduction") or ()) or [{}])[-1]
+    a, o = (last.get("action") or last, last.get("observation") or {}) if isinstance(last, Mapping) else ({}, {})
+    return _digest({"class": finding.get("class"), "where": str(finding.get("where") or ""),
+                    "did": {k: str(a[k]) for k in ("op", "control", "page", "name", "command") if a.get(k) is not None},
+                    "got": {k: str(o[k]) for k in ("status", "code", "exit_code") if o.get(k) is not None}})
 ROUTE_OWNERS = {
     "IMPLEMENTATION_REPAIR": ("builder", "repair the implementation; the scenario is the failing check"),
     "ARCHITECTURE_REDESIGN": ("architect", "revise the design (interfaces, state or dependency) before any repair"),
@@ -370,9 +380,11 @@ class RegressionSuite:
         return str(principal["id"])
 
     def review(self, scenario_id: str, principal: Mapping, *, decision: str, reason: str, criterion: str | None = None,
-               obligation_id: str | None = None, requirement: Mapping | None = None, versions: Mapping | None = None) -> dict:
+               obligation_id: str | None = None, requirement: Mapping | None = None, versions: Mapping | None = None,
+               basis: str | None = None, observed: Mapping | None = None) -> dict:
         """ACCEPT binds the scenario to the criterion it protects; REJECT with ``spec_gap=True`` style reason records triage. NOT_A_DEFECT (CR-0077)
-        ends what the exploration found while ``versions``, the design and requirement versions in force, stay the same."""
+        ends what the exploration found while ``versions``, the design and requirement versions in force, stay the same; ``basis`` is the criterion or
+        interface under which the person says the product is right, ``observed`` the candidates and signed sessions that showed the finding."""
         who = self._human(principal)
         e = self.entries.get(scenario_id)
         if e is None or e.status != "PROPOSED":
@@ -397,8 +409,13 @@ class RegressionSuite:
                 raise PolicyDenied(f"CR-0077: only the owner can say that {cls} is no defect")
             if not versions:
                 raise ValidationError("CR-0077: there is no design in force that the decision could hold for")
+            if not str(basis or "").strip():
+                raise ValidationError("CR-0077: name the criterion or interface under which the product is right")
+            if not (observed or {}).get("sessions"):
+                raise ValidationError("CR-0077: no recorded session shows this finding")
             self._change(e, review={"decision": decision, "by": {"kind": "human", "id": who}, "reason": str(reason), "at": self.clock(),
-                                    "class": cls, "where": str(e.scenario.get("where") or ""), "versions": copy.deepcopy(dict(versions))}, status="REJECTED")
+                                    "class": cls, "where": str(e.scenario.get("where") or ""), "versions": copy.deepcopy(dict(versions)),
+                                    "basis": str(basis), "seen": seen(e.ticket), "observed": copy.deepcopy(dict(observed))}, status="REJECTED")
         else:
             raise ValidationError("decision is ACCEPT, REJECT, SPEC_GAP or NOT_A_DEFECT")
         return copy.deepcopy(e.review)
@@ -418,9 +435,9 @@ class RegressionSuite:
                                                         "test": e.handle, "digest": e.scenario["digest"]})
         return copy.deepcopy(e.withdrawal)
 
-    def no_defects(self, versions: Mapping | None) -> dict[tuple[str, str], str]:
-        """CR-0077: {(class, place): scenario} of the findings a person called no defect for exactly these versions."""
-        return {(e.review["class"], e.review["where"]): sid for sid, e in self.entries.items()
+    def no_defects(self, versions: Mapping | None) -> dict[str, str]:
+        """CR-0077: {what was observed (:func:`seen`): scenario} of the findings a person called no defect for exactly these versions."""
+        return {e.review["seen"]: sid for sid, e in self.entries.items()
                 if versions and (e.review or {}).get("decision") == NOT_A_DEFECT and e.review["versions"] == dict(versions)}
 
     def triage(self, scenario_id: str) -> dict | None:

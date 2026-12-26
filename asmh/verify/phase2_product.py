@@ -30,7 +30,7 @@ from asmh.verify.explorer_job import (ADAPTIVE_ACTIONS_PER_SURFACE, ADAPTIVE_MAX
 from asmh.verify.native_explorer import (DEFAULT_BUDGET, PROFILE as NATIVE_PROFILE, REPEATS, NativeExploration,
                                          native_inputs)
 from asmh.verify.protected_store import CONTROLLER
-from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native
+from asmh.verify.regression_scenarios import RegressionSuite, replay, replay_native, seen
 from asmh.verify.testhost_runtime import testhost_runner
 
 PHASE = 2                       # the phase whose deployment activates this module
@@ -67,7 +67,7 @@ class Phase2Product:
         """The regression scenarios a person withdrew (CR-0068)."""
         return sorted(i for i, e in self.suite(project_id).entries.items() if e.status == "WITHDRAWN")
 
-    def no_defects(self, project_id: str) -> dict[tuple[str, str], str]:
+    def no_defects(self, project_id: str) -> dict[str, str]:
         """CR-0077: the findings a person called no defect for the design and requirement versions in force."""
         return self.suite(project_id).no_defects(self.versions_of(project_id))
 
@@ -132,7 +132,7 @@ class Phase2Product:
                 ex["completed"] = True
         decided = self.no_defects(project_id)
         for f in ex["findings"]:                          # CR-0077: it stays in the record with who decided what, and decides nothing
-            if f.get("source") != "regression" and (sid := decided.get((str(f.get("class")), str(f.get("where") or "")))):
+            if f.get("source") != "regression" and (sid := decided.get(seen(f))):
                 f.update(mandatory=False, no_defect=sid)
 
     def _replays(self, project_id: str, open_tests: set, act, manifest: Mapping) -> dict:

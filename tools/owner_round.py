@@ -322,6 +322,16 @@ def _statement(packet: dict, ask) -> tuple[str, dict]:
             if a.isdigit() and 1 <= int(a) <= len(ways):
                 said.update(ways[int(a) - 1])
             note = "\n>>> Not taken: type one of the numbers.\n"
+    if "basis" in can[v]:
+        n, note = content.get("no_defect") or {}, ""
+        if not n.get("possible"):
+            raise ValidationError(f"this cannot be called no defect: {n.get('why_not')}")
+        while len(said) == 1:
+            a = ask(note + "\nUnder which criterion or interface is the product right?\n" + "".join(
+                f"  {i}. {b['kind']} {b['ref']}\n" for i, b in enumerate(n["bases"], 1)) + "Type its number ")
+            if a.isdigit() and 1 <= int(a) <= len(n["bases"]):
+                said["basis"] = n["bases"][int(a) - 1]["ref"]
+            note = "\n>>> Not taken: type one of the numbers.\n"
     if "environments" in can[v]:
         said["environments"] = json.loads(ask("\nPaste the list of environments on one line, as shown above "))
     return v, said

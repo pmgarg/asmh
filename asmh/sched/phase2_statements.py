@@ -28,7 +28,7 @@ from asmh.sched.phase2_product import ProductDefects
 from asmh.sched.phase2_reviews import SERVICE, review
 from asmh.sched.phase2_trajectory import ENVIRONMENTS, RECORD, WRITERS
 from asmh.sched.waits import WAIT_SUBJECT
-from asmh.verify.api import REVIEW_ROLES
+from asmh.verify.api import DECIDABLE_FINDINGS, REVIEW_ROLES
 
 SUBJECT, REQUEST = "human_statement", "project_request"
 SCENARIO = "regression_scenario/"
@@ -37,7 +37,7 @@ BASIS, RULE = "architecture_basis", "architecture_rule_spec"
 OWNER = frozenset({"owner"})
 # change_of -> (the roles of the plane's directory that decide it, the role asked for a review); a scenario: REVIEW_ROLES
 DECIDERS = {ENVIRONMENTS: (WRITERS, "owner"), BASIS: (OWNER, "owner"), RULE: (OWNER | {"reviewer"}, "reviewer")}
-FIELDS = {"decision", "reason", "criterion", "obligation_id"}
+FIELDS = {"decision", "reason", "criterion", "obligation_id", "basis"}
 WAIT_ENVIRONMENTS = "environment-registry"
 STATED = frozenset({WAIT_SCENARIOS, WAIT_ENVIRONMENTS})          # waits that a GRANT or a DENY does not answer: they need a statement
 MERGE_STAGE = "REGRESSION_AFTER_INTEGRATION"
@@ -157,7 +157,7 @@ class Statements:
         if prior and all(prior.get(k) == said.get(k) for k in FIELDS) and prior["by"]["id"] == by["id"]:
             return                                                           # applied before a crash lost the outcome
         defects.review(sid, by, decision=str(said.get("decision")), reason=said["reason"], criterion=said.get("criterion"),
-                       obligation_id=said.get("obligation_id"))
+                       obligation_id=said.get("obligation_id"), basis=said.get("basis"))
 
     def _settle(self, pid: str, rid: str, status: str, why: str, by: Mapping[str, str] | None = None,
                 seq: int | None = None) -> dict:
@@ -238,12 +238,15 @@ class Statements:
         e = ProductDefects(self.cp, pid).phase2.suite(pid).entries.get(sid)
         if e is None:
             return None
-        approved = set(self.cp._approved_criteria(pid))
+        approved, defects = set(self.cp._approved_criteria(pid)), ProductDefects(self.cp, pid)
+        no_defect = {"possible": not (why := defects.not_dismissible(sid)), **({"why_not": why} if why else {}), "bases": defects.bases(),
+                     "for_versions": defects.phase2.versions_of(pid), **defects.observed(sid)} if e.scenario["class"] in DECIDABLE_FINDINGS else {
+                         "possible": False, "why_not": f"{e.scenario['class']} is not a finding of the exploration"}
         return {"id": sid, "artifact_type": "REGRESSION_SCENARIO", "project_id": pid, "status": e.status, "scenario": thaw(e.scenario),
                 "defect": thaw(e.ticket), "review": thaw(e.review) if e.review else None,
                 "withdrawal": thaw(e.withdrawal) if e.withdrawal else None, "bindings": [
                     {"criterion": c, "obligation_id": o["id"]} for o in (self.cp._compilation(pid) or {}).get("test_obligations") or []
-                    for c in o.get("criteria") or () if c in approved]}
+                    for c in o.get("criteria") or () if c in approved], "no_defect": no_defect}
 
 
 __all__ = ["SUBJECT", "Statements", "is_statement"]
