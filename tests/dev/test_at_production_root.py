@@ -335,10 +335,10 @@ def test_a_deployment_without_the_owners_signer_register_is_refused(tmp_path, li
     """SEC-04: no production caller composed the verifier, so a legal hold or key revocation could never be ordered."""
     dep = Deployment(tmp_path)
     kw = {"signer": lifecycle_signer, "checkout": ROOT, "encryption_status": dep.status, "owner_trust_of": None}
-    with pytest.raises(PolicyDenied, match="no signer register of the owner"):
+    with pytest.raises(PolicyDenied, match="no register of the owner's keys"):
         compose(dep.plane(), dep.config, qualified=True, **kw)
     st = compose(dep.plane(), dep.config, qualified=False, **kw)
-    assert not st.composed and any("no signer register of the owner" in x for x in st.problems)
+    assert not st.composed and any("no register of the owner's keys" in x for x in st.problems)
 
 
 # ------------------------------------------------------------------------------------------------ SEC-02
