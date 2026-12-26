@@ -397,6 +397,13 @@ def _cases_of(fn: ast.AST, consts: Mapping[str, Any]) -> dict[str, _Cases]:
     return out
 
 
+def _class_ends(named: Iterable[str]) -> list[str]:
+    """The ends a test of "any 4xx status" compares with (400 <= s <= 499; s < 500 and s // 100 == 4 say the same). 599 is no
+    end: no status is above it."""
+    ks = sorted(int(n[0]) for n in named if n.endswith("xx"))
+    return [f"{ks[0]}00", *([f"{ks[-1]}99"] if ks[-1] < 5 else [])] if ks else []
+
+
 def _negative(tree: ast.Module, named: Iterable[str] = ()) -> bool:
     """Whether some test asserts an error or refusal (_error_check), through same-module helpers too, or lets the call only end
     in a handled ``HTTPError``/``CalledProcessError`` (its success is a failure of the test). ``named``: see _error_check."""
@@ -414,7 +421,8 @@ def _negative(tree: ast.Module, named: Iterable[str] = ()) -> bool:
 
 _NEGATED = re.compile(r"\b(?:no|not|never|none|nothing|without|other than|different|\w+n['’]t)\b", re.I)
 _BOUND = re.compile(r"\b(?:at (?:most|least)|(?:more|less|fewer|greater|longer|shorter|larger|smaller|higher|lower|faster|slower|older|newer|later|"
-                    r"earlier) than|within|under|over|below|above|up to|between|maximum|minimum|max|min|exceeds?|before|after|limit)\b|[<>≤≥]", re.I)
+                    r"earlier) than|within|under|over|below|above|up to|between|maximum|minimum|max|min|exceeds?|before|after|limit|range|or (?:higher|above|more|greater))\b|[<>≤≥]"
+                    r"|(?<![\w.-])\d[\d.,]*\s*(?:to|through|until|[-–—])\s*\d|\b[1-5]xx\b", re.I)      # "400 to 499", "4xx"
 
 
 def _constants(tree: ast.Module) -> set:
@@ -463,8 +471,11 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     crit = dict(criteria_texts or {}).get(record.get("criterion"))
     crit = crit if isinstance(crit, Mapping) else {}
     then = str(crit.get("then") or "")
+    from asmh.req.api import named_statuses
+    states = [n for n in named_statuses(then, " ".join(str(v) for v in crit.values())) if n[0] in "45"]
+    ends = [e for e in _class_ends(states) if str(int(e) + 1) not in map(str, values or ())]      # "below 500" states 499
     flow = Flow(tree, helpers, negated=bool(_NEGATED.search(then)), bounded=bool(_BOUND.search(then)),
-                choice=bool(re.search(r"\b(?:or|either|one of|any of)\b", then, re.I)), wanted=[str(v) for v in values or ()])
+                choice=bool(re.search(r"\b(?:or|either|one of|any of)\b", then, re.I)), wanted=[*map(str, values or ()), *ends])
     missing = [f.name for f in fns if f.name not in flow.checked and not _real_assertions(f, helpers)]
     checks["assertion"] = {"ok": bool(fns) and not missing,
                            "detail": "no test function" if not fns else
@@ -487,8 +498,15 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
         extra = " ".join(str(v) for v in (dict((record.get("launch") or {}).get("settings") or {})).values())
         extra += " " + " ".join(str(g) for c in ("created", "changed", "removed")
                                 for g in ((record.get("disk") or {}).get(c) or []))
+        disk = record.get("disk") or {}
+        if disk.get("start") == "empty" and re.search(r"\bfiles?\b", then):   # "contains 0 files": the controller counts them, not the body
+            extra += f" {len(disk.get('created') or ())}"
         names = [str(k) for k in ((record.get("launch") or {}).get("settings") or {})]
         miss = [str(v) for v in values if not value_present(str(v), flow, extra, names)]
+        if ends:
+            miss = [v for v in miss if v != "599"]                          # no status is above it
+        if ends and not _negative(tree, states):                             # any status of a class: both of its ends, or one of it
+            miss += [v for v in ends if v not in miss and not value_present(v, flow)]
         hint = f"; not followed: {', '.join(flow.unfollowed[:3])}: call the function by its name, or assert in the test itself" \
             if miss and flow.unfollowed else ""
         checks["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}: assert each of them, equal, on the "
@@ -500,14 +518,12 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
         checks["request"] = {"ok": not sent, "detail": f"the When's request values are not in the test: {sent}: send the request the "
                              "criterion states" if sent else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
-        from asmh.req.api import named_statuses
-        named = [n for n in named_statuses(then) if n[0] in "45"]
         # what the values check followed counts too, however the test writes it: (s, b) == (400, {...}), a client class, all(...)
-        followed = {str(v) for v in flow.observed if type(v) is int and _error_status(v, frozenset(named))}
-        neg = bool(followed) or _negative(tree, named)
+        followed = {str(v) for v in flow.observed if type(v) is int and _error_status(v, frozenset(states))}
+        neg = bool(followed) or _negative(tree, states)
         checks["negative_case"] = {"ok": neg, "detail": "" if neg else
                                    f"criterion polarity {polarity}: no assertion of an error or refusal"
-                                   + (f" (the status {' or '.join(named)}, compared with == or in)" if named else "")}
+                                   + (f" (the status {' or '.join(states)}, compared with == or in)" if states else "")}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
     why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts)

@@ -430,6 +430,7 @@ class Explorer:
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
         self._sizes: dict[str, tuple[set, set]] = {}            # list view -> how many records it showed: all it should, or fewer
         self._wents: dict[str, str] = {}                        # write -> its entity
+        self._clicks: dict[int, tuple] = {}                     # index in _later -> the finding of the control whose write it was
         self._later: list[tuple] = []                           # what a view that never showed an unchanged record leaves out: judged at the end
 
     def _do(self, a):
@@ -536,7 +537,7 @@ class Explorer:
 
     def _judge_later(self):
         """What the exploration showed until its end explains a record that was left out, or it is the finding it was."""
-        for ent, where, (v, rid, why), changed, repro, durable in self._later:
+        for n, (ent, where, (v, rid, why), changed, repro, durable) in enumerate(self._later):
             full = self.M._full_views(ent)
             if self.M.shown.explains(ent, full[0] if v == "db" and full else v, rid, changed):
                 self._find("VIEW_MISMATCH", f"view {full[0] if v == 'db' else v}", repro, f"it shows only some records: {rid} is left out",
@@ -545,7 +546,9 @@ class Explorer:
             core = v == "db" or v in full
             self._find("UNEXPECTED_STATE" if why != "missing" else "VIEW_MISMATCH" if not core else
                        "STATE_LOST_ON_RESTART" if durable else "NOT_PERSISTED", where, repro, [(v, rid, why)])
-            self.verified_writes -= {n for n, e in self._wents.items() if e == ent} if durable else {where}
+            if n in self._clicks:
+                self._find(self._clicks[n][0], where, repro, self._clicks[n][1])
+            self.verified_writes -= {w for w, e in self._wents.items() if e == ent} if durable else {where}
 
     def _beyond_pages(self, ent, d):
         """`d` without the records a list or a page does not show although the product has them: a list may be one page (the rule of
@@ -682,14 +685,16 @@ class Explorer:
                     if fields and eff is None and self.stateful:
                         self.unclassified.add(c.get("op") or c["id"])
                     continue
-                t = self.M.apply(c.get("op"), body, r.get("response") or {})
-                if t == "NO_ID" or not self._check(ent, c["id"]):
+                t, aside = self.M.apply(c.get("op"), body, r.get("response") or {}), len(self._later)
+                kept = t != "NO_ID" and self._check(ent, c["id"])
+                if not kept or len(self._later) > aside:
                     after = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists}
-                    if t == "NO_ID" or after == snap:
-                        self._find("CONTROL_NO_EFFECT", c["id"], self.trajectory[-3:], "request had no visible effect")
-                    else:
-                        self._find("NOT_PERSISTED", c["id"], self.trajectory[-3:], "views differ from the expected state")
-                    continue
+                    said = ("CONTROL_NO_EFFECT", "request had no visible effect") if t == "NO_ID" or after == snap else \
+                        ("NOT_PERSISTED", "views differ from the expected state")
+                    if not kept:
+                        self._find(said[0], c["id"], self.trajectory[-3:], said[1])
+                        continue
+                    self._clicks.update({k: said for k in range(aside, len(self._later))})     # judged with what was put aside
                 self._wents[c["id"]] = ent
                 wrote_by[ent] = c["id"]
                 e = self._do({"op": "click", "control": c["id"], "body": {}})

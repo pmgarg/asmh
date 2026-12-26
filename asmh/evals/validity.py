@@ -39,7 +39,7 @@ from pathlib import Path
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
-from asmh.verify.api import bounded
+from asmh.core.api import bounded
 
 FLAKE_RUNS = 5
 HIDDEN_DIR = "_asmh_hidden_tests"

@@ -115,7 +115,7 @@ from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadV
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ArmMechanism, mechanism_problems
 from asmh.evals.protocol import MATCHED_SPEND_KINDS
-from asmh.verify.api import bounded
+from asmh.core.api import bounded
 from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
                                WorkloadIdentityIssuer,
                                arm_session_permissions, arm_session_problems, exposure_problems, observed_controls,

@@ -95,6 +95,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+# What an agent may add to a folder it writes: a virtual environment, a C++ build tree and their many small files (VM-08). The image is
+# sparse, so the host gives only what is written.
+WORK_SPARE_MIB = 4096
+
+
 def _tree_mib(root: Path) -> int:
     n = 0
     for dp, _dn, fn in os.walk(root):
@@ -684,7 +689,7 @@ class MicrovmRuntime:
                                 "name": Path(m["guest"]).name})
                 ro = True
             else:
-                make_drive(img, Path(m["host"]), spare_mib=512 if m["mode"] == "rw" else 16)
+                make_drive(img, Path(m["host"]), spare_mib=WORK_SPARE_MIB if m["mode"] == "rw" else 16)
                 gmounts.append({"dev": devname, "guest": m["guest"], "mode": m["mode"], "kind": "dir"})
                 ro = m["mode"] == "ro"
             drives.append({"drive_id": devname, "guest_path": m["guest"], "read_only": ro, "image": str(img),

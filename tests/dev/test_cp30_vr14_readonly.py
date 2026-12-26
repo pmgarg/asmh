@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError, thaw
-from asmh.verify import bounded as BOUNDED
+from asmh.core.api import bounded as BOUNDED
 from asmh.verify import isolation as ISO
 from asmh.verify import service as SV
 from asmh.verify.service import DockerExecutor, VerifierService, freeze, snapshot_problems

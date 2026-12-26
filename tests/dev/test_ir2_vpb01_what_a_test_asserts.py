@@ -17,12 +17,12 @@ DATA = json.loads((Path(__file__).with_name("data") / "asserted_values_cases.jso
 CASES = {c["what"]: c for c in DATA["cases"]}
 
 
-def checks(criterion, operation, body, head=DATA["head"]):
+def checks(criterion, operation, body, head=DATA["head"], record=None):
     f = criterion_facets(criterion)
     contract = {"trigger": {"kind": "CALL", "ref": "IF-1"}, "assertions": []}
     ob = {"id": "TO-1", "tier": 2, "level": 2, "criteria": ["r.AC1"], "interfaces": ["IF-1"], "contract": contract}
     design = {"interfaces": [{"id": "IF-1", "kind": "API_OPERATION", "signature": {"operation": operation}}]}
-    a = analyse({"mode": "BLACK_BOX", "criterion": "r.AC1", "interface": "IF-1", "contract": contract}, (head + body).encode(), ob, design,
+    a = analyse({"mode": "BLACK_BOX", "criterion": "r.AC1", "interface": "IF-1", "contract": contract, **(record or {})}, (head + body).encode(), ob, design,
                 criteria_texts={"r.AC1": criterion}, values=f["then_values"], polarity=(f["polarity"] or [None])[0])
     return {k: c["detail"] for k, c in a["checks"].items() if c["ok"] is False and k != "route"}
 
@@ -74,3 +74,40 @@ def test_a_criterion_about_a_path_the_product_does_not_serve_names_its_operation
 def test_a_refusal_is_read_however_the_answer_is_compared(line, taken):
     body = f"from http import HTTPStatus\ndef test_c():\n    s, b = _call('GET', '/convert?c=warm')\n    {line}\n"
     assert ("negative_case" not in checks(REFUSED, "GET /convert", body)) is taken
+
+
+CLASS_WAYS = ("400 <= s <= 499", "400 <= s < 500", "s // 100 == 4", "s in range(400, 500)", "s > 399 and s < 500")
+CLASS_WRONG = ("s != 200", "s < 500", "s >= 400", "s == 200", "100 <= s <= 599", "s // 100 in (2, 4)", "s in range(200, 500)")
+
+
+@pytest.mark.parametrize("then", [
+    "every response status is in the range 400 to 499", "each response has a 4xx status", "every response status is a 4xx client error",
+    "each response status is between 400 and 499 inclusive", "each response status is at least 400 and below 500",
+    "every response status is 4xx (400 to 499)", "each response is a client error with a status from 400 to 499"])
+def test_any_status_of_a_class_is_asserted_by_both_its_ends(then):
+    """Paid run 51946599942 wrote "in the range 400 to 599", as its author is told to. The rule of asserted values (E2E-01) then
+    took no way of writing that test: each of the two numbers had to be equal to the answer."""
+    crit = {"given": "the service is running", "when": "a client sends each of GET /add?a=x; GET /add", "then": then}
+    body = "def test_c():\n    for p in ('/add?a=x', '/add'):\n        s, b = _call('GET', p)\n        assert %s\n"
+    assert [w for w in CLASS_WAYS if checks(crit, "GET /add", body % w)] == []
+    assert [w for w in CLASS_WRONG if not checks(crit, "GET /add", body % w)] == []
+
+
+@pytest.mark.parametrize("then", ["the status is in the range 400 to 599", "the response has a status of 400 or higher", "the status is 4xx or 5xx"])
+def test_an_open_range_of_refusals_needs_its_lower_end(then):
+    crit = {"given": "the service is running", "when": "a client sends POST /add", "then": then}
+    body = "def test_c():\n    s, b = _call('POST', '/add')\n    assert %s\n"
+    assert [w for w in ("400 <= s <= 599", "s >= 400", "400 <= s < 600", "s > 399") if checks(crit, "POST /add", body % w)] == []
+    assert [w for w in ("s != 200", "s >= 300", "s <= 599", "s >= 500") if not checks(crit, "POST /add", body % w)] == []
+    assert criterion_facets(crit)["polarity"] == ["ERROR"]
+
+
+def test_a_count_of_files_is_the_disk_expectations():
+    """The author is told to write "the working directory contains 0 files"; the controller counts them, the test body cannot."""
+    crit = {"given": "the product runs in an empty working directory", "when": "a client sends GET /add?a=6&b=7",
+            "then": 'the response status is 200, the JSON body is {"sum": 13} and the working directory contains 0 files'}
+    body = "def test_c():\n    s, b = _call('GET', '/add?a=6&b=7')\n    assert (s, b) == (200, {'sum': 13})\n"
+    disk = {"scope": "working_directory", "start": "empty", "created": [], "changed": [], "removed": []}
+    assert "['0']" in checks(crit, "GET /add", body)["values"]
+    assert checks(crit, "GET /add", body, record={"disk": disk}) == {}
+    assert "['0']" in checks(crit, "GET /add", body, record={"disk": {**disk, "created": ["a.txt"]}})["values"]
