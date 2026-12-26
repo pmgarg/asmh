@@ -34,7 +34,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, ReadView, Unavailable,
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, Outage, PolicyDenied, PreconditionFailed, ReadView, Unavailable,
                            ValidationError, new_id, record_digest, thaw)
 from asmh.verify.enforcement import monitor_open, unaudited_run
 from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
@@ -536,7 +536,7 @@ class VerificationController:
                 res = self.complete(tid)
                 if res["action"] == "T12_REFUSED":
                     res = self._route_or_wait(project_id, tid, res)
-            except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+            except (ExecutorUnavailable, Outage, OSError, subprocess.SubprocessError) as e:
                 outage = outage or e
                 continue
             except Exception as e:  # noqa: BLE001 - SW2-05: contained to this task, counted, never a success
@@ -587,6 +587,9 @@ class VerificationController:
                 else:
                     self.settle_non_build(tid, expected_of=expected_of)
                     res = self.complete(tid)
+            except Outage as e:
+                outage = outage or e
+                continue
             except (Unavailable, Conflict, ValidationError) as e:
                 res = {"task": tid, "action": "WAITING", "reason": f"{type(e).__name__}: {e}"}
             except AsmhError as e:

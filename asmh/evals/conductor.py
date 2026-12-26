@@ -58,7 +58,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
 from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation
-from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, Unavailable, budget_account,
+from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, Outage, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
@@ -852,7 +852,8 @@ class Conductor:
         except AsmhError as exc:         # an actor refused: recorded, the loop goes on (the guard said no)
             failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}",
-                               **({"unavailable": True} if isinstance(exc, Unavailable) else {}),
+                               **({"infrastructure": True} if isinstance(exc, Outage) else       # SW2-04
+                                  {"unavailable": True} if isinstance(exc, Unavailable) else {}),
                                **({"failed": failed} if failed else {})})
             return
         except _infrastructure_errors() as exc:

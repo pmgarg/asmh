@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, new_id, thaw
+from asmh.core.api import AsmhError, Outage, PolicyDenied, ReadView, Unavailable, new_id, thaw
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
                                                IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks, is_dependency_manifest)
 from asmh.sched.waits import integration_incident_wait_key
@@ -325,6 +325,9 @@ class IntegrationWorker:
                     a.update(step)                      # SW3-04: the owner's decision on a stopped request
                 else:
                     continue
+            except Outage as e:             # SW2-04: as an outage of the plane's own tooling below
+                outage = outage or e
+                continue
             except Unavailable as e:
                 # cp22 Fverify-07: a dependency of the decision (the verification environment's identity) cannot be
                 # read: this request's decision is not taken this round (fail closed); the other requests and the
@@ -460,6 +463,8 @@ class IntegrationWorker:
         if cur is None or cur.record["target_revision"] != head or rerun:
             try:
                 job = self.job_of(mr.task)
+            except Outage:
+                raise
             except Unavailable as e:
                 return {"action": "WAITING", "reason": str(e)}
             if not job:

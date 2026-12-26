@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
+from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
@@ -351,6 +351,8 @@ class IntegrationController:
         try:
             self.host.export_tree(tree, d / "tree")
             return list(c.dependencies(task_id, d / "tree")), False
+        except Outage:              # SW2-04: the package index is down: no decision on this request is taken now
+            raise
         except (AsmhError, OSError) as e:
             return [f"the dependency check of the merge tree failed ({type(e).__name__}: {e}) (fail closed)"], True
         finally:
@@ -581,7 +583,10 @@ class IntegrationController:
             return ["MERGE intent not created by the integration controller for an authorised merge request"]
         if record_digest(thaw(binding)) != record_digest(mr.binding):
             return ["MERGE intent parameters differ from the controller's authorisation"]
-        E, now = self.merge_decision(mr_id)
+        try:
+            E, now = self.merge_decision(mr_id)
+        except Outage as e:
+            return [f"the merge decision cannot be taken again now: {e.detail}"]
         changed = [k for k in mr.binding if k != "merge_request" and record_digest(thaw(now.get(k))) !=
                    record_digest(mr.binding[k])]
         return E + [f"binding changed since authorisation: {changed}"] * bool(changed)
