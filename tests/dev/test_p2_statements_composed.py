@@ -24,6 +24,8 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_p2_lane_b_composed import flow  # noqa: F401
 from tests.dev.test_verify_service import needs_grader
 
+V1 = "1" * 40  # the builds: a session names a full source commit
+
 DIR = Directory({**{k: dict(v) for k, v in IF.DIRECTORY.principals.items()},
                  "carl": {"kind": "human", "roles": ["contributor"]}, "rita2": {"kind": "human", "roles": ["reviewer"]}})
 TOKEN_ROLES = {"olivia": {"owner"}, "carl": {"contributor"}, "rita2": {"reviewer"}, "mallory": {"owner"}}
@@ -247,8 +249,8 @@ def test_a_reviewer_decides_a_regression_scenario_at_the_terminal(people):
     from tests.dev import test_p2_product_defects as TD
     p = TD.world(InMemoryStateStore())
     p.cp.directory.principals.update({k: dict(v) for k, v in DIR.principals.items() if k not in p.cp.directory.principals})
-    s = TD.service(p, {"v1": ["DEAD_CONTROL:add-expense", "BROKEN_OP:list_expenses"]})
-    s.validate(TPV.Snap("v1"), "INCREMENT", TD.REQV, environment=TD.ENV)
+    s = TD.service(p, {V1: ["DEAD_CONTROL:add-expense", "BROKEN_OP:list_expenses"]})
+    s.validate(TPV.Snap(V1), "INCREMENT", TD.REQV, environment=TD.ENV)
     h = people(p)
 
     def suite():

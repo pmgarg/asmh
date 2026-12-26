@@ -33,6 +33,8 @@ from tests.dev.test_phase2_research import plane  # noqa: F401
 from tests.dev.test_structural_conformance import state_digest
 from tests.dev.test_phase2_research_sources import ORG, OWN, desk, in_force  # noqa: F401
 
+V1, V2, V3, V4 = "1" * 40, "2" * 40, "3" * 40, "4" * 40  # the builds: a session names a full source commit
+
 NAME, WITHDRAW = "CR-0054.k4-owner-operations.json", "CR-0068.k4-withdraw-regression.json"
 PATHS = {("GET", "/v1/projects/{projectId}/research/sources"), ("PUT", "/v1/projects/{projectId}/research/sources"),
          ("POST", "/v1/projects/{projectId}/tasks/{id}:research-depth"), ("PUT", "/v1/projects/{projectId}/environments"),
@@ -268,8 +270,8 @@ def test_a_reviewer_lists_and_decides_regression_scenarios(terminal):
     p = TD.world(InMemoryStateStore())
     for who, role in (("olivia", "owner"), ("rita", "reviewer"), ("pat", "product_owner")):
         p.cp.directory.principals.setdefault(who, {"kind": "human", "roles": [role]})
-    s = TD.service(p, {"v1": ["DEAD_CONTROL:add-expense", "BROKEN_OP:list_expenses"]})
-    s.validate(TPV.Snap("v1"), "INCREMENT", TD.REQV, environment=TD.ENV)
+    s = TD.service(p, {V1: ["DEAD_CONTROL:add-expense", "BROKEN_OP:list_expenses"]})
+    s.validate(TPV.Snap(V1), "INCREMENT", TD.REQV, environment=TD.ENV)
     maintain(p)
     t = terminal(p.cp, p.prj)
     for who in ("pat", "mallory", "agent"):
@@ -295,17 +297,17 @@ def test_a_reviewer_withdraws_an_admitted_regression_test(terminal):
     p = TD.world(InMemoryStateStore())
     for who, role in (("olivia", "owner"), ("rita", "reviewer"), ("pat", "product_owner")):
         p.cp.directory.principals.setdefault(who, {"kind": "human", "roles": [role]})
-    s = TD.service(p, {"v1": ["DEAD_CONTROL:add-expense"], "v3": ["DEAD_CONTROL:add-expense"]})
-    _d, sid, _f, _l = TD.cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    s = TD.service(p, {V1: ["DEAD_CONTROL:add-expense"], V3: ["DEAD_CONTROL:add-expense"]})
+    _d, sid, _f, _l = TD.cycle(p, s, TPV.Snap(V1), TPV.Snap(V2), "INCREMENT")
     t, why = terminal(p.cp, p.prj), {"reason": "the button was removed on purpose"}
     for who in ("pat", "mallory", "agent"):
         assert t(who, "regressions", "withdraw", sid, body=why) == 403
     for bad in ({}, {"reason": ""}, {"reason": " "}, {**why, "by": "olivia"}, {**why, "defect": "CLOSED"}):
         assert t("rita", "regressions", "withdraw", sid, body=bad) == 400, bad
     assert t("rita", "regressions", "withdraw", "nothing", body=why) == 404
-    assert s.validate(TPV.Snap("v3"), "INCREMENT", TD.REQV, environment=TD.ENV).verdict == "FAIL"
+    assert s.validate(TPV.Snap(V3), "INCREMENT", TD.REQV, environment=TD.ENV).verdict == "FAIL"
     assert t("rita", "regressions", "withdraw", sid, body=why) == 409                       # the defect came back: open again
-    assert s.validate(TPV.Snap("v4"), "INCREMENT", TD.REQV, environment=TD.ENV).verdict == "PASS"
+    assert s.validate(TPV.Snap(V4), "INCREMENT", TD.REQV, environment=TD.ENV).verdict == "PASS"
     done = t("rita", "regressions", "withdraw", sid, body=why)
     assert done["status"] == "WITHDRAWN" and done["withdrawal"]["by"]["id"] == "rita" and done["withdrawal"]["reason"] == why["reason"]
     assert t("olivia", "regressions", "withdraw", sid, body=why) == 400                     # once

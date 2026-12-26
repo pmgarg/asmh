@@ -24,6 +24,8 @@ from tests.dev.test_p2_product_defects import RC, defect_tasks, service
 from tests.dev.test_phase2_architecture import both, end_design_tasks
 from tests.dev.test_phase2_design import AGENT, current, designing, p07, review_design
 
+V1, V2, V3 = "1" * 40, "2" * 40, "3" * 40  # the builds: a session names a full source commit
+
 VERIFIER = {"id": "asmh-verification-controller", "kind": "service"}
 MORE = [("MANDATORY", {"given": "a manager", "when": "the manager adds an expense of 12 EUR", "then": "the expense is listed"}),
         ("MANDATORY", {"given": "an approved expense of 12 EUR", "when": "the manager opens the report", "then": "the total is 12 EUR"})]
@@ -412,8 +414,8 @@ FAULT = ["FE_BE_MISMATCH:create_expense"]
 
 def test_a_product_defect_names_the_operation_it_was_found_at_and_climbs_when_it_comes_back():
     p = world()
-    s = service(p, {v: FAULT for v in ("v1", "v2", "v3")})
-    s.validate(TPV.Snap("v1"), "INCREMENT", TPV.REQV, environment=TPV.ENV)
+    s = service(p, {v: FAULT for v in (V1, V2, V3)})
+    s.validate(TPV.Snap(V1), "INCREMENT", TPV.REQV, environment=TPV.ENV)
     d = ProductDefects(p.cp, p.prj)
     d.step()
     t = redesign(p)[0]
@@ -426,11 +428,11 @@ def test_a_product_defect_names_the_operation_it_was_found_at_and_climbs_when_it
     commit(p, only(p, adder([p.c[1]], state_effects=["one"])), t.entity_id)
     end_design_tasks(p)
     d.step()
-    s.validate(TPV.Snap("v2"), "INCREMENT", TPV.REQV, environment=TPV.ENV)                            # a build from before the redesign
+    s.validate(TPV.Snap(V2), "INCREMENT", TPV.REQV, environment=TPV.ENV)                            # a build from before the redesign
     d.step()
     assert len(redesign(p)) == 1
     build(p, p.c[1], "SUCCEEDED")
-    s.validate(TPV.Snap("v3"), "INCREMENT", TPV.REQV, environment=TPV.ENV)
+    s.validate(TPV.Snap(V3), "INCREMENT", TPV.REQV, environment=TPV.ENV)
     d.step()
     t2 = next(x for x in redesign(p) if x.entity_id != t.entity_id)
     assert decision(t2)["interfaces"] == ["IF-PAGE"] and decision(t2)["targets"][0]["step"] == 1
@@ -464,8 +466,8 @@ def test_a_defect_found_in_verification_returns_the_project_to_its_design_stage(
     """K2 P09: a DESIGN task may not run in VERIFICATION."""
     p = world()
     move(p, "VERIFICATION")
-    s = service(p, {"v1": FAULT})
-    s.validate(TPV.Snap("v1"), RC, TPV.REQV, environment=TPV.ENV)
+    s = service(p, {V1: FAULT})
+    s.validate(TPV.Snap(V1), RC, TPV.REQV, environment=TPV.ENV)
     ProductDefects(p.cp, p.prj).step()
     (t,) = redesign(p)
     assert p.state("project", p.prj) == "DESIGN" and t.data["created_by_transition"] == "P09"

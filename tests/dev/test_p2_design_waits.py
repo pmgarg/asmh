@@ -25,6 +25,8 @@ from tests.dev.test_p2_product_defects import RC, service
 from tests.dev.test_phase2_architecture import alternative_task, both, comparisons, end_design_tasks
 from tests.dev.test_phase2_design import current, p07, review_design
 
+V1 = "1" * 40  # the builds: a session names a full source commit
+
 BOUND = {"binding": {"language": "OTHER", "encoding": "JSON"}}                        # with a wire format compatibility can be proven
 
 
@@ -289,8 +291,8 @@ def test_the_same_change_sent_again_still_needs_its_review():
 def test_a_product_defect_under_a_selected_architecture_returns_to_the_design_stage():
     """K2 P09's guard names this fact: an ARCHITECTURE_REDESIGN route is an architectural limit."""
     p, _src = medium()
-    s = service(p, {"v1": FAULT})
-    s.validate(TPV.Snap("v1"), "INCREMENT", TPV.REQV, environment=TPV.ENV)
+    s = service(p, {V1: FAULT})
+    s.validate(TPV.Snap(V1), "INCREMENT", TPV.REQV, environment=TPV.ENV)
     d = ProductDefects(p.cp, p.prj)
     d.step()
     if not redesign(p):                                                                  # no nearer decision is named: the owner opens the root

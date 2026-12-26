@@ -31,6 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_at_audit_product as TPA  # noqa: E402
 from test_product_runtime import SERVICES, needs_grader  # noqa: E402
 
+V1, V2, V3, V4, V5 = "1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40  # the builds: a session names a full source commit
+
 QUINN, RITA = {"kind": "human", "id": "quinn"}, {"kind": "human", "id": "rita"}
 REQV, ENV = TPV.REQV, TPV.ENV
 RC = "RELEASE_CANDIDATE"
@@ -136,8 +138,8 @@ def sq(tmp_path):
 
 def test_a_defect_goes_from_session_to_a_closed_route_through_review_and_a_later_pass_session(sq):
     p = world(sq)
-    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"], "v3": ["DEAD_CONTROL:add-expense"]})
-    _d, sid, _f, _l = cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense"], V3: ["DEAD_CONTROL:add-expense"]})
+    _d, sid, _f, _l = cycle(p, s, TPV.Snap(V1), TPV.Snap(V2), "INCREMENT")
     n = len(defect_tasks(p))
     # a restarted control plane reads the same suite, tickets and routes, and opens nothing again
     p2 = IF.Platform(sq, clock=p.clock, directory=IF.OPERATOR_DIRECTORY, deployed_phase=2)
@@ -147,7 +149,7 @@ def test_a_defect_goes_from_session_to_a_closed_route_through_review_and_a_later
     d.step()
     assert len(defect_tasks(p)) == n and {r["status"] for r in d.routes().values()} == {"CLOSED"}
     # the defect comes back on a third build: the session FAILS and the route reopens with a new task
-    again = s.validate(TPV.Snap("v3"), "INCREMENT", REQV, environment=ENV)
+    again = s.validate(TPV.Snap(V3), "INCREMENT", REQV, environment=ENV)
     assert again.verdict == "FAIL" and again.record["regressions"][sid] == "RECURRED"
     d.step()
     assert "REOPENED" in {r["status"] for r in d.routes().values()} and len(defect_tasks(p)) > n
@@ -156,8 +158,8 @@ def test_a_defect_goes_from_session_to_a_closed_route_through_review_and_a_later
 def test_a_removed_control_leaves_the_admitted_test_open_and_the_reason_names_what_a_person_must_do(sq):
     """Review 4, CV8: a build without the recorded control neither passes nor hides why."""
     p = world(sq)
-    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})
-    d, sid, _f, _l = cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense"]})
+    d, sid, _f, _l = cycle(p, s, TPV.Snap(V1), TPV.Snap(V2), "INCREMENT")
     product = TPV.RPV.SimProduct(TPV.RPV.SAMPLE_PRODUCT, set(), packaged=False)
     gone = lambda a: {"status": "FAIL", "error": "no such control"} if a.get("control") == "add-expense" else product.act(a)  # noqa: E731
     replays = d.phase2._replays(p.prj, set(), gone, TPV.SIM_MANIFEST)
@@ -170,8 +172,8 @@ def test_a_removed_control_leaves_the_admitted_test_open_and_the_reason_names_wh
 
 def test_the_maintenance_round_runs_the_defect_work_and_the_task_is_scheduled(sq):
     p = world(sq)
-    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})
-    s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense"]})
+    s.validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV)
     jobs = p.cp.maintenance(p.prj)
     assert "product_defects" in jobs.jobs
     jobs.run_due()
@@ -199,7 +201,7 @@ def test_phase_1_has_no_job_no_scenario_and_no_route(sq):
     assert compose(p.cp) is None and "product_defects" not in p.cp.maintenance(p.prj).jobs
     with pytest.raises(Unavailable):
         ProductDefects(p.cp, p.prj)
-    r = service(p, {"v1": ["DEAD_CONTROL:add-expense"]}).validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV).record
+    r = service(p, {V1: ["DEAD_CONTROL:add-expense"]}).validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV).record
     assert r["verdict"] == "FAIL" and "job" not in (r.get("exploration") or {})
     with p.store.read() as u:
         assert not list(ReadView(u).projections("record:regression_scenario"))
@@ -208,30 +210,30 @@ def test_phase_1_has_no_job_no_scenario_and_no_route(sq):
 
 def test_a_session_whose_runner_did_not_run_the_job_is_unverifiable(sq):
     p = world(sq)
-    r = service(p, {}, run_job=False).validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    r = service(p, {}, run_job=False).validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV)
     assert r.verdict == "UNVERIFIABLE" and any("exploratory validation job: NOT_RUN" in x for x in r.record["reasons"])
 
 
 def test_a_pass_on_the_defective_build_or_at_another_stage_closes_nothing(sq):
     p = world(sq)
-    faults = {"v1": ["DEAD_CONTROL:add-expense"]}
+    faults = {V1: ["DEAD_CONTROL:add-expense"]}
     s = service(p, faults)
-    s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    s.validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV)
     d = ProductDefects(p.cp, p.prj)
     d.step()
     faults.clear()                                            # the same build suddenly passes: not a later candidate
-    assert s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV).verdict == "PASS"
+    assert s.validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV).verdict == "PASS"
     d.step()
     assert {r["status"] for r in d.routes().values()} == {"ROUTED"}
-    s.validate(TPV.Snap("v2"), RC, REQV, environment=ENV)     # another stage's session
+    s.validate(TPV.Snap(V2), RC, REQV, environment=ENV)     # another stage's session
     d.step()
     assert {r["status"] for r in d.routes().values()} == {"ROUTED"}
 
 
 def test_a_denied_review_rejects_the_scenario_and_a_spec_gap_goes_to_clarification(sq):
     p = world(sq)
-    s = service(p, {"v1": ["DEAD_CONTROL:add-expense", "BROKEN_OP:list_expenses"]})
-    s.validate(TPV.Snap("v1"), "INCREMENT", REQV, environment=ENV)
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense", "BROKEN_OP:list_expenses"]})
+    s.validate(TPV.Snap(V1), "INCREMENT", REQV, environment=ENV)
     d = ProductDefects(p.cp, p.prj)
     d.step()
     a, b = sorted(i for i, e in d.phase2.suite(p.prj).entries.items() if e.scenario.get("form", "REPLAY") == "REPLAY")[:2]
@@ -252,14 +254,14 @@ def test_a_denied_review_rejects_the_scenario_and_a_spec_gap_goes_to_clarificati
 @pytest.mark.parametrize("record", ["regression_scenario", "defect_ticket", "defect_route"])
 def test_altered_older_and_foreign_records_are_refused(sq, tmp_path, record):
     p = world(sq)
-    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"], "v3": ["DEAD_CONTROL:add-expense"]})
-    cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense"], V3: ["DEAD_CONTROL:add-expense"]})
+    cycle(p, s, TPV.Snap(V1), TPV.Snap(V2), "INCREMENT")
     assert ProductDefects(p.cp, "prj_01J0000000000000000000000Z").tickets() == {}             # another project: nothing
     import json
     db = sqlite3.connect(tmp_path / "p.db")
     row = _row(db, f"record:{record}")
     table, idc, col, rid, raw = row
-    for change in (raw.replace("v1", "vX"), None):
+    for change in (raw.replace(V1, "f" * 40), None):
         if change is None:                                                                    # the older copy, put back
             old = json.loads(raw)
             old["version"] = 1
@@ -341,9 +343,9 @@ def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_
     """CR-0068: who, why, when and which test are kept; the session no longer replays it and names it."""
     from asmh.core.api import Conflict
     p = world(sq)
-    s = service(p, {"v1": ["DEAD_CONTROL:add-expense"]})
-    snap = TPV.Snap("v1")
-    d, sid, _f, later = cycle(p, s, snap, TPV.Snap("v2"), "INCREMENT")
+    s = service(p, {V1: ["DEAD_CONTROL:add-expense"]})
+    snap = TPV.Snap(V1)
+    d, sid, _f, later = cycle(p, s, snap, TPV.Snap(V2), "INCREMENT")
     fixed, d._fix = d._fix, lambda *_a, **_k: None                                               # no later build passed without the defect yet
     with pytest.raises(Conflict, match="the defect is OPEN"):
         d.withdraw(sid, RITA, reason="the button was removed")
@@ -366,7 +368,7 @@ def test_a_person_withdraws_a_test_that_no_longer_applies_only_after_its_ticket_
         d.withdraw(sid, RITA, reason="again")
     assert sid not in d.phase2._replays(p.prj, {sid}, gone, TPV.SIM_MANIFEST) and d.phase2.withdrawn(p.prj) == [sid]
     assert d.phase2.identity(TPV.SIM_MANIFEST, [sid]) != before                             # an older session is judged again
-    after = s.validate(TPV.Snap("v3"), "INCREMENT", REQV, environment=ENV)
+    after = s.validate(TPV.Snap(V3), "INCREMENT", REQV, environment=ENV)
     assert after.verdict == "PASS" and later.verdict == "PASS"
     bundle = s.store.get({"kind": "service", "id": "asmh-verification-controller"}, "evidence", after.record["evidence_digest"], purpose="t")
     assert bundle["exploration"]["job"]["withdrawn_regressions"] == [sid]
@@ -380,10 +382,10 @@ def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of
     less = TPV.RPV.SAMPLE_PRODUCT
     had = TPV.full(copy.deepcopy(dict(TPV.SIM_MANIFEST)))
     had["interfaces"]["pages"]["expenses"].append({"id": "quick-add", "api": "create_expense"})
-    faults = {"v1": ["DEAD_CONTROL:quick-add"], "v3": ["DEAD_CONTROL:add-expense"] if other_defect else []}
+    faults = {V1: ["DEAD_CONTROL:quick-add"], V3: ["DEAD_CONTROL:add-expense"] if other_defect else []}
 
     def runner(snapshot, m, packaged, extend=None):
-        base = {**less, "interfaces": had["interfaces"]} if snapshot.commit == "v1" else less
+        base = {**less, "interfaces": had["interfaces"]} if snapshot.commit == V1 else less
         product = TPV.RPV.SimProduct(base, set(faults[snapshot.commit]), packaged=packaged)
         obs = J.validate(m, product.act)
         extend(obs, product.act, m)
@@ -392,7 +394,7 @@ def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of
     p = world(sq)
     s = service(p, {}, manifest=had)
     judge = lambda commit: s.validate(TPV.Snap(commit), "INCREMENT", REQV, environment=ENV)  # noqa: E731
-    first = judge("v1")
+    first = judge(V1)
     d = ProductDefects(p.cp, p.prj)
     (sid,) = [d.tickets()[t]["record"]["regression_test"] for t in first.record["defect_tickets"]]
     d.step()
@@ -410,7 +412,7 @@ def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of
     with pytest.raises(Conflict, match="the defect is OPEN"):                                 # no later build at all
         d.withdraw(sid, RITA, reason="the button was removed")
     s.registry.register(TPV.SIM_MANIFEST, REQV, produced_by=TPV.AGENT)
-    later = judge("v3")
+    later = judge(V3)
     if other_defect:
         assert later.verdict == "FAIL"
         with pytest.raises(Conflict, match="the defect is OPEN"):
@@ -422,7 +424,7 @@ def test_a_control_removed_as_the_repair_lets_a_person_withdraw_once_the_rest_of
     assert d.withdraw(sid, RITA, reason="the button was removed")["digest"]
     e = d.phase2.suite(p.prj).entries[sid]                                                    # the person's review stays on record
     assert e.status == "WITHDRAWN" and e.review["decision"] == ("ACCEPT" if review == "DENIED" else review)
-    assert judge("v3").verdict == "PASS"
+    assert judge(V3).verdict == "PASS"
 
 
 def test_a_removed_control_blocks_no_build_after_the_withdrawal_and_a_returning_defect_gets_a_new_test(sq, monkeypatch):
@@ -433,10 +435,10 @@ def test_a_removed_control_blocks_no_build_after_the_withdrawal_and_a_returning_
     more["interfaces"]["pages"]["expenses"].append({"id": "quick-add", "api": "create_expense"})
     had = TPV.full(copy.deepcopy(dict(TPV.SIM_MANIFEST)))
     had["interfaces"]["pages"] = copy.deepcopy(more["interfaces"]["pages"])
-    faults = {"v1": ["DEAD_CONTROL:quick-add"], "v4": ["DEAD_CONTROL:quick-add"]}
+    faults = {V1: ["DEAD_CONTROL:quick-add"], V4: ["DEAD_CONTROL:quick-add"]}
 
     def runner(snapshot, m, packaged, extend=None):
-        product = TPV.RPV.SimProduct(less if snapshot.commit == "v3" else more, set(faults.get(snapshot.commit, ())), packaged=packaged)
+        product = TPV.RPV.SimProduct(less if snapshot.commit == V3 else more, set(faults.get(snapshot.commit, ())), packaged=packaged)
         obs = J.validate(m, product.act)
         extend(obs, product.act, m)
         return obs, J.derive_product_verdict(obs, m), TPV.SEP, f"art:{snapshot.commit}", []
@@ -444,16 +446,16 @@ def test_a_removed_control_blocks_no_build_after_the_withdrawal_and_a_returning_
     p = world(sq)
     s = service(p, {}, manifest=had)
     judge = lambda svc, commit: svc.validate(TPV.Snap(commit), "INCREMENT", REQV, environment=ENV)  # noqa: E731
-    d, sid, _f, _l = cycle(p, s, TPV.Snap("v1"), TPV.Snap("v2"), "INCREMENT")
+    d, sid, _f, _l = cycle(p, s, TPV.Snap(V1), TPV.Snap(V2), "INCREMENT")
     s.registry.register(TPV.SIM_MANIFEST, REQV, produced_by=TPV.AGENT)                      # the removal is in the approved manifest
-    before = judge(s, "v3")
+    before = judge(s, V3)
     assert before.verdict == "UNVERIFIABLE" and "withdraw" in str(before.record["reasons"])
     d.withdraw(sid, RITA, reason="the button was removed on purpose")
     for svc in (s, service(p, {}, register=False)):                                          # also read again from the store
-        after = judge(svc, "v3")
+        after = judge(svc, V3)
         assert after.verdict == "PASS", after.record["reasons"]
     s.registry.register(had, REQV, produced_by=TPV.AGENT)
-    back = judge(s, "v4")
+    back = judge(s, V4)
     (tid,) = back.record["defect_tickets"]
     new = d.tickets()[tid]["record"]["regression_test"]
     assert back.verdict == "FAIL" and new != sid
@@ -465,4 +467,4 @@ def test_a_removed_control_blocks_no_build_after_the_withdrawal_and_a_returning_
     grant(p, new)
     d.step()
     assert d.phase2.suite(p.prj).entries[new].status == "ADMITTED"
-    assert judge(s, "v5").verdict == "PASS"
+    assert judge(s, V5).verdict == "PASS"
