@@ -45,7 +45,7 @@ SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operat
 OWN_CHANNEL = {("REVIEW", "judged_review"): "source-review", ("REVIEW", "requirement_review"): "requirement-review"}
 # persistent waits, by the file that raises them: does an APPROVE or DENY of the packet answer it, or a statement (Statements.questions)?
 WAITS = {"asmh/req/service.py": 3, "asmh/verify/env_currency.py": 1, "asmh/sched/composition.py": 7, "asmh/sched/convergence.py": 1, "asmh/sched/design_stage.py": 3,
-         "asmh/sched/integration/worker.py": 1, "asmh/sched/phase2_adaptation.py": 1, "asmh/sched/phase2_architecture.py": 1,
+         "asmh/sched/integration/worker.py": 1, "asmh/sched/phase2_adaptation.py": 1, "asmh/sched/phase2_architecture.py": 1, "asmh/sched/phase2_gates.py": 1,
          "asmh/sched/phase2_constraints.py": 1, "asmh/sched/phase2_package.py": 2, "asmh/sched/phase2_product.py": 1,
          "asmh/sched/phase2_statements.py": 1, "asmh/sched/phase2_trace.py": 1, "asmh/sched/phase2_trajectory.py": 1, "asmh/verify/test_jobs.py": 1}
 STATED = {"asmh/sched/phase2_statements.py", "asmh/sched/phase2_trajectory.py"}
