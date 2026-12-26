@@ -135,27 +135,39 @@ _PARTS = {"policy_activation": ("name", "version", "digest", "author", "security
           "protocol_probe": ("ok", "usd")}
 
 
-def _plain(x: Any) -> Any:
+def _hidden_ids(report: Mapping) -> re.Pattern | None:
+    """The ids of the suite's checks, wherever the report names them (VIR-01): an id can say what a hidden check tests."""
+    signed = (((report.get("acceptance") or {}).get("manifest") or {}).get("acceptance") or {}).get("checks")
+    ids = sorted((str(i) for i in signed if i), key=len, reverse=True) if isinstance(signed, (list, tuple)) else []
+    return re.compile(r"(?<![A-Za-z0-9_-])(?:" + "|".join(map(re.escape, ids)) + r")(?![A-Za-z0-9_-])") if ids else None
+
+
+def _plain(x: Any, hidden: re.Pattern | None = None) -> Any:
+    def shown(s: str) -> bool:
+        return bool(_WORD.match(s)) and not (hidden is not None and hidden.search(s))
     if x is None or isinstance(x, (bool, int, float)):
         return x
     if isinstance(x, str):
-        return x if _WORD.match(x) else "(withheld)"
+        return x if shown(x) else "(withheld)"
     if isinstance(x, Mapping):
-        return {k if _WORD.match(str(k)) else f"(withheld {n})": _plain(v) for n, (k, v) in enumerate(sorted(x.items(), key=str))}
-    return [_plain(v) for v in x] if isinstance(x, (list, tuple, set)) else "(withheld)"
+        return {k if shown(str(k)) else f"(withheld {n})": _plain(v, hidden) for n, (k, v) in enumerate(sorted(x.items(), key=str))}
+    return [_plain(v, hidden) for v in x] if isinstance(x, (list, tuple, set)) else "(withheld)"
 
 
 def public_summary(report: Mapping) -> dict:
     """The only thing a private run publishes. A field nobody listed here is not published, whatever a later report adds."""
     out: dict[str, Any] = {"format": "asmh-private-trial-summary/1",
                            "report": "kept on the runner; it holds the independent reviewer's task, so only the owner reads it"}
-    out.update({k: _plain(report[k]) for k in _SCALARS[1:] if k in report})
-    out.update({k: _plain(report[k]) for k in _TREES if k in report})
+    out.update({k: _plain(report[k], hidden) for k in _SCALARS[1:] if k in report})
+    out.update({k: _plain(report[k], hidden) for k in _TREES if k in report})
     for part, names in _PARTS.items():
         if isinstance(report.get(part), Mapping):
-            out[part] = {k: _plain(report[part][k]) for k in names if k in report[part]}
+            out[part] = {k: _plain(report[part][k], hidden) for k in names if k in report[part]}
+    signed = (out.get("acceptance") or {}).get("manifest")
+    if isinstance(signed, dict) and isinstance(signed.get("acceptance"), dict) and isinstance(signed["acceptance"].get("checks"), list):
+        signed["acceptance"]["checks"] = len(signed["acceptance"]["checks"])                 # how many, never which
     out["calls"] = [{k: c.get(k) for k in ("s", "in", "out", "cache_read", "cache_write", "usd") if isinstance(c.get(k), (int, float))}
-                    | {"status": _plain(c.get("status")), "problem": bool(c.get("problem"))} for c in report.get("calls") or ()]
+                    | {"status": _plain(c.get("status"), hidden), "problem": bool(c.get("problem"))} for c in report.get("calls") or ()]
     out["counts"] = {k: len(report.get(k) or ()) for k in ("errors", "blockers", "actions")} | {
         "accounting_problems": len((report.get("accounting") or {}).get("problems") or ()),
         "verdict_packet_problems": len((report.get("acceptance") or {}).get("verdict_packet_problems") or ()),
@@ -176,6 +188,7 @@ def run_private(outer: Path, body: str, *, publish_report: bool = False) -> dict
     mine = [n for n, a in enumerate(argv) if not a.startswith("-") and a.endswith(".py") and Path(a).name == outer.name]
     if len(mine) != 1:
         raise AcceptanceRefused("a private run is started with exactly its own test file")
+    hidden = _hidden_ids(report)
     argv[mine[0]] = str(outer.with_name(body).relative_to(ROOT)) if outer.is_relative_to(ROOT) else str(outer.with_name(body))
     argv[0] = sys.executable
     folder = private_dir() / "runs" / f"run-{os.environ.get('GITHUB_RUN_ID') or 'local'}-{os.environ.get('GITHUB_RUN_ATTEMPT') or 1}"
