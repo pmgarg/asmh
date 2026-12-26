@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import PolicyDenied, ValidationError, body_length
+from asmh.core.api import PolicyDenied, ValidationError, body_length, provider_refusal
 from asmh.security.egress import EgressPolicy, connect_any
 
 FORWARD_HEADERS = ("content-type", "anthropic-version")
@@ -407,11 +407,8 @@ def _content_blocks(req: dict):
 # adapters/pi/channel.py). Any other value - invented, misspelled, or a newer one - is UNSUPPORTED.
 # Refused requests (RUN-01, CR-0074): an HTTP error status with the provider's documented error object, {"type": "error",
 # "error": {"type", "message", "details"}, "request_id"}, carries no message: nothing was generated, so its complete usage
-# is zero. Only the documented error types below, and nothing beside those fields (a `usage` there is an answer this table
-# does not know). `timeout_error` is not among them: the provider had begun the work. An error EVENT inside a stream is
-# another case (the message had started): it stays an ERROR, booked at the maximum.
-REFUSAL_TYPES = frozenset({"invalid_request_error", "authentication_error", "billing_error", "permission_error", "not_found_error",
-                           "conflict_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error"})
+# is zero. The documented types and the exact shape are in asmh/core/provider_refusals.py, which the agent's runtime reads
+# too. An error EVENT inside a stream is another case (the message had started): it stays an ERROR, booked at the maximum.
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 SPLIT_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")   # the pinned cache-write TTL tiers
 COMPLETE, INCOMPLETE, INVALID, ERROR, UNSUPPORTED, TRANSPORT_ERROR = (
@@ -971,23 +968,6 @@ def check_protocol_headers(headers: Mapping[str, str]) -> None:
         if k.lower() == "anthropic-version" and v != PROTOCOL.anthropic_version:
             raise PolicyDenied(f"anthropic-version {str(v)[:80]!r} is not the pinned provider protocol "
                                f"{PROTOCOL.anthropic_version} ({PROTOCOL.version})")
-
-
-def provider_refusal(status: Any, content_type: str, body: Any) -> str | None:
-    """The documented error type of a request the provider refused (REFUSAL_TYPES; the rules there), else None."""
-    if not isinstance(status, int) or not 400 <= status <= 599 or not isinstance(body, (bytes, bytearray)) \
-            or (content_type or "").split(";")[0].strip().lower() != "application/json":
-        return None
-    try:
-        doc = _loads(bytes(body), "the error answer")
-    except (_Bad, RecursionError):
-        return None
-    err = doc.get("error") if isinstance(doc, dict) else None
-    if not isinstance(err, dict) or doc.get("type") != "error" or set(doc) - {"type", "error", "request_id"} \
-            or set(err) - {"type", "message", "details"} or not isinstance(err.get("message"), str) \
-            or not (doc.get("request_id") is None or isinstance(doc["request_id"], str)):
-        return None
-    return err["type"] if isinstance(err.get("type"), str) and err["type"] in REFUSAL_TYPES else None
 
 
 def assess_usage(status: int, content_type: str, body: bytes, model: str | None = None, *,

@@ -3067,14 +3067,19 @@ TASK_KINDS = ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING", "DESIGN", "IMP
               "VERIFICATION_JOB")        # K5 common taskKind
 
 
+TRIAL_EFFORT = "high"       # RUN-04: said in every request of a paid run, never left to the provider's default of the day
+
+
 def trial_routing(profiles, model_doc, profile_ref, prices) -> dict:
     """The routing port a trial binds (S1.6.5, FR-MR-01): one pinned entry per K5 task kind naming the trial's model
     and its profile from the C05.2 store under its digest, the providers allowed per data class, and the gateway's
     served models. The accepted table is this one, so routing_gate records it for the project and refuses any later
     change that comes without an evaluation report (FR-MR-03)."""
+    reasoning = (profiles(profile_ref) or {}).get("reasoning") or {}
+    effort = {"effort": TRIAL_EFFORT} if TRIAL_EFFORT in (reasoning.get("levels") or ()) else {}
     pin = {"provider": model_doc["provider"], "model_id": model_doc["model_id"],
            "model_version": model_doc["model_version"],
-           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": {}}
+           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": effort}
     classes = ("SOURCE_CODE", "SPEC", "PROJECT_MEMORY", "TEST_DATA")
     table = {"entries": {k: dict(pin) for k in TASK_KINDS},
              "data_class_providers": {c: [model_doc["provider"]] for c in classes},
@@ -4108,7 +4113,7 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     lim = lambda: p.proj(f"record:{LIMITS_RECORD}", p.prj).data            # noqa: E731
     before = int(lim()["rounds"])
 
-    class Crash(Exception):
+    class Crash(BaseException):
         pass
 
     c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
@@ -4228,7 +4233,7 @@ def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_ou
     q, c, holds, commit_event = _completed_trial(store)
     lim = lambda: thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)      # noqa: E731
 
-    class Crash(Exception):
+    class Crash(BaseException):
         pass
     real_save = c._save
 
