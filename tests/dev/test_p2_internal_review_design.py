@@ -74,6 +74,23 @@ def test_p2a_01_stored_data_beside_a_command_is_told_in_the_run():
         submit(p, submission(p, [cli("IF-CLI", "notes.py", [c]), iface("IF-NOTE", *ENTITY, [c])]))
 
 
+def test_p2a_01_a_command_beside_an_operation_is_told_in_the_run():
+    p, c = designing(NOTE)
+    with pytest.raises(ValidationError, match=r"IF-CLI \(CLI_COMMAND: needs a criterion of its own.*\['IF-GET'\] show this criterion"):
+        submit(p, submission(p, [api("IF-GET", "GET /notes/{id}", [c]), cli("IF-CLI", "notes.py", [c])]))
+    assert current(p) is None and p.listing("record:verifier_capability_gap") == []
+
+
+def test_p2a_01_a_criterion_only_stored_data_realises_is_told_in_the_run_when_the_design_has_an_operation():
+    p, c = designing(NOTE, more=[("MANDATORY", {"given": "a note exists", "when": "the service is asked for it", "then": "HTTP 200 and its text is returned"})])
+    (d,) = p.more
+    with pytest.raises(ValidationError, match=rf"{d}: only \['IF-NOTE'\] realise this criterion.*the design has \['IF-GET'\]"):
+        submit(p, submission(p, [api("IF-GET", "GET /notes/{id}", [c]), iface("IF-NOTE", *ENTITY, [d])]))
+    submit(p, submission(p, [api("IF-GET", "GET /notes/{id}", [c, d]), iface("IF-NOTE", *ENTITY, [d])]))
+    p.cp.design_stage.step(p.prj)
+    assert current(p) is not None and p.listing("record:verifier_capability_gap") == []
+
+
 def test_p2a_01_a_criterion_only_such_a_kind_realises_stays_the_owners_question():
     p, c = designing(NOTE)
     submit(p, submission(p, [iface("IF-X", *VIEW, [c])]))

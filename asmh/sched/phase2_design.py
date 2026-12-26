@@ -430,8 +430,10 @@ INSIDE = {k: "an API_OPERATION beside it" for k in ("DATA_ENTITY", "CONFIG_SCHEM
 
 def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> list[str]:
     """What the author can put right in the run: a criterion a verifier route observes through some of its interfaces, realised also by
-    an interface no route reaches (a view, a job, a message of a bus; stored data beside a command). A criterion no interface of the design makes
-    observable is not named here: that is the owner's question (CR-0022 condition 12)."""
+    an interface no route reaches (a view, a job, a message of a bus; stored data beside a command; a command beside an operation, which no
+    one test drives both), or realised by stored data or configuration alone although the design has an operation or a command: these have
+    no trigger, so the design leaves out what shows the criterion. A criterion no kind the design could use makes observable (a view alone) is
+    not named here: that is the owner's question (CR-0022 condition 12)."""
     from asmh.verify.api import design_routes, unreachable_kind
     routes = design_routes(comp, criteria_texts=texts, phase=2, timing=timing)
     tier2 = [o for o in comp.get("test_obligations") or () if o.get("tier") == 2]
@@ -444,6 +446,12 @@ def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: An
         lost = {x: why for x in rest if (why := unreachable_kind(kinds[x]) or INSIDE.get(kinds[x]))}
         if not seen and rest - set(lost) and all(kinds[x] == "CLI_COMMAND" for x in rest - set(lost)):
             seen = sorted(rest - set(lost))              # without the others the product journey observes it (CR-0018)
+        if seen and not lost and any(kinds[x] == "API_OPERATION" for x in seen):
+            lost = {x: "a criterion of its own: no one test runs a command and calls an operation" for x in rest if kinds[x] == "CLI_COMMAND"}
+        inside = sorted(x for x in rest if kinds[x] in INSIDE)
+        if not seen and inside and set(inside) == rest and (shows := sorted(x for x, k in kinds.items() if k in ("API_OPERATION", "CLI_COMMAND"))):
+            out.append(f"{c}: only {inside} realise this criterion, and stored data or configuration has no trigger a test could use: let also "
+                       f"the operation or command that shows it realise it (the design has {shows[:10]})")
         if seen and lost:
             out.append(f"{c}: no test can observe {', '.join(f'{x} ({kinds[x]}: needs {w})' for x, w in sorted(lost.items()))}, but "
                        f"{seen} show this criterion: let only those realise it, state there what the others do, and leave an interface "
