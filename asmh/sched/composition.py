@@ -47,7 +47,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
-from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, start_increment
+from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
 from asmh.core.api import (ACCOUNTING_HOLD, START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
                            evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
@@ -3160,6 +3160,9 @@ class ControlPlane:
                           and isinstance(r.data.get("version"), int)}
         current = baseline_currency(baseline, self._current_versions(project_id, {"project_id": project_id}),
                                     superseded=superseded)
+        fit = getattr(self.versions_provider(project_id), "with_suites_of", None)
+        if fit is not None:                 # the suites the baseline was verified with, when they only grew since
+            current = fit(project_id, current, recorded_suites(baseline, store))
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
                                approval_current=self.intake_approval_current(project_id))
 
