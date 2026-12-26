@@ -35,7 +35,7 @@ _TABLES = {"e": ("events", EVENT_COLS), "o": ("outbox", OUTBOX_COLS), "a": ("ide
 
 
 def _read_only(path: str | os.PathLike) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True, isolation_level=None, check_same_thread=False, timeout=5)
+    return sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True, isolation_level=None, timeout=5)
 
 
 def store_id(path: str | os.PathLike) -> str | None:
