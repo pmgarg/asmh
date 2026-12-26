@@ -90,7 +90,7 @@ def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, chec
         backup, restored = R.composes_backs_up_and_restores(dep, signer)
         out["AT-NFR-PR-01"] = "PASS: an unclassified write was refused; every path of the boundary is on encrypted storage"
         out["AT-NFR-PR-07"] = {"verdict": "PASS", "stores": sorted(backup["stores"]),
-                               **{k: restored[k] for k in ("events_restored", "files_restored", "rpo_s", "rpo_target_s", "rto_s", "rto_target_s")}}
+                               **{k: restored[k] for k in ("events_restored", "events_shipped", "events_lost", "files_restored", "files_rpo_s", "separate_volume", "rpo_s", "rpo_target_s", "rto_s", "rto_target_s")}}
         # a second plane whose retention and rotation periods the acceptance test passes on its clock
         own = {k: v / "second" for k, v in folders.items()}
         tmp = folders["temp_dir"] / "work"

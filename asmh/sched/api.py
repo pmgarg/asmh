@@ -63,3 +63,15 @@ def verification_plane(cp, project_id, **ports):
 
 
 __all__ += ["latest_verified_baseline", "verification_plane"]
+from asmh.sched.restored_content import restored_content_problems  # noqa: F401,E402  (SEC-02: the restore command and drill)
+
+__all__ += ["restored_content_problems"]
+
+
+def operations_plane(store, directory, clock):
+    """SEC-07: the control plane of a standing data-protection command (asmh.evals.data_protection_ops): the store and jobs only."""
+    from asmh.sched.composition import ControlPlane
+    return ControlPlane(store, directory, clock)
+
+
+__all__ += ["operations_plane"]

@@ -44,8 +44,8 @@ def evidence_ids_named(state: SqliteStateStore) -> dict[str, str]:
 def restored_content_problems(clean: Path, manifest: Mapping[str, Any], cipher: Any) -> list[str]:
     clean, problems, held = Path(clean), [], set()
     trees = manifest.get("trees") or {}
-    files = [clean / m["file"] for n, m in manifest["stores"].items() if n not in ("state", "data")]
-    files += [clean / "evidence" / rel for rel, m in (trees.get("evidence") or {}).items() if "counts" in m]
+    files = [clean / m["file"] for m in manifest["stores"].values() if "evidence" in m["counts"]]
+    files += [clean / name / rel for name, fs in trees.items() for rel, m in fs.items() if "evidence" in (m.get("counts") or {})]
     for f in files:
         if not f.is_file():
             continue                                             # already a problem of the copy
@@ -55,12 +55,16 @@ def restored_content_problems(clean: Path, manifest: Mapping[str, Any], cipher: 
             ids, bad = set(), [f"cannot be read ({type(e).__name__})"]
         held |= ids
         problems += [f"restored evidence store {f.name}: {b}" for b in bad[:5]]
-    state = SqliteStateStore(clean / "state.db", verify_on_open=False)
-    try:
-        state.content_cipher = cipher
-        named = evidence_ids_named(state)
-    finally:
-        state.close()
+    named: dict[str, str] = {}
+    for m in manifest["stores"].values():
+        if "events" not in m["counts"] or not (clean / m["file"]).is_file():
+            continue
+        state = SqliteStateStore(clean / m["file"], verify_on_open=False)
+        try:
+            state.content_cipher = cipher
+            named = {**evidence_ids_named(state), **named}
+        finally:
+            state.close()
     missing = sorted(set(named) - held)
     if missing:
         problems.append(f"{len(missing)} evidence record(s) the restored state names are in no restored evidence store, e.g. "

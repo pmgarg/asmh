@@ -150,7 +150,8 @@ def _key_file_problems(path: Any, checkout: Path | str | None) -> list[str]:
 def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, signer: Any, qualified: bool,
                             checkout: Path | str | None, owner_authorizer: Callable[..., Any] | None = None,
                             encryption_status: Callable[..., Any] | None = None,
-                            retention_days: Mapping[tuple[str, str], int] | None = None) -> DataProtectionStatus:
+                            retention_days: Mapping[tuple[str, str], int] | None = None,
+                            other_stores: Mapping[str, str | os.PathLike] | None = None) -> DataProtectionStatus:
     """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
     lifecycle manager's signing service (deletion proofs); `owner_authorizer`: the owner's key-operation verifier;
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
@@ -169,7 +170,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
             kms_custody_root=doc["kms_custody_root"], kms_custodian_key=key, evidence_root=doc["evidence_root"],
             artifacts_root=doc["artifacts_root"], temp_dir=doc["temp_dir"], logs_dir=doc["logs_dir"],
             owner_authorizer=owner_authorizer, encryption_status=encryption_status, retention_days=retention_days,
-            **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
+            other_stores=other_stores, **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
         status.composed = True
         problems = list(cp.data_protection_problems())
     status.problems = list(problems)
@@ -197,6 +198,21 @@ class OperationsJobs:
         return out
 
 
+def run_operations_with_trial(cp: Any, *, evidence_root: str | os.PathLike | None = None) -> bool:
+    """SEC-07: a plane whose conductor takes its jobs from the plane itself (the paid and development drivers) runs the operations
+    project's data-protection jobs with the trial's: from now on `cp.maintenance(<trial project>)` holds both. `evidence_root`: the
+    directory of the trial's own evidence stores when it is not the deployment's evidence root (backed up, and searched by the drill).
+    Called once, after compose_data_protection and before the conductor is made. False (nothing done) on a plane that composed no data
+    protection (a development run without the owner's file; its report says so)."""
+    dp = getattr(cp, "data_protection", None)
+    if dp is None or dp.backups is None:
+        return False
+    if evidence_root is not None:
+        dp.backups.trees["trial-evidence"] = os.fspath(evidence_root)
+    dp.standing = lambda trial: OperationsJobs(trial, cp.maintenance(dp.project))
+    return True
+
+
 def trial_maintenance(cp: Any, project_id: str) -> Any:
     """The conductor's `jobs` for a trial project on the production plane `cp`: its own maintenance and the operations
     project's data-protection jobs (backup daily, restore drill monthly, lifecycle and KMS backup daily). PolicyDenied
@@ -210,6 +226,8 @@ def trial_maintenance(cp: Any, project_id: str) -> Any:
         raise PolicyDenied(f"trial project {project_id}: the plane composes no data protection (S1.13.1, S1.13.4): no "
                            "backup or restore drill would run")
     trial = maintenance(project_id)
+    if isinstance(trial, OperationsJobs):                  # the plane already runs both (run_operations_with_trial)
+        return trial
     if project_id == dp.project:
         ops = trial
     else:

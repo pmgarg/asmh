@@ -281,7 +281,7 @@ def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(p
     first = dp.backups.backup()
     dp.kms.backup()
     dp.store.delete(pid, [gone], reason="erasure request", signer=signer)
-    assert dp.custody.backups_containing(gone) == 1                       # still inside the window
+    assert dp.custody.backups_containing(gone) >= 1                       # still inside the window (SEC-07: also a copy made for a new key)
     p.clock.advance(days=2)
     second = dp.backups.backup()
     dp.lifecycle.run()                                                    # rotates KMS snapshots and custody

@@ -114,6 +114,11 @@ class Kms:
         with self._lock:
             return {p: st for p, st in self._c.execute("SELECT project, status FROM project_key ORDER BY project")}
 
+    def project_key_ids(self) -> set[tuple[str, str | None]]:
+        """(project, content key id) of every project this KMS has keyed (ids only)."""
+        with self._lock:
+            return {(p, k) for p, k in self._c.execute("SELECT project, content_kid FROM project_key WHERE status<>'SHREDDED'")}
+
     def _usable(self, project: str) -> None:
         st = self.project_status(project)
         if st == "SHREDDED":
@@ -388,6 +393,7 @@ class KmsCustody:
         if not isinstance(key, (bytes, bytearray)) or len(key) != 32:
             raise ValidationError("the KMS custodian key is a 32-byte AES-256 key")
         self.root, self._key, self.clock = Path(root), bytes(key), clock
+        self._covered: set[tuple[str, str | None]] = set()       # the (project, content key id) pairs the newest key backup holds
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
 
@@ -413,7 +419,40 @@ class KmsCustody:
             raise PolicyDenied(f"KMS custodian backup {name} does not decrypt with the custodian key") from e
 
     def backups(self) -> list[str]:
-        return sorted(p.name for p in self.root.glob("kms-custody-*.bin"))
+        """Oldest first (two of one clock reading: in the order they were written)."""
+        return [p.name for p in sorted(self.root.glob("kms-custody-*.bin"), key=lambda p: (p.name.rsplit("-", 1)[0], p.stat().st_mtime_ns))]
+
+    def newest(self, at_least: str) -> str:
+        """The newest custodian backup that opens, not older than `at_least` (the one recorded with a data backup; "": any)."""
+        names = self.backups()
+        if at_least and at_least not in names:
+            return at_least                                    # gone: opening it says so
+        for name in reversed(names[names.index(at_least) + 1:] if at_least else names):
+            try:
+                self._open(name)
+                return name
+            except (PolicyDenied, OSError, ValueError):
+                continue                                       # reported by unreadable()
+        return at_least
+
+    def export_new_keys(self, kms: "Kms") -> str | None:
+        """SEC-07: a key backup now when `kms` holds a project key the newest custodian backup does not (events are shipped as they are
+        committed: without its key a shipped event could not be opened after the loss of the KMS)."""
+        now = kms.project_key_ids()
+        if now <= self._covered:
+            return None
+        if not self._covered:                                 # a new process: what the newest readable backup holds
+            for name in reversed(self.backups()):
+                try:
+                    body = self._open(name)
+                except (PolicyDenied, OSError, ValueError):
+                    continue
+                self._covered = {(p, k) for p, _s, _a, _r, k in body.get("project_key", [])}
+                break
+        if now <= self._covered:
+            return None
+        name, self._covered = self.export(kms), now
+        return name
 
     def restore(self, name: str, dest: str | os.PathLike) -> "Kms":
         if Path(dest).exists():

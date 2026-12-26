@@ -153,7 +153,9 @@ def composes_backs_up_and_restores(dep, lifecycle_signer):
     assert backup.get("kms_custody")                              # the KMS key backup at the separate custodian
     (drill,) = _records(cp, "restore_drill")
     assert drill["verdict"] == "PASS" and drill["problems"] == [] and drill["backup"] == backup["dir"]
-    assert drill["events_restored"] == backup["events"] > 0
+    # SEC-07: the backup and every event shipped since (the drill's own claim is the newest), so nothing committed is lost
+    assert drill["events_restored"] == backup["events"] + drill["events_shipped"] > backup["events"] > 0
+    assert drill["events_lost"] == 0 and drill["rpo_target_s"] == 60.0
     assert drill["rto_s"] <= drill["rto_target_s"] and drill["rpo_s"] <= drill["rpo_target_s"]
     assert drill["files_restored"] == backup["files"]
     doc = json.loads(Path(dep.config).read_text())
@@ -222,7 +224,8 @@ def test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_d
     (jobs,) = {id(j): j for j in seen}.values()
     assert isinstance(jobs, D.OperationsJobs) and jobs.operations.project_id == dep.ops
     (drill,) = _records(real, "restore_drill")
-    assert drill["verdict"] == "PASS" and len(_records(real, "backup")) == 1
+    assert drill["verdict"] == "PASS", drill
+    assert len(_records(real, "backup")) == 1
 
 
 def test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_owner_piece(tmp_path, lifecycle_signer, caplog):

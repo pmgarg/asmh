@@ -1186,6 +1186,7 @@ class SqliteStateStore(StateStore):
     CHECKPOINT_EVERY = 8              # commits between background checkpoint requests (_WalCheckpointer)
     WAL_BOUND_FRAMES = 4000           # automatic checkpoint while the background pass runs (16 MiB of 4 KiB pages)
     DEFAULT_AUTOCHECKPOINT = 1000     # SQLite's default, restored when the background pass stops
+    shipper: Any = None               # SEC-07: asmh.core.log_shipping.EventLogShipper, set by the plane's data protection
     IDLE_READERS = 4                  # idle read connections kept open (checkpoint 28: reads in their own snapshot)
 
     def __init__(self, path: str | os.PathLike, *, verify_on_open: bool = True, busy_timeout_ms: int = 2000,
@@ -1576,6 +1577,8 @@ class SqliteStateStore(StateStore):
     def _committed(self) -> None:
         """After each commit, under the store lock (the only thread that may touch the main connection)."""
         self._commits += 1
+        if self.shipper is not None:
+            self.shipper.request()                 # never waits: a background thread copies the committed rows
         if self.checkpoint_problem is not None:
             if self._autocheckpoint != self.DEFAULT_AUTOCHECKPOINT:   # no background pass: SQLite's own bound again
                 self._autocheckpoint = self.DEFAULT_AUTOCHECKPOINT
@@ -1619,6 +1622,11 @@ class SqliteStateStore(StateStore):
                     self._ckpt_conn = None
 
     def close(self) -> None:
+        if self.shipper is not None:
+            try:
+                self.shipper.ship()                # nothing committed stays without its second copy at an orderly end
+            except Exception:  # noqa: BLE001 - recorded in shipper.problem; the next process ships it
+                pass
         lock = self.__dict__.get("_ckpt_lock")
         if lock is not None:
             with lock:

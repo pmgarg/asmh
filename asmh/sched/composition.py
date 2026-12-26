@@ -1177,7 +1177,7 @@ class ControlPlane:
             key = os.fspath(clean)
             if key not in restored_kms:                   # one restored KMS per drill, never the live KMS
                 restored_kms.clear()
-                restored_kms[key] = custody.restore(m["kms_custody"], clean / "kms-restored.sqlite")
+                restored_kms[key] = custody.restore(custody.newest(m["kms_custody"]), clean / "kms-restored.sqlite")
             return restored_kms[key]
 
         def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
@@ -1191,12 +1191,18 @@ class ControlPlane:
             restored = kms_of_backup(clean, m)
             return restored_sample_problems(restored, data_file, live=store) + restored_content_problems(
                 clean, m, ProjectCipher(restored))
-        backups = None
+        backups = shipper = None
         if backups_root is not None:
+            from asmh.core.api import EventLogShipper
+            from asmh.security.api import EVENT_LOG_DIR
+            if getattr(self.store, "path", None) is not None:
+                # SEC-07: every commit goes to the backup volume; a newly keyed project's key goes to the custodian before its events
+                shipper = EventLogShipper(self.store.path, Path(backups_root) / EVENT_LOG_DIR,
+                                          before=(lambda: custody.export_new_keys(kms)) if custody is not None else None)
             backups = BackupSchedule(
                 self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
                 backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
-                clock=self.clock.ts, verify_restored=verify_restored,
+                clock=self.clock.ts, verify_restored=verify_restored, shipper=shipper,
                 # cp23 B1: the operations project's content key (which seals the backup record itself) exists before
                 # the custodian copy is taken, so a KMS lost after it is recovered with every key the backup needs
                 kms_custody=(lambda: (kms.project_content_key(operations_project, create=True),
@@ -1262,7 +1268,7 @@ class ControlPlane:
             Path(evidence_root).mkdir(parents=True, exist_ok=True)
             return EvidenceStore(Path(evidence_root) / f"{project_id}.sqlite", verifier, project_id=project_id,
                                  cipher=cipher)
-        self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups,
+        self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups, standing=None,
                                                 lifecycle=LifecycleJob(store, signer=signer, engine=self.engine),
                                                 custody=custody, boundary=boundary, cipher=cipher, log=sealed_log,
                                                 roots=roots, other_stores=dict(other_stores or {}),
@@ -1280,6 +1286,9 @@ class ControlPlane:
             if sealed:
                 logging.getLogger("asmh.lifecycle").warning("%d stored answers and effect arguments written in clear by an earlier "
                                                             "version were sealed per project (SEC-03)", sealed)
+            if shipper is not None:
+                self.store.shipper = shipper
+                shipper.request()                           # what an earlier process left, or a store never shipped before
         return self._data_protection
 
     # ---------------------------------------------- cp23 B1: project key revocation and crypto-shredding
@@ -1623,6 +1632,8 @@ class ControlPlane:
             out.append("the state store is not a durable file store (it cannot be backed up or checked at rest)")
         if dp.backups is None:
             out.append("no backup schedule is composed (NFR-PR-07)")
+        elif dp.backups.shipper is not None and dp.backups.shipper.problem:
+            out.append(f"{dp.backups.shipper.problem} (NFR-PR-07)")
         if dp.custody is None:
             out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
                        "backup)")
@@ -3509,6 +3520,8 @@ class ControlPlane:
         # held again) even when no controller looks at its subject any more
         jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
+        if dp is not None and dp.standing is not None and project_id != dp.project:
+            return dp.standing(jobs)              # SEC-07: the operations project's jobs run with this project's (deployment root)
         return jobs
 
     def external_operations(self, adapters: Mapping[str, Any]) -> Reconciler:

@@ -57,7 +57,7 @@ def test_a_loss_fails_every_later_drill_and_keeps_the_backup_that_holds_the_file
     assert old.is_dir()                                            # not rotated away while something is lost
     shutil.copytree(old / "evidence", dep.doc["evidence_root"])
     last = dp.backup()
-    assert dp.drill()["verdict"] == "PASS" and [p.name for p in Path(dep.doc["backups_root"]).iterdir()] == [last["dir"]]
+    assert dp.drill()["verdict"] == "PASS" and [p.name for p in Path(dep.doc["backups_root"]).glob("backup-*")] == [last["dir"]]
 
 
 def test_evidence_the_state_names_and_no_store_holds_fails_the_drill(world):

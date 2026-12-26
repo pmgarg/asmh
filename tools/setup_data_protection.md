@@ -56,6 +56,37 @@ tools/setup_data_protection.sh verify
 Running `setup` again is safe: existing containers, file systems, mounts, the key and the operations project are
 kept; an existing file that is not a LUKS container stops the script.
 
+## Standing maintenance
+
+Backups, key backups, retention, the restore drill and the protection check have to run also when no trial runs. One
+command does what is due and ends; a timer of the runner user calls it (no daemon, no root):
+
+```bash
+python -m asmh.evals.data_protection_ops run         # JSON report; exit 1 when a job failed or something is wrong
+python -m asmh.evals.data_protection_ops list        # the backups on disk
+```
+
+Example, hourly, with cron (`crontab -e` of the runner user; the two variables as in the runner's `.env`):
+
+```
+17 * * * * cd /path/to/asmh && ASMH_DATA_PROTECTION_CONFIG=... ASMH_RUN_STATE_ROOT=... .venv/bin/python -m asmh.evals.data_protection_ops run >> ~/asmh-data-protection.log 2>&1
+```
+
+While a process of the harness runs, each committed event is also copied to `<backups_root>/event-log` within a moment
+(NFR-PR-07: RPO 60 s for the event log, 24 h for files). The report names `separate_volume: false` when `backups_root` is on
+the same volume as the live data: such a backup does not survive the loss of that volume. Put `backups_root` on another disk.
+
+## Restore
+
+```bash
+python -m asmh.evals.data_protection_ops restore --to /srv/asmh/data/restore-1     # newest backup; --backup NAME for another
+```
+
+It restores the state stores up to the last shipped event, the evidence, the artifacts and the keys into the NEW directory,
+proves them, and prints `put_back`: where each part belongs. It never overwrites live files. With `ok: true`: stop the
+runner, move the old files aside, move the parts to the printed places, start the runner. Keep the restore directory on an
+encrypted volume (it holds the project keys) and delete it when done.
+
 ## If dm-crypt is missing (WSL2)
 
 The script prints the kernel (`uname -r`) and stops before changing anything when the kernel has no dm-crypt, no
