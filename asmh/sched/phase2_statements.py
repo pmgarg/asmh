@@ -27,6 +27,7 @@ from asmh.sched.phase2_constraints import derived
 from asmh.sched.phase2_product import ProductDefects
 from asmh.sched.phase2_reviews import SERVICE, review
 from asmh.sched.phase2_trajectory import ENVIRONMENTS, RECORD, WRITERS
+from asmh.sched.waits import WAIT_SUBJECT
 from asmh.verify.api import REVIEW_ROLES
 
 SUBJECT, REQUEST = "human_statement", "project_request"
@@ -37,6 +38,9 @@ OWNER = frozenset({"owner"})
 # change_of -> (the roles of the plane's directory that decide it, the role asked for a review); a scenario: REVIEW_ROLES
 DECIDERS = {ENVIRONMENTS: (WRITERS, "owner"), BASIS: (OWNER, "owner"), RULE: (OWNER | {"reviewer"}, "reviewer")}
 FIELDS = {"decision", "reason", "criterion", "obligation_id"}
+WAIT_ENVIRONMENTS = "environment-registry"
+STATED = frozenset({WAIT_SCENARIOS, WAIT_ENVIRONMENTS})          # waits that a GRANT or a DENY does not answer: they need a statement
+MERGE_STAGE = "REGRESSION_AFTER_INTEGRATION"
 
 
 def is_statement(change_of: Any) -> bool:
@@ -167,8 +171,46 @@ class Statements:
 
     # ------------------------------------------------------------------------------------------- what waits, and how to answer
     def proposed(self, pid: str) -> list[str]:
-        suite = ProductDefects(self.cp, pid).phase2.suite(pid)
-        return sorted(i for i, e in suite.entries.items() if e.status == "PROPOSED")
+        """The scenarios a person is asked about. Not the comparison defect of a merge session that also ticketed the failed check itself:
+        it is the same failure seen twice, and the next merge session makes that comparison again without any test (CORE2-12)."""
+        defects = ProductDefects(self.cp, pid)
+        rows = [t["record"] for t in defects.tickets().values()]
+        found = {o["session"] for r in rows if r["class"] != MERGE_STAGE for o in (r, *r["occurrences"])}
+        covered = {r["regression_test"] for r in rows if r["class"] == MERGE_STAGE and r["session"] in found}
+        return sorted(i for i, e in defects.phase2.suite(pid).entries.items() if e.status == "PROPOSED" and i not in covered)
+
+    def questions(self, pid: str) -> list[dict]:
+        """What waits for a person's statement or for the owner's word on an ask they denied, where no approval carries the answer: a
+        machine without the API puts these to the person by signed files (asmh.evals.approval_review)."""
+        out = [{"id": sid, "kind": "REGRESSION_SCENARIO", "role": "reviewer", "content": self._shown(pid, sid)} for sid in self.proposed(pid)]
+        w = self.cp.waits.record(pid, WAIT_ENVIRONMENTS) or {}
+        if w.get("status") == "ESCALATED":
+            out.append({"id": w["escalation"]["approval"], "kind": "ENVIRONMENT_REGISTRY", "role": "owner",
+                        "content": {"why": w["escalation"].get("reason"), "needed": (w["escalation"].get("details") or {}).get("needed")}})
+        out += [{"id": f"{d['escalation']}-reopen", "kind": "DENIED_ESCALATION", "role": "owner", "content": d} for d in self.cp.waits.denied(pid)]
+        return out
+
+    def answers(self, approval: Mapping[str, Any]) -> bool:
+        """Whether one of the questions above carries what this open approval asks (its GRANT or DENY would decide nothing)."""
+        subj = approval.get("subject") or {}
+        if approval.get("kind") != "ESCALATION" or subj.get("type") != WAIT_SUBJECT:
+            return False
+        with self.cp.store.read() as u:
+            p = u.projections.get(f"record:{WAIT_SUBJECT}", str(subj.get("id")))
+        return p is not None and p.data.get("key") in STATED
+
+    def answer(self, pid: str, question: Mapping[str, Any], said: Mapping[str, Any], by: Mapping[str, str]) -> None:
+        """Apply the person's answer with the same call, and so the same checks, as a statement made through the API."""
+        if question["kind"] == "REGRESSION_SCENARIO":
+            self._scenario(pid, question["id"], said, by)
+            self._ask_scenarios(pid)
+        elif question["kind"] == "ENVIRONMENT_REGISTRY":
+            self.cp.phase2.trajectory.register_environments(pid, said.get("environments"), actor=by)
+            self.cp.waits.settle(pid, WAIT_ENVIRONMENTS)
+        elif question["kind"] == "DENIED_ESCALATION":
+            self.cp.reopen_wait(pid, question["content"]["key"], actor=by)
+        else:
+            raise ValidationError(f"no such question: {question['kind']}")
 
     def _ask_scenarios(self, pid: str) -> list[dict]:
         ids = self.proposed(pid)
@@ -190,6 +232,9 @@ class Statements:
         without a review role in the plane's directory (an accepted scenario becomes a protected test)."""
         if actor.get("kind") != "human" or not set(self.cp.directory.human_roles(actor.get("id"))) & REVIEW_ROLES:
             return None
+        return self._shown(pid, sid)
+
+    def _shown(self, pid: str, sid: str) -> dict | None:
         e = ProductDefects(self.cp, pid).phase2.suite(pid).entries.get(sid)
         if e is None:
             return None

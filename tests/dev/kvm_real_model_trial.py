@@ -8,7 +8,9 @@ reservation and settlement from the provider's usage). The model key is read fro
 it never enters the repository, the logs or a command line.
 
 This is DEVELOPMENT evidence, never a qualified result: no preregistration, no trial authorization, no held-out
-grading, and the runtime manifest comes from the DEVELOPMENT QA stand-in (test_integration_flow.dev_qa_register).
+grading, and the runtime manifest comes from the DEVELOPMENT QA stand-in (test_integration_flow.dev_qa_register). A reservation the
+owner recorded an independent acceptance suite for (E07; independent review CP33-IR04) is refused here: it runs through
+tests/dev/kvm_real_e07_trial.py, where a person signs the manifest and no stand-in takes part.
 Whatever stage the trial reaches is reported as is (a stall is a finding, not a failure of the run); the run passes
 when it ran under PROVIDER provenance within its budget with every agent run in a microVM.
 
@@ -611,6 +613,15 @@ TRIAL_ROUNDS = 1500
 CONDUCTOR_OPTS = {"durable_limits": True}
 
 
+def limits_problem(opts: dict, *, provider: bool = True) -> str | None:
+    """CORE-03: why a trial under these conductor options would use its rounds up before its wall time. A wait uses one round per poll,
+    and ROUND_LIMIT is final: the trial would end for good while a person still has time to answer, instead of being suspended."""
+    poll, wall = (F.REAL_MODEL_POLL_S, F.REAL_MODEL_WALL_S) if provider else (F.SCRIPTED_PI_POLL_S, F.SCRIPTED_PI_WALL_S)
+    poll, wall = float(opts.get("poll_s", poll)), float(opts.get("wall_limit_s", wall))
+    return None if TRIAL_ROUNDS * poll >= wall else (f"{TRIAL_ROUNDS} rounds of {poll:g} s are {TRIAL_ROUNDS * poll:g} s, less than the wall limit of "
+                                                     f"{wall:g} s: the rounds would run out while the trial waits (poll every {wall / TRIAL_ROUNDS:g} s or less often)")
+
+
 def _pi_image_id(name: str) -> str | None:
     """The content id of the Pi runtime image `name` (None when Docker does not have it: a null runtime identity,
     which no trial begins or resumes on)."""
@@ -628,7 +639,13 @@ def execution_environment(*, model_id: str, runtime: dict, config: dict) -> TR.E
                           config=config)
 
 
-def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> TR.Environment:
+def qa_config(acceptance) -> dict:
+    """Who does QA, as part of a trial's identity: the labelled stand-in, or a person over a recorded suite (CP33-IR04)."""
+    from tests.dev.acceptance_run import identity_of
+    return {"dev_qa": True} if acceptance is None else {"dev_qa": False, "acceptance": identity_of(acceptance)}
+
+
+def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str, acceptance=None) -> TR.Environment:
     """CP20-05: what this process runs the trial under, compared with the trial's identity record on a resume: the
     harness commit and tree, the model, the runtime images and the verification environment (pinned Firecracker,
     guest kernel, D's trial rootfs and the image it was made from, the product microVM's rootfs), and the trial's
@@ -646,8 +663,8 @@ def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> 
     return execution_environment(model_id=MODEL_ID, runtime=runtime,
                                  config={"request_variant": variant, "rounds": TRIAL_ROUNDS,
                                          "conductor_opts": CONDUCTOR_OPTS, "price": list(PRICES[MODEL_ID]),
-                                         "cache_read": CACHE_READ.get(MODEL_ID), "dev_qa": True, "pi": True,
-                                         "merges": True, "persistent": True})
+                                         "cache_read": CACHE_READ.get(MODEL_ID), "pi": True,
+                                         "merges": True, "persistent": True, **qa_config(acceptance)})
 
 
 def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
@@ -786,7 +803,7 @@ def _pi_carry(p, agents) -> dict:
             "agents": {"repos": dict(p.repos), "done": set(), "outputs": {}, "results": {}}}
 
 
-def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image):  # noqa: F811
+def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image, acceptance=None):  # noqa: F811
     # checkpoint 22 FEVALS-05 (owner 2026-12-18): a first generation AND every continuation (<base>-resume-<N>) of the
     # paid trial runs only after a fresh passing $0 replay of the current checks of this commit in this dispatch
     # (tools/replay_checks.py records it; asmh.evals.replay_gate), before the trial is opened or anything is spent
@@ -794,6 +811,9 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # the trial's paid composition (test_integration_flow.PiRuntime) checks it again before anything paid is composed
     from asmh.evals.replay_gate import require_gate_pass
     require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
+    if acceptance is None:          # the development QA stand-in below: never for a reservation with an independent suite
+        from tests.dev.acceptance_run import refuse_recorded_suite
+        refuse_recorded_suite(base_reservation(os.environ["ASMH_LEDGER_RUN"]))
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])        # this dispatch's budget (a resume's is capped below)
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
@@ -816,10 +836,10 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                          report_path=Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json")),
                          producer=producer, verifier=verifier, policy_bundle=(owner_trust, owner_bundle),
                          monkeypatch=monkeypatch,
-                         environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image),
+                         environment=lambda variant: _environment(variant, artefacts, rootfs, pi_image, acceptance),
                          plane=plane, carry_of=_pi_carry,
-                         process={"github_run": os.environ.get("GITHUB_RUN_ID")},
-                         policy_activation=activation, anchor_witness=owner_checkpointed_anchor_problems)
+                         process={"github_run": os.environ.get("GITHUB_RUN_ID")}, policy_activation=activation,
+                         anchor_witness=owner_checkpointed_anchor_problems, acceptance=acceptance)
     resume, allowance, trial_budget = is_resume(ledger_run), report["budget_usd"], report["trial_budget_usd"]
     assert resume or report["model_calls"] > 0, report
     # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
@@ -832,6 +852,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     assert float(report.get("charged_usd_cumulative") or 0.0) <= trial_budget + 1e-6, report.get("charged_usd_cumulative")
     assert microvm_problems(report) == [], microvm_problems(report)
     thaw(report)
+    return report
 
 
 def microvm_problems(report: dict) -> list[str]:
@@ -905,9 +926,9 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
 
 def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Path, producer, verifier,  # noqa: F811
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
-                rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
+                rounds: int | None = None, provider: bool = True, conductor_opts: dict | None = None, process: dict | None = None,
                 requirement_review=None, policy_activation: dict | None = None, anchor_witness=None,
-                data_protection_required: bool = False) -> dict:
+                data_protection_required: bool = False, acceptance: dict | None = None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
@@ -921,12 +942,19 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     driver asks for it (`data_protection_required`: the protected free run); a paid generation's tiny first call
     (`protocol_probe`) comes only after that check, the plane's durable recovery against its signed anchor, the policy activation
     and the reservation check passed (`pre_call_checks`, independent review CP33-IR02).
+    `provider` False: the scripted double on Pi, whose default limits differ (limits_problem).
+    `acceptance` (tests/dev/acceptance_run.acceptance_for, independent review CP33-IR04): the independent reviewer's task and checks
+    instead of the driver's own request, and the QA person's signed manifest instead of the development stand-in.
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
     before any model call is an orderly STOPPED with no spend (resumed as ORDERLY_STOP), never an abrupt loss. After
     a resume the carried plane clock is reconciled with the store's latest committed event (P2-2)."""
     conductor_opts = dict(CONDUCTOR_OPTS if conductor_opts is None else conductor_opts)
+    if rounds is None:              # a driver; a $0 drill states its own rounds and runs on a scripted clock
+        if why := limits_problem(conductor_opts, provider=provider):
+            raise ValueError(f"refused before the trial opens: {why}")
+        rounds = TRIAL_ROUNDS
     source_review = source_review or _source_review
     requirement_review = requirement_review or _requirement_review
     key = TR.key_file()
@@ -936,7 +964,11 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "dispatch_budget_usd": budget, "ledger_run": ledger_run,
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
                     "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
+                    "qa_verdict": "NONE: a stand-in wrote the manifest, so nobody can sign a QA PASS for this run",
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
+    if acceptance is not None:
+        report["qa_manifest"] = "signed by the QA person for this project's requirements and design, over an independent suite"
+        report["qa_verdict"] = "NOT SIGNED: only the QA person decides it, after the run, on its evidence packet"
     if policy_activation is not None:           # which signed policy was in force (digest and signers; no secret)
         report["policy_activation"] = dict(policy_activation)
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
@@ -948,7 +980,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                         report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
                         monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
                         rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review,
-                        data_protection_required=data_protection_required)
+                        data_protection_required=data_protection_required, acceptance=acceptance)
     finally:
         lock.release()
     return report
@@ -956,13 +988,13 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
 
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
                     policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts,
-                    requirement_review, data_protection_required: bool = False) -> None:
+                    requirement_review, data_protection_required: bool = False, acceptance: dict | None = None) -> None:
     """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order."""
     meta, res, carry, variant = g["meta"], g["res"], g["carry"], g["variant"]
     trial_budget, allowance, store = g["trial_budget"], g["allowance"], g["store"]
     resume = res is not None
     gateways: list = []
-    evidence = port = p = op = agents = channel = None
+    evidence = port = p = op = agents = channel = qa = None
     try:
         if g["reconciliation"] is not None:          # applied once: a later resume never reuses it
             g["reconciliation"].rename(state / f"reconciliation-applied-{meta['generation']}.json")
@@ -973,6 +1005,10 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                        "continuation": meta["process"]["continuation"]})
         if variant == "service-only":
             monkeypatch.setattr(F, "TRIAL_REQUEST", SERVICE_ONLY_REQUEST)
+        if acceptance is not None:
+            from tests.dev.acceptance_run import channel_of
+            monkeypatch.setattr(F, "TRIAL_REQUEST", {"text": acceptance["loaded"]["task"]})
+            qa = channel_of(acceptance, state / REQUIREMENT_REVIEW_DIR)
         report["request"] = F.TRIAL_REQUEST["text"]
         if resume:
             prev = meta["history"][-1]
@@ -1014,7 +1050,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                 report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
-                                     policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
+                                     policy_bundle=policy_bundle, dev_qa=qa is None, qa_review=qa, source_review=port,
+                                     persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
                                      data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
@@ -1039,6 +1076,12 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                     _plane_report(report, p, op, log_anchor=TR.log_anchor_of(state, reservation))
                 except Exception as exc:      # the report never hides the run's own outcome, spend or kept state
                     report["plane_report_error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
+                if qa is not None:
+                    from tests.dev.acceptance_run import qa_report
+                    try:
+                        report["acceptance"] = qa_report(p, acceptance, qa, report.get("isolation_detail") or {})
+                    except Exception as exc:  # noqa: BLE001 - reported, never hides the run's outcome
+                        report["acceptance"] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
             if channel is not None:
                 try:
                     _requirement_review_report(report, channel, getattr(p, "prj", None) or g["meta"].get("project_id"),

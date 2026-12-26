@@ -2947,6 +2947,8 @@ def trial_manifest(criteria):
 REAL_MODEL_WALL_S = 3600.0
 REAL_MODEL_IDLE_S = 900.0
 REAL_MODEL_HUMAN_WAIT_S = 300.0
+REAL_MODEL_POLL_S = 5.0
+SCRIPTED_PI_WALL_S, SCRIPTED_PI_POLL_S = 1500.0, 0.5       # the scripted model on Pi containers or microVMs
 # owner card 2026-12-16 19:51 UTC (run 40) "Review after the run": a real-model run whose spec carries prohibitions
 # writes the source review packet on the runner (asmh.evals.source_review) and ends AWAITING_HUMAN as usual; the person
 # reviews and signs afterwards (tools/reviewer_cli.py source-review). No extra waiting inside the run; a decision file
@@ -3936,7 +3938,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         qualification["human_dependencies"] = {"qa manifest": lambda pid: qa_review.needs(p.pv, pid)}
     # conductor_opts override the defaults below (e.g. a scripted trial whose plane clock moves while it waits)
     p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
-                            max_rounds=rounds, **{**(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
+                            max_rounds=rounds, **{**(({"poll_s": REAL_MODEL_POLL_S, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
@@ -3944,7 +3946,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                    # CP19-01 drill: a Pi run that failed retryably waited out its
                                                    # whole wall limit on a frozen plane clock (the backoff never
                                                    # elapsed); the plane's clock moves with the runner's here too
-                                                   else {"poll_s": 0.5, "wall_limit_s": 1500.0,
+                                                   else {"poll_s": SCRIPTED_PI_POLL_S, "wall_limit_s": SCRIPTED_PI_WALL_S,
                                                          "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))})
                                                    if runtime
                                                   else {"wait": lambda s: None}),

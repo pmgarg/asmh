@@ -72,6 +72,7 @@ PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusa
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
                     "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
 LIMITS_RECORD = "trial_limits"
+UNREADABLE_NEED = "NEED_UNREADABLE"              # what a person must do could not be read this round: a wait, never a crash
 AUTHORIZATION_RECORD = "trial_authorization"     # CP16-03: the authority a registered trial started under
 AUTHORITY_WITHDRAWN = "AUTHORITY_WITHDRAWN"      # its authority failed a recheck after it started: never a result
 
@@ -397,7 +398,11 @@ class Conductor:
                 continue
             if why == "AWAITING_HUMAN":
                 rec.pending_human = self.pending_human()
-                if rec.human_wait_s < self.human_wait_s:
+                nobody = self._nobody_answers(rec.pending_human)
+                if nobody:                       # P2C-05: nobody can answer any of it, so waiting is no use: end now and say who is needed
+                    rec.blockers = [{"needed": why} for why in nobody]
+                    logging.getLogger("asmh.evals.conductor").warning("the run stops for a person: %s", "; ".join(nobody))
+                elif rec.human_wait_s < self.human_wait_s:
                     t0 = self.monotonic()
                     # CP15-05: the open wait is committed (with its start on the plane's clock) before waiting, so a
                     # crash mid-wait is charged up to the restart, never forgotten
@@ -696,11 +701,18 @@ class Conductor:
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                 "expires_at": a.get("expires_at")} for a in self.open_approvals()
                if not self._held_for_requirement_review(a)]
-        for name, fn in self.builtin_human_dependencies().items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
-        for name, fn in self.human_dependencies.items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+        for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
+            try:
+                out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+            except AsmhError as exc:         # EV2-01: this runs outside every actor's turn; a refusal here ended the whole run
+                out.append({"dependency": name, "kind": UNREADABLE_NEED, "action": f"could not be read: {type(exc).__name__}: {exc}"[:500]})
         return out
+
+    def _nobody_answers(self, pending: list[dict]) -> list[str]:
+        """Who or what is needed, when the human port says that nobody can answer ANY of the pending items here; else []."""
+        ask = getattr(self.human, "unanswerable", None)
+        said = [ask(d) for d in pending] if callable(ask) else []
+        return sorted(set(said)) if said and all(said) else []
 
     def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:
         """Checkpoint 23 pass 2 P2-RV-01 / P3-RV-07: what a person must do that is not an open approval, read from the

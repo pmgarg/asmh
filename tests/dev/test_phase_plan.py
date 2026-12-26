@@ -268,3 +268,87 @@ def test_acceptance_needs_an_evidence_scope_and_component_scope_needs_a_rational
     assert any("component_scope_rationale" in e for e in _scoped(evidence_scope="COMPONENT", **base))
     assert not any("evidence_scope" in e or "rationale" in e
                    for e in _scoped(evidence_scope="COMPONENT", component_scope_rationale="pure function", **base))
+
+
+# ------------------------------------------------------------------ rule 9: every authorised phase (internal review P0EV-08)
+def phase2_plan(**kw):
+    return {**copy.deepcopy(PLAN), "phase": 2, "workstreams": {"A": {"title": "all", "packages": ["asmh/"]}},
+            "stories": {s: {"ws": "A"} for s in cpp.backlog_stories(2)}, "owned_files": {}, "path_owners": {},
+            "branch_patterns": {"workstream": "^phase2/ws-a-", "governance": "^governance/", "candidate": "^claude/project-thread-"}, **kw}
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    """The tool with its own plans folder and ledger."""
+    monkeypatch.setattr(cpp, "PLANS", tmp_path)
+    monkeypatch.setattr(cpp, "LEDGER", tmp_path / "ledger.json")
+
+    def put(ledger=LEDGER, **plans):
+        for name, plan in plans.items():
+            (tmp_path / f"{name}-workstreams.json").write_text(json.dumps(plan))
+        (tmp_path / "ledger.json").write_text(json.dumps(ledger))
+    return put
+
+
+def started(*stories):
+    led = copy.deepcopy(LEDGER)
+    for s in stories:
+        led["stories"][s]["status"] = "IN_PROGRESS"
+    return led
+
+
+def test_an_authorised_phase_without_a_plan_is_named_and_fails_when_every_phase_is_asked(folder, monkeypatch, capsys):
+    monkeypatch.setattr(cpp, "named_in_code", lambda n: {})
+    folder(phase1=PLAN)
+    assert cpp.main([]) == 0
+    assert "NOT CHECKED: phase 2 is authorised and has no plan" in capsys.readouterr().out          # before: PASS and not a word
+    assert cpp.main(["--every-phase"]) == 1
+    assert "FAIL: phase 2 is authorised and has no plan" in capsys.readouterr().out
+    folder(phase1=PLAN, phase2=phase2_plan())
+    assert cpp.main(["--every-phase"]) == 0
+    assert "phase 2 plan: 34 stories" in capsys.readouterr().out
+
+
+def test_a_phase_2_story_without_an_owner_or_evidence_fails_by_default(folder, capsys):
+    plan, led = phase2_plan(), started("S2.1.1")
+    del plan["stories"]["S2.8.2"]
+    led["stories"]["S2.1.1"]["status"] = "CANDIDATE_READY"
+    folder(led, phase1=PLAN, phase2=plan)
+    assert cpp.main([]) == 1
+    out = capsys.readouterr().out
+    assert "S2.8.2: phase 2 backlog story has no owning workstream" in out and "S2.1.1: no acceptance_tests" in out
+    assert "S2.1.1: candidate branch '' is not a workstream A branch" in out
+
+
+def test_the_ledger_never_says_not_started_of_a_story_whose_code_is_there(folder, monkeypatch, tmp_path, capsys):
+    (tmp_path / "asmh").mkdir()
+    (tmp_path / "asmh/x.py").write_text('"""S2.1.1 and S2.99.9; not S1.1.1 or S2.1.12."""')
+    assert cpp.named_in_code(2, tmp_path) == {"S2.1.1": "asmh/x.py", "S2.99.9": "asmh/x.py", "S2.1.12": "asmh/x.py"}
+    monkeypatch.setattr(cpp, "named_in_code", lambda n: {"S2.1.1": "asmh/x.py"} if n == 2 else {})
+    folder(phase1=PLAN, phase2=phase2_plan())
+    assert cpp.main([]) == 0 and "LEDGER BEHIND: S2.1.1: NOT_STARTED" in capsys.readouterr().out
+    assert cpp.main(["--every-phase"]) == 1 and "FAIL: S2.1.1: NOT_STARTED" in capsys.readouterr().out
+    folder(started("S2.1.1"))
+    assert cpp.main(["--every-phase"]) == 0
+
+
+def test_the_lanes_of_a_branch_come_from_the_plan_of_its_phase(folder, monkeypatch, capsys):
+    folder(phase1=PLAN, phase2=phase2_plan())
+    monkeypatch.setattr(cpp, "changed_files", lambda b, h: [("asmh/repo/index.py", "M")])
+    monkeypatch.setattr(cpp, "named_in_code", lambda n: {})
+    for branch, ok in (("phase2/ws-a-repo", True), ("phase2/ws-z-repo", False), ("phase1/ws-c-context", False), ("claude/project-thread-x", True)):
+        assert (cpp.main(["--branch", branch, "--changed", "HEAD", "HEAD"]) == 0) is ok, (branch, capsys.readouterr().out)
+
+
+def test_a_candidate_may_come_from_the_branch_its_plan_names():
+    led = started("S2.1.1")
+    led["stories"]["S2.1.1"].update(status="CANDIDATE_READY", candidate={"branch": "claude/project-thread-x"})
+    assert not [e for e in cpp.check_plan(phase2_plan(), led) if "candidate branch" in e]
+    led["stories"]["S2.1.1"]["candidate"]["branch"] = "wip"
+    assert [e for e in cpp.check_plan(phase2_plan(), led) if "candidate branch" in e]
+
+
+def test_the_real_tree_has_a_plan_for_every_authorised_phase_but_phase_2():
+    """The plan of phase 2 is the owner's to merge; once it is there, the real tree is checked by it too."""
+    plans = cpp.phase_plans()
+    assert 1 in plans and cpp.unplanned_phases(plans) == ([] if 2 in plans else [2])

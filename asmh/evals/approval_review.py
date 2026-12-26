@@ -21,6 +21,10 @@ so this module carries each of those decisions in and out, in the pattern of :mo
 * The decision is applied through B's approval service by the signer, with the signed item recorded in the same write;
   B's guards (role, separation of duties, current binds, expiry) judge it as any other. An approval that asks for
   acknowledged assumptions needs them named in the signed body.
+* Some questions of the controller take a statement and no APPROVE or DENY (:data:`STATEMENTS`: what a regression scenario protects, the
+  project's environments, the owner's word on an escalation they denied). The plane lists them (Statements.questions); each goes the same
+  way, as a packet with its own verdicts and fields, and is applied by the call its API operation makes (CORE2-12).
+* An approval whose role no registered key has (:func:`nobody_signs`) is named at once, with who is needed: no file can answer it.
 """
 from __future__ import annotations
 
@@ -44,8 +48,20 @@ SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest"
          "expires_at", "required_acknowledgements")
 ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}      # carried by their own signed channels
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
+# question kind -> verdict -> the fields the person states with it
+STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligation_id"), "REJECT": ("reason",), "SPEC_GAP": ("reason",)},
+              "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
+# needs whose only answer is a change of the project itself (the requirement change path), never a decision about a packet
+SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
+                           "REQUIREMENT_REVIEW_REVOKED"})
 EFFECTS = {("ESCALATION", "task"): "APPROVE reopens the failed task with a new attempt budget, as you; DENY leaves it failed",
-           ("ESCALATION", "persistent_wait"): "APPROVE releases what waits for one more bounded round; DENY keeps it held"}
+           ("ESCALATION", "persistent_wait"): "APPROVE releases what waits for one more bounded round; DENY keeps it held",
+           ("REGRESSION_SCENARIO", "regression_scenario"): "ACCEPT makes the check that found this defect a protected test of the criterion and "
+           "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it",
+           ("ENVIRONMENT_REGISTRY", "environment_registry"): "STATE records the project's environments; with no production environment: "
+           '[{"name": "production", "kind": "PRODUCTION", "production": "NONE"}]',
+           ("DENIED_ESCALATION", "denied_escalation"): "you denied this escalation, so the run stays held; REOPEN lets it try again from the "
+           "start. Leave it unsigned to keep it held"}
 BOUND = ("project_id", "approval_id", "binds_digest")
 
 
@@ -66,9 +82,29 @@ def signer_roles(packet: Mapping[str, Any]) -> tuple[str, ...]:
     return SIGNERS.get(str((packet.get("approval") or {}).get("required_role")), ())
 
 
+def verdicts_of(packet: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """What the person can answer to this packet, and the fields each answer states."""
+    return STATEMENTS.get(str((packet.get("approval") or {}).get("kind")), dict.fromkeys(VERDICTS, ()))
+
+
+def nobody_signs(packet: Mapping[str, Any]) -> str:
+    """Who is needed when no key role may sign this approval ('' = somebody can). Said at once: waiting for a file would never end."""
+    if signer_roles(packet):
+        return ""
+    a = packet.get("approval") or {}
+    return (f"nobody can sign {a.get('kind')} {packet.get('approval_id')} here: it asks for the role {a.get('required_role')}, and no key of the "
+            f"reviewer register acts in it. Needed: a person with that role, or the owner's decision which key acts for it (P2C-05)")
+
+
 def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
-    if body.get("verdict") not in VERDICTS:
-        return f"one verdict of {'/'.join(VERDICTS)} is needed"
+    can = verdicts_of(packet)
+    if body.get("verdict") not in can:
+        return f"one verdict of {'/'.join(can)} is needed"
+    need, said = can[body["verdict"]], body.get("statement") or {}
+    if not isinstance(said, Mapping) or set(said) != set(need) or not all(said.values()):
+        return f"{body['verdict']} states exactly {list(need)}"
+    if "criterion" in need and {k: said[k] for k in ("criterion", "obligation_id")} not in list((packet.get("content") or {}).get("bindings") or ()):
+        return "the criterion and obligation are none of the packet's bindings"
     if body["verdict"] == "APPROVE":
         if not packet.get("content"):
             return "the packet shows no content of what is under review: it can only be denied"
@@ -80,7 +116,7 @@ def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
 
 
 def decision_body(packet: Mapping[str, Any], verdict: str, *, identity: str, role: str, key_id: str, notes: str = "",
-                  acknowledged: Any = (), reviewed_at: str | None = None) -> dict:
+                  acknowledged: Any = (), reviewed_at: str | None = None, statement: Mapping[str, Any] | None = None) -> dict:
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not an approval review packet")
     if role not in signer_roles(packet):
@@ -88,7 +124,7 @@ def decision_body(packet: Mapping[str, Any], verdict: str, *, identity: str, rol
     body = {"format": DECISION_FORMAT, "packet_digest": packet_digest(packet), **{k: packet[k] for k in BOUND},
             "verdict": str(verdict), "acknowledged_assumptions": sorted({str(x) for x in acknowledged}),
             "notes": str(notes)[:2000], "reviewer": {"identity": identity, "role": role, "key_id": key_id},
-            "reviewed_at": reviewed_at or _now()}
+            "reviewed_at": reviewed_at or _now(), **({"statement": thaw(dict(statement))} if statement else {})}
     if why := _problem(packet, body):
         raise ValidationError(why)
     return body
@@ -102,6 +138,7 @@ def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm
         raise PolicyDenied("not an approval decision of this credential")
     phrase = confirmation_phrase(body)
     typed = confirm(f"Decision of approval {body['approval_id']} (project {body['project_id']})\n  verdict {body['verdict']}\n"
+                    + (f"  you state {json.dumps(body['statement'], sort_keys=True)}\n" if body.get("statement") else "") +
                     f"  binds {body['binds_digest']}\n  packet {body['packet_digest']}\n"
                     f"Signer {credential.identity} ({credential.role}, {credential.key_id})\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
@@ -179,7 +216,7 @@ class ApprovalReviewPort(SourceReviewPort):
     def __call__(self, p: Any, op: Any) -> RunnerSourceReviewer:
         inner = RunnerApprovalReviewer(p, op, self.review_dir / "approvals", self.trust, log=self.log)
         port = RunnerSourceReviewer(p, inner, self.review_dir, self.trust, log=self.log)
-        port.approvals, port.settle = inner, inner.settle
+        port.approvals, port.settle, port.unanswerable = inner, inner.settle, inner.unanswerable
         return port
 
 
@@ -198,14 +235,26 @@ class RunnerApprovalReviewer:
     def __getattr__(self, name: str) -> Any:
         return getattr(self.__dict__["op"], name)
 
+    def _statements(self) -> Any:
+        return getattr(getattr(self.p.cp, "phase2", None), "statements", None)
+
     def waiting(self) -> list[dict]:
-        """The packets of approvals still open, each with what the person runs."""
+        """The packets still open, each with what the person runs."""
         with self.p.store.read() as u:
             live = {a.entity_id for a in u.projections.list("approval") if a.state == "REQUESTED"}
+        st = self._statements()
+        live |= {q["id"] for pid in {k["project_id"] for k in self._packets.values()} for q in (st.questions(pid) if st is not None else ())}
         return [{"approval": i, "kind": k["approval"].get("kind"), "subject": k["approval"].get("subject"),
                  "required_role": k["approval"].get("required_role"), "signer_roles": list(signer_roles(k)),
-                 "packet": str(self.dir / i / PACKET_FILE), "sign": self._command(self.dir / i)}
+                 "packet": str(self.dir / i / PACKET_FILE), "sign": nobody_signs(k) or self._command(self.dir / i)}
                 for i, k in sorted(self._packets.items()) if i in live]
+
+    def unanswerable(self, item: Mapping[str, Any]) -> str:
+        """Who or what is needed for one of the conductor's pending items that no signed file can answer ('' = one can): the conductor
+        does not wait for these."""
+        if item.get("kind") in SCOPE_CHANGES:
+            return f"{item['kind']}: {item.get('action')}. No signature answers this: the project's requirements or its review have to change"
+        return next((w["sign"] for w in self.waiting() if w["approval"] == item.get("approval") and not w["signer_roles"]), "")
 
     @staticmethod
     def _command(d: Path) -> str:
@@ -219,35 +268,61 @@ class RunnerApprovalReviewer:
             self._left.add(key)             # also when it answers: asked again with this content still open, the guards
             if d is not None:               # refused its answer, so the approval is the person's
                 return d
-        if (a.get("kind"), (a.get("subject") or {}).get("type")) in ELSEWHERE or a.get("required_role") not in SIGNERS:
+        if (a.get("kind"), (a.get("subject") or {}).get("type")) in ELSEWHERE:
             return None
-        packet = self._packet(a)
+        st = self._statements()
+        if st is not None and st.answers(a):
+            return None                                         # its answer is a statement: `settle` puts the question
+        self._take(a, self._packet(a), self._apply)
+        return None                                             # applied there, with the signed item, not by the conductor
+
+    def _take(self, a: Mapping[str, Any], packet: Mapping[str, Any], apply: Callable[[Mapping, Mapping], None]) -> bool:
+        """Read the signed answer to `packet`, if there is one, and apply it. True: applied now."""
         f = self.dir / a["id"] / DECISION_FILE
         try:
             raw, mtime = f.read_bytes(), f.stat().st_mtime
         except (FileNotFoundError, IsADirectoryError):
-            return None
+            return False
         try:
             signed = json.loads(raw.decode("utf-8"))
         except ValueError:
             if time.time() - mtime >= DECISION_SETTLE_S:
                 self._refuse(a["id"], f, raw, "ValidationError: the decision file is not complete JSON")
-            return None
+            return False
         try:
             body = verify_decision(signed, packet, self.trust)
-            self._apply(a, body)
+            apply(a, body)
         except (AsmhError, KeyError, TypeError) as exc:
             with self.p.store.read() as u:
                 now = u.projections.get("approval", a["id"])
             if now is not None and now.state in ("GRANTED", "DENIED"):
-                return None                                     # decided meanwhile: nothing to refuse, nothing twice
+                return False                                    # decided meanwhile: nothing to refuse, nothing twice
             self._refuse(a["id"], f, raw, f"{type(exc).__name__}: {exc}")
-            return None
+            return False
         self.decided.append({"approval": a["id"], "kind": a.get("kind"), "verdict": body["verdict"],
                              "reviewer": body["reviewer"]["identity"]})
         move_aside(f, raw, "applied")
         self.log(f"approval {a['id']}: {body['verdict']} by {body['reviewer']['identity']}")
-        return None                                             # applied here, with the signed item, not by the conductor
+        return True
+
+    def _questions(self, project_id: str) -> list[str]:
+        """The questions a statement answers: their packets, and the signed answers that lie beside them."""
+        st, out = self._statements(), []
+        for q in st.questions(project_id) if st is not None else ():
+            content = json.loads(json.dumps(q["content"], default=str))
+            a = {"id": q["id"], "kind": q["kind"], "project_id": project_id, "subject": {"type": q["kind"].lower(), "id": q["id"]},
+                 "required_role": q["role"], "binds_digest": record_digest({"kind": q["kind"], "id": q["id"], "content": content})}
+
+            def apply(_a: Mapping, body: Mapping, q: Mapping = q) -> None:
+                said = dict(body["statement"])
+                if "reason" in said:                            # the plane's record of the answer names the signed file it came from
+                    said["reason"] = f"{said['reason']} (signed decision {record_digest(dict(body))})"
+                if q["kind"] == "REGRESSION_SCENARIO":
+                    said["decision"] = body["verdict"]
+                st.answer(project_id, q, said, {"kind": "human", "id": str(body["reviewer"]["identity"])})
+            if self._take(a, self._packet(a, content), apply):
+                out.append(f"{q['kind']} {q['id']} answered: {self.decided[-1]['verdict']} by {self.decided[-1]['reviewer']}")
+        return out
 
     def _apply(self, a: Mapping[str, Any], body: Mapping[str, Any]) -> None:
         who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
@@ -273,7 +348,8 @@ class RunnerApprovalReviewer:
                      if t.data.get("project_id") == project_id and t.state == "FAILED_TERMINAL"}
             asks = [a for a in u.projections.list("approval") if a.state == "GRANTED" and a.data.get("kind") == "ESCALATION"
                     and (a.data.get("decision_binding") or {}).get("format") == DECISION_FORMAT]
-        out = self._lift_hold(project_id, {a.entity_id: str((a.data.get("approver") or {}).get("id")) for a in asks})
+        out = self._questions(project_id)
+        out += self._lift_hold(project_id, {a.entity_id: str((a.data.get("approver") or {}).get("id")) for a in asks})
         for a in asks:
             subj, who = thaw(a.data.get("subject") or {}), thaw(a.data["approver"])
             t = tasks.get(subj.get("id")) if subj.get("type") == "task" else None
@@ -304,13 +380,14 @@ class RunnerApprovalReviewer:
         refuse_aside(f, raw, msg, f.parent / REFUSAL_FILE)
         self.log(f"approval {rid}: decision REFUSED ({msg}); it stays open")
 
-    def _packet(self, a: Mapping[str, Any]) -> dict:
+    def _packet(self, a: Mapping[str, Any], content: Mapping[str, Any] | None = None) -> dict:
+        """The packet of an approval, or of a question with the `content` the plane gave with it."""
         known = self._packets.get(a["id"])
         if known is not None and known["binds_digest"] == a.get("binds_digest"):
             return known
         d = self.dir / a["id"]
-        content, related = content_of(self.p.store, getattr(self.p.cp, "protected_store_of", None), a)
         research = getattr(self.p.cp, "phase2_research", None)
+        content, related = content_of(self.p.store, getattr(self.p.cp, "protected_store_of", None), a) if content is None else (dict(content), {})
         more, effect = research.review_content(str(a.get("project_id")), a) if research is not None else ({}, "")
         content.update(json.loads(json.dumps(more, default=str)))
         packet = {"format": PACKET_FORMAT, "effect": effect or EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
@@ -323,9 +400,9 @@ class RunnerApprovalReviewer:
         (d / PACKET_FILE).chmod(0o600)                          # it may hold a protected test body
         self._packets[a["id"]] = packet
         self.log(f"APPROVAL NEEDED: {a.get('kind')} {(a.get('subject') or {}).get('type')} {a['id']} (packet "
-                 f"{packet_digest(packet)}); {self._command(d)}")
+                 f"{packet_digest(packet)}); {nobody_signs(packet) or self._command(d)}")
         return packet
 
 
 __all__ = ["ApprovalReviewPort", "DECISION_FORMAT", "PACKET_FORMAT", "RunnerApprovalReviewer", "confirmation_phrase",
-           "content_of", "decision_body", "packet_digest", "sign_decision", "signer_roles", "verify_decision"]
+           "content_of", "decision_body", "nobody_signs", "packet_digest", "sign_decision", "signer_roles", "verdicts_of", "verify_decision"]

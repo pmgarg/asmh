@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
 from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
                              sign_attestation, verdict_body, verify_attestation)
@@ -39,7 +39,7 @@ from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse
 SUITE_FORMAT, ANSWER_FORMAT = "asmh-e07-acceptance/1", "asmh-qa-manifest-answer/1"
 VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
 QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
-VERDICT_PACKET_FILE = "verdict-packet.json"
+VERDICT_PACKET_FILE, VERDICT_FILE = "verdict-packet.json", "verdict.json"
 CHECK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 FIELD = re.compile(r"^(code|body(\.[A-Za-z0-9_-]+)+)$")
 SOURCE_ITEM = "the source and the packaged product satisfy criterion "
@@ -218,21 +218,28 @@ class QaManifestChannel:
                 raise PolicyDenied("; ".join(why), problems=why)
             r = pv.register_signed(project_id, a["manifest"], a.get("signed") or {}, registrar=CONTROLLER,
                                    require_use=self.require_use)
+        except Unavailable as exc:                           # nobody judged the answer: it stays, and is read again next round
+            return out + [f"the signed QA manifest waits: {exc}"]
         except (AsmhError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as exc:
             refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
         move_aside(f, raw, "ingested")
+        move_aside(pf, pf.read_bytes(), "answered")          # nothing is asked any more; a changed design asks again
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     def needs(self, pv: Any, project_id: str) -> list[dict]:
-        if pv.qa_packet(project_id) is None or pv.manifest_ready(project_id)[0]:
-            return []
+        try:
+            if pv.qa_packet(project_id) is None or pv.manifest_ready(project_id)[0]:
+                return []
+        except Unavailable as exc:          # EV2-01: the signer register cannot be read now: the run waits for it, never a crash
+            return [{"kind": "QA_SIGNERS_UNAVAILABLE", "action": f"nothing to sign; the run goes on when the register can be read: {exc}"}]
         return [{"kind": "QA_MANIFEST", "action": "the QA person maps the acceptance checks and signs the runtime manifest"}]
 
 
 def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, isolation: Mapping[str, str]) -> dict:
     """What the QA verdict is about, from committed state: the requirements, the signed manifest, the delivered commit and tree,
     the product session that ran on that tree in this environment, the signed evidence, and the isolation of every execution."""
+    from asmh.evals.conductor import completion_facts
     from asmh.sched.api import latest_verified_baseline
     from asmh.verify.api import manifest_attestation
     req = pv.requirements(project_id)
@@ -246,6 +253,7 @@ def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, 
                 | {"evidence": sorted(o.get("evidence_id") for o in (t.data.get("obligation_set") or {}).get("observed") or [])}
                 for t in u.projections.list("task") if t.data.get("project_id") == project_id and t.data.get("verification_job")}
     return thaw({"format": VERDICT_PACKET_FORMAT, "project_id": project_id, "project_state": p.state if p is not None else None,
+                 "completion": completion_facts(cp, project_id),
                  "requirements_digest": req.digest, "criteria": sorted(req.mandatory_criteria),
                  "manifest": manifest_attestation(cp.engine, project_id),
                  "delivered": {k: base.get(k) for k in ("sequence", "commit", "tree")},
@@ -261,8 +269,8 @@ def readiness_problems(packet: Mapping) -> list[str]:
     """Why no QA person should sign PASS for this packet (shown to them; a PASS over any of these is refused)."""
     out = []
     m, s, d = packet.get("manifest") or {}, packet.get("session") or {}, packet.get("delivered") or {}
-    if packet.get("project_state") != "DONE":
-        out.append(f"the project is {packet.get('project_state')}, not DONE")
+    facts = packet.get("completion") or {"completion": "no completion fact was recorded"}
+    out += [f"the increment is not complete: {k}: {v}" for k, v in sorted(facts.items()) if v]
     if m.get("use") not in ("QUALIFIED", "DEVELOPMENT") or m.get("requirements_digest") != packet.get("requirements_digest") \
             or (m.get("acceptance") or {}).get("digest") != (packet.get("acceptance") or {}).get("digest"):
         out.append("the runtime manifest is not the QA-signed one of these requirements and this acceptance suite")
@@ -377,8 +385,13 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
     return dict(sign(body))
 
 
-def _key_id(key: Path) -> str:
+def key_id_of(key: Path) -> str:
     return parse_public_key(Path(f"{key}.pub").read_text(encoding="utf-8"))[1]
+
+
+def signed_with(body: Mapping, key: Path) -> dict:
+    """``body`` signed on this machine by ssh-keygen, which reads the private key and asks for its passphrase itself."""
+    return sign_attestation(body, key)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -401,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(why) or "VALID: a QUALIFIED QA key signed PASS for exactly this packet")
             return 1 if why else 0
         key = Path(a.key).expanduser()
-        who = {"identity": a.identity, "key_id": _key_id(key), "use": a.use, "sign": lambda body: sign_attestation(body, key)}
+        who = {"identity": a.identity, "key_id": key_id_of(key), "use": a.use, "sign": lambda body: signed_with(body, key)}
         got = answer(packet, load_suite(a.suite), **who) if a.cmd == "answer" else decide(packet, **who)
         write_json_atomic(Path(a.out), got)
         print(f"signed: {a.out}")
@@ -415,5 +428,5 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["QaManifestChannel", "answer", "build_manifest", "decide", "load_suite", "readiness_problems", "suite_checks",
-           "suite_problems", "verdict_packet", "verdict_problems"]
+__all__ = ["QaManifestChannel", "answer", "build_manifest", "decide", "key_id_of", "load_suite", "readiness_problems", "signed_with",
+           "suite_checks", "suite_problems", "verdict_packet", "verdict_problems"]
