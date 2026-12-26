@@ -159,6 +159,7 @@ REASON_KINDS: Mapping[str, str] = {
     "CONSTRAINT_TREE_UNREADABLE": PLAN,      # a rule covers what the merge tree only points at (a dangling link, a submodule)
     "PV_SESSION_FAILED": PLAN,
     "PV_NOT_PASS": WAIT, "PV_NO_SESSION": WAIT, "PV_NO_MANIFEST": WAIT, "PV_MANIFEST_NOT_CURRENT": WAIT,
+    "PV_SIGNERS_UNAVAILABLE": WAIT,          # EV2-01: the protected QA signer register cannot be read now
     "PV_ENVIRONMENT_UNAVAILABLE": WAIT,      # checkpoint 23 Fverify-04: an image of the PV environment cannot be inspected
     "PV_NO_TREE": WAIT,
     "QUALITY_TARGET_MISSED": PLAN,
@@ -552,12 +553,12 @@ class IntegrationController:
         return {"action": "REAUTHORISE", "intent": prior, "reason": why}
 
     def reopen(self, mr_id: str, *, approval: str) -> None:
-        """SW3-04: the owner GRANTED the escalation (``approval``) of a stopped request: it goes back to
+        """SW3-04, V-H2-02: the owner GRANTED the escalation (``approval``) of a stopped request: it goes back to
         AWAITING_VERIFICATION without intent, binding or integration verification, so the worker integrates, verifies and
         authorises it from the start on the current target. Every check of the merge decision is made again; the grant
         only allows the round, it never stands in for one."""
         mr = self._get(mr_id)
-        if mr is None or mr.status not in ("REFUSED", "INTENT_ABORTED"):
+        if mr is None or mr.status not in ("REFUSED", "INTENT_ABORTED", "MISMATCH", "EVIDENCE_NOT_CURRENT"):
             raise Conflict(f"merge request {mr_id} is not stopped")
         mr.refusal = [f"opened again by the owner's decision {approval}", *mr.refusal][:10]
         mr.status, mr.intent, mr.binding, mr.integration = "AWAITING_VERIFICATION", None, None, None

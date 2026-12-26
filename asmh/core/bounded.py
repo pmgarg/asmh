@@ -1,6 +1,6 @@
 """What candidate code wrote, read with a bound (NFR-SE-01: a candidate must not exhaust the host; internal review VM-04, VM-05).
 
-Every place of the verifier that takes output of candidate code uses these readers: the pipes of a command (:func:`run`) and a
+Every place that takes output of candidate code uses these readers: the pipes of a command (:func:`run`) and a
 file a container or a guest left behind (:func:`read_file`, :func:`sha256`). More than ``MAX_OUTPUT`` ends the command; the caller judges
 it as a fault of the candidate. A file is opened without following a link, and only a regular file is read."""
 from __future__ import annotations

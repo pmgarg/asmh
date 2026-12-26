@@ -30,7 +30,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import tempfile
@@ -41,9 +40,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied
-from asmh.security.api import plan_vm
-from asmh.verify import bounded
+from asmh.core.api import PolicyDenied, ValidationError
+from asmh.security.api import drive_listing, dump_tree, plan_vm
+from asmh.core.api import bounded
 from asmh.verify import disk as DISK
 from asmh.verify.jobs import trust_zones
 from asmh.verify.service import RUNNER_SCRIPT, ExecResult, ExecutorUnavailable
@@ -117,19 +116,25 @@ def guest_log(image: Path) -> str:
     return log or ""
 
 
-def collect_build(job: Path, out: Path, scratch: Path) -> str:
-    """The CONTENTS of the build's output folder on the ended VM's job drive, moved into ``out`` as the container executor writes them.
-    debugfs `rdump` makes the named folder itself inside its target, so it goes to ``scratch`` first. Returns why it cannot be kept ("":
-    it was): a file larger than the drive it is on is made of holes, and would fill the host's disk."""
+def collect_build(job: Path, out: Path, scratch: Path, *, finished: bool = True) -> str:
+    """The CONTENTS of the build's output folder on the ended VM's job drive, put into ``out`` as the container executor writes them.
+    VM-06: what a FINISHED build wrote is collected completely or the execution is an infrastructure failure, never a build with a
+    part missing; a build that failed or was stopped leaves what can be read. Returns why it cannot be kept ("": it was): files that
+    claim more than the drive they are on are made of holes, the build's own doing, and would fill the host's disk."""
+    folder = "/.asmh/out/io/build"
     out.mkdir(parents=True, exist_ok=True)
-    scratch.mkdir()
-    size = job.stat().st_size if job.is_file() else 0
-    if _debugfs(job, f"rdump /.asmh/out/io/build {scratch}", pre=("prlimit", f"--fsize={size}", "--core=0")).returncode == -signal.SIGXFSZ:
-        return f"the build output holds a file larger than the {size >> 20} MB of its drive"
-    made = scratch / "build"
-    if made.is_dir() and not made.is_symlink():
-        for p in made.iterdir():
+    if debugfs_stat(job, folder) is None:
+        return ""                                       # the build wrote nothing
+    try:
+        size = job.stat().st_size
+        if sum(n for _kind, n in drive_listing(job, folder).values()) > size:
+            return f"the build output holds files larger than the {size >> 20} MB of its drive"
+        dump_tree(job, folder, scratch)
+        for p in scratch.iterdir():
             shutil.move(str(p), out / p.name)
+    except (ValidationError, OSError) as e:
+        if finished:
+            raise ExecutorUnavailable(f"the build output could not be collected from its microVM: {e}") from e
     return ""
 
 
@@ -562,7 +567,7 @@ class FirecrackerExecutor:
             if executed is not None:     # S2.5.1: what the own tests executed (untrusted: candidate code wrote it)
                 res = replace(res, executed=debugfs_cat(vm.job, executed))
             if collect is not None:      # decision 8: the build's output folder, read from the job drive (VM ended)
-                why = collect_build(vm.job, Path(collect), vm.dir / "collected")
+                why = collect_build(vm.job, Path(collect), vm.dir / "collected", finished=res.exit_code == 0 and not res.timed_out)
                 if why:
                     res = replace(res, exit_code=res.exit_code or bounded.OUTPUT_LIMIT, log_tail=res.log_tail + "\n" + why)
             with self._lock:

@@ -411,3 +411,120 @@ def test_a_wrong_retention_setting_is_a_problem_of_the_file(tmp_path, bad):
     dep = Deployment(tmp_path)
     _doc, problems = D.data_protection_config_problems(dep.write({**dep.doc, "retention_days": bad}, "r.json"), checkout=None)
     assert problems and "retention_days" in problems[0]
+
+
+# ------------------------------------------------------------------------------------------------ the third verification (V-RB)
+def test_the_unit_and_the_commands_of_restore_md_run_in_a_checkout_of_their_own():
+    """V-RB-01: the unit ran the last dispatched commit with a Python that lacks the dependencies."""
+    import re
+    text = (Path(__file__).resolve().parents[2] / "tools" / "restore.md").read_text()
+    unit = re.search(r"\[Service\](.*?)```", text, re.S)[1]
+    home = re.search(r"WorkingDirectory=(\S+)", unit)[1]
+    assert "_work" not in unit and f"ExecStart={home}/.venv/bin/python tools/data_protection_job.py run" in unit
+    assert f"git clone https://github.com/pmgarg/asmh.git {home.replace('%h', '~')}" in text and "git checkout --detach COMMIT" in text
+    assert set(re.findall(r"(\S+) tools/data_protection_job\.py (?:run|backups|restore)", text)) == {".venv/bin/python", f"ExecStart={home}/.venv/bin/python",
+                                                                                                    "`.venv/bin/python"} - {".venv/bin/python"}
+
+
+def test_a_backup_and_a_restore_are_readable_for_their_owner_only(idle):
+    """V-RB-02: restored protected tests were 0755/0644, so the store refused them."""
+    from asmh.verify.protected_persist import persistent_protected_store
+    old = os.umask(0o022)
+    try:
+        sub = idle.state / TR.PROTECTED_DIR / "p"
+        sub.mkdir(mode=0o700)
+        (sub / "test_a.py").write_text("x")
+        idle.run()
+        (b,) = SM.backups(idle.dep.config)
+        SM.restore(idle.dep.config, b["backup"], idle.dep.enc / "back")
+    finally:
+        os.umask(old)
+    for root in (idle.dep.enc / "back", Path(idle.dep.doc["backups_root"]) / b["backup"]):
+        seen = [root, *root.rglob("*")]
+        assert len(seen) > 8 and not [p for p in seen if p.stat().st_mode & 0o077]
+    persistent_protected_store(idle.dep.enc / "back" / "trees" / "protected_tests", new_id("prj"), Clock().iso)      # not refused
+
+
+def test_nothing_is_written_and_the_job_fails_while_a_volume_or_the_configuration_is_absent(idle, tmp_path):
+    """V-RB-03: a closed data volume, an absent configuration and an unencrypted directory all ended green."""
+    before = _log(idle.state)
+
+    def refused(out, why):
+        assert set(out) == {SM.DEPLOYMENT} and why in out[SM.DEPLOYMENT]["refused"] and SM.problems(out)
+    refused(SM.maintain(tmp_path / "closed", idle.dep.config, **idle.kw), "does not exist: is the data volume open?")
+    refused(SM.maintain(idle.root, None, **idle.kw), "no data-protection deployment file")
+    refused(SM.maintain(idle.root, tmp_path / "none.json", **idle.kw), "does not exist")
+    bare = idle.dep.write({**idle.dep.doc, "backups_root": str(tmp_path / "bare")}, "bare.json")
+    refused(SM.maintain(idle.root, bare, **idle.kw), "backups_root")
+    assert _log(idle.state) == before and not (tmp_path / "bare").exists()
+
+
+def test_a_store_on_no_encrypted_volume_is_a_problem_of_its_own(idle, tmp_path):
+    """V-RB-03: the volumes of the configuration are there, the trial's own directory lies beside them."""
+    out = tmp_path / "outside"
+    shutil.copytree(idle.state, out / idle.state.name)
+    os.chmod(out, 0o700)
+    ran = SM.maintain(out, idle.dep.config, **idle.kw)
+    assert "storage encryption not verified" in ran[idle.state.name].get("data_protection", ran[idle.state.name].get("refused", "")), ran
+    assert SM.problems(ran)
+
+
+def test_a_drill_finds_the_keys_after_its_custodian_copy_was_rotated_away(lived_in):  # noqa: F811
+    """V-RB-04: the standing job's daily rotation fell between a new trial's backup and its drill."""
+    w = lived_in
+    b = w.b.backup()
+    custody = w.cp.data_protection.custody
+    kept = custody.backups()
+    custody.export(w.cp.data_protection.kms)
+    for name in kept:
+        (custody.root / name).unlink()
+    assert b["kms_custody"] in kept
+    assert w.b.drill()["verdict"] == "PASS"
+    for name in custody.backups():                                                      # no copy at all: it still fails
+        (custody.root / name).unlink()
+    with pytest.raises(Exception, match="FAIL|custodian"):
+        w.b.drill()
+
+
+def test_a_resume_waits_for_the_standing_job_and_for_nobody_else(idle):
+    """V-RB-07."""
+    import subprocess
+    import sys
+    code = ("import sys,time; from asmh.evals import trial_resume as T; from pathlib import Path\n"
+            "l=T.lock_state(Path(sys.argv[1]), purpose=sys.argv[2]); print('held', flush=True); time.sleep(float(sys.argv[3]))")
+
+    def held(purpose, s):
+        p = subprocess.Popen([sys.executable, "-c", code, str(idle.state), purpose, str(s)], stdout=subprocess.PIPE, text=True,
+                             cwd=Path(__file__).resolve().parents[2], env=dict(os.environ))
+        assert p.stdout.readline().strip() == "held"
+        return p
+    p = held(TR.STANDING_JOB, 1.5)
+    with pytest.raises(TR.TrialStateError, match="standing data-protection job"):
+        TR.lock_state(idle.state)                                                       # the default never waits
+    TR.lock_state(idle.state, wait_s=30).release()
+    p.wait()
+    for purpose, s, wait in (("", 20, 30), (TR.STANDING_JOB, 20, 1)):                    # another trial process; a job that hangs
+        p, t = held(purpose, s), time.monotonic()
+        with pytest.raises(TR.TrialStateError, match="held by another process"):
+            TR.lock_state(idle.state, wait_s=wait)
+        assert time.monotonic() - t < 10
+        p.kill()
+        p.wait()
+
+
+def test_the_paid_driver_judges_the_owners_files_by_the_machines_time_and_waits_for_the_standing_job(tmp_path, monkeypatch):
+    """V-RB-06: a trial's plane stands on 12 December; without these two clocks every file the owner signs is refused."""
+    from tests.dev import kvm_real_model_trial as K
+    cp = SimpleNamespace(clock=Clock())
+    ops = K.owner_operations(cp, tmp_path)
+    assert abs((ops.now() - datetime.now(timezone.utc)).total_seconds()) < 60
+    got = {}
+
+    def compose_data_protection(_cp, _config, **kw):
+        got.update(kw)
+        return SimpleNamespace(composed=False, problems=[], as_report=lambda: {"holds": True})
+    monkeypatch.delenv(D.DATA_PROTECTION_ENV, raising=False)
+    monkeypatch.setattr(D, "compose_data_protection", compose_data_protection)
+    K._data_protection({}, SimpleNamespace(cp=cp), SimpleNamespace(signer=None))
+    assert abs((got["owner_clock"]() - datetime.now(timezone.utc)).total_seconds()) < 60 and got["owner_trust_of"] is K.owner_trust
+    assert K.STANDING_JOB_WAIT_S == 60

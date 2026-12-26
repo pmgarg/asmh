@@ -10,7 +10,7 @@ import pytest
 
 from asmh.core.api import SqliteStateStore
 from asmh.core.interfaces import Conflict, PolicyDenied, Unavailable
-from asmh.evals.conductor import Conductor
+from asmh.evals.conductor import Conductor, HumanDecision
 from tests.dev import test_side_effects as S
 from tests.dev.test_cp23_anchor_inventory import _anchor, _lay, _more
 from tests.dev.test_side_effects import store  # noqa: F401
@@ -137,7 +137,7 @@ def test_a_signed_decision_refused_once_is_taken_in_the_next_round_and_the_other
         if calls == ["ap1"]:
             raise Conflict("stale entity version")
         del asks[i]
-    human = NS(reask_open=True, decide=lambda a: NS(grant=grant, principal={"id": "owner"}, acknowledged_assumptions=()))
+    human = NS(reask_open=True, decide=lambda a: HumanDecision(grant, {"id": "owner"}, reason="why"))
     c = _conductor(NS(grant=decide, deny=decide), human, asks)
     word = "granted" if grant else "denied"
     first = c._answer_approvals()

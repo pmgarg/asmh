@@ -46,7 +46,7 @@ class Launched:
         self.pl.stores[p.prj] = self.store
         fixture, IF.protected_tests = IF.protected_tests, lambda *a, **k: None   # this test's own launched test only
         try:
-            IF.manual_design(p, comp, review=False)
+            IF.manual_design(p, comp)
         finally:
             IF.protected_tests = fixture
         p.cp.subject_binds["protected_test"] = protected_test_binds(lambda pid: self.pl.stores.get(pid))

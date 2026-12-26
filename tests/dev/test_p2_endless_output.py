@@ -7,7 +7,7 @@ import pytest
 
 from asmh.evals.arm_runner import NamespaceIsolation
 from asmh.evals.validity import run_hidden_tests
-from asmh.verify.api import bounded
+from asmh.core.api import bounded
 from tests.dev.test_grader_isolation import _hostile_workspace, _probe_task, needs_grader
 from tests.dev.test_native_verify import _own, needs_native
 

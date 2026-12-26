@@ -11,7 +11,10 @@ judging only syntax.
   multi-step edit that is unparseable between steps is accepted. A batch that introduces a lint finding the file did
   not have is refused, the file stays byte-identical, and the agent sees the would-be result and the original.
   Python findings: E999 (syntax, duplicate arguments, indentation errors), F821, F822, F831 (pyflakes), E111
-  (indentation not a multiple of four). Shell: a parseable script becoming unparseable (`bash -n`). JSON: same.
+  (indentation not a multiple of four; by its source line, never its line number, and introduced only when the file
+  has more of them after the change). Shell: a parseable script becoming unparseable (`bash -n`). JSON: same; the
+  configuration files whose tools read comments (tsconfig.json, .vscode/*.json) may hold them.
+* a file keeps its own line endings: the agent reads and writes "\n", an existing CRLF file stays CRLF.
 * write: creating or overwriting a file passes the same guard as an edit against the old content.
 * shell: run by the shim (timeouts, output cap, offloading); an empty output gets an explicit message.
 
@@ -21,6 +24,7 @@ part of the adapter digest.
 from __future__ import annotations
 
 import ast
+import difflib
 import io
 import json
 import os
@@ -42,6 +46,12 @@ PY_NAMES = ("SConstruct", "SConscript", "wscript")
 _PY_SHEBANG = re.compile(r"^#!.*\b(python|pypy|graalpy|ipython|uv\s+run)[0-9.]*\b")
 _SH_SHEBANG = re.compile(r"^#!.*\b(ba)?sh\b")
 _TRAMPOLINE = re.compile(r"exec\s+\S*(python|pypy|graalpy)", re.I)
+HOST_NAMES = ("SConstruct", "SConscript")      # SCons puts its own names (Environment, Glob, ...) into these files
+NB_NAMES = ("display", "get_ipython", "In", "Out", "exit", "quit")       # IPython's, in every notebook
+# JSON files whose own tools read comments and trailing commas (TypeScript, ESLint, VS Code, dev containers, SWC)
+_JSONC = re.compile(r"(^|/)(([tj]sconfig[^/]*|\.eslintrc|devcontainer|\.devcontainer|api-extractor|\.babelrc)\.json"
+                    r"|\.(vscode|devcontainer)/[^/]+\.json)$")
+_JSON_STRING = r'"(?:\\.|[^"\\\n])*"'
 LINT_CODES = ("E999", "F821", "F822", "F831", "E111", "E112", "E113")
 
 
@@ -58,6 +68,12 @@ def _nb_code(s: str) -> str:
             src = "".join(src) if isinstance(src, list) else str(src)
             out.append("\n".join(x for x in src.split("\n") if not x.lstrip().startswith(("%", "!"))))
     return "\n".join(out) + "\n"
+
+
+def _plain_json(s: str) -> str:
+    """JSON with comments as plain JSON: comments and trailing commas out, strings untouched."""
+    s = re.sub(_JSON_STRING + r"|//[^\n]*|/\*.*?\*/", lambda m: m[0] if m[0][0] == '"' else " ", _nobom(s), flags=re.S)
+    return re.sub(_JSON_STRING + r"|,(?=\s*[}\]])", lambda m: m[0] if m[0][0] == '"' else "", s)
 
 
 def _looks_python(text: str) -> bool:
@@ -103,7 +119,7 @@ def parses(path: str, text: str, lang: str | None = None) -> bool | None:
         elif lang == ".ipynb":
             ast.parse(_nb_code(text))
         elif lang == ".json":
-            json.loads(text)
+            json.loads(_plain_json(text) if _JSONC.search(path or "") else text)
         elif lang in SH_EXT:
             return _bash_parses(text)
         else:
@@ -118,7 +134,7 @@ def _e111(text: str) -> list[tuple[str, str]]:
     try:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
             if tok.type == tokenize.INDENT and "\t" not in tok.string and len(tok.string) % 4:
-                out.append(("E111", f"line {tok.start[0]}"))
+                out.append(("E111", tok.line.strip()))
     except (tokenize.TokenError, IndentationError, SyntaxError):
         pass
     return out
@@ -146,9 +162,10 @@ def lint(path: str, text: str, lang: str | None = None) -> list[tuple[str, str]]
     try:
         from pyflakes import checker, messages as m
         codes = {m.UndefinedName: "F821", m.UndefinedExport: "F822", m.DuplicateArgument: "F831"}
-        for msg in checker.Checker(tree, filename=path or "<edit>").messages:
+        for msg in checker.Checker(tree, filename=path or "<edit>",
+                                   builtins=set(NB_NAMES) if lang == ".ipynb" else None).messages:
             code = codes.get(type(msg))
-            if code:
+            if code and not (code == "F821" and (path or "").rsplit("/", 1)[-1] in HOST_NAMES):
                 out.append((code, str(msg.message_args[0]) if msg.message_args else ""))
     except ImportError:
         out.append(("NO_LINTER", "pyflakes"))
@@ -176,7 +193,9 @@ def _introduced(path: str, old: str | None, new: str) -> list[tuple[str, str]]:
                 rest.remove(f)
             else:
                 intro.append(f)
-        return intro
+        # CORE2-03: a changed line of a file indented its own way is no new finding; one more of them is
+        rise = sum(c == "E111" for c, _ in ln) - sum(c == "E111" for c, _ in lo or [])
+        return [f for f in intro if f[0] != "E111" or rise > 0]
     if parses(path, old, lang) is True and parses(path, new, lang) is False:
         return [("PARSE", "")]
     return []
@@ -251,13 +270,42 @@ def _resolve(root: Path, rel: str) -> Path:
     return p
 
 
+def _read(p: Path, errors: str = "strict") -> tuple[str, str]:
+    """(the file as it is, its text with "\\n" line ends: what the tools show, match and count lines by)."""
+    raw = p.read_bytes().decode("utf-8", errors)
+    return raw, raw.replace("\r\n", "\n")
+
+
+def _own_endings(raw: str, new: str) -> str:
+    """`new` (the changed text, "\\n" line ends) with the line endings of the file it changes: every line that stays keeps
+    its own, a changed or added line takes the one most lines of the file have (CORE2-04)."""
+    crlf = raw.count("\r\n")
+    if not crlf:
+        return new
+    new = new.replace("\r\n", "\n")
+    if crlf == raw.count("\n"):
+        return new.replace("\n", "\r\n")
+    parts = re.split(r"(\r?\n)", raw)
+    old, ends, lines = parts[::2], parts[1::2], new.split("\n")
+    out = ["\r\n" if 2 * crlf > len(ends) else "\n"] * (len(lines) - 1)
+    for a, b, n in difflib.SequenceMatcher(None, old, lines, autojunk=False).get_matching_blocks():
+        for k in range(n):
+            if a + k < len(ends) and b + k < len(out):
+                out[b + k] = ends[a + k]
+    return "".join(x + e for x, e in zip(lines, [*out, ""]))
+
+
+def _write(p: Path, text: str) -> None:
+    p.write_bytes(text.encode("utf-8"))
+
+
 def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     """Apply one file tool to the workspace `root` (shell is run by the shim, not here). Writes happen only after the
     guard accepted the change; a refused change leaves the file byte-identical."""
     root = Path(root).resolve()
     if tool == "view":
         p = _resolve(root, args["path"])
-        return view(args["path"], p.read_text(encoding="utf-8"), int(args.get("first", 1)))
+        return view(args["path"], _read(p, "replace")[1], int(args.get("first", 1)))
     if tool == "search":
         base = _resolve(root, args.get("path", "."))
         files = {}
@@ -265,13 +313,14 @@ def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any
                                                   and ".asmh" not in x.parts)
         for f in it:
             try:
-                files[f.relative_to(root).as_posix()] = f.read_text(encoding="utf-8")
+                name = os.fsencode(f.relative_to(root).as_posix()).decode("utf-8", "backslashreplace")     # V-RD-04
+                files[name] = _read(f)[1]
             except (UnicodeDecodeError, OSError):
                 continue
         return search(files, args["term"])
     if tool == "edit":
         p = _resolve(root, args["path"])
-        text = p.read_text(encoding="utf-8")
+        raw, text = _read(p)
         if "edits" in args:
             edits = args["edits"]
             if not isinstance(edits, list) or not all(
@@ -281,20 +330,21 @@ def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any
                         "(integer, integer, string). The file has NOT been changed."}
             res = apply_edits(args["path"], text, [(s, e, r) for s, e, r in edits])
         else:
-            res = replace_unique(args["path"], text, args["old"], args["new"])
+            old = args["old"].replace("\r\n", "\n") if raw != text else args["old"]
+            res = replace_unique(args["path"], text, old, args["new"])
         if res["applied"]:
-            p.write_text(res["text"], encoding="utf-8")
+            _write(p, _own_endings(raw, res["text"]))
         res.pop("text", None)
         return res
     if tool == "write":
         p = _resolve(root, args["path"])
-        old = p.read_text(encoding="utf-8") if p.exists() else None
+        raw, old = _read(p, "replace") if p.exists() else ("", None)
         bad = _introduced(args["path"], old, args["content"])
         if bad:
             return {"applied": False, "findings": bad, "error": f"Your proposed write has introduced errors "
                     f"({', '.join(sorted({c for c, _ in bad}))}). The file has NOT been changed."}
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(args["content"], encoding="utf-8")
+        _write(p, _own_endings(raw, args["content"]))
         return {"applied": True, "error": None}
     raise ValueError(f"unknown file tool {tool!r} (tools: {', '.join(TOOLS)})")
 
@@ -356,7 +406,7 @@ def _registered(read_text: Callable[[str], str], tool: str, args: dict[str, Any]
 def reader(root: str | Path) -> Callable[[str], str]:
     """read_text for permission_requests over one workspace root (the same path resolution as run_tool)."""
     base = Path(root).resolve()
-    return lambda rel: _resolve(base, rel).read_text(encoding="utf-8")
+    return lambda rel: _read(_resolve(base, rel))[1]
 
 
 def main(argv: list[str]) -> int:                     # python3 asmh_tools.py <root> <tool> <json-args>

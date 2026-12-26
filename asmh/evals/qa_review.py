@@ -34,11 +34,12 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
 from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
-                             sign_attestation, verdict_body, verify_attestation)
+                             replaced_obligations, sign_attestation, verdict_body, verify_attestation)
 
 SUITE_FORMAT, ANSWER_FORMAT = "asmh-e07-acceptance/1", "asmh-qa-manifest-answer/1"
 VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
 QA_DIR, PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "qa", "packet.json", "decision.json", "refused.txt"
+CORRECTION_FILE = "correction-packet.json"
 VERDICT_PACKET_FILE, VERDICT_FILE = "verdict-packet.json", "verdict.json"
 CHECK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 FIELD = re.compile(r"^(code|body(\.[A-Za-z0-9_-]+)+)$")
@@ -144,10 +145,11 @@ def _packaging(criteria: list[str]) -> tuple[list[dict], dict]:
             {"id": "qa-package-and-install", "criteria": criteria, "mandatory": True, "steps": steps})
 
 
-def build_manifest(packet: Mapping, suite: Mapping, mapping: Mapping[str, Iterable[str]], by_source: Iterable[str] = ()) -> dict:
+def build_manifest(packet: Mapping, suite: Mapping, mapping: Mapping[str, Iterable[str]], by_source: Iterable[str] = (),
+                   replaced: Iterable[Mapping] = ()) -> dict:
     """The runtime manifest the QA person's answers describe. ``mapping``: criterion -> the suite check ids that show it;
     ``by_source``: criteria no request can show, judged by a person in the source review. Every check of the suite is in the
-    manifest and mandatory, whether or not a criterion names it."""
+    manifest and mandatory, whether or not a criterion names it. ``replaced``: see :func:`replacements`."""
     crit, cli = set(packet["criteria"]), set(packet["cli_only_criteria"])
     ids = [c["id"] for c in suite["checks"]]
     by_source = sorted(set(by_source))
@@ -169,7 +171,7 @@ def build_manifest(packet: Mapping, suite: Mapping, mapping: Mapping[str, Iterab
         oracles.append("JUDGED")
     commands, journey = _packaging(sorted(cli))
     oracles.append("STATE_MODEL")
-    return {"build": {"command": ["sh", "build.sh"], "artifact": "dist/product.tar.gz"}, "install": {"script": "install.sh"},
+    m = {"build": {"command": ["sh", "build.sh"], "artifact": "dist/product.tar.gz"}, "install": {"script": "install.sh"},
             "startup": {"command": ["python", "-I", "server.py"], "env": {"PORT": "8080"}}, "dependencies": [],
             "readiness": {"port": 8080, "ready_path": "/health", "health_path": "/health", "dependencies_path": "/health",
                           "timeout_s": 20},
@@ -177,6 +179,32 @@ def build_manifest(packet: Mapping, suite: Mapping, mapping: Mapping[str, Iterab
             "journeys": [journey], "checks": checks, "resource_budgets": {}, "monitoring": {}, "cleanup": {},
             "environment": {"network": "DENY_EXCEPT_DECLARED"},
             "profile": {"category": "SERVICE", "adapters": ["API"], "oracles": oracles}}
+    changed = replacements(packet, m, replaced)
+    return {**m, "replacements": changed} if changed else m
+
+
+def replacements(packet: Mapping, manifest: Mapping, given: Iterable[Mapping] = ()) -> list[dict]:
+    """FR-VR-36: the earlier manifests' obligations that ``manifest`` changes or drops, each with the obligations that take over
+    what it still has to show: itself in its new form, and whatever now shows its criteria. An obligation with an open defect
+    ticket is among them whatever its criteria are (VER-04). ``given`` ({obligation, by, reason}): the QA person's own choice."""
+    keeps: dict[str, set] = {}
+    versions: dict[str, set] = {}
+    for old, keep in replaced_obligations(packet.get("previous") or [], manifest, packet["mandatory_criteria"], packet["prohibitions"],
+                                          packet.get("open_defects") or ()):
+        keeps.setdefault(old["id"], set()).update(keep)
+        versions.setdefault(old["id"], set()).add(old["version"])
+    new = {o["id"]: o for o in [*manifest["journeys"], *manifest["checks"]] if o.get("mandatory", True)}
+    out = [{k: r[k] for k in ("obligation", "by", "reason")} for r in given]
+    for i, keep in sorted(keeps.items()):
+        if any(r["obligation"] == i for r in out):
+            continue
+        by = [i] if i in new else []
+        by += [n for n, o in new.items() if n != i and (keep - set(new[i]["criteria"] if i in new else ())) & set(o["criteria"])]
+        if not by:
+            raise ValidationError(f"nothing in the new manifest takes over {i} of an earlier one: name it with --replacements")
+        out.append({"obligation": i, "by": by, "reason": "the requirements or the design changed after the QA manifest "
+                    f"{', '.join(f'v{v}' for v in sorted(versions[i]))} was signed"})
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- on the runner
@@ -193,12 +221,21 @@ class QaManifestChannel:
 
     def step(self, pv: Any, project_id: str) -> list[str]:
         packet = pv.qa_packet(project_id)
-        if packet is None or pv.manifest_ready(project_id)[0]:
-            return []
         d, out = self.folder(project_id), []
-        d.mkdir(parents=True, exist_ok=True)
         pf, f = d / PACKET_FILE, d / DECISION_FILE
-        if not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet:
+        if packet is None:
+            return []
+        ready = not pv.manifest_problems(project_id)    # EV2-01: raises Unavailable in an outage: nobody is asked for anything
+        cf = d / CORRECTION_FILE
+        if ready and packet.get("open_defects") and (not cf.exists() or json.loads(cf.read_text(encoding="utf-8")) != packet):
+            d.mkdir(parents=True, exist_ok=True)        # VER-04: nothing is asked, but a QA who finds their manifest wrong needs it
+            write_json_atomic(cf, packet)
+            self.log(f"A defect ticket is about {packet['open_defects']}. If the manifest and not the product is wrong, the QA person "
+                     f"answers {cf} (asmh.evals.qa_review answer)")
+        if ready and not f.is_file():
+            return []
+        d.mkdir(parents=True, exist_ok=True)
+        if not ready and (not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet):
             write_json_atomic(pf, packet)
             self.log(f"QA MANIFEST NEEDED: {pf} (asmh.evals.qa_review answer, on the QA person's own machine)")
             out.append(f"QA packet written for {len(packet['criteria'])} criteria")
@@ -218,22 +255,38 @@ class QaManifestChannel:
                 raise PolicyDenied("; ".join(why), problems=why)
             r = pv.register_signed(project_id, a["manifest"], a.get("signed") or {}, registrar=CONTROLLER,
                                    require_use=self.require_use)
-        except Unavailable as exc:                           # nobody judged the answer: it stays, and is read again next round
-            return out + [f"the signed QA manifest waits: {exc}"]
+        except Unavailable:                 # an outage is no fault of the person's answer: it stays and is read next round
+            raise
         except (AsmhError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as exc:
             refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
         move_aside(f, raw, "ingested")
-        move_aside(pf, pf.read_bytes(), "answered")          # nothing is asked any more; a changed design asks again
+        if pf.exists():
+            move_aside(pf, pf.read_bytes(), "answered")          # nothing is asked any more; a changed design asks again
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     def needs(self, pv: Any, project_id: str) -> list[dict]:
+        if pv.qa_packet(project_id) is None:
+            return []
         try:
-            if pv.qa_packet(project_id) is None or pv.manifest_ready(project_id)[0]:
-                return []
-        except Unavailable as exc:          # EV2-01: the signer register cannot be read now: the run waits for it, never a crash
-            return [{"kind": "QA_SIGNERS_UNAVAILABLE", "action": f"nothing to sign; the run goes on when the register can be read: {exc}"}]
+            open_ = pv.manifest_problems(project_id)
+        except Unavailable:
+            open_ = []
+        outage = pv.signers_outage()
+        if outage is not None:
+            return [{"kind": "QA_SIGNER_REGISTER", "action": f"nothing to sign: the run waits for the register ({outage})"}]
+        if not open_:
+            return []
         return [{"kind": "QA_MANIFEST", "action": "the QA person maps the acceptance checks and signs the runtime manifest"}]
+
+
+def _signed_evidence(obligation_set: Mapping | None) -> dict:
+    """The evidence records of a task's current obligation set and the outcome each one states (worst first if it has several)."""
+    said: dict[str, set] = {}
+    for o in (obligation_set or {}).get("observed") or []:
+        if o.get("evidence_id"):
+            said.setdefault(str(o["evidence_id"]), set()).add(str(o.get("outcome")))
+    return {"evidence": sorted(said), "outcomes": {e: min(x - {"PASS"} or x) for e, x in sorted(said.items())}}
 
 
 def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, isolation: Mapping[str, str]) -> dict:
@@ -250,7 +303,7 @@ def verdict_packet(cp: Any, pv: Any, project_id: str, suite: Mapping | None, *, 
         p = u.projections.get("project", project_id)
         jobs = {t.entity_id: {k: (t.data.get("verification_job") or {}).get(k) for k in ("candidate", "candidate_digest",
                                                                                       "environment_digest")}
-                | {"evidence": sorted(o.get("evidence_id") for o in (t.data.get("obligation_set") or {}).get("observed") or [])}
+                | {"state": t.state, **_signed_evidence(t.data.get("obligation_set"))}
                 for t in u.projections.list("task") if t.data.get("project_id") == project_id and t.data.get("verification_job")}
     return thaw({"format": VERDICT_PACKET_FORMAT, "project_id": project_id, "project_state": p.state if p is not None else None,
                  "completion": completion_facts(cp, project_id),
@@ -279,8 +332,10 @@ def readiness_problems(packet: Mapping) -> list[str]:
     if s.get("verdict") != "PASS" or s.get("executed") is not True or not s.get("checks") \
             or {*s["checks"].values(), *(s.get("journeys") or {}).values()} != {"PASS"}:
         out.append("no executed product session in which every check and journey passed on the delivered tree")
-    if not packet.get("verification") or any(not j.get("evidence") for j in packet["verification"].values()):
-        out.append("a verified task has no signed evidence")
+    # EV2-10: a cancelled, invalidated or replaced task delivered nothing; it is listed with its state and needs no evidence
+    done = {t: j for t, j in (packet.get("verification") or {}).items() if j.get("state", "SUCCEEDED") == "SUCCEEDED"}
+    if not done or any(not j.get("evidence") or "state" in j and "PASS" not in (j.get("outcomes") or {}).values() for j in done.values()):
+        out.append("a verified task has no signed evidence that passed")
     if not packet.get("isolation") or any(str(v).startswith(("UNAUTHENTICATED", "UNDECLARED", "UNVERIFIED"))
                                           for v in packet["isolation"].values()):
         out.append("an execution has no authenticated isolation record")
@@ -301,6 +356,8 @@ def verdict_problems(packet: Mapping, signed: Mapping, signers: QaSignerRegister
         out.append("the verdict was signed for another evidence packet")
     if body.get("verdict") != "PASS":
         out.append(f"the QA verdict is {body.get('verdict')}")
+    if require_use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != "QUALIFIED":       # EV2-06
+        out.append(f"the runtime manifest was signed for {(packet.get('manifest') or {}).get('use')} use: no qualified verdict over it")
     return out + readiness_problems(packet)
 
 
@@ -324,8 +381,9 @@ def _confirm(body: Mapping, ask: Callable[[str], str], what: str) -> None:
 
 
 def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
-           ask: Callable[[str], str] = _tty) -> dict:
-    """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest."""
+           ask: Callable[[str], str] = _tty, replaced: Iterable[Mapping] = ()) -> dict:
+    """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest. ``replaced``: the
+    QA person's own list for a manifest that corrects an earlier one (:func:`replacements` derives the rest)."""
     checks = suite["suite"]["checks"]
     listing = "\nThe independent checks:\n" + "".join(f"  {n}. {c.get('behaviour') or c['id']}\n" for n, c in enumerate(checks, 1))
     cli, mapping, by_source = set(packet["cli_only_criteria"]), {}, []
@@ -351,11 +409,14 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
                 mapping[c] = [checks[int(x) - 1]["id"] for x in nums]
                 break
             note = "\n>>> Not taken.\n"
-    manifest = build_manifest(packet, suite["suite"], mapping, by_source)
+    manifest = build_manifest(packet, suite["suite"], mapping, by_source, replaced)
     body = project_attestation_body(manifest, packet, qa_identity=identity, key_id=key_id, attested_at=_now(), use=use,
                                     acceptance={"format": SUITE_FORMAT, "digest": suite["digest"],
                                                 "checks": [c["id"] for c in checks]})
-    _confirm(body, ask, f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
+    changed = "".join(f"  {r['obligation']} is replaced by {', '.join(r['by'])}: {r['reason']}\n"
+                      for r in manifest.get("replacements") or [])
+    _confirm(body, ask, (f"Changed since your earlier manifest, and replaced by your decision:\n{changed}" if changed else "")
+                        + f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
                         f"source review), {len(cli)} packaging criteria by the build and install journey, "
                         f"{len(packet['prohibitions'])} prohibitions by the source review.")
     return {"format": ANSWER_FORMAT, "manifest": manifest, "signed": dict(sign(body))}
@@ -371,6 +432,12 @@ def decide(packet: Mapping, *, identity: str, key_id: str, use: str, sign: Calla
             f"Product session {s.get('id')}: {s.get('verdict')}, "
             f"{sum(v == 'PASS' for v in checked.values())} of {len(checked)} checks passed\n"
             f"Isolation: {sorted(set((packet.get('isolation') or {}).values()))}\n"
+            f"Runtime manifest signed for: {(packet.get('manifest') or {}).get('use')} use\n"
+            + (f"NOTE: a {use} verdict over it does not count\n" if use == "QUALIFIED" and (packet.get("manifest") or {}).get("use") != use else "")
+            + "".join(f"NOTE: task {t} is {j['state']}: it delivered nothing\n" for t, j in sorted((packet.get("verification") or {}).items())
+                      if j.get("state", "SUCCEEDED") != "SUCCEEDED")
+            + "".join(f"NOTE: evidence {e} of task {t} says {o}\n" for t, j in sorted((packet.get("verification") or {}).items())
+                      for e, o in sorted((j.get("outcomes") or {}).items()) if o != "PASS" and j.get("state") == "SUCCEEDED")
             + "".join(f"PROBLEM: {w}\n" for w in why))
     note = ""
     while True:
@@ -402,6 +469,8 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         for x in ("--packet", "--identity", "--key", "--use", "--out", *(("--suite",) if name == "answer" else ())):
             p.add_argument(x, required=True)
+        if name == "answer":
+            p.add_argument("--replacements", help='for a corrected manifest: a JSON file [{"obligation": ID, "by": [ID], "reason": TEXT}]')
     p = sub.add_parser("check-verdict")
     for x in ("--packet", "--verdict", "--register"):
         p.add_argument(x, required=True)
@@ -415,7 +484,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if why else 0
         key = Path(a.key).expanduser()
         who = {"identity": a.identity, "key_id": key_id_of(key), "use": a.use, "sign": lambda body: signed_with(body, key)}
-        got = answer(packet, load_suite(a.suite), **who) if a.cmd == "answer" else decide(packet, **who)
+        got = decide(packet, **who) if a.cmd == "verdict" else answer(
+            packet, load_suite(a.suite), **who, replaced=json.loads(Path(a.replacements).read_text(encoding="utf-8")) if a.replacements else ())
         write_json_atomic(Path(a.out), got)
         print(f"signed: {a.out}")
         return 0

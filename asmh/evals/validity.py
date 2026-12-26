@@ -17,10 +17,11 @@ pipeline grading the repository's own reference code (`trusted_reference=True`, 
 tests/dev/test_grader_isolation.py checks that no other caller passes it). Hidden-test runs also ignore candidate
 pytest configuration: the interpreter starts with -P -s (no candidate sitecustomize, no user site), plugins are not
 auto-loaded, conftest files are not loaded and the pytest configuration is the grader's own.
-Residual risk (documented, not hidden): a candidate module imported by a hidden test runs in the pytest process. Changing
-pytest, or a report that passes the grader's must-fail canary, voids the run (`tampered`, P0EV-01); a candidate written against
-exactly these two checks (it restores what it changed, or writes the result file itself with the canary failed) is still not
-stopped: only assertions made in a process the candidate cannot reach would. Isolation keeps it away from the host.
+Residual risk (documented, not hidden): a candidate module imported by a hidden test runs in the pytest process. A change of
+pytest, unittest or the test files that is still there after the run, a report that passes a must-fail canary, or a process that
+ends before the comparison voids the run (`tampered`, P0EV-01). Not stopped: a candidate that knows the grader and restores what it
+changed, reads the run's word out of the process, or answers every comparison itself (an object equal to everything). Only
+assertions made in a process the candidate cannot reach would stop the class. Isolation keeps it away from the host.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ from pathlib import Path
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
-from asmh.verify.api import bounded
+from asmh.core.api import bounded
 
 FLAKE_RUNS = 5
 HIDDEN_DIR = "_asmh_hidden_tests"
@@ -48,30 +49,9 @@ DOCKER_FLAGS = ("--rm", "--network", "none", "--cap-drop", "ALL", "--security-op
                 "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--user", "10001:10001", "--env-file", "/dev/null")
 # Started with -P -s: no script directory on sys.path at start-up and no user site, so a candidate sitecustomize.py
 # or .pth file is never imported; the candidate's import paths are added only after start-up.
-# P0EV-01: pytest is imported BEFORE the candidate's paths are added (a candidate pytest.py, _pytest/ or pluggy.py is never the
-# grader's), and every function of pytest and pluggy is compared, object and code, after the run: a candidate module that
-# replaced one (Function.runtest = lambda self: None) reported its own results. Changed: exit TAMPERED_EXIT.
+# P0EV-01: what the process compares after the run is said in grader_boot.py. Changed: exit TAMPERED_EXIT.
+GRADER_BOOT = Path(__file__).with_name("grader_boot.py").read_text(encoding="utf-8")
 TAMPERED_EXIT = 97
-GRADER_BOOT = f"""import sys, types
-import pytest, _pytest.junitxml, _pytest.python, unittest, xml.etree.ElementTree
-def functions():
-    out = {{}}
-    for name, mod in list(sys.modules.items()):
-        if name.split('.')[0] in ('pytest', '_pytest', 'pluggy') and mod is not None:
-            for owner in [mod, *(c for c in vars(mod).values() if isinstance(c, type) and c.__module__ == name)]:
-                for key, value in list(vars(owner).items()):
-                    f = getattr(value, '__func__', None) or getattr(value, 'fget', None) or value
-                    if isinstance(f, types.FunctionType):
-                        out[name, getattr(owner, '__qualname__', ''), key] = (f, f.__code__)
-    return out
-def run(functions=functions, main=pytest.main, leave=sys.exit):
-    before = functions()
-    sys.path[:0] = [p for p in sys.argv[1].split(':') if p]
-    code = main(sys.argv[2:])
-    after = functions()
-    same = all(k in after and after[k][0] is f and after[k][1] is c for k, (f, c) in before.items())
-    leave(code if same else {TAMPERED_EXIT})
-run()"""
 GRADER_INI = "[pytest]\n"            # the grader's own pytest configuration for hidden tests
 
 
@@ -87,7 +67,7 @@ def grader_identity() -> dict:
 
 
 class GraderTampered(RuntimeError):
-    """The hidden-test run ended with pytest's own functions changed: whatever it reported is not a result (P0EV-01)."""
+    """The run ended with pytest or the tests changed, or without its comparison: whatever it reported is no result (P0EV-01)."""
 
 
 class GraderUnavailable(RuntimeError):
@@ -113,12 +93,13 @@ def _real_dirs(root: Path) -> list[Path]:
 
 
 def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, isolated: bool = True,
-                hidden: Path | None = None) -> bool:
+                hidden: Path | None = None, canary: Path | None = None) -> bool:
     """Run pytest on `targets` in workspace `ws`, junit XML to out/junit.xml. Returns False on timeout.
     `isolated` (the default, and the only mode for candidate code): the grader container. A task whose run says
     isolation "docker" (third-party code) always uses it. Local subprocess only for the repository's own reference
     code of a non-docker task. `hidden`: a directory of hidden tests, mounted read-only at /ws/HIDDEN_DIR and run
-    under the grader's own pytest configuration."""
+    under the grader's own pytest configuration. `canary`: a directory with a must-fail test, mounted at the same place for a
+    run of the repository's own tests under its own configuration."""
     paths = list(task.run.get("pythonpath", ["."]))
     args = ["-q", "-p", "no:cacheprovider", "--continue-on-collection-errors", "-o", "junit_family=xunit1",
             "--import-mode=importlib"]
@@ -133,7 +114,9 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, i
             (out / "grader.ini").write_text(GRADER_INI)
             mounts += ["-v", f"{hidden}:/ws/{HIDDEN_DIR}:ro", "-v", f"{out / 'grader.ini'}:/grader/pytest.ini:ro"]
             args += ["-c", "/grader/pytest.ini"]
-        cmd = ["docker", "run", *DOCKER_FLAGS, *mounts, "-w", "/ws", "-e", "PYTHONHASHSEED=0",
+        if canary is not None:
+            mounts += ["-v", f"{canary}:/ws/{HIDDEN_DIR}:ro"]
+        cmd = ["docker", "run", "-i", *DOCKER_FLAGS, *mounts, "-w", "/ws", "-e", "PYTHONHASHSEED=0",
                "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "-e", "TZ=UTC",
                "-e", "HOME=/tmp", RUNNER_IMAGE, "python", "-P", "-s", "-c", GRADER_BOOT,
                ":".join(f"/ws/{p}" for p in paths), *args, "--rootdir", "/ws", "--junitxml=/out/junit.xml",
@@ -147,11 +130,16 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, i
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(out),
                "PYTHONPATH": os.pathsep.join(str(ws / p) for p in paths), "PYTHONHASHSEED": "0",
                "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TZ": "UTC"}
+    word = secrets.token_hex(16)
     try:
-        r = bounded.run(cmd, cwd=ws, env=env, timeout=task.run["timeout_s"] + 60)
-        if hidden is not None and r.returncode == TAMPERED_EXIT:
-            raise GraderTampered("the candidate changed pytest while its hidden tests ran")
-        return r.returncode != 137 and not isinstance(r, bounded.Flooded)          # 137: killed by the in-container timeout
+        r = bounded.run(cmd, cwd=ws, env=env, timeout=task.run["timeout_s"] + 60, stdin=f"{word}\n".encode())
+        if isinstance(r, bounded.Flooded):
+            return False
+        # 125 to 127: the container did not start, which is no fault of the candidate
+        if cmd[0] == "docker" and r.returncode not in (125, 126, 127, 137) and (
+                r.returncode == TAMPERED_EXIT or r.stdout.split()[-1:] != [word.encode()]):
+            raise GraderTampered("the candidate changed pytest or its tests while they ran, or ended the run early")
+        return r.returncode != 137          # 137: killed by the in-container timeout
     except subprocess.TimeoutExpired:
         return False
 
@@ -239,10 +227,23 @@ def _junit_outcomes(xml_path: Path, root: str, expected: frozenset[str] = frozen
     return out, modules
 
 
+def _canary_dir(d: Path, ws: Path) -> Path:
+    """An empty directory for a must-fail test, and its place in the workspace `ws` (whatever lies there is replaced)."""
+    at = ws / HIDDEN_DIR
+    if at.is_symlink() or at.is_file():
+        at.unlink()
+    elif at.exists():
+        shutil.rmtree(at)
+    at.mkdir()
+    d.mkdir()
+    return d
+
+
 def run_repo_suite(workspace: Path, task: TaskPackage, *, trusted_reference: bool = False,
                    targets: list[str] | None = None) -> dict[str, int]:
     """The repository's own test suite (REPO_INTEGRATION): counts of passed, failed, errors and skipped tests
-    (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed.
+    (IR17: skipped tests are recorded separately, never counted as passed); `ran` is 0 when the run itself failed, or was
+    `tampered` with (P0EV-01, as for the hidden tests).
     `targets` (default: the task's repo_tests) lets the benchmark executor run the task's original visible tests."""
     with workdirs.held("repo") as tmp:
         ws = Path(tmp) / "ws"
@@ -253,17 +254,30 @@ def run_repo_suite(workspace: Path, task: TaskPackage, *, trusted_reference: boo
         tg = list(targets) if targets is not None else list(task.run.get("repo_tests", []))
         if not tg:
             return empty
-        if not _run_pytest(task, ws, out, tg, isolated=not trusted_reference):
-            return {**empty, "timeout": 1}
+        canary = None if trusted_reference else _canary_dir(Path(tmp) / "canary", ws)
+        name = f"test_{secrets.token_hex(8)}"                # P0EV-01: must not pass, like the canary of the hidden tests
+        if canary is not None:
+            (canary / f"{name}.py").write_text(CANARY)
+            tg.append(f"{HIDDEN_DIR}/{name}.py")
+        try:
+            if not _run_pytest(task, ws, out, tg, isolated=not trusted_reference, canary=canary):
+                return {**empty, "timeout": 1}
+        except GraderTampered:
+            return {**empty, "tampered": 1}
         xml = out / "junit.xml"
         if not xml.exists():
             return empty
-        res = {**empty, "ran": 1}
+        res, canaries = {**empty, "ran": 1}, []
         for c in ET.parse(xml).getroot().iter("testcase"):
             tags = {ch.tag for ch in c}
             key = "failed" if "failure" in tags else "errors" if "error" in tags else \
                 "skipped" if "skipped" in tags else "passed"
-            res[key] += 1
+            if name in f"{c.get('classname')}.{c.get('name')}":
+                canaries.append(key)
+            else:
+                res[key] += 1
+        if canary is not None and canaries not in (["failed"], ["errors"]):      # errors: a fixture of the repository's own conftest
+            return {**empty, "tampered": 1}
         return res
 
 
@@ -298,29 +312,24 @@ def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int], *,
     return node id -> passed|failed|skipped|missing|... (OUTCOMES). A module that fails to collect gives its tests
     that module's outcome. A workspace file or directory named like the hidden-test directory is replaced.
 
-    P0EV-01: the candidate's modules run in the pytest process that reports on them. A test of the grader's own that must
-    fail runs last, under a name made for this run; when it is not reported `failed`, or pytest's functions were changed
+    P0EV-01: the candidate's modules run in the pytest process that reports on them. In each step's directory a test of the
+    grader's own must fail, under a name made for this run; when one is not reported `failed`, or pytest or the tests were changed
     (GRADER_BOOT), every test of the run is `tampered` (never passed: the candidate's fault, not the infrastructure's)."""
     with workdirs.held("validity") as tmp:
         ws = Path(tmp) / "ws"
         shutil.copytree(workspace, ws, symlinks=True)
-        if (ws / HIDDEN_DIR).is_symlink() or (ws / HIDDEN_DIR).is_file():
-            (ws / HIDDEN_DIR).unlink()
-        elif (ws / HIDDEN_DIR).exists():
-            shutil.rmtree(ws / HIDDEN_DIR)
-        (ws / HIDDEN_DIR).mkdir()                    # mount point
-        hid = Path(tmp) / "hidden"
-        hid.mkdir()
+        hid = _canary_dir(Path(tmp) / "hidden", ws)
         for s in steps:
             shutil.copytree(task.root / "tests" / f"step-{s}", hid / f"step-{s}")
         for d in [hid, *hid.iterdir()]:
             (d / "__init__.py").touch()
-        canary = f"test_asmh_{secrets.token_hex(8)}.py"
-        (hid / canary).write_text(CANARY)
+        canaries = [f"step-{s}/test_{secrets.token_hex(8)}.py" for s in steps]
+        for c in canaries:
+            (hid / c).write_text(CANARY)
         out = Path(tmp) / "out"
         out.mkdir()
         selected = [t for t in task.tests if t.step in steps]
-        targets = [*sorted({f"{HIDDEN_DIR}/{t.id.split('::')[0]}" for t in selected}), f"{HIDDEN_DIR}/{canary}"]
+        targets = [*sorted({f"{HIDDEN_DIR}/{t.id.split('::')[0]}" for t in selected}), *(f"{HIDDEN_DIR}/{c}" for c in canaries)]
         try:
             if not _run_pytest(task, ws, out, targets, isolated=not trusted_reference, hidden=hid):
                 return {t.id: "timeout" for t in selected}
@@ -330,7 +339,7 @@ def run_hidden_tests(workspace: Path, task: TaskPackage, steps: list[int], *,
             return {t.id: "infrastructure" for t in selected}
         expected = frozenset(sym for st in steps for sym in task.expected_missing_of(st))
         got, modules = _junit_outcomes(out / "junit.xml", HIDDEN_DIR, expected)
-        if got.get(f"{canary}::test_canary") != "failed":
+        if any(got.get(f"{c}::test_canary") != "failed" for c in canaries):
             return {t.id: "tampered" for t in selected}
         return {t.id: got.get(t.id) or modules.get(t.id.split("::")[0], "missing") for t in selected}
 

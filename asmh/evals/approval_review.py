@@ -54,10 +54,13 @@ STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligat
               "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
 # needs whose only answer is a change of the project itself (the requirement change path), never a decision about a packet
 SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
-                           "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP"})      # the last: "DENY leaves it stopped" was the answer
+                           "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP",       # the last: "DENY leaves it stopped" was the answer
+                           "REFUSED_CONSTRAINT"})                                    # SW3-05: no agent writes requirements any more
+STATED_BY_API = frozenset({"INTENT_MISMATCH"})                  # SW3-11: the owner states it through K4 or the CLI, in their own session
 EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
            "budget, a suspended one is resumed; DENY leaves it stopped",
-           ("ESCALATION", "persistent_wait"): "APPROVE releases what waits for one more bounded round; DENY keeps it held",
+           ("ESCALATION", "persistent_wait"): "when the reason says what GRANT and DENY do, APPROVE is GRANT; else "
+           "APPROVE releases what waits for one more bounded round and DENY keeps it held",
            ("REGRESSION_SCENARIO", "regression_scenario"): "ACCEPT makes the check that found this defect a protected test of the criterion and "
            "obligation you name; REJECT asks for no test (say why); SPEC_GAP says that no requirement covers it; NOT_A_DEFECT says that the product is right (for a "
            "crash, a server error or lost data only the owner): the finding stays on record and stops no build of this design version",
@@ -257,6 +260,8 @@ class RunnerApprovalReviewer:
         does not wait for these."""
         if item.get("kind") in SCOPE_CHANGES:
             return f"{item['kind']}: {item.get('action')}. No signature answers this: the project's requirements or its review have to change"
+        if item.get("kind") in STATED_BY_API:
+            return f"{item['kind']}: {item.get('action')}. No signed file answers this; the run is resumed after it"
         return next((w["sign"] for w in self.waiting() if w["approval"] == item.get("approval") and not w["signer_roles"]), "")
 
     @staticmethod

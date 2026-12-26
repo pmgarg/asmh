@@ -10,8 +10,8 @@ The keys are not there. They are at the KMS custodian (`kms_custody_root`), encr
 
 ## The standing job
 
-> **Do not install the timer yet.** The internal verifier must first confirm the corrections V-SA-02 to V-SA-05 (of 26 December
-> 2026). This note is removed when that is done.
+> **Do not install the timer yet.** The internal verifier has confirmed that the job is safe beside trials (V-SA-02 to V-SA-05) and
+> must still confirm the unit below (V-RB-01). This note is removed when that is done.
 
 While a trial runs, it does its own backups, drill and retention, and the timer below skips it. For the others the timer does:
 
@@ -19,7 +19,19 @@ While a trial runs, it does its own backups, drill and retention, and the timer 
 * a trial that waits for a person: only a copy of its store, when something is new. Nothing is written into it, because it may be
   resumed. Signed files for it and records past their period are named; the unit then ends as failed until the trial goes on.
 
-Both volumes must be open (`tools/setup_data_protection.md`).
+Both volumes must be open (`tools/setup_data_protection.md`); while one is closed the job touches nothing and ends as failed.
+
+The job has a checkout of its own, at a commit that you choose. Never use the runner's checkout (`actions-runner/_work/...`): every
+workflow run replaces it, so the timer would run whatever was dispatched last.
+
+```bash
+git clone https://github.com/pmgarg/asmh.git ~/asmh-data-protection
+cd ~/asmh-data-protection
+git checkout --detach COMMIT            # a commit of main whose tools/restore.md has no "Do not install" note
+uv sync --frozen                        # makes .venv, which the unit uses
+```
+
+After a later change of the data protection is merged, run the last two commands again with the new commit (`git fetch` first).
 
 `~/.config/systemd/user/asmh-data-protection.service`
 
@@ -27,8 +39,8 @@ Both volumes must be open (`tools/setup_data_protection.md`).
 [Service]
 Type=oneshot
 EnvironmentFile=%h/actions-runner/.env
-WorkingDirectory=%h/actions-runner/_work/asmh/asmh
-ExecStart=/usr/bin/env python3 tools/data_protection_job.py run
+WorkingDirectory=%h/asmh-data-protection
+ExecStart=%h/asmh-data-protection/.venv/bin/python tools/data_protection_job.py run
 ```
 
 `~/.config/systemd/user/asmh-data-protection.timer`
@@ -54,17 +66,20 @@ A retention deletion needs the signing service of the lifecycle manager (`--sign
 
 ## Restore after a loss
 
+The commands run in `~/asmh-data-protection` (above).
+
 1. Stop the runner service. Nothing may write to the stores while you restore.
 2. Open the backup and custody volumes, and set `ASMH_DATA_PROTECTION_CONFIG`.
-3. `python3 tools/data_protection_job.py backups` lists the backups. `log` tells the trials apart. Take the last one of
+3. `.venv/bin/python tools/data_protection_job.py backups` lists the backups. `log` tells the trials apart. Take the last one of
    the log you need.
-4. `python3 tools/data_protection_job.py restore --backup backup-... --to /srv/asmh/data/restored`. The target must be
+4. `.venv/bin/python tools/data_protection_job.py restore --backup backup-... --to /srv/asmh/data/restored`. The target must be
    empty and on an encrypted volume. The command checks every file, the event chain, and that the content opens with the
    custodian's keys. If anything does not verify it says so and ends with 1: do not use the result, take the backup before.
 5. Look at `restore.json` in the target: `events_shipped` events after the backup are included, and `newest_event` is
    the last moment that was saved. Evidence made after the backup is not in it. The gates that need it say so, and the
    verification has to run again.
-6. Move the old directories aside (do not delete them), and put the restored ones in their place:
+6. Move the old directories aside (do not delete them), and put the restored ones in their place. They are readable for the
+   runner user only (0700, files 0600); keep it so, or the protected tests are refused:
 
 | Restored | Goes to |
 |---|---|
@@ -78,7 +93,7 @@ A retention deletion needs the signing service of the lifecycle manager (`--sign
    on purpose: whoever can write the backups must not be able to make an older log look current. If the anchor is
    still there and is not ahead of the restored log, the trial starts. Otherwise the plane stays read-only until the owner
    signs a LOG_ANCHOR_RECOVERY authorization for exactly this store. A development trial accepts none: begin a new trial.
-8. Start the runner service, then `python3 tools/data_protection_job.py run` once. It ends with 0 when the restored trial's
+8. Start the runner service, then `.venv/bin/python tools/data_protection_job.py run` once. It ends with 0 when the restored trial's
    directory still has its `trial-identity.json`.
 
 After the loss of the whole disk it does not: a trial's directory also holds `trial-identity.json` and the product repository

@@ -110,10 +110,12 @@ class Replanner:
 
     # ------------------------------------------------------------------------------------------------ effect
     def fan_out(self, ctx: EffectContext) -> None:
+        always = True
         if ctx.machine == "requirement":
             p = ctx.view.projection("requirement", ctx.entity_id)
             changed = [{"type": "REQUIREMENT", "id": ctx.entity_id, "version": str(p.data.get("version", p.version))}]
             project_id = p.data.get("project_id") or ctx.command.project_id
+            always = ctx.command.transition_id != "Q05" or _was_approved(ctx.view, ctx.entity_id)
         elif ctx.machine == "project":
             project_id = ctx.entity_id
             changed = [{"type": "REQUIREMENT", "id": r.entity_id, "version": str(r.data.get("version", r.version))}
@@ -123,7 +125,7 @@ class Replanner:
                 raise Conflict("invalidation.fan_out: P06 without a changed requirement (fail closed)")
         else:
             raise Conflict(f"invalidation.fan_out has no rule for a {ctx.machine} (fail closed)")
-        self._fan_out(ctx, project_id, changed)
+        self._fan_out(ctx, project_id, changed, replan_always=always)
 
     def _fan_out(self, ctx: EffectContext, project_id: str, changed: list[dict], *,
                  replan_always: bool = True) -> dict[str, list[str]]:
@@ -278,6 +280,16 @@ def _earlier_commit_of(view: Any, entity_type: str, entity_id: str) -> Any:
     datas = [((thaw(e.payload).get("projection") or {}).get("data") or {}) for e in evs]
     datas = [d for d in datas if isinstance(d, Mapping)]
     return datas[-2].get("commit") if len(datas) >= 2 else None
+
+
+def _was_approved(view: Any, requirement_id: str) -> bool:
+    """Whether a requirement was ever APPROVED: what was not, no design and no plan is made of, so its withdrawal alone calls for
+    no planning (V-PC-01). A provenance that cannot be read counts as approved (fail closed: it is planned again)."""
+    try:
+        evs = view.record_provenance("requirement", requirement_id)
+    except Conflict:
+        return True
+    return any((thaw(e.payload).get("projection") or {}).get("state") == "APPROVED" for e in evs)
 
 
 def latest_announced(view: Any, project_id: str, typ: str, ident: str) -> str | None:

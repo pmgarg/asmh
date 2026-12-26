@@ -201,6 +201,104 @@ def test_the_owners_tool_signs_what_the_plane_applies(ops, tmp_path, monkeypatch
     assert "OWNER_APPROVER" in capsys.readouterr().err
 
 
+def test_the_owners_tool_closes_a_defect_ticket_through_the_projects_product_validation(ops, monkeypatch):
+    """VER-04: close_ticket had no caller, so a ticket that waits for a person stayed open for good."""
+    import datetime as D
+
+    import tools.reviewer_cli as T
+    monkeypatch.setattr(ops.cp.clock.__class__, "dt", lambda self: D.datetime.now(D.timezone.utc))
+    seen = []
+
+    class Products:
+        def human_needs(self, project):
+            return []
+
+        def close_ticket(self, project, target, principal):
+            seen.append((project, dict(target), dict(principal)))
+            return {"ticket": target["ticket"], "closed_by": target["session"]}
+    args = ["owner-operation", "--project", ops.prj, "--capability", "DEFECT_TICKET", "--operation", "close", "--target", "ticket=dt-1",
+            "--target", "session=pvs-2", "--target", "reason=the journey was wrong", "--ref", "d", "--credential-file",
+            str(owner_key()[2]), "--hours", "1", "--out", str(ops.dir / "op.json")]
+    assert T.main(args, confirm=lambda s: s.split("Type exactly: ")[1]) == 0
+    assert "waits" in ops.step()[0] and seen == []                                    # no product validation on this plane yet
+    ops.cp.products[ops.prj] = Products()
+    assert "applied" in ops.step()[0]
+    assert seen == [(ops.prj, {"ticket": "dt-1", "session": "pvs-2", "reason": "the journey was wrong"},
+                     {"id": "olivia-owner", "kind": "human"})]
+    with ops.cp.store.read() as u:
+        (rec,) = u.projections.list("record:owner_operation")
+    assert rec.data["result"] == {"ticket": "dt-1", "closed_by": "pvs-2"}
+
+
+def test_the_signing_round_shows_a_ticket_and_a_question_and_takes_each_answer_to_the_plane(ops, tmp_path, monkeypatch):
+    """The run waits for both: the owner's one round must offer them, and what they sign must be what the plane applies."""
+    import datetime as D
+    from types import SimpleNamespace
+
+    import tools.owner_round as O
+    monkeypatch.setattr(ops.cp.clock.__class__, "dt", lambda self: D.datetime.now(D.timezone.utc))
+    ops.cp.owner_operations.dir = tmp_path / "state" / "owner-operations"
+    waits, seen = [{"kind": "DEFECT_TICKET", "ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1", "action": "sign"}], []
+
+    class Products:
+        def human_needs(self, project):
+            return waits
+
+        def close_ticket(self, project, target, principal):
+            seen.append((dict(target), principal["id"]))
+            waits.clear()
+            return {"ticket": target["ticket"], "closed_by": target["session"]}
+    question = {"consultation": "cns-1", "digest": "sha256:" + "1" * 64, "question": "Which port?", "options": ["8080", "9090"], "task": "tsk-1"}
+    monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(
+        open_questions=lambda project: [question] if len(seen) < 2 else [],
+        answer_question=lambda project, target, who: (seen.append((dict(target), who["id"])), {"id": "cns-1", "task": "tsk-1", "answer": target["choice"]})[1]))
+    ops.cp.products[ops.prj] = Products()
+    assert ops.step() == []                                            # nothing signed yet: the list is written for the round
+    state, reviews, b, a = tmp_path / "state", tmp_path / "reviews", tmp_path / "b.json", tmp_path / "a.json"
+    got = O.collect(state, reviews, "r", b, settle_s=0.0)
+    assert sorted(i.split("/")[0] for i in got["items"]) == ["defect-ticket", "owner-question"]
+    typed = {"check code": [got["code"]], "Which port?": ["9", "2"], "Type CLOSE": ["yes", "CLOSE", "CLOSE the journey was wrong"]}
+    text = []
+
+    def ask(t):
+        text.append(t)
+        return next(v for k, v in typed.items() if k in t).pop(0)
+    signed = O.sign(b, str(owner_key()[2]), a, ask=ask, confirm=lambda t: t.split("Type exactly: ")[1].split("\n")[0])
+    assert signed["left_open"] == [] and "pvs-2" in "".join(text) and not any(typed.values())
+    assert O.deliver(b, a, state, reviews, "r", tmp_path / "register.json")["not_delivered"] == {}
+    assert O.pending(state, reviews) == {}                             # answered: not asked again while the run has not read it
+    assert all("applied" in x for x in ops.step()) and sorted(t.get("choice") or t["reason"] for t, _w in seen) == ["9090", "the journey was wrong"]
+    assert {w for _t, w in seen} == {"olivia-owner"}
+    ops.step()
+    assert O.pending(state, reviews) == {}
+
+
+def test_what_waits_for_the_owner_is_listed_for_the_signing_round(ops, monkeypatch):
+    """RUN-05, VER-04: an agent's question and a ticket only the owner can close stand in one file the signing round reads; it is written when
+    something waits, follows every change and is never taken for a signed operation."""
+    from types import SimpleNamespace
+    rows, waits, f = [], [], ops.dir / "questions.json"
+    monkeypatch.setattr(ops.cp, "requirements", SimpleNamespace(open_questions=lambda project: list(rows)))
+
+    class Products:
+        def human_needs(self, project):
+            return waits
+
+        def close_ticket(self, project, target, principal):
+            waits.clear()
+            return {"ticket": target["ticket"], "closed_by": target["session"]}
+    ops.cp.products[ops.prj] = Products()
+    assert ops.step() == [] and not f.exists()                         # nothing waits: nothing is written
+    rows.append({"consultation": "cns-1", "digest": "sha256:" + "1" * 64, "question": "Which port?", "options": ["8080", "9090"]})
+    waits.append({"kind": "DEFECT_TICKET", "ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1", "action": "sign"})
+    assert ops.step() == []
+    assert json.loads(f.read_text()) == {"project": ops.prj, "questions": rows, "tickets": [
+        {"ticket": "dt-1", "session": "pvs-2", "class": "CHECK_FAILED", "where": "C1"}]}
+    rows.clear()
+    ops.sign("", capability="DEFECT_TICKET", operation="close", target={"ticket": "dt-1", "session": "pvs-2", "reason": "the journey was wrong"})
+    assert [x for x in ops.step() if "applied" in x] and json.loads(f.read_text()) == {"project": ops.prj, "questions": []}
+
+
 def test_the_committed_register_holds_a_key_that_can_sign_operations():
     """SW4-02 left 1: the channel is usable with the register the owner already keeps: no key ceremony is owed."""
     from pathlib import Path

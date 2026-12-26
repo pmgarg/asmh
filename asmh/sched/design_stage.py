@@ -1041,12 +1041,16 @@ class DesignStageController:
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
             if apr is not None:
                 cands.append(("DISCOVERY", project_id, ddig, pj.version, apr, {}, "REVIEW_DENIED"))
+            from asmh.req.api import constraints_sent_back
             spec = spec_review_failure(view, project_id) if pstate == "REQUIREMENTS" else None
             if spec is not None:
                 cands.append(("ELICITATION", project_id, spec[0], pj.version, None, spec[1], "SPEC_REVIEW_FAILED"))
             elif pstate == "REQUIREMENTS" and (den := spec_denial(view, project_id)) is not None:
                 # the SPEC approval of an unrevised DRAFT was DENIED (Q03): the elicitation agent revises it
                 cands.append(("ELICITATION", project_id, den[0], pj.version, None, den[1], "SPEC_DENIED"))
+            elif pstate == "REQUIREMENTS" and (back := constraints_sent_back(view, project_id)) is not None:
+                # SW3-05: the owner's DENY keeps a refused constraint: one more rewrite by the elicitation agent
+                cands.append(("ELICITATION", project_id, back[0], pj.version, None, back[1], "CONSTRAINT_SENT_BACK"))
             rework, unrevised = [], []
             for kind, rid, dig, ver, apr, findings, cause in cands:
                 if self._live_task(view, project_id, kind):
@@ -1082,7 +1086,10 @@ class DesignStageController:
                                                         criteria_texts=approved_criterion_texts(view, project_id),
                                                         phase=self.phase, timing=self.timing_of(project_id))
                 gid = capability_gap_id(project_id, design_digest) if gaps else None
-                if gaps and view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
+                seen = view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) if gaps else None
+                # CORE2-05: a gap on record whose ask was never made (a stop, or a refused write, between the two) is asked now
+                if gaps and (seen is None or not any(seen.data.get(k) for k in ("approval", "asks", "disposition"))
+                             and (self.waits is not None or self.escalate is not None)):
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
                                  "version": design.version, "gaps": gaps, "status": "ESCALATED",
                                  "cause": "VERIFIER_CAPABILITY_GAP"})
@@ -1241,6 +1248,7 @@ class DesignStageController:
                                 f"{rid}); the owner decides (GRANT + release: another bounded round; DENY: held)",
                                 details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
+               "CONSTRAINT_SENT_BACK": f"the owner keeps the refused constraint {', '.join(sorted(findings))}",
                "SPEC_DENIED": f"denied SPEC approval of {', '.join(sorted(findings))}"}.get(cause, f"denied approval of {rid}")
         return (f"stage {kind} escalated: {why} after {n} rework tasks" if escalate
                 else f"rework {kind} task {body_task[0] if body_task else ''} for {why}")
@@ -1256,7 +1264,10 @@ class DesignStageController:
             self.engine.put_record(CAPABILITY_GAP_RECORD, gid, dict(body), project_id=project_id,
                                    actor=self.requested_by, idempotency_key=f"capgap:{gid}", expected_version=0)
         except Conflict:
-            return f"verifier capability gap already recorded {gid}"
+            with self.engine.store.read() as u:
+                p = u.projections.get(f"record:{CAPABILITY_GAP_RECORD}", gid)
+            if p is None or any(p.data.get(k) for k in ("approval", "asks", "disposition")):
+                return f"verifier capability gap already recorded {gid}"
         apr, extra = None, {}
         if self.waits is not None:
             key = capability_gap_wait_key(gid)
@@ -1268,13 +1279,14 @@ class DesignStageController:
                                     details={"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
                                              "digest": body["digest"], "gaps": list(body["gaps"])[:20]},
                                     hold=False)     # ask-only, as before: a gap never held the project
-            apr, extra = r.get("escalation"), {"wait": key}
+            apr, extra = r.get("escalation"), {"wait": key, "asks": 1}
         elif self.escalate is not None:
             apr, extra = self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
                                                     "digest": body["digest"], "gaps": list(body["gaps"])}), {"asks": 1}
-        if isinstance(apr, str) and apr:
+        if extra:
             # P2-RV-04: the owner's decision of this ask is consumed (_gap_dispositions); keep which ask it is
-            self._update_gap(project_id, gid, {"approval": apr, **extra}, f"capgap-ask:{gid}")
+            self._update_gap(project_id, gid, {**({"approval": apr} if isinstance(apr, str) and apr else {}), **extra},
+                             f"capgap-ask:{gid}")
         return f"verifier capability gap escalated {body['record']}: {len(body['gaps'])} obligation(s) unroutable"
 
     def _update_gap(self, project_id: str, gid: str, change: Mapping[str, Any], idem: str,

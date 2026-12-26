@@ -38,7 +38,7 @@ from tests.dev.test_verify_service import needs_grader
 WAIT = {"human_wait_s": 0.0, "durable_limits": True}
 
 
-class ProcessLost(RuntimeError):
+class ProcessLost(BaseException):
     """The process died at this point (nothing after it ran)."""
 
 

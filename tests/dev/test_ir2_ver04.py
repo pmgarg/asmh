@@ -6,6 +6,8 @@ import copy
 
 import pytest
 
+from asmh.verify.api import ProductValidation
+from asmh.verify.manifest import RequirementsView
 from tests.dev import test_product_validation as TPV
 from tests.dev.test_product_validation import AGENT, C1, ENV, QA, REQV, SIM_MANIFEST, Snap, service
 
@@ -84,3 +86,74 @@ def test_a_ticket_of_an_obligation_nobody_replaced_stays_open_and_unreplayed(s):
         s.registry.register(manifest(), REQV, produced_by=AGENT)
     with pytest.raises(TPV.ValidationError, match="needs a decision by a human"):
         replace(s, journey("J-right-2"), by="J-right-2", decided_by=AGENT)
+
+
+C2 = f"{TPV.REQ}.AC2"
+
+
+def test_a_journey_with_an_open_ticket_never_leaves_with_its_criterion():
+    """V-PA-03: a new requirement version dropped the wrong journey's criterion, the manifest dropped the journey, and its ticket
+    blocked the same tree and every later one for good."""
+    q2 = RequirementsView("sha256:" + "2" * 64, (C1, C2), frozenset({C1, C2}))
+    s = service(manifest=manifest(), register=False)
+    m = manifest({**copy.deepcopy(WRONG), "criteria": [C2]})
+    s.registry.attest_obligations(m["journeys"], QA)
+    s.registry.register(m, q2, produced_by=AGENT)
+    s.validate(Snap("T"), "MERGE_CANDIDATE", q2, environment=ENV, candidate_alone=Snap("T-alone"))
+    assert s.open_defect_obligations() == {"J-wrong"}
+
+    def register(m, **kw):
+        s.registry.attest_obligations(m["journeys"], QA)
+        s.registry.register(m, REQV, produced_by=AGENT, open_defect_obligations=s.open_defect_obligations(), **kw)
+    with pytest.raises(TPV.ValidationError, match="J-wrong of v1 without a listed replacement"):
+        register(manifest())
+    register(manifest(journey("J-right"), replacements=[{"obligation": "J-wrong", "by": ["J-right"], "reason": "criterion withdrawn"}]),
+             decided_by=QA, reason="criterion withdrawn")
+    assert session(s, "T2").verdict == "PASS" and session(s, "T").verdict == "PASS"
+    assert s.open_mandatory_defects() == [] and s.merge_check(REQV, ENV)("t", "T")[0]
+
+
+def test_a_journey_already_dropped_is_still_answered_by_a_later_replacement():
+    """The stuck project of the finding: v2 is registered without the journey; v3 lists the replacement."""
+    q2 = RequirementsView("sha256:" + "2" * 64, (C1, C2), frozenset({C1, C2}))
+    s = service(manifest=manifest(), register=False)
+    for m, req in ((manifest({**copy.deepcopy(WRONG), "criteria": [C2]}), q2), (manifest(), REQV)):
+        s.registry.attest_obligations(m["journeys"], QA)
+        s.registry.register(m, req, produced_by=AGENT)
+        s.validate(Snap("T"), "MERGE_CANDIDATE", req, environment=ENV, candidate_alone=Snap("T-alone"))
+    assert session(s, "T2").verdict == "UNVERIFIABLE"
+    m = manifest(journey("J-right"), replacements=[{"obligation": "J-wrong", "by": ["J-right"], "reason": "r"}])
+    s.registry.attest_obligations(m["journeys"], QA)
+    s.registry.register(m, REQV, produced_by=AGENT, decided_by=QA, reason="r", open_defect_obligations=s.open_defect_obligations())
+    assert session(s, "T3").verdict == "PASS" and session(s, "T").verdict == "PASS" and s.open_mandatory_defects() == []
+
+
+def test_a_corrected_operation_leaves_its_tickets_to_a_persons_decision():
+    """VER-04 (b): the same tree passes once QA corrects an operation definition; only a named person closes its tickets, about
+    exactly that session."""
+    bad = manifest()
+    next(o for o in bad["interfaces"]["api"] if o["kind"] == "create")["kind"] = "delete"
+    s = service(manifest=bad)
+    assert session(s, "T").verdict == "FAIL" and s.closable_tickets() == []
+    m = manifest()
+    s.registry.attest_obligations(m["journeys"], QA)
+    s.registry.register(m, REQV, produced_by=AGENT, open_defect_obligations=s.open_defect_obligations(), decided_by=QA, reason="r")
+    again = session(s, "T")
+    assert again.verdict == "PASS" and not s.merge_check(REQV, ENV)("t", "T")[0]
+    waiting = s.closable_tickets()
+    assert {t.id for t, _ in waiting} == set(s.open_mandatory_defects("T")) and {x.id for _, x in waiting} == {again.id}
+    pv = object.__new__(ProductValidation)
+    pv.service = lambda _pid: s
+    needs = pv.human_needs("p")
+    target = {"ticket": needs[0]["ticket"], "session": needs[0]["session"], "reason": "the operation was declared wrong"}
+    for change in ({"session": "pvs-1"}, {"ticket": "dt-none"}, {"reason": " "}, {"more": "x"}):
+        with pytest.raises((TPV.ValidationError, TPV.PolicyDenied)):
+            pv.close_ticket("p", {**target, **change}, QA)
+    with pytest.raises(TPV.PolicyDenied, match="needs a QA, reviewer or owner decision"):
+        pv.close_ticket("p", target, AGENT)
+    for n in needs:
+        first = pv.close_ticket("p", {**target, "ticket": n["ticket"]}, QA)
+        assert pv.close_ticket("p", {**target, "ticket": n["ticket"]}, QA) == first          # retried after a crash
+    with pytest.raises(TPV.ValidationError, match="not waiting"):
+        pv.close_ticket("p", {**target, "reason": "another"}, QA)
+    assert pv.human_needs("p") == [] and s.merge_check(REQV, ENV)("t", "T")[0]

@@ -1,7 +1,7 @@
 """Internal review of phases 0 to 2: decisions that must stay reachable, on the composed plane. SW3-01 and CORE2-01 (a
 question nobody answered in time is asked again while the work waits for it), SW3-02 (the owner's answer moves a
 suspended task), SW3-03 (no runtime left), SW3-07 (a reopened task's bounds), CORE2-09 (system evidence that went stale)
-and CORE2-11 (a defect of a rejected build)."""
+CORE2-11 (a defect of a rejected build) and SW3-05 (a constraint of the request that no rewrite carried)."""
 from __future__ import annotations
 
 import subprocess
@@ -9,11 +9,14 @@ import subprocess
 import pytest
 
 import tests.dev.test_integration_flow as F
+import tests.dev.test_cr0024_constraint_rewrite as CR
 import tests.dev.test_request_coverage as Q
 import tests.dev.test_runflow as TR
-from asmh.core.api import Conflict, InMemoryStateStore, PreconditionFailed, new_id, thaw
+from asmh.core.api import Conflict, InMemoryStateStore, PreconditionFailed, ValidationError, new_id, thaw
 from asmh.context.loop import RunLoopMonitor
-from asmh.evals.conductor import Conductor
+from asmh.evals.conductor import Conductor, TrialRecord
+from asmh.req.proposals import proposal_committers
+from asmh.sched import design_stage as DSM
 from asmh.sched.integration.controller import BaselineSources, IntegrationController, MergeChecks
 from asmh.sched.integration.githost import GitHost
 from asmh.verify.api import DefectReportDesk
@@ -103,7 +106,8 @@ def test_sw3_01_an_unanswered_spec_approval_is_asked_again_and_either_answer_cou
 
 
 # ------------------------------------------------------------------------------------------- SW3-01 request resolution
-def test_sw3_01_the_question_about_a_request_part_is_asked_again_and_its_grant_outlives_the_build(p):
+@pytest.mark.parametrize("answer", ["grant", "deny"])
+def test_sw3_01_the_question_about_a_request_part_is_asked_again_and_its_grant_outlives_the_build(p, answer):
     elic = F.to_requirements(p)
     Q._request(p, Q.RUN37)
     e = {"id": "AMB-1", "text": "$PORT unclear", "severity": "MAJOR", "affects": ["S2.d"],
@@ -123,10 +127,15 @@ def test_sw3_01_the_question_about_a_request_part_is_asked_again_and_its_grant_o
     assert "ASK" in later(p, days=91)
     old, new = asks(p, "ASK", "request_resolution")
     assert (old.state, new.data["renews"]) == ("EXPIRED", old.entity_id) and kinds()
+    if answer == "deny":                                     # V-RD-02: a no is the owner's pending item
+        p.approvals.deny(new.entity_id, OWNER)
+        later(p, days=1)
+        assert kinds() and refused(p) == [("ASK", None)]
+        return
     p.grant(new.entity_id)
     assert not kinds()
     later(p, days=30)
-    assert not kinds()                                       # the decision still holds a month later
+    assert not kinds() and refused(p) == []                  # the decision still holds a month later
 
 
 # ------------------------------------------------------------------------------------------- SW3-01 task escalation
@@ -139,7 +148,7 @@ def test_sw3_01_the_escalation_of_a_failed_task_is_asked_again_until_the_task_mo
     new = asks(p, "ESCALATION", "task")[-1]
     assert new.data["renews"] == first.entity_id
     p.grant(new.entity_id)
-    p.fire("task", elic.entity_id, "T17", OWNER)
+    later(p, minutes=1)                                      # V-RD-01: the grant itself reopens it
     assert p.state("task", elic.entity_id) == "READY"
     n = len(asks(p, "ESCALATION", "task"))
     later(p, days=8)
@@ -261,6 +270,97 @@ def test_sw3_02_a_denial_is_the_owners_pending_item_and_an_answer_to_another_sto
     assert p.state("task", task) == "SUSPENDED"
     assert [(x["kind"], x["task"], x["reason"]) for x in pending if x.get("dependency") == "owner-denied stop"] == [
         ("OWNER_DENIED_STOP", task, "LOOP_DETECTED")]
+
+
+# ------------------------------------------------------------------------------------------------------------- V-RD-01
+def test_v_rd_01_the_owners_grant_reopens_a_failed_task_once_and_a_second_failure_needs_a_new_answer(build):
+    p = build
+    task = next(t.entity_id for t in p.tasks("IMPLEMENTATION") if t.state == "LEASED")
+
+    def fail():
+        F.run_task(p, task)
+        p.fire("task", task, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+        return [a.entity_id for a in asks(p, "ESCALATION", "task") if a.state == "REQUESTED"][-1]
+    first = fail()
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL"                  # nobody answered: nothing reopens it
+    p.grant(first)
+    assert p.cp.lapsed_questions.reopen_granted(p.prj) == [task] and p.state("task", task) == "READY"
+    with p.store.read() as u:
+        fired = [e for e in u.events.since(0, project_id=p.prj) if e.transition_id == "T17"]
+    assert [dict(e.envelope["actor"]) for e in fired] == [{"kind": "human", "id": OWNER["id"]}]       # the act of who granted it
+    p.fire("execution_run", p.proj("task", task).data["current_run_id"], "R11", F.RUNTIME)   # the stopped run ended
+    p.tick()
+    assert p.state("task", task) == "LEASED"
+    second = fail()
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL" and second != first               # the old grant is used
+    p.approvals.deny(second, OWNER)
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL"
+
+
+def test_v_rd_01_a_grant_that_ran_out_reopens_nothing_and_is_asked_again(build):
+    p = build
+    task = next(t.entity_id for t in p.tasks("IMPLEMENTATION") if t.state == "LEASED")
+    F.run_task(p, task)
+    p.fire("task", task, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+    ask = asks(p, "ESCALATION", "task")[-1]
+    p.grant(ask.entity_id)
+    p.clock.advance(days=30)
+    assert p.cp.lapsed_questions.reopen_granted(p.prj) == [] and p.state("task", task) == "FAILED_TERMINAL"
+    later(p, minutes=2)
+    assert asks(p, "ESCALATION", "task")[-1].data["renews"] == ask.entity_id
+
+
+# ------------------------------------------------------------------------------------------------------------- V-RD-02
+def refused(p):
+    pending = Conductor(p.cp, p.prj, human=None, clock=p.clock.dt).pending_human()
+    return [(x["question"], x["reason"]) for x in pending if x.get("kind") == "OWNER_DENIED_QUESTION"]
+
+
+def test_v_rd_02_a_no_to_discovery_is_the_owners_pending_item_until_new_content_is_asked_about(p):
+    apr = in_discovery(p)
+    assert refused(p) == []
+    p.approvals.deny(apr, OWNER, notes="wrong product")
+    later(p, days=8)
+    assert refused(p) == [("DISCOVERY", "wrong product")]
+    c = Conductor(p.cp, p.prj, human=None, clock=p.clock.dt)
+    assert c.no_progress_reason(TrialRecord(p.prj)) == "AWAITING_HUMAN"
+    pj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"discovery_report_digest": "sha256:" + "9" * 64}, expected_version=pj.version,
+                      project_id=p.prj, actor=SVC, note="another report")
+    assert refused(p) == []
+
+
+@needs_grader
+def test_v_rd_02_a_no_to_the_renewed_discovery_question_is_listed(evidence, tmp_path, monkeypatch):  # noqa: F811
+    p = F.Platform(InMemoryStateStore(), evidence=evidence)
+    _intake(p, tmp_path, monkeypatch)("a")
+    later(p, days=8)
+    p.approvals.deny(asks(p, "DISCOVERY")[-1].entity_id, OWNER)
+    later(p, days=8)
+    assert refused(p) == [("DISCOVERY", None)] and len(asks(p, "DISCOVERY")) == 2
+
+
+def test_v_rd_02_one_question_that_cannot_be_asked_never_keeps_the_others_from_being_asked(p, monkeypatch):
+    elic = F.to_requirements(p)
+    F.approved_requirement(p, elic)
+    F.run_task(p, elic.entity_id)
+    p.fire("task", elic.entity_id, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+    p.clock.advance(days=8)
+    p.approvals.expire_due()
+    due, real = p.cp.lapsed_questions.due(p.prj), p.cp.approvals.renew
+    assert len(due) >= 2
+
+    def renew(rid):
+        if rid == due[0]:
+            raise Conflict("this one cannot be asked now")
+        return real(rid)
+    monkeypatch.setattr(p.cp.approvals, "renew", renew)
+    with pytest.raises(Conflict, match="this one"):
+        p.cp.lapsed_questions.sweep(p.prj)
+    assert p.cp.lapsed_questions.due(p.prj) == due[:1]
 
 
 # ------------------------------------------------------------------------------------------------------------- SW3-03
@@ -429,3 +529,66 @@ def test_core2_09_a_rerun_that_is_stale_at_once_asks_the_owner_and_an_unknown_en
     (ask,) = [a for a in asks(s.p, "ESCALATION") if a.state == "REQUESTED"]             # asked once, no loop of runs
     never_current.basis = lambda view, pid: None
     assert s.rounds(2) == ["SYSTEM_STALE_WAITING"] * 2
+
+
+# ------------------------------------------------------------------ SW3-05: a constraint whose rewrite changed its meaning
+def _escalated_constraint(p):
+    """The agent states the request's limit as a constraint (refused, CR-0023), and its one rewrite says 200."""
+    p.c = proposal_committers(p.req)
+    elic = F.to_requirements(p).entity_id
+    cid = CR.refuse(p, elic)
+    body = CR.draft_body(title="Rate limit", statement="Clients are rate limited.", acceptance_criteria=[CR.rate(200)],
+                         source_refs=CR.cite(cid))
+    with pytest.raises(ValidationError, match="escalated to the owner"):
+        p.c["requirement.draft"](CR.ctx(p, elic, "requirement.draft", body, key="d1"))
+    other = p.req.draft({**thaw(p.proj("task", elic).data), "id": elic}, CR.draft_body(), idempotency_key="other")
+    return elic, cid, body, other
+
+
+def _submit(p, rid):
+    return p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key=f"s-{rid}")
+
+
+def test_sw3_05_the_owner_drops_an_escalated_constraint_and_the_specification_waits_for_it(p):
+    _, cid, body, other = _escalated_constraint(p)
+    with pytest.raises(ValidationError, match="waits for the owner's decision"):
+        _submit(p, other)
+    assert later(p, seconds=60) == ["ESCALATION"] and later(p, seconds=60) == ["ESCALATION"]       # asked once, shown
+    assert len(asks(p, "ESCALATION", "persistent_wait")) == 1
+    assert later(p, days=8) == ["DISCOVERY", "ESCALATION"]                   # nobody answered: asked again, same question
+    first, second = asks(p, "ESCALATION", "persistent_wait")
+    assert first.state == "EXPIRED" and not p.proj("project", p.prj).data.get("on_hold")
+    p.grant(second.entity_id)
+    assert "ESCALATION" not in later(p, seconds=60) and CR.state(p, cid)["status"] == "DROPPED"
+    (dec,) = CR.state(p, cid)["decisions"]
+    assert dec["approval"] == second.entity_id and dec["by"]["id"] == OWNER["id"]
+    assert _submit(p, other) == "PROPOSED"
+    with pytest.raises(ValidationError, match="dropped by the owner"):
+        p.c["requirement.draft"](CR.ctx(p, p.tasks("ELICITATION")[0].entity_id,
+                                        "requirement.draft", body, key="d3"))
+
+
+def test_sw3_05_the_owner_keeps_the_constraint_one_more_rewrite_and_a_second_failure_asks_again(p, monkeypatch):
+    elic, cid, body, other = _escalated_constraint(p)
+    later(p, seconds=60)
+    (a,) = asks(p, "ESCALATION", "persistent_wait")
+    p.approvals.deny(a.entity_id, OWNER)
+    assert later(p, seconds=60) == [] and CR.state(p, cid)["status"] == "REFUSED"
+    assert p.cp.waits.denied(p.prj) == []                                    # the decision was used: nothing is left open
+    with pytest.raises(ValidationError, match="waits for its rewrite"):
+        _submit(p, other)
+    assert not any("refused constraint" in x for x in p.cp.design_stage.step(p.prj))   # the author's task still runs
+    monkeypatch.setattr(DSM.DesignStageController, "_live_task", staticmethod(lambda view, pid, kind: False))    # it ended
+    assert [x for x in p.cp.design_stage.step(p.prj) if cid in x], "one ELICITATION rework for the constraint"
+    (t,) = [t for t in p.tasks("ELICITATION") if t.entity_id != elic]
+    assert t.data["reason"][0]["type"] == "CONSTRAINT_SENT_BACK"
+    assert not [x for x in p.cp.design_stage.step(p.prj) if cid in x]        # once
+    with pytest.raises(ValidationError, match="escalated to the owner"):     # wrong again: the owner decides again
+        p.c["requirement.draft"](CR.ctx(p, elic, "requirement.draft", body, key="d4"))
+    assert later(p, seconds=60) == ["ESCALATION"]
+    b = asks(p, "ESCALATION", "persistent_wait")[-1]
+    p.approvals.deny(b.entity_id, OWNER)
+    later(p, seconds=60)
+    good = dict(body, acceptance_criteria=[CR.rate(100)])
+    out = p.c["requirement.draft"](CR.ctx(p, elic, "requirement.draft", good, key="d5"))
+    assert CR.state(p, cid)["rewritten_as"] == out["id"] and p.req.spec_held(p.prj) == []

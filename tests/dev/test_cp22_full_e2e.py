@@ -115,7 +115,7 @@ def test_fe2e03_a_task_failed_at_the_lease_expiry_limit_is_an_infrastructure_fai
         p.tick()
         run_task(p, impl)
         p.clock.at += timedelta(seconds=p.cp.lease_ttl + 1)
-        assert p.cp.leases.reap(p.prj) == [impl]
+        assert impl in p.cp.leases.reap(p.prj)
         if n < EXPIRY_LIMIT:
             assert p.proj("task", impl).data.get("last_failure_class") is None     # a restart is not a failure
             p.clock.at += timedelta(hours=1)
@@ -126,7 +126,10 @@ def test_fe2e03_a_task_failed_at_the_lease_expiry_limit_is_an_infrastructure_fai
     c = _conductor_of(p)
     assert c.no_progress_reason(TrialRecord(p.prj)) == "INFRASTRUCTURE_FAILURE"
     # the escalation T10 opened is bound to the task as failed (its binding includes the recorded class): current
-    assert [x.get("kind") for x in c.pending_human()] == ["ESCALATION"]
+    # (SW3-06: the setup's never started tasks reach the same limit and have an escalation of their own)
+    with p.store.read() as u:
+        subjects = [u.projections.get("approval", x["approval"]).data["subject"]["id"] for x in c.pending_human()]
+    assert {x.get("kind") for x in c.pending_human()} == {"ESCALATION"} and subjects.count(impl) == 1
 
 
 @pytest.mark.parametrize("store", ["memory"], indirect=True)

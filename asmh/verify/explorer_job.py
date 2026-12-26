@@ -48,6 +48,7 @@ from asmh.verify.jcs_values import encode
 from asmh.verify.journeys import (EXPLORE_MAX_ACTIONS, Explorer, ShadowModel, effect_of,
                                   route_defect, synth, values_kept)
 from asmh.verify.oracles import PUBLIC_OPS
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists
 
 PROFILE = "product_explorer"
 GENESIS = "sha256:" + "0" * 64
@@ -248,6 +249,24 @@ class _Index:
         """A delete the product did not refuse: from here on a record may be gone for a good reason (its own, or a cascade)."""
         return self.write_entity(e)[1] == "delete" and not _code(e["observation"]) >= 400
 
+    def changed(self, e: Mapping) -> str | None:
+        """The id of the record an accepted write changed (it neither made nor removed it)."""
+        rid = (e["action"].get("body") or {}).get("id")
+        return str(rid) if self.write_entity(e)[1] in ("merge", "upsert") and rid is not None and 200 <= _code(e["observation"]) < 300 else None
+
+    def showed(self) -> ShownSoFar:
+        """What every view showed until the end of the log, and whether the record had been changed by then."""
+        out = ShownSoFar()
+        for e in self.log:
+            if (rid := self.changed(e)) is not None:
+                out.change(self.write_entity(e)[0], rid)
+            if (made := self.made(e)) is not None:
+                out.make(*made)
+            ent, view, ids = self.read_view(e)
+            if view:
+                out.show(ent, view, ids)
+        return out
+
     def write_entity(self, e: Mapping) -> tuple[str | None, str | None]:
         """(entity, effect) of a write action, or (None, None)."""
         a = e["action"]
@@ -443,9 +462,19 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
         known: dict[str, set] = {}                             # every record any view showed
         listed: dict[str, dict] = {}                           # entity -> view -> how many records it showed last
         last: dict[str, tuple] = {}
+        narrow, views, end = narrowed_lists(ix.api.values()), ShownSoFar(), ix.showed()
+
+        def odd(ent: str, view: str, missing: set) -> set:
+            """The records whose absence from the view nothing explains (V-RE-02, asmh.verify.partial_views)."""
+            return set() if view in narrow else {r for r in missing if not views.left(ent, view, r)
+                                                      and not end.explains(ent, view, r, views.changed(ent, r))}
         single: dict[str, dict] = {}                           # entity -> record its own read operation showed since the last write -> entry
         for e in log:
             ent, eff = ix.write_entity(e)
+            if (rid := ix.changed(e)) is not None:
+                views.change(ent, rid)
+            if (made := ix.made(e)) is not None:
+                views.make(*made)
             if ent and _ack_id(e["observation"]):
                 acked.setdefault(ent, set()).add(_ack_id(e["observation"]))
             if ent or e["action"].get("op") in ("restart", "start"):
@@ -458,19 +487,24 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                 one, rid = (ix.api.get(a.get("name")) or {}).get("entity"), str((a.get("body") or {}).get("id"))
                 if cls == "VIEW_MISMATCH" and a.get("op") == "api" and one and ix.holds(e, one, rid):
                     single.setdefault(one, {})[rid] = e["i"]
-                    if one in last and rid not in last[one][2] and ix.whole(last[one][1], len(last[one][2])):
+                    if one in last and odd(one, last[one][1], {rid} - last[one][2]) and ix.whole(last[one][1], len(last[one][2])):
                         return [last[one][0], e["i"]]
                 continue
-            if cls == "VIEW_MISMATCH" and (gone := sorted(set(single.get(qe, ())) - ids)) and ix.whole(qv, len(ids)):
+            if cls == "VIEW_MISMATCH" and (gone := sorted(odd(qe, qv, set(single.get(qe, ())) - ids))) and ix.whole(qv, len(ids)):
                 return [single[qe][gone[0]], e["i"]]
-            new, before = ids - known.setdefault(qe, set()) - acked.get(qe, set()), listed.setdefault(qe, {})
+            if qv == "db":                                     # older records a list of some records did not show
+                ids_new = {r for r in ids if not (end.old(qe, r) and any(end.explains(qe, v, r, views.changed(qe, r)) for v in listed.get(qe, ())))}
+            else:
+                ids_new = ids
+            new, before = ids_new - known.setdefault(qe, set()) - acked.get(qe, set()), listed.setdefault(qe, {})
             # an older record that moves into a page is not unexpected: some view must have shown everything before
             if cls == "UNEXPECTED_STATE" and new and any(ix.whole(v, n) for v, n in before.items()):
                 return [e["i"]]
             if cls == "VIEW_MISMATCH" and qe in last and last[qe][1] != qv:
                 pi, pv, seen = last[qe]
-                if (seen - ids and ix.whole(qv, len(ids))) or (ids - seen and ix.whole(pv, len(seen))):
+                if (odd(qe, qv, seen - ids) and ix.whole(qv, len(ids))) or (odd(qe, pv, ids - seen) and ix.whole(pv, len(seen))):
                     return [pi, e["i"]]
+            views.show(qe, qv, ids)
             known[qe] |= ids
             before[qv] = len(ids)
             last[qe] = (e["i"], qv, ids)

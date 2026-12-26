@@ -400,3 +400,29 @@ def test_a_suite_with_its_own_environment_is_current_only_there():
     assert "test_suite" in stale_reasons(pv, dataclasses.replace(cur, suites=CURRENT.suites))
     # no environment in force at all: STALE (fail closed)
     assert stale_reasons(record(), dataclasses.replace(cur, environment_digest=None)) == ["environment"]
+
+
+def test_a_remembered_verification_still_refuses_a_changed_record_and_a_revoked_key(producer, signer, monkeypatch):
+    """The trace graph and the gates read the same signed records in every round, so a verifier remembers what verified. It trusts
+    only the envelope's bytes and the key register read for this call: a change of either is verified again in full."""
+    from asmh.security.api import LiveKeyRegister
+    published = [dict(r) for r in signer.public_keys()]
+    v = EvidenceVerifier(TRUST, LiveKeyRegister(lambda: published))
+    env = producer.produce(record())
+    full, ran = v._verify_evidence, []
+    monkeypatch.setattr(v, "_verify_evidence", lambda *a: (ran.append(1), full(*a))[1])
+    first = v.verify_evidence(env)
+    first.record["result"]["outcome"] = "changed by a caller"
+    again = v.verify_evidence(copy.deepcopy(env))
+    assert len(ran) == 1 and again.record["result"]["outcome"] == "PASS" and again.signer_identity == first.signer_identity
+    bad = copy.deepcopy(env)
+    sig = bad["signatures"][0]["sig"]
+    bad["signatures"][0]["sig"] = ("A" if sig[0] != "A" else "B") + sig[1:]
+    for _ in range(2):                                  # a refusal is never remembered
+        with pytest.raises(EvidenceRejected):
+            v.verify_evidence(bad)
+    assert len(ran) == 3
+    for r in published:
+        r["status"] = "REVOKED"
+    with pytest.raises(EvidenceRejected):
+        v.verify_evidence(env)

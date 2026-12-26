@@ -48,7 +48,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.arch.api import current_design_record, design_record_digest
+from asmh.arch.api import current_design_record, design_record_digest, manual_design_reviewed
 import hashlib
 
 from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
@@ -60,6 +60,7 @@ from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 
 REVIEW_SUBJECT = "protected_test"
 REVIEW_EXPIRES_S = 7 * 86400
+UNREVIEWED = "the current design record has no granted REVIEW yet: its protected tests wait for it"
 
 
 def review_binds(item: Mapping) -> dict:
@@ -223,28 +224,30 @@ def criterion_requirement(criterion: str) -> str:
     return str(criterion).split(".", 1)[0]
 
 
-# CP19-02: a test that only asserts HTTP 200 also passes against the controller's null candidates, so it is refused as vacuous
-_BARE_ANSWER = ("; if the criterion states no more than a success status, also request something the product must not answer "
-                "that way (a path it does not serve) and assert that it does not, or the test is refused as vacuous")
+# CP19-02: a test that a server with one same answer for every request passes is refused as vacuous. An order for one criterion
+# (E2E-04) can be about nothing but a status: HTTP 200, or the 404 of a path the product does not have
+_BARE_ANSWER = ("; if the criterion states no more than a success status, the test also requests something the product must not answer "
+                "that way (a path it does not serve) and asserts that it does not; if it states only an error answer, the test also makes "
+                "a request the product serves and asserts its success; without that the test is refused as vacuous")
 
 
-def served_criteria(view: Any, project_id: str, comp: Mapping) -> dict[str, list[str]]:
+def served_criteria(view: Any, project_id: str, comp: Mapping, *, phase: int) -> dict[str, list[str]]:
     """Per tier-2 obligation of the design, the criteria a protected test must exercise: all it covers but the CLI-only
     ones (the product journey's, CR-0018) and those of requirements that are not APPROVED (no evidence is ever signed
     for them)."""
     approved = {p.entity_id for p in view.projections("requirement") if p.data.get("project_id") == project_id
                 and p.state == "APPROVED" and not p.data.get("stale")}
-    cli_only = cli_only_criteria(comp.get("interfaces"))
+    cli_only = cli_only_criteria(comp.get("interfaces"), phase=phase)
     return {o["id"]: [c for c in o.get("criteria") or () if c not in cli_only and criterion_requirement(c) in approved]
             for o in comp.get("test_obligations") or () if o.get("tier") == 2}
 
 
-def suite_status(view: Any, project_id: str, comp: Mapping, store: Any, obligation_ids: Any, *, purpose: str) -> dict[str, str]:
+def suite_status(view: Any, project_id: str, comp: Mapping, store: Any, obligation_ids: Any, *, purpose: str, phase: int) -> dict[str, str]:
     """E2E-04: ``obligation_status`` of the named obligations, READY only when every criterion they serve is exercised by a
     usable test of the current design's obligations too; else the worst of those criteria (AWAITING_TEST_REVIEW only
     when each lacks nothing but its review, else MISSING)."""
     out = store.obligation_status(CONTROLLER, purpose=purpose, obligation_ids=obligation_ids)
-    served = served_criteria(view, project_id, comp)
+    served = served_criteria(view, project_id, comp, phase=phase)
     have = store.criterion_status(CONTROLLER, purpose=purpose, obligation_ids=sorted(served)) if out else {}
     for o, st in out.items():
         left = {have.get(c, "MISSING") for c in served.get(o, ())} - {"READY"}
@@ -324,7 +327,7 @@ class ProtectedTestJobs:
         waiting for its first test waits too (that test may be filed under it)."""
         from asmh.verify.product_loop import criteria_texts
         from asmh.verify.test_analysis import operation_names
-        served = served_criteria(view, project_id, comp)
+        served = served_criteria(view, project_id, comp, phase=self.engine.deployed_phase)
         waiting = {c for o in tier2 for c in served.get(o["id"], ()) if status.get(o["id"]) != "READY"}
         crits = [c for c in dict.fromkeys(c for o in tier2 for c in served.get(o["id"], ())) if c not in waiting]
         if not crits:
@@ -360,6 +363,8 @@ class ProtectedTestJobs:
         jobs = {k: t for k, t in jobs.items() if k in current}
         if not tier2:
             return out
+        if not self._design_reviewed(project_id):              # CORE2-07: no paid author run for a design nobody accepted
+            return out + [{"action": "WAITING", "design": rec.entity_id, "reason": UNREVIEWED}]
         store = self.protected_store_of(project_id)
         if store is None:
             return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
@@ -465,7 +470,7 @@ class ProtectedTestJobs:
             aps = [(p.entity_id, p.state, thaw(p.data)) for p in ReadView(u).projections("approval")
                    if p.data.get("project_id") == project_id and p.data.get("kind") == "TEST_REVIEW"
                    and (p.data.get("subject") or {}).get("type") == REVIEW_SUBJECT]
-        out, denied = [], []
+        out, denied, reviewed = [], [], self._design_reviewed(project_id)
         for it in items:
             h = it["handle"]
             mine = [(rid, st, d) for rid, st, d in aps if (d.get("subject") or {}).get("id") == h
@@ -492,6 +497,8 @@ class ProtectedTestJobs:
                 continue
             elif self.approvals is None:
                 out.append({"handle": h, "action": "WAITING", "reason": "no approval service composed to request a review"})
+            elif not reviewed:
+                out.append({"handle": h, "action": "WAITING", "reason": UNREVIEWED})
             else:
                 rid = _request_review(self.approvals, project_id, it, CONTROLLER, self.review_role, attempt=len(mine))
                 out.append({"handle": h, "approval": rid, "action": "REQUESTED_NEW"})
@@ -511,6 +518,9 @@ class ProtectedTestJobs:
         # (or the design no longer asks for one), the denial is answered: no rework, no spent bound, no escalation
         wanted = self._unexercised(project_id, store) if any(o[1] for o in latest) else set()
         for it, rid in denied:
+            if not reviewed:                                    # CORE2-07: a rework would write the test of this design
+                out.append({"handle": it["handle"], "approval": rid, "action": "DENIED", "reason": UNREVIEWED})
+                continue
             o = slot[it["handle"]]
             if o[1] is not None and o[1] not in wanted:
                 out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
@@ -528,7 +538,7 @@ class ProtectedTestJobs:
         with self.engine.store.read() as u:
             view = ReadView(u)
             comp, _ = _compilation(current_design_record(view, project_id))
-            served = {} if comp is None else served_criteria(view, project_id, comp)
+            served = {} if comp is None else served_criteria(view, project_id, comp, phase=self.engine.deployed_phase)
         have = store.criterion_status(CONTROLLER, purpose=PURPOSE, obligation_ids=sorted(served))
         return {c for cs in served.values() for c in cs if have.get(c) != "READY"}
 
@@ -546,6 +556,13 @@ class ProtectedTestJobs:
         if ob is not None and item.get("criterion") is None:
             rec["criterion"] = next(iter(ob.get("criteria") or ()), None)
         return LAUNCH.launch_problems(rec, ob, comp.get("configuration"))
+
+    def _design_reviewed(self, project_id: str) -> bool:
+        """CORE2-07: tests are written, reviewed and reworked for a design its reviewer accepted. The review binds the
+        current record's digest (arch: manual_design_reviewed), so a replaced design waits for its own review. Its age does
+        not matter here: a review that passed its date after the build began must not stop the repair of a test."""
+        with self.engine.store.read() as u:
+            return manual_design_reviewed(ReadView(u), project_id)
 
     # ------------------------------------------------------------------ bounded rework (CR-0016 revision 2)
     def _after_denial(self, project_id: str, item: Mapping, approval_id: str, *, newer_pending: bool = False,
@@ -755,7 +772,7 @@ class ProtectedTestJobs:
                      f"current design compilation")
         if obligation.get("criterion"):
             objective += (": the obligation's other test exercises another criterion; this one exercises exactly this "
-                          "criterion" + _BARE_ANSWER + self._sibling_rules(project_id, oid))
+                          "criterion")
         if rework is not None and rework.get("dispute"):
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): the protected test of obligation {oid} "
                          f"failed on distinct candidates of the build task and is disputed as possibly not satisfiable "
@@ -769,7 +786,10 @@ class ProtectedTestJobs:
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): a reviewer DENIED the protected test of "
                          f"obligation {oid}; author a new test that resolves the denial (CR-0016)")
         if rework is not None and obligation.get("criterion"):
-            objective += f". It exercises criterion {obligation['criterion']}" + _BARE_ANSWER + self._sibling_rules(project_id, oid)
+            objective += f". It exercises criterion {obligation['criterion']}"
+        objective += _BARE_ANSWER
+        if obligation.get("criterion"):
+            objective += self._sibling_rules(project_id, oid)
         task = order_verification_job(
             ordered_by=CONTROLLER, task_id=tid or rework_task_id(rework["record"]), project_id=project_id,
             assurance_type="TEST_AUTHORING",

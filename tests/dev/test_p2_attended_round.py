@@ -91,6 +91,9 @@ def _why(report: dict) -> str:
 def _attended(tmp_path, monkeypatch, seen: list, **drill) -> tuple[dict, list, Path, Path]:
     """One generation that waits for its owner, who answers every round the moment it is asked."""
     root, cred, register = P.people(tmp_path)
+    if out := os.environ.get("ASMH_DRILL_PROTOCOL_REVIEW"):      # signed before the run, as the owner does for a paid one
+        assert O.CLI.main(["protocol-review", "--credential-file", str(cred), "--decision", "APPROVED", "--decision-ref", "test", "--scope", P.BASE,
+                           "--out", out], confirm=_person("", [])[1]) == 0
     state, reviews, rounds, err = root / "s", root / "reviews" / "run-1", [], []
     monkeypatch.setenv("ASMH_DRILL_HUMAN_WAIT_S", "900")
     over = threading.Event()
@@ -134,9 +137,17 @@ def test_one_generation_waits_for_every_signature_and_ends_done(tmp_path, monkey
         request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
         monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(_data_protection(short)))
         monkeypatch.setenv("TMPDIR", str(short / "enc" / "tmp"))            # the driver sweeps it: never this machine's /tmp
+    if as_paid:
+        monkeypatch.setenv("ASMH_DATA_ADMISSION", "owner")         # a paid run takes no other (owner decision 21)
+        monkeypatch.setenv("ASMH_DRILL_PROTOCOL_REVIEW", str(tmp_path / "protocol-review.json"))
     # real containers take real seconds: the plane's clock moves with the 2 s poll, or every lease would lapse
     g, rounds, *_ = _attended(tmp_path, monkeypatch, [], pi=as_paid, advance_s=2 if as_paid else 31)
     kinds = [x.split("/")[0] for r in rounds for x in r]
+    keys = [g["report"][k]["key"].split()[0] for k in ("data_admission", "protocol_review")]
+    if as_paid:                                       # the owner's own signatures: the first round is the data admission
+        assert kinds.pop(0) == O.ADMISSION and keys == ["GOVERNANCE"] * 2, (rounds, keys)
+    else:                                             # a labelled free development run
+        assert O.ADMISSION not in kinds and keys == ["SYNTHETIC"] * 2, (rounds, keys)
     # the first review failed three requirements: the agents rewrote them and the new set was asked about once more
     assert kinds.count("stakeholder-map") == 1 and kinds.count("requirement-review") == 2, rounds
     # two tier 1 tests and the design mapping; the source of the task's candidate and of the whole product's
@@ -251,4 +262,4 @@ def test_the_attended_trial_changes_only_how_long_it_waits():
     assert {k: v for k, v in A.CONDUCTOR_OPTS.items() if k in K.CONDUCTOR_OPTS} == K.CONDUCTOR_OPTS
     assert set(A.CONDUCTOR_OPTS) - set(K.CONDUCTOR_OPTS) == {"human_wait_s", "wall_limit_s", "poll_s"}
     assert A.WALL_S / A.POLL_S < K.TRIAL_ROUNDS                # waiting alone never uses the trial's rounds up
-    assert A.WALL_S < 170 * 60                                 # the job's own limit is 180 minutes, its free steps included
+    assert K.DATA_ADMISSION_WAIT_S + A.WALL_S < 170 * 60                                 # the job's own limit is 180 minutes, its free steps included

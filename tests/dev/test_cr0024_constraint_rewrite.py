@@ -160,14 +160,15 @@ def test_a_number_is_an_error_only_where_it_is_an_http_status(then, polarity):
 def test_a_bare_status_after_a_request_is_an_error():
     assert criterion_facets({"given": "x", "when": "GET /add?a=x", "then": "the client sees 400"})["polarity"] == ["ERROR", "REFUSAL"]
     assert criterion_facets("POST /orders with an empty name gives 422")["polarity"] == ["ERROR", "REFUSAL"]
+    assert criterion_facets({"given": "x", "when": "the command adds 200 and 222", "then": "it gives 422"})["polarity"] == []
 
 
 @pytest.mark.parametrize("then,values,polarity", [
     ("the response status is 200, not 401 or 403", ["200"], []), ("HTTP 200 (not 401/403)", ["200"], []),
     ("the answer is 200, never a 500", ["200"], []),
-    ("the status is not 401", ["401"], ["ERROR", "REFUSAL", "NEGATED"]), ("the status is 404, not 200", ["404", "200"], ["ERROR", "REFUSAL", "NEGATED"])])
+    ("the status is not 401", ["401"], ["NEGATED"]), ("the status is 404, not 200", ["404", "200"], ["ERROR", "REFUSAL", "NEGATED"])])
 def test_a_status_the_then_only_excludes_is_no_refusal_to_observe(then, values, polarity):
     """Paid run 51946599942 wrote "is 200, not 401 or 403" for "no authentication": read as a refusal, so a right test (it asserts
-    200) was denied for want of a negative case. A Then that names no other status keeps its reading."""
+    200) was denied for want of a negative case. "not 401" alone asks for no refusal: the test compares the status with 401."""
     f = criterion_facets({"given": "x", "when": "a client sends GET /health", "then": then})
     assert (f["then_values"], f["polarity"]) == (values, polarity)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import subprocess
 import tarfile
 from pathlib import Path
@@ -120,6 +121,13 @@ def read_blobs(repo: Path | str, oids: Iterable[str], *, timeout: float = 120) -
     return contents
 
 
+def shown_path(path: str) -> str:
+    """V-RD-04: a file name as text every record, digest and message can hold. Git and Linux allow names that are not
+    UTF-8 (Python shows their bytes as lone surrogates, which no record can store): such a byte is written ``\\xNN``, as
+    asmh.sched.integration.githost writes it. Any other name is returned unchanged."""
+    return os.fsencode(path).decode("utf-8", "backslashreplace")
+
+
 def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[bytes, str, list[str]]:
     """(tar bytes, tree id, paths) of the tree of ``rev`` (a commit or tree id) in ``repo``: every tracked file with
     the exact bytes and mode of its blob, every symlink as a link, every submodule as an empty directory. No
@@ -127,7 +135,6 @@ def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[b
     repo = Path(repo)
     tree = _git(repo, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{tree}}",
                 timeout=timeout).decode().strip()
-    algo = _algo(tree)
     listing: list[tuple[bytes, str, str]] = []
     for rec in _git(repo, "ls-tree", "-r", "-z", "--full-tree", tree, timeout=timeout).split(b"\0"):
         if not rec:
@@ -208,4 +215,4 @@ def tar_tree_id(data: bytes, like: str) -> tuple[str, list[str]]:
     return tree_id_of(entries, like), [p.decode("utf-8", "surrogateescape") for p, _m, _o in entries]
 
 
-__all__ = ["GITLINK_PAX", "extract_tree", "tar_tree_id", "tree_archive", "tree_id_of"]
+__all__ = ["GITLINK_PAX", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]

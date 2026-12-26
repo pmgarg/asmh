@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import workdirs
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import microvm as MV
 from asmh.verify.guest import product_agent as GA
 from asmh.verify.service import ExecutorUnavailable
@@ -85,7 +85,7 @@ class _Session:
     _env: Mapping[str, str] = _ENV
 
     def docker(self, *args: str, timeout: int = 120, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-        """``docker args``. Too much output ends it (:class:`asmh.verify.bounded.Flooded`, a non-zero exit code); ``TimeoutExpired`` means
+        """``docker args``. Too much output ends it (:class:`asmh.core.bounded.Flooded`, a non-zero exit code); ``TimeoutExpired`` means
         that the engine still answers and the command did not end. A container that ``run`` waited for ends with it."""
         name = None
         if args[0] == "run" and args[1] != "-d":

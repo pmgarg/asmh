@@ -599,6 +599,14 @@ def review_compiled_design(p, rid):
                 and a.data["subject"]["id"] == rid:
             p.grant(a.entity_id, REVIEWER)
     p.cp.design_stage.step(p.prj)
+def review_design(p, rec):
+    """A reviewer GRANTS the REVIEW bound to this design record's digest."""
+    apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                              "target": f"artifact/{rec.entity_id}"},
+                              binds={"artifact_digests": [design_record_digest(rec.data)]},
+                              subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
+    p.grant(apr, REVIEWER)
+    return apr
 
 
 def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
@@ -611,10 +619,7 @@ def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, vers
     rec = p.eng.put_record("design_compilation", rid, {"project_id": p.prj, "content": content}, project_id=p.prj,
                            actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=version)
     if review:
-        apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
-                                  "target": f"artifact/{rid}"}, binds={"artifact_digests": [design_record_digest(rec.data)]},
-                                  subject=("artifact", rid), requested_by=SVC, required_role="reviewer")
-        p.grant(apr, REVIEWER)
+        review_design(p, rec)
     DS.register_arch_checks(p.eng, p.prj, idempotency_key=new_id("evt"))
     protected_tests(p, content)
     return rid
@@ -803,7 +808,7 @@ def test_lease_fencing_refuses_the_old_holder_after_expiry_and_release(store):
     p.clock.advance(seconds=301)
     with pytest.raises(Conflict, match="expired"):
         p.leases.lease_live(impl, tok)                                          # authority ends at expiry
-    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    assert impl in p.leases.reap() and p.state("task", impl) == "READY"
     p.tick()
     t = p.proj("task", impl)
     new_tok, run = lease_of(t.data).token, t.data["current_run_id"]
@@ -1482,11 +1487,12 @@ def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(stor
     run_task(p, impl)
     run = p.proj("task", impl).data["current_run_id"]
     p.clock.advance(seconds=p.cp.lease_ttl + 1)
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
-    (row,) = _outbox(p, "credentials.revoke")
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
+    # the tasks nobody launched here reach their lease's end too, and their runs are revoked beside this one (SW3-06)
+    (row,) = [r for r in _outbox(p, "credentials.revoke") if run in str(r.args)]
     p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
     p.cp.dispatcher.drain()
-    (row,) = _outbox(p, "credentials.revoke")
+    (row,) = [r for r in _outbox(p, "credentials.revoke") if run in str(r.args)]
     assert row.state == "DONE"
     rec = p.proj("record:credential_revocation", run)
     assert rec.data["run_id"] == run and rec.data["reason"] == "execution_run.R14"
@@ -1494,7 +1500,7 @@ def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(stor
         broker.inject(run_id=run, project_id=p.prj, role="builder", handle="cred:any", host="example.com", port=443)
     p.cp._credentials.revoke(run, reason="again")                               # redelivery: idempotent
     with p.store.read() as u:
-        assert len(u.projections.list("record:credential_revocation")) == 1
+        assert sum(r.data["run_id"] == run for r in u.projections.list("record:credential_revocation")) == 1
 
 
 def test_credentials_of_a_run_with_a_live_lease_are_not_revoked(store):
@@ -2252,9 +2258,10 @@ def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_p
     plan = sandbox_plan(p.eng, run)
     assert plan["status"] == "ACTIVE" and plan["profile"] == "builder" and backend.created == [run]
     assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}  # AT-FR-CP-03: POSITIVE builder-sandbox-gets-only-its-profiles-stores-and-the-proxy-network
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     p.cp.dispatcher.drain()
-    assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
+    assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed].count(run) == 1
+    assert backend.created == [run]                 # the runs nobody started had no sandbox (SW3-06: their leases end as well)
 
 
 def test_a_sandbox_that_would_mount_a_control_plane_state_dir_is_never_created(store, tmp_path):
@@ -2634,7 +2641,7 @@ def test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_
     with pytest.raises(PreconditionFailed, match=r"guards of \['T06'\] fail"):     # lease_token_current
         p.fire("execution_run", run, "R12", RUNTIME, token=tok)
     assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
-    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    assert impl in p.leases.reap() and p.state("task", impl) == "READY"
     p.tick()
     new_tok = lease_of(p.proj("task", impl).data).token
     assert new_tok > tok
@@ -3148,14 +3155,19 @@ TASK_KINDS = ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING", "DESIGN", "IMP
               "VERIFICATION_JOB")        # K5 common taskKind
 
 
+TRIAL_EFFORT = "high"       # RUN-04: said in every request of a paid run, never left to the provider's default of the day
+
+
 def trial_routing(profiles, model_doc, profile_ref, prices) -> dict:
     """The routing port a trial binds (S1.6.5, FR-MR-01): one pinned entry per K5 task kind naming the trial's model
     and its profile from the C05.2 store under its digest, the providers allowed per data class, and the gateway's
     served models. The accepted table is this one, so routing_gate records it for the project and refuses any later
     change that comes without an evaluation report (FR-MR-03)."""
+    reasoning = (profiles(profile_ref) or {}).get("reasoning") or {}
+    effort = {"effort": TRIAL_EFFORT} if TRIAL_EFFORT in (reasoning.get("levels") or ()) else {}
     pin = {"provider": model_doc["provider"], "model_id": model_doc["model_id"],
            "model_version": model_doc["model_version"],
-           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": {}}
+           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": effort}
     classes = ("SOURCE_CODE", "SPEC", "PROJECT_MEMORY", "TEST_DATA")
     table = {"entries": {k: dict(pin) for k in TASK_KINDS},
              "data_class_providers": {c: [model_doc["provider"]] for c in classes},
@@ -3498,7 +3510,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, plane_kw=None, extra_workers=None,
-          before_first_call=None, qa_review=None):
+          before_first_call=None, qa_review=None, project_owners=None, protocol_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3544,6 +3556,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `qa_review` (independent review CP33-IR04; asmh.evals.qa_review.QaManifestChannel): the person's QA channel instead of the
     `dev_qa` stand-in: the project waits (a declared human dependency) until the runtime manifest a QA key of the channel's
     register signed is registered; no stand-in writes, attests or registers one.
+    `project_owners` (review finding SW4-07): the human owners of the new project, whose own signed data admission the driver
+    takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request.
+    `protocol_review` (owner decision EV2-09): (protocol, verified ProtocolReview): the evaluation protocol as packaged with the owner's
+    own signed review of it (tests/dev/owner_protocol.py), instead of the review a synthetic key signs. No synthetic QA pre-attestation is
+    bound into it, so the QA of such a trial is `dev_qa` or `qa_review`, never the operator's pre-attested registration.
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
@@ -3564,9 +3581,14 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     agents' own criteria cannot match the slice's fixed reference criterion)."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
-    template, digests = slice_preattestation()
-    proto, review = _eval_protocol(digests)
-    pre = signed_preattestation(template, protocol_digest(proto))
+    if protocol_review is not None:
+        if merges and not dev_qa and qa_review is None:
+            raise ValueError("an owner-signed protocol carries no pre-attested QA manifest: give dev_qa or qa_review")
+        (proto, review), template, pre = protocol_review, None, None
+    else:
+        template, digests = slice_preattestation()
+        proto, review = _eval_protocol(digests)
+        pre = signed_preattestation(template, protocol_digest(proto))
     rule = RuleCheck(proto, review)
     if policy_bundle is not None:
         if policy_registry is not None:
@@ -3632,7 +3654,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.registration = registration
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
     if not resume:
-        _new_trial_project(p, proto, runtime)
+        _new_trial_project(p, proto, runtime, owners=project_owners)
     else:       # the admission the first process signed as the trial's synthetic owner is re-verified at every use
         trust_synthetic_owner(p.cp, OWNER["id"])
         REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
@@ -3804,7 +3826,7 @@ def _cli_journey_criteria(manifest) -> set:
     return out
 
 
-def _new_trial_project(p, proto, runtime):
+def _new_trial_project(p, proto, runtime, owners=None):
     """The trial's project with its ACCEPTED request (TRIAL_REQUEST, bound by K5 request_ref), then P01."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
@@ -3818,11 +3840,13 @@ def _new_trial_project(p, proto, runtime):
                        **({"profile_ids": list(TRIAL_PROFILES)} if TRIAL_PROFILES is not None else {}),
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
+                       **({"owners": [{"kind": "human", "id": o} for o in owners]} if owners else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}}))
     # checkpoint 27 CP26-02 (CR-0025): the trial product is the synthetic TRIAL_REQUEST fixture, admitted by its owner
-    admit_synthetic(p.cp, p.prj, by=OWNER)
+    if owners is None:
+        admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by
@@ -3857,7 +3881,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                                     dict(resume["agents"]["outputs"]),
                                                                     dict(resume["agents"]["results"]))
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
-                            qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
+                            qa_manifests={"SLICE-1": (template, pre)} if pre else {}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2: the human REQUIREMENT_REVIEW of a SCRIPTED trial is decided by the DEVELOPMENT stand-in
@@ -4238,7 +4262,7 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     lim = lambda: p.proj(f"record:{LIMITS_RECORD}", p.prj).data            # noqa: E731
     before = int(lim()["rounds"])
 
-    class Crash(Exception):
+    class Crash(BaseException):
         pass
 
     c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
@@ -4358,7 +4382,7 @@ def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_ou
     q, c, holds, commit_event = _completed_trial(store)
     lim = lambda: thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)      # noqa: E731
 
-    class Crash(Exception):
+    class Crash(BaseException):
         pass
     real_save = c._save
 

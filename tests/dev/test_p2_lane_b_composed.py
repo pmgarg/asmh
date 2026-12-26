@@ -119,11 +119,12 @@ class Flow:
             o["contract"].update(contract or {})
         self.comp, self.iface = comp, comp["interfaces"][0]["id"]
         prot = p.protected_store(p.prj)
-        rec = TVS.ptest(self.crit, bb_test, "TO-ADD")
-        rec.update(project_id=p.prj, requirement={"id": self.rid, "version": 1}, mode="BLACK_BOX")
-        prot.admit({"id": "asmh-verification-controller", "kind": "service"}, rec, bb_test, critical=False,
-                   approved_criteria=covered,
-                   obligation={"id": "TO-ADD", "criteria": covered, "contract": {"polarity": "POSITIVE"}})
+        for c in covered:                                    # E2E-04: every criterion it serves has a test of its own
+            rec = TVS.ptest(c, bb_test, "TO-ADD")
+            rec.update(project_id=p.prj, requirement={"id": c.rsplit(".", 1)[0], "version": 1}, mode="BLACK_BOX")
+            prot.admit({"id": "asmh-verification-controller", "kind": "service"}, rec, bb_test, critical=False,
+                       approved_criteria=covered,
+                       obligation={"id": "TO-ADD", "criteria": covered, "contract": {"polarity": "POSITIVE"}})
         with p.store.read() as u:
             (old,) = [x for x in u.projections.list("record:design_compilation") if x.data.get("project_id") == p.prj]
         self.design = IF.manual_design(p, comp, rid=old.entity_id, version=old.version, review=False)

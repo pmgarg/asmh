@@ -165,7 +165,8 @@ UNRESOLVED = "names no interface of the design"        # the reason TEXT of a de
 
 DESIGN_DEFECT, CAPABILITY_GAP = "DESIGN_DEFECT", "CAPABILITY_GAP"
 # E2E-05: a contract the design agent wrote in a form the obligation's route does not take, although the route can observe what
-# it is about: the wrong trigger kind for the route, a trigger ref that names none of the obligation's interfaces, no assertion.
+# it is about: the wrong trigger kind for the route, a trigger ref that names none of the obligation's interfaces, no assertion,
+# interfaces of two routes (a served one and a CLI command) in one obligation.
 # The design submit refuses it (design_stage.contract_slips), so the agent corrects it in the same run; it stays "no route"
 # at every other gate, and a design recorded with one is still escalated (capability_gaps reads everything but DESIGN_DEFECT)
 CONTRACT_SLIP = "CONTRACT_SLIP"
@@ -189,7 +190,7 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         # checkpoint 23 full review Fverify-01: a NON_FUNCTIONAL requirement (or any requirement with an ISO/IEC 25010
         # quality characteristic or a measurable target) needs a measurable-acceptance harness no phase 1 route has
         "NEED_NFR_ACCEPTANCE")},
-    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION")},
+    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION", "NEED_SPLIT")},
 }
 
 
@@ -286,7 +287,14 @@ _UNIT_DAY = r"(?:days?|nights?|weeks?|months?|years?)"
 _BOUND = (r"(?:within|under|in\s+under|in\s+less\s+than|less\s+than|no\s+later\s+than|no\s+more\s+than|not\s+more\s+"
           r"than|at\s+most|at\s+least|faster\s+than|quicker\s+than|slower\s+than|longer\s+than|shorter\s+than|more\s+"
           r"than|after|before|every|per|older\s+than|newer\s+than|up\s+to|inside(?:\s+of)?|last|past|next|previous)")
+# a period that has to go by (V-RC-02): "a week has passed", "30 days go by", "two months later"
+# ("the trip ends 3 days later" and "the days passed since the start" are data)
+_PASSED = (rf"(?:(?:{_NUMS}|some)\s+(?:[\w-]+\s+)?(?:{_UNIT}|{_UNIT_DAY})\s+later,?(?=\s+(?:the|a|an|it|no|each|every)\s)|"
+           rf"(?:{_NUMS}|the|another|some)\s+(?:[\w-]+\s+)?(?:{_UNIT}|{_UNIT_DAY})\s+(?:(?:has|have|had|must|are|is|were)\s+(?:fully\s+)?)?"
+           r"(?:pass(?:es|ed)?|elapsed?|elapses|go(?:es|ne)?\s+by|went\s+by|over|up)(?![\w-])(?!\s+(?:since|\d|due|the\s+limit)))")
+_PASSED_RE = re.compile(rf"(?<![\w-]){_PASSED}")
 _TIMING_CLASS_RE = re.compile(
+    rf"(?<![\w-]){_PASSED}|"
     rf"(?<![\w-]){_NUMS1}(?:\s+of)?[\s-]*{_UNIT}(?![\w-])|"
     rf"(?<![\w-]){_BOUND}\s+(?:{_NUMS}(?:\s+of)?[\s-]*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])|"
     r"(?<![\w.-])\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s|h|hr|min)(?![\w-])|"
@@ -362,40 +370,106 @@ _DEPENDENCY_CLASS_RE = re.compile(
     r"his|her|its|my|your|valid|correct|wrong|invalid|same|new|old)\s+)*(?:password|passphrase|passcode|username|"
     r"user\s*name|name|nickname|(?:user|member|customer)\s+(?:id|number)|e-?mail|credentials?|tokens?|keys?|pin|otp|code|account|secret)(?![\w-]))[a-z]")
 
-# another program or a company's own service, whatever its name (SW1-06): "handed to the warehouse program", "taken from the
-# European Central Bank site", "tells the billing program", "the login uses the company directory", "a program on port 9001"
-_ANOTHER = r"(?:the|a|an|another|our|their|his|her)\s+(?!(?:same|new|running|web|http|own|whole)\s+(?:service|server|api|program|app\w*|site|system))"
+# Another program or a company's own service, whatever its name (SW1-06): "handed to the warehouse program", "taken from the
+# European Central Bank site", "tells the billing program", "the login uses the company directory", "a program on port 9001".
+# V-RC-01: the product is itself a board, a portal, an app or a system, and its texts say what a person does with it ("a user
+# opens a ticket in the support system"). So the words alone are no sign. The program is another one when the PRODUCT hands
+# over to it or fetches from it (the product is the subject, or the sentence is passive: "each sum is handed to ..."), or when
+# the text says whose it is ("another program", "the supplier's website"), whoever acts.
+# LIMIT: a person's step at another program that carries no such sign is read as a step at the product.
 _PROGRAMS = r"(?:programs?|sites?|websites?|servers?|services?|systems?|applications?|apps?|apis?|portals?|boards?)"
+_ANOTHER = r"(?:the|a|an|another|our|their|his|her)\s+(?!(?:same|new|running|web|http|own|whole)\s+(?:service|server|api|program|app\w*|site|system))"
+_FOREIGN_NAME = (r"(?:(?:[\w'-]+\s+){1,4}?(?:programs?|sites?|websites?|servers?|services?|systems?|apis?|portals?)|"
+                 r"(?:company|corporate|staff|employee|active)\s+directory)(?![\w-])")
+_FOREIGN_APP = r"(?:[\w'-]+\s+){1,4}?(?:applications?|apps?)(?![\w-])"
+_HANDS = (r"(?:hand|pass|give|take|fetch|read|cop(?:y|ie)|load|pull|download|look|import|export|transfer|send|forward|write|save|report|"
+          r"create|open|file|push|post|deliver|submit|get|upload|publish|sync|store|book|register)(?:e?s)?")
+_HANDED = (r"(?:handed|passed|given|taken|fetched|read|copied|loaded|pulled|downloaded|looked\s+up|imported|exported|transferred|sent|"
+           r"forwarded|written|saved|reported|pushed|delivered|submitted|uploaded|synced|checked)")
 _OTHER_PROGRAM_RE = re.compile(
-    rf"(?<![\w-])(?:tells?|told|asks?|asked|calls?|called|informs?|informed|contacts?|contacted|quer(?:y|ies|ied)|uses?|using)\s+{_ANOTHER}"
-    rf"(?:[\w'-]+\s+){{1,3}}{_PROGRAMS}(?![\w-])|"
-    rf"(?<![\w-])(?:handed|passed|given|taken|fetched|read|copied|loaded|pulled|downloaded|looked\s+up|imported|transferred|sent|"
-    rf"forwarded|written|saved|reported|hands|passes|gives|takes|fetches|reads|copies|loads|pulls|downloads|looks\s+up|imports|transfers|"
-    rf"forwards|writes|saves|reports|creates|opens|files)\s+(?:[\w'-]+\s+){{0,5}}?(?:to|from|at|in|by|on|with)\s+{_ANOTHER}"
-    rf"(?:[\w'-]+\s+){{1,4}}{_PROGRAMS}(?![\w-])|"
-    r"(?<![\w-])(?!(?:the|this|a|its|http|web|own|candidate|and|or|when|while|if|that|running|new|our)\s)[a-z][\w-]*\s+(?:program|service|server|"
-    r"process|system|application|app)\s+(?:on|at|listening\s+on)\s+port\s+\d+|"
-    r"(?<![\w-])(?:company|corporate|staff|employee|active)\s+directory(?![\w-])")
+    rf"(?<![\w-])(?P<asks>(?:tell|ask|call|inform|contact|quer(?:y|ie)|use|notif(?:y|ie))(?:e?s)?)\s+{_ANOTHER}(?:{_FOREIGN_NAME}|{_FOREIGN_APP})|"
+    rf"(?<![\w-])(?P<gives>{_HANDS})\s+(?:(?!and\s|to\s|from\s)[\w'-]+\s+){{0,5}}?(?:(?:to|from)\s+{_ANOTHER}(?:{_FOREIGN_NAME}|{_FOREIGN_APP})|"
+    rf"(?:at|in|by|on|with)\s+{_ANOTHER}{_FOREIGN_NAME})|"
+    rf"(?<![\w-])(?:(?:is|are|was|were|be|been|being|gets?)\s+(?:[\w-]+\s+)?{_HANDED}(?:\s+(?!to\s|from\s|by\s)[\w'-]+){{0,3}}|comes?|came)"
+    rf"\s+(?:to|from|against)\s+{_ANOTHER}(?:{_FOREIGN_NAME}|{_FOREIGN_APP})(?!\s+by\s+(?:the|a|an|each)\s+(?!service|server|app|system|product))|"
+    rf"(?<![\w-])(?:to|from|by|with|at|in|on|tells?|asks?|calls?|uses?|using)\s+(?:another|(?:an?|the|some)\s+(?:other|different|foreign|external|third[- ]party))\s+"
+    r"(?:[\w'-]+\s+)?(?:programs?|websites?|sites?|apps?|applications?|process)(?![\w-])|"
+    rf"(?<![\w-])(?:to|from|at|in|on|by|with)\s+(?:the|a|an|each|our|their)\s+(?:suppliers?|vendors?|partners?|manufacturers?|carriers?|"
+    rf"wholesalers?|company|authority)(?:'s?|’s?)\s+(?:[\w'-]+\s+)?{_PROGRAMS}(?![\w-])|"
+    r"(?<![\w-])(?P<port>(?!(?:the|this|a|its|http|web|own|candidate|and|or|when|while|if|that|running|new|our)\s)[a-z][\w-]*\s+(?:program|service|"
+    r"server|process|system|application|app)\s+(?:on|at|listening\s+on)\s+port\s+\d+)|"
+    r"(?<![\w-])active\s+directory(?![\w-])")
+_HANDED_TO = re.compile(r"(?<![\w-])(?:to|from|by|with|at|calls?|asks?|tells?|uses?|needs?)\s+(?:the|a|an|another|our|their)\s+(?:[\w-]+\s+){0,2}$")
+# who acts in the clause: the product or a part of it, by what it is called in ordinary requests
+_PRODUCT_ACTOR = re.compile(
+    r"\s*(?:it|(?:(?:the|this|our|each|every|an?)\s+)?(?:(?!(?:of|in|on|at|for|with|from|to|by|and)\s)[\w'-]+\s+){0,3}?(?:service|server|app|application|system|"
+    r"program|api|backend|product|site|website|page|portal|platform|shop|store|software|tool|module|login|sign[- ]?in|log[- ]?in|checkout|"
+    r"import|export|sync|search|job|script|worker|scheduler|handler|command|calculator|converter|bot|report|function|candidate|endpoint)s?)(?![\w'-])"
+    r"(?!\s+(?:user|member|admin|owner|customer|client|visitor|operator|manager|clerk|editor)s?(?![\w-]))")
+_CLAUSE_CUT = re.compile(r"[.;:,!?\n]\s|(?<![\w-])(?:when|if|then|after|before|while|once|and|but|that|which|who|so|because)(?![\w-])")
+_ONLY_ADVERBS = re.compile(r"\s*(?:(?:then|also|first|later|automatically|always|must|shall|should|can|may|will|to|directly|afterwards|now|"
+                           r"immediately|finally)\s*)*")
+
+
+def _product_acts(before: str) -> bool:
+    """Whether the subject of the verb that follows `before` is the product: the nearest part that is more than adverbs
+    ("the service adds the numbers and then" hands ...) starts with one of the product's names."""
+    for part in reversed(_CLAUSE_CUT.split(before)):
+        if not _ONLY_ADVERBS.fullmatch(part):
+            return _PRODUCT_ACTOR.match(part) is not None
+    return False
 
 
 def _other_program(text: str, own: frozenset[str] = frozenset()) -> re.Match | None:
     """The first other program `text` (lower-cased, own surface set aside) names. One whose name is the design's own
     vocabulary (`own`: "calls the readings api" beside the interface Readings API) is the candidate itself."""
-    for m in _OTHER_PROGRAM_RE.finditer(text):
-        name = [w for w in re.findall(r"[a-z0-9][\w-]*", re.split(r"(?:^|\s)(?:the|a|an|another|our|their|his|her)\s+", m.group(0))[-1])
+    at = 0
+    while m := _OTHER_PROGRAM_RE.search(text, at):
+        at = m.start() + 1
+        before = text[:m.start()]
+        if (m.group("asks") or m.group("gives")) and not _product_acts(before):
+            continue                            # a person (a client, a member, ann) at the product
+        if m.group("port") and (not _HANDED_TO.search(before) or re.search(r"(?<![\w-])(?:clients?|users?|tests?|callers?)\s+\w+\s[^.;]*$", before)):
+            continue                            # the candidate's own name and port, or the call a client makes to it
+        name = [w for w in re.findall(r"[a-z0-9][\w-]*", re.split(r"(?:^|\s)(?:the|a|an|another|our|their|his|her)\s+",
+                                                                  re.sub(r"\s(?:on|at|listening\s+on)\s+port\s+\d+", "", m.group(0)))[-1])
                 if not re.fullmatch(_PROGRAMS, w)]
         if not name or not all(w in own for w in name):
             return m
     return None
 
 
-# products people keep their work in, named as such: a capitalised word that is one of these is that product
+# products people keep their work in, named as such: a capitalised word that is one of these is that product where something is
+# handed to it, fetched from it or asked of it (V-RC-01: "in Box 7", "the river Amazon", "the word Signal" are data)
 _SERVICE_NAMES = frozenset((
     "Jira Trello Asana Notion Confluence Zendesk Freshdesk Salesforce Hubspot HubSpot Pipedrive Shopify Magento Airtable Zapier Slack Discord "
     "Telegram Whatsapp WhatsApp Signal Zoom Outlook Gmail Google Dropbox OneDrive Sharepoint SharePoint Box Github GitHub Gitlab GitLab Bitbucket "
     "Nominatim Openstreetmap OpenStreetMap Mapbox Paypal PayPal Klarna Adyen Mollie Braintree Xero Datev Lexoffice Quickbooks QuickBooks "
     "Mailchimp Intercom Calendly Eventbrite Datadog Sentry Splunk Grafana Pagerduty PagerDuty Okta Keycloak Entra Azure Facebook Instagram "
     "Linkedin LinkedIn Twitter Youtube YouTube Spotify Amazon Ebay eBay Wikipedia Openai OpenAI Anthropic").split())
+# names that are ordinary words, persons' employers or subjects of a text too: these need a verb that hands over or fetches
+_WORD_NAMES = frozenset("Asana Notion Confluence Slack Discord Telegram Signal Zoom Outlook Google Box Sentry Entra Facebook Instagram "
+                        "Twitter Youtube YouTube Spotify Amazon Wikipedia".split())
+_AT_NAME = re.compile(r"(?<![\w-])(?:in|into|to|from|via|at|with|by|on|through|using|over|against|of)\s+(?:(?:the|a|an|our|their|its)\s+)?"
+                      r"(?:[\w-]+'s\s+)?$", re.I)
+_THING_AT_SERVICE = re.compile(r"\s+(?:tickets?|issues?|channels?|calendars?|boards?|sheets?|events?|logins?|contacts?|invoices?|payments?|"
+                               r"projects?|repositor(?:y|ies)|webhooks?|dashboards?|bases?)(?![\w-])", re.I)
+_AT_SERVICE = re.compile(
+    r"(?:(?<![\w-])(?:sav|stor|keep|kept|tak|took|fetch|load|import|export|cop(?:y|i)|send|sent|post|publish|push|pull|sync|look|open|creat|writ|"
+    r"wrote|read|book|pay|paid|sign|log|upload|download|shar|forward|deliver|pass|hand|mirror|back|regist|connect|link|submit|search|get|got|gets|"
+    r"com(?:e|ing)|charg|giv|wait|approv|add|updat|enter|report|record|collect|receiv|list|show)\w*(?![\w-])[^.;!?]*?"
+    r"\s(?:in|into|to|from|via|at|with|by|on|through|using|over|against)\s+(?:(?:the|a|an|our|their|its)\s+)?(?:[\w-]+'s\s+)?|"
+    r"(?<![\w-])(?:calls?|uses?|using|asks?|quer(?:y|ies)|contacts?|tells?|notif(?:y|ies)|updates?|opens?|informs?)\s+(?:the\s+|an?\s+)?)$", re.I)
+_DATA_AFTER = re.compile(r"\s+(?:no\.?\s*)?(?:#?\d|[A-Z]\d*(?![\w-]))")
+
+
+def _at_named_service(name: str, before: str, after: str) -> bool:
+    """Whether a product name stands where something is handed to it, fetched from it or asked of it, not as a label with a
+    number ("Box 7") or a value ("the river Amazon", "the name is Signal")."""
+    if name not in _WORD_NAMES and (_AT_NAME.search(before) or _THING_AT_SERVICE.match(after)):
+        return True
+    return _AT_SERVICE.search(before) is not None and _DATA_AFTER.match(after) is None
+
 
 # a store inside the candidate's own process or working directory (an SQLite file, an in-memory cache) is not a
 # dependency service: such phrases are set aside before the dependency classes are read
@@ -547,9 +621,9 @@ _PEOPLE = (r"(?:user|person|customer|visitor|admin(?:istrator)?|player|opponent|
            r"driver|clerk|manager|participant)")
 # a device that does something, or that something is done with: no record of a device then, in the whole text
 _OPERATED_RE = re.compile(
-    rf"(?<![\w-]){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?(?:\s+(?:in|of|at|on)\s+(?:the|a|its|this)\s+[\w-]+)?\s+(?:(?:then|also|must|shall|can|will|"
+    rf"(?<![\w-]){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?(?:\s+(?:in|of|at|on)\s+(?:the|a|its|this)\s+[\w-]+)?\s+(?:(?:is|are)\s+[\w-]+\s+and\s+)?(?:(?:then|also|must|shall|can|will|"
     r"should|may|automatically)\s+)*(?:prints?|records?\s+(?:a|an|the|each|every|all|its|what|who|\w+ing)|captures?|takes?|shoots?|films?|"
-    r"opens?|closes?|moves?|turns?|beeps?|sends?|scans?|measures?|starts?|stops?|heats?|cools?|flies|fly|detects?|streams?|sees|reports?|"
+    r"opens?|closes?|moves?|turns?|beeps?|sends?|scans?|measures?|starts?|stops?|heats?|cools?|flies|fly|drives?|lifts?|carries|rolls?|spins?|detects?|streams?|sees|reports?|"
     r"(?:is|are)\s+(?:turned|switched|started|stopped|moved|attached|connected|triggered|told|asked|driven|controlled|opened|closed))(?![\w-])|"
     r"(?<![\w-])(?:printed|recorded|captured|taken|filmed|scanned|measured|detected|sent|streamed|read|reads|prints?|moved)\s+(?:[\w-]+\s+){0,3}?"
     rf"(?:by|on|with|from|to|at)\s+(?:(?:the|a|an|its|each|every)\s+)?(?:[\w-]+\s+)?{_DEVICE}(?![\w-])")
@@ -593,8 +667,8 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
      "the vote"),
     (re.compile(rf"(?<![\w-])wait(?:s|ed|ing)?\s+for\s+(?=(?:(?:a|an|another|the|its|one|\d+)\s+)?(?:(?:second|next|other|more|new|first)\s+)?"
                 rf"(?:{_PEOPLE}s?|approval|payment|review|delivery|pickup)(?![\w-]))"), "lacks "),
-    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}\s+(?:[\w:.-]+\s+){{0,8}}?)overlap\w*(?![\w-])(?!\s+(?:[\w-]+\s+){{0,2}}(?:requests?|calls?|clients?|sessions?|submissions?))"), r"\1collide"),
-    (re.compile(rf"(?<![\w-])overlap\w*(?=\s+(?:[\w-]+\s+){{0,3}}?{_PRODUCT_THING}(?![\w-]))"), "colliding"),
+    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}\s+(?:[\w:.-]+\s+){{0,8}}?)overlap\w*(?![\w-])(?!\s+(?:[\w-]+\s+){{0,3}}(?:requests?|calls?|clients?|sessions?|submissions?|together))"), r"\1collide"),
+    (re.compile(rf"(?<![\w-])overlap\w*(?=\s+(?:[\w-]+\s+){{0,3}}?{_PRODUCT_THING}(?![\w-])(?!\s+(?:[\w-]+\s+){{0,3}}together(?![\w-])))"), "colliding"),
     (re.compile(r",\s*if\s+any\s*(?=[,.;)]|$)"), ""),
     # a device the product keeps a record of (a shop's cameras, an office's printers), not one it operates
     (re.compile(rf"(?<![\w-])(?<!attached )(?<!connected )(?<!physical ){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?"
@@ -616,7 +690,15 @@ _STATEMENT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(rf"(?<![\w-])((?:keeps?|kept|stays?|remains?|shows?|shown|holds?|held|visible|hidden)(?:\s+[\w-]+){{0,8}}?\s+)"
                 rf"(?:until|till|as\s+long\s+as)\s+(?:the|a|an|this|that)\s+{_PEOPLE}\s+(?=\w)"), r"\1and then the person "),
     (re.compile(r"(?<![\w-])and/or(?![\w-])"), "or"))
-_DATED_RE = re.compile(r"(?<!\d)\d{4}-(?:\d\d-\d\d|w\d\d|\d\d)(?!\d)", re.I)
+_DATE = r"\d{4}-(?:\d\d-\d\d|w\d\d|\d\d)(?!\d)"
+_DATED_RE = re.compile(rf"(?<!\d){_DATE}", re.I)
+# a date the request itself carries ("/calendar?week=2026-W19", "/days/2026-05-01"), not the day on which it is sent
+_DATE_ASKED_RE = re.compile(rf"/\S*[=/]{_DATE}", re.I)
+# a When that moves the clock, in place of a call: "a week has passed" (also _PASSED), "the date is 2027-02-05", "on 2026-01-16"
+_CLOCK_MOVES_RE = re.compile(r"(?<![\w-])(?:the\s+)?(?:date|day|clock|time|calendar|today)\s+(?:is|becomes|reaches|moves|turns|changes|has)(?![\w-])|"
+                             r"(?<![\w-])(?:days?|weeks?|months?|years?|hours?|minutes?)\s+later(?![\w-])|"
+                             r"(?<![\w-])(?:has|have|had)\s+(?:passed|elapsed|gone\s+by|run|come)(?![\w-])|"
+                             r"(?<![\w-])(?:the\s+)?(?:\w+day|midnight|night|deadline|month|week|year)\s+(?:comes|passes|begins|starts|ends|arrives)(?![\w-])", re.I)
 _CALENDAR_RE = re.compile(rf"(?<![\w-])(?:(?:expir(?:e|es|ed|y)|{_BOUND})\s+)*(?:{_BOUND}\s+)(?:{_NUMS}\s+)?{_UNIT_DAY}(?![\w-])|"
                           r"(?<![\w-])expir(?:e|es|y)\s+on(?![\w-])")
 
@@ -651,11 +733,13 @@ def _as_data(text: str) -> str:
 
 def _statement(text: str, criterion: Mapping) -> str:
     """A requirement's statement, read beside the criterion it belongs to. A calendar rule ("expires after 30 days", "the next
-    week") is data when the criterion states the dates themselves: the test compares dates, it waits for nothing."""
+    week") is data when the test compares dates: the Then states one, or the request carries it. V-RC-02: a date in the Given
+    alone, or a When that lets time pass, is a wait nobody can test from outside, so the rule stays in the text."""
     text = " ".join(text.lower().split())
     for pattern, neutral in _STATEMENT_RULES:
         text = pattern.sub(neutral, text)
-    if _DATED_RE.search(" ".join(str(criterion.get(k) or "") for k in ("given", "when", "then"))):
+    when, then = str(criterion.get("when") or ""), str(criterion.get("then") or "")
+    if (_DATED_RE.search(then) or _DATE_ASKED_RE.search(when)) and not _CLOCK_MOVES_RE.search(when) and not _PASSED_RE.search(when.lower()):
         text = _CALENDAR_RE.sub("by its date", text)
     return text
 
@@ -819,7 +903,7 @@ def _product_dependency(segments: list[str], vocabulary: frozenset[str]) -> str 
         for n, (tok, start, end) in enumerate(toks):
             if _benign_name(tok, vocabulary) or seg[max(0, start - 2):start].endswith(("$", "${", "%")):
                 continue                        # a format, unit or design name, or a launch setting ($PORT, ${PORT})
-            if tok in _SERVICE_NAMES:
+            if tok in _SERVICE_NAMES and _at_named_service(tok, seg[:start], seg[end:]):
                 return tok
             camel = _CAMEL.fullmatch(tok) is not None
             bare = tok[:-1] if len(tok) > 2 and tok.endswith("s") and tok[:-1].isupper() else tok
@@ -1161,6 +1245,11 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
         needs = sorted({MISSING_FOR_KIND.get(i.get("kind"), f"an observation route for {i.get('kind')} interfaces")
                         for i in unreached})
         named = [f"{i.get('id')} ({i.get('kind')})" for i in unreached]
+        if len(unreached) < len(ifs) and all(i.get("kind") == "CLI_COMMAND" for i in unreached):
+            return _r("NEED_SPLIT", f"{oid}: one obligation is verified by one route: the {route} route cannot exercise interface(s) "
+                                    f"{named}; list in it only the interface(s) it exercises, "
+                                    f"{[str(i.get('id')) for i in ifs if i not in unreached]}, and give each command an obligation of its "
+                                    "own, triggered by CLI, for the criteria that only commands realise")
         return _r("NEED_INTERFACE", f"{oid}: the {route} route cannot exercise or observe interface(s) {named} it "
                                     f"names; needs {needs}")
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
@@ -1574,9 +1663,14 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
     out.append(("trigger", _r("NEED_TRIGGER", f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}")
                 if trig in MISSING_FOR_TRIGGER and trig not in cap["trigger_kinds"] else None))
-    out.append(("trigger", _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation "
-                              "journey only when every criterion it covers is realised only by CLI_COMMAND interfaces "
-                              "(CR-0018)") if trig == "CLI" and route == BLACK_BOX_TEST else None))
+    if trig == "CLI" and route == BLACK_BOX_TEST:
+        served = [str(i.get("id")) for i in _interfaces(obligation, compilation) if served_over_network(i)]
+        # E2E-05: the trigger of a served operation written as a command is the design author's slip, not a missing route
+        out.append(("trigger", _r("NEED_TRIGGER_KIND", f"{oid}: a CLI-triggered obligation covers commands only (CR-0018); trigger "
+                                  f"CLI cannot be performed on {served}, which is served over the network interface; write the trigger "
+                                  "CALL with that interface as its ref") if served else
+                    _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation journey only when every "
+                       "criterion it covers is realised only by CLI_COMMAND interfaces (CR-0018)")))
     ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)} - {None}
     bad_ops = sorted(ops - cap["operators"])
     where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",

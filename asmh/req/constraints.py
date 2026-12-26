@@ -9,7 +9,10 @@ refused statement against the rewrite's criteria and prohibitions, deterministic
 CHANGED_VALUE or REVERSED facet refuses the rewrite and escalates the constraint to the owner as a verifier
 capability gap (status ESCALATED); so does a rewrite the verifier cannot route (workstream D's obligation_route,
 reported by the composition through `escalate`). An ESCALATED constraint is never rewritten again, deleted or
-weakened by an agent: the owner decides. A constraint already REWRITTEN is not rewritten a second time (the draft
+weakened by an agent: the owner decides (internal review SW3-05: `RequirementsService.settle_escalated_constraints` asks,
+one ask-only bounded wait per escalation; GRANT = the owner drops the constraint, status DROPPED; DENY = it is REFUSED
+again and gets one more rewrite, status REFUSED with the decision). No requirement is submitted (Q01) while a constraint is
+REFUSED or ESCALATED (`unsettled`). A constraint already REWRITTEN is not rewritten a second time (the draft
 that carries it may be revised, and is re-checked). ELICITATION does not complete while a refused constraint of the
 project is still REFUSED (neither rewritten nor escalated).
 
@@ -25,7 +28,7 @@ from asmh.core.api import ValidationError, record_digest, thaw
 REFUSED_RECORD = "refused_constraint"
 SOURCE_ID = "refused-constraint"
 LOCATOR_KIND = "SECTION"
-STATES = ("REFUSED", "REWRITTEN", "ESCALATED")
+STATES = ("REFUSED", "REWRITTEN", "ESCALATED", "DROPPED")
 BLOCKING_FINDINGS = ("MISSING", "CHANGED_VALUE", "REVERSED")
 
 
@@ -33,14 +36,26 @@ BLOCKING_FINDINGS = ("MISSING", "CHANGED_VALUE", "REVERSED")
 # SW1-01: what a Then must SHOW, not which words it holds. A status is a number at a status's place ("HTTP 400", "the status is
 # 404", "answers 409"), never any number of 3 digits ("the total is 450"). A refusal is a word of refusing or an error said
 # to happen; "the field error is null", "no error" and "the count of failed logins" say something else.
+_CODE = (r"(?<![\w.])(?P<n>[2-5](?:\d\d|xx))(?![\w%]|[.,]\d)"
+         r"(?=(?<=xx)|\s*(?:$|[.,;:()\[\]/|\"'`-]|(?:and|or|if|when|with|for|because|but|error|status|response|answer|ok|created|accepted|"
+         r"no content|not found|bad request|unauthori[sz]ed|forbidden|conflict|gone|method not allowed|unprocessable|too many|"
+         r"internal server error|payload too large|content too large|unsupported|in|on|to|as|is|while|since|until|then|instead|"
+         r"rather|without|naming|saying|that|whose|which|the)\b))")
 _STATUS = re.compile(r"(?:^|(?<![\w$.,-])(?:https?(?:/\d(?:\.\d)?)?|status(?:[- ]codes?)?|codes?|answers?|responses?|respon(?:ds?|ded)|replies|"
-                     r"reply|returns?|returned|gets?|receives?|errors?|with|refused|rejected|denied|fails?|a|an|or|and|either)"
-                     r"(?:\s+(?:is|are|of|with|status|code|a|an|by|as|either|error|be|must|http|[=:]))*\s*[=:]?\s*)"
-                     r"(?<![\w.])(?P<n>[2-5](?:\d\d|xx))(?![\w%]|[.,]\d)"
-                     r"(?=\s*(?:$|[.,;:()\[\]/|\"'`-]|(?:and|or|if|when|with|for|because|but|error|status|response|answer|ok|created|accepted|"
-                     r"no content|not found|bad request|unauthori[sz]ed|forbidden|conflict|gone|method not allowed|unprocessable|too many|"
-                     r"internal server error|payload too large|content too large|unsupported|in|on|to|as|is|while|since|until|then|instead|"
-                     r"rather|without|naming|saying|that|whose|which|the)\b))", re.IGNORECASE)
+                     r"reply|returns?|returned|gets?|receives?|errors?|with|refused|rejected|denied|fails?|a|an|any|or|and|either)"
+                     r"(?:\s+(?:is|are|of|with|status|code|a|an|any|by|as|either|error|be|must|http|[=:]))*\s*[=:]?\s*)" + _CODE, re.IGNORECASE)
+# "the client sees 400", "gives 422": a status only where the criterion is about a request ("the sum gives 450" is a value)
+_SEEN = re.compile(r"\b(?:sees?|gives?|yields?|shows?|produces?|results? in|ends? (?:in|with))\s+(?:an?\s+|http\s+)*" + _CODE, re.IGNORECASE)
+_REQUEST = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/|\bhttp\b|(?i:\b(?:http )?requests?\b)")
+# "a status in the range 400 to 599", "status 400-499", "a status of at least 400 and below 500", "a status of 400 or higher"
+_STATUS_RANGE = re.compile(
+    r"\b(?:https?|status(?:es)?|codes?)\b[^.;]{0,40}?(?:(?<![\w.])(?P<a>[1-5]\d\d)\s*(?:to|through|and|[-–—])\s*(?P<b>[1-5]\d\d)(?![\w%]|[.,]\d)"
+    r"|(?:at least|>=|≥)\s*(?P<c>[1-5]00)(?:\s*(?:and|but|,)\s*(?:is\s+)?(?:below|under|less than|<)\s*(?P<d>[1-6]00))?(?![\w%]|[.,]\d)"
+    r"|(?<![\w.])(?P<e>[1-5]00)\s+(?:or|and)\s+(?:higher|above|more|greater|over|up)\b)", re.IGNORECASE)
+# "the status is 200, not 401 or 403" (paid run 51946599942, "no authentication"): the answer to observe is the 200, the others are
+# examples of what it is not. "not 401" alone, and "404, not 200", stay as written.
+_NOT_STATUS = re.compile(r"[,;(]?\s*(?:and\s+|but\s+)?(?:not|never)\s+(?:an?\s+)?(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d)"
+                         r"(?:\s*(?:,\s*(?:or\s+|nor\s+)?|/|or\s+|nor\s+)(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d))*\)?", re.IGNORECASE)
 _REFUSAL = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|forbidden|(?:not|never) (?:be )?(?:allowed|permitted|accepted|possible)|"
                       r"unauthori[sz]ed|(?:is|are|be|gets?|was|were) blocked|turned (?:down|away))\b", re.IGNORECASE)
 _FAILS = re.compile(r"\b(?:(?:an?|the|with|as) (?:[\w'-]+ ){0,3}?(?:error|failure|exception)|error (?:message|text|code|status|answer|response|page|"
@@ -60,13 +75,21 @@ _LIMIT = re.compile(r"\b(?:at most|at least|no more than|no fewer than|maximum|m
                     r"exceed\w*|up to|within|under|below|above|over)\b|[<>]=?|≤|≥", re.IGNORECASE)
 
 
-def named_statuses(then: Any) -> list[str]:
-    """The HTTP statuses a Then names, in its order ("400", "4xx")."""
+def _observed(then: str) -> str:
+    """The Then without the statuses it only excludes, when it names the success to observe."""
+    rest = _NOT_STATUS.sub(" ", then)
+    return rest if rest != then and any(m["n"][0] in "23" for m in _STATUS.finditer(rest)) else then
+
+
+def named_statuses(then: Any, about: Any = "") -> list[str]:
+    """The HTTP statuses a Then names, in its order ("400", or "4xx" for any of a class); ``about``: the whole criterion, for a Then that says a status
+    without the word."""
     from asmh.req import coverage as C
     text = " ".join(str(then or "").split())
     quoted = [m.span() for m in C._QUOTE.finditer(text)]                   # the text of an answer, not its status
     out = []
-    for m in _STATUS.finditer(text):
+    seen = [*_STATUS.finditer(text), *(_SEEN.finditer(text) if _REQUEST.search(f"{about or ''} {text}") else ())]
+    for m in sorted(seen, key=lambda m: m.start("n")):
         if not any(a < m.start("n") < b and not re.fullmatch(r"\W*[2-5]\d\d\W*", text[a:b]) for a, b in quoted):
             out.append(m["n"].lower())
     # "409 or 422", "400/422", "400, 404": the list a status starts
@@ -74,15 +97,20 @@ def named_statuses(then: Any) -> list[str]:
         ns = re.findall(r"\d{3}", m[0])
         if ns[0] in out:
             out += [n for n in ns if n not in out]
+    for m in _STATUS_RANGE.finditer(text):
+        a = int(m["a"] or m["c"] or m["e"])
+        b = int(m["b"]) if m["b"] else int(m["d"]) - 1 if m["d"] else 599
+        if a < b and a % 100 == 0 and b % 100 == 99:                       # whole classes: any status of them
+            out = [n for n in out if not a <= int(n.replace("xx", "00")) <= b + 1] + [f"{k}xx" for k in range(a // 100, b // 100 + 1)]
     return list(dict.fromkeys(out))
 
 
-def refused_outcome(then: Any) -> list[str]:
+def refused_outcome(then: Any, about: Any = "") -> list[str]:
     """[ERROR|REFUSAL] of what a Then must show: a named 4xx/5xx status, or a refusal or error said in words. A Then that also
     names a success status shows a success ("HTTP 200 and the total is 450"); what it says beside that is a value the `values`
     check demands."""
     from asmh.req import coverage as C
-    names = named_statuses(then)
+    names = named_statuses(then, about)
     if any(n[0] in "23" for n in names):
         return []
     said = _NOT_REFUSED.sub(" ", C._QUOTE.sub(" ", " ".join(str(then or "").split())))
@@ -105,7 +133,8 @@ def criterion_facets(criterion: Any) -> dict[str, Any]:
     else:
         text = then = str(criterion or "")
         gw = ""
-    pol = refused_outcome(then) + (["LIMIT"] if _LIMIT.search(then) else [])
+    then = _observed(then)
+    pol = refused_outcome(then, text) + (["LIMIT"] if _LIMIT.search(then) else [])
     if C._negative(then):
         pol.append("NEGATED")
     return {"values": C.statement_values(text), "then_values": C.statement_values(then),
@@ -151,13 +180,51 @@ def refused_constraints(view: Any, project_id: str) -> list[dict[str, Any]]:
         d = thaw(p.data)
         if d.get("project_id") == project_id:
             out.append({"id": p.entity_id, "version": p.version, **{k: d.get(k) for k in (
-                "status", "statement", "proposal_id", "task_id", "rewritten_as", "escalation", "attempts")}})
+                "status", "statement", "proposal_id", "task_id", "rewritten_as", "escalation", "attempts", "decisions")}})
     return out
 
 
 def escalations(view: Any, project_id: str) -> list[dict[str, Any]]:
     """The owner's queue (verifier capability gaps): refused constraints ESCALATED, with their reason."""
     return [r for r in refused_constraints(view, project_id) if r["status"] == "ESCALATED"]
+
+
+def unsettled(view: Any, project_id: str) -> list[str]:
+    """SW3-05: why the specification of the project is not submitted yet: each constraint that waits for its rewrite or for
+    the owner's decision, in words."""
+    what = {"REFUSED": "waits for its rewrite", "ESCALATED": "waits for the owner's decision"}
+    return [f"refused constraint {r['id']} (\"{str(r['statement'])[:160]}\") {what[r['status']]}"
+            for r in refused_constraints(view, project_id) if r["status"] in what]
+
+
+def sent_back(view: Any, project_id: str) -> tuple[str, dict[str, Any]] | None:
+    """SW3-05: (digest, {constraint id: what failed}) of the constraints the owner's DENY gave one more rewrite that nobody
+    has written yet; None without one. The digest covers the decisions, so a later DENY is a new one."""
+    back = {r["id"]: r for r in refused_constraints(view, project_id) if r["status"] == "REFUSED" and r.get("decisions")}
+    if not back:
+        return None
+    return record_digest({"constraints_sent_back": {c: r["decisions"][-1]["approval"] for c, r in back.items()}}), {
+        c: {"statement": r["statement"], "decision": r["decisions"][-1]["approval"],
+            "failed_rewrites": [a for a in r["attempts"] or () if a.get("outcome") != "ACCEPTED"][-2:]}
+        for c, r in back.items()}
+
+
+def escalation_key(record_id: str, data: Mapping[str, Any]) -> str:
+    """The wait key of one escalation: the constraint and exactly what is asked about it (a changed record is another
+    question; a decision of the old one does not count for it)."""
+    d = thaw(data)
+    return f"refused-constraint:{record_id}:" + record_digest({k: d.get(k) for k in (
+        "statement", "attempts", "escalation", "decisions")}).split(":", 1)[-1][:16]
+
+
+def decided(data: Mapping[str, Any], *, drop: bool, approval: str, by: Any, key: str, at: str) -> dict[str, Any]:
+    """The ESCALATED record after the owner's decision: DROPPED, or REFUSED again for one more rewrite. The history of
+    attempts and decisions is kept."""
+    d = thaw(data)
+    return {**d, "status": "DROPPED" if drop else "REFUSED", "escalation": None, "rewritten_as": None,
+            "decisions": [*(d.get("decisions") or ()), {
+                "outcome": "DROPPED" if drop else "REWRITE_AGAIN", "approval": approval, "by": thaw(by), "wait": key,
+                "at": at, "escalation": d.get("escalation")}]}
 
 
 def rewrites_of(view: Any, requirement_id: str) -> list[dict[str, Any]]:
@@ -192,6 +259,9 @@ def rewrite_check(view: Any, project_id: str, body: Mapping[str, Any], *, requir
             refusals.append(f"refused constraint {cid} is escalated to the owner as a verifier capability gap "
                             f"({(d.get('escalation') or {}).get('reason', '')}); it is not rewritten again: leave it "
                             "to the owner")
+            continue
+        if d["status"] == "DROPPED":
+            refusals.append(f"refused constraint {cid} was dropped by the owner: do not cite or carry it")
             continue
         if d["status"] == "REWRITTEN" and d.get("rewritten_as") != requirement_id:
             refusals.append(f"refused constraint {cid} is already rewritten as {d.get('rewritten_as')}; a constraint "
@@ -253,5 +323,6 @@ def _get(view: Any, entity_type: str, entity_id: str) -> Any:
 
 
 __all__ = ["BLOCKING_FINDINGS", "LOCATOR_KIND", "REFUSED_RECORD", "SOURCE_ID", "STATES", "cited_constraints",
-           "criterion_facets", "named_statuses", "refused_outcome", "escalation_update", "escalations", "open_findings", "refused_constraints",
+           "criterion_facets", "decided", "escalation_key", "escalation_update", "escalations", "named_statuses",
+           "open_findings", "refused_constraints", "refused_outcome", "sent_back", "unsettled",
            "refused_record", "rewrite_check", "rewrites_of", "rewritten", "semantic_findings"]

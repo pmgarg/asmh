@@ -43,7 +43,7 @@ def _a(body=GOOD, **kw):
 def test_a_test_that_calls_the_operation_and_asserts_its_answer_passes_every_check():
     a = _a(values=["201"])
     assert a["version"] == TA.ANALYSIS_VERSION and a["ok"] is True, a
-    assert {k: v["ok"] for k, v in a["checks"].items()} == {"assertion": True, "operation": True, "values": True,
+    assert {k: v["ok"] for k, v in a["checks"].items()} == {"assertion": True, "operation": True, "values": True, "request": True,
                                                              "negative_case": None, "route": True}
 
 

@@ -6,10 +6,11 @@ import json
 
 import pytest
 
-from asmh.core.api import Outage, PolicyDenied, Unavailable, new_id
+from asmh.core.api import Conflict, Outage, PolicyDenied, Unavailable, new_id, thaw
 from asmh.evals import conductor as C
 from asmh.verify import product_deps
 from asmh.verify.api import ExecutorUnavailable
+import tests.dev.test_integration_flow as F
 from tests.dev.test_cp26_runtime_stall import _conductor, _plane
 from tests.dev.test_dep_controller import AGENT, LOCK, env, publish  # noqa: F401
 
@@ -78,6 +79,62 @@ def test_sw2_03_an_unexpected_exception_ends_one_turn_not_the_trial(fault):
 def test_sw2_03_a_process_stop_still_leaves_the_loop():
     with pytest.raises(KeyboardInterrupt):
         _drive(KeyboardInterrupt(), 10 ** 9)
+
+
+# ----------------------------------------------------------------------------------------------------------- V-H2-03
+def _full_disk(monkeypatch, until_s, **kw):
+    """The store refuses the conductor's own writes (its limits record) until ``until_s`` seconds have passed."""
+    import sqlite3
+    p, _impl, clock = _plane()
+    t0, waits, refused = clock.dt(), [], []
+    real = p.cp.engine.put_record
+
+    def put(kind, *a, **k):
+        if kind == C.LIMITS_RECORD and k.get("expected_version") and (clock.dt() - t0).total_seconds() < until_s:
+            refused.append(k["idempotency_key"])
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(kind, *a, **k)
+    monkeypatch.setattr(p.cp.engine, "put_record", put)
+    clock_s = lambda: (clock.dt() - t0).total_seconds()  # noqa: E731
+    c = _conductor(p, clock, waits, monotonic=clock_s, human_wait_s=0.0, durable_limits=True, **kw)
+    rounds, real_round = [], c.round
+    monkeypatch.setattr(c, "round", lambda rec: rounds.append(rec.rounds) or real_round(rec))
+    return p, c, c.run(), waits, refused, rounds
+
+
+def test_v_h2_03_a_full_disk_that_refuses_the_conductors_own_writes_is_waited_out(monkeypatch):
+    p, c, rec, waits, refused, rounds = _full_disk(monkeypatch, 60)
+    assert refused and waits[:3] == list(C.INFRA_PAUSES_S[:3])
+    assert rounds == list(range(1, len(rounds) + 1))              # a round that was never committed is not used up
+    assert rec.outcome not in ("RUNNING", "INFRASTRUCTURE_FAILURE") or not any(
+        e["actor"] == "conductor" for e in rec.errors if e["round"] == rec.rounds)
+    lim = thaw(c._limits_record().data)
+    assert (lim["rounds"], lim["round_open"], lim["wait_open_at"]) == (rec.rounds, None, None)
+
+
+def test_v_h2_03_a_disk_that_stays_full_ends_the_trial_with_an_outcome_not_the_process(monkeypatch):
+    p, c, rec, waits, _refused, rounds = _full_disk(monkeypatch, 10 ** 9)
+    assert rec.outcome == "INFRASTRUCTURE_FAILURE" and rounds == []
+    assert sum(waits) >= C.INFRA_OUTAGE_S and len(waits) < 30
+    assert "disk is full" in str(rec.blockers) and any(rec.completion.values())
+    assert rec.as_dict()["errors"][-1]["infrastructure"]
+
+
+def test_v_h2_03_a_commit_whose_answer_was_lost_is_not_done_twice(monkeypatch):
+    p, _impl, clock = _plane()
+    real, lost = p.cp.engine.put_record, []
+
+    def put(kind, *a, **k):
+        out = real(kind, *a, **k)
+        if kind == C.LIMITS_RECORD and k.get("expected_version") and len(lost) < 3:
+            lost.append(1)
+            raise OSError(5, "I/O error after the commit")
+        return out
+    monkeypatch.setattr(p.cp.engine, "put_record", put)
+    c = _conductor(p, clock, [], human_wait_s=0.0, durable_limits=True)
+    rec = c.run()
+    assert len(lost) == 3 and rec.outcome not in ("RUNNING", None)
+    assert thaw(c._limits_record().data)["rounds"] == rec.rounds
 
 
 # ------------------------------------------------------------------------------------------------------------ SW2-04
@@ -152,7 +209,8 @@ def test_sw2_04_an_outage_ends_the_trial_as_an_infrastructure_failure_only_when_
 
 
 # ------------------------------------------------------------------------------------------------------------ SW2-06
-def test_sw2_06_a_job_that_keeps_failing_is_logged_and_asked_about_once(monkeypatch, caplog):
+@pytest.mark.parametrize("answer", ["silent", "deny"])
+def test_sw2_06_a_job_that_keeps_failing_is_logged_and_asked_about_once(monkeypatch, caplog, answer):
     p, _impl, clock = _plane()
     monkeypatch.setattr(p.cp, "_projection_consistency", lambda: (_ for _ in ()).throw(OSError(28, "No space left")))
     jobs = p.cp.maintenance(p.prj)
@@ -170,7 +228,50 @@ def test_sw2_06_a_job_that_keeps_failing_is_logged_and_asked_about_once(monkeypa
         clock.advance(seconds=301)
         jobs.run_due()
     assert len(asks()) == 1 and not p.proj("project", p.prj).data.get("on_hold")
+    # V-RD-03: the question is about the plane, not about the product: it never keeps a finished product open
+    (ask,) = asks()
+    assert ask.entity_id not in C.completion_facts(p.cp, p.prj).get("no_open_approvals", "")
+    other = p.cp.waits.escalate(p.prj, "verifier-gap:x", "a gap of the verifier", hold=False)["escalation"]
+    assert other in C.completion_facts(p.cp, p.prj)["no_open_approvals"]         # any other open question still does
+    p.approvals.deny(other, F.OWNER)
+    if answer == "deny":
+        p.approvals.deny(ask.entity_id, F.OWNER)
+        assert {d["escalation"] for d in p.cp.waits.denied(p.prj)} == {ask.entity_id, other}
     monkeypatch.undo()
     clock.advance(seconds=301)
     p.cp.maintenance(p.prj).run_due()
     assert jobs.state("projection_consistency")[1]["failures"] == 0
+    # and it is withdrawn when the job works again
+    assert asks() == [] and p.state("approval", ask.entity_id) == ("DENIED" if answer == "deny" else "STALE")
+    assert [d["escalation"] for d in p.cp.waits.denied(p.prj)] == [other]
+    clock.advance(days=9)
+    p.cp.maintenance(p.prj).run_due()
+    assert asks() == []                                         # nothing asks about it again
+
+
+def test_v_rd_03_a_withdrawal_that_fails_is_tried_again_and_a_new_streak_asks_anew(monkeypatch):
+    p, _impl, clock = _plane()
+    run = lambda: p.cp.maintenance(p.prj).run_due()  # noqa: E731
+
+    def asks():
+        return [a for a in p.listing("approval") if a.state == "REQUESTED" and a.data["kind"] == "ESCALATION"]
+
+    def fail():
+        monkeypatch.setattr(p.cp, "_projection_consistency", lambda: (_ for _ in ()).throw(OSError(28, "No space left")))
+        clock.advance(days=8)
+        for _ in range(5):
+            clock.advance(seconds=301)
+            run()
+        monkeypatch.undo()
+    fail()
+    (first,) = asks()
+    monkeypatch.setattr(p.cp.waits, "withdraw", lambda *a: (_ for _ in ()).throw(Conflict("busy")))
+    clock.advance(seconds=301)
+    assert run()["projection_consistency"] == "RAN" and asks() == [first]
+    monkeypatch.undo()
+    clock.advance(seconds=301)
+    run()
+    assert asks() == []
+    fail()
+    (second,) = asks()
+    assert second.entity_id != first.entity_id

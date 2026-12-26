@@ -35,7 +35,7 @@ def design(wd):  # noqa: F811
     return contract(c, trigger={"kind": "CALL", "ref": "IF-1"})
 
 
-SLIPS = {"kind": ({"trigger": {"kind": "CLI", "ref": "IF-1"}}, "trigger CLI cannot be performed by"),
+SLIPS = {"kind": ({"trigger": {"kind": "CLI", "ref": "IF-1"}}, "trigger CLI cannot be performed "),
          "unknown ref": ({"trigger": {"kind": "CALL", "ref": "the submit step"}}, "names no interface of the obligation")}
 
 
@@ -67,6 +67,33 @@ def test_a_build_obligation_triggered_by_call_is_a_slip_and_an_obligation_withou
     (why,) = DS.contract_slips(bare, criteria_texts=NeutralTexts.bound(bare))
     assert "it states no assertion" in why
     assert DS.contract_slips(None, criteria_texts={}) == []
+
+
+def test_a_command_beside_a_served_operation_in_one_obligation_is_a_slip(wd):  # noqa: F811
+    """One obligation has one route: the author splits it; before, the owner was asked for a verifier capability."""
+    run, p = live_run(wd), pipeline(wd)
+    c = design(wd)
+    c["interfaces"].append(dict(c["interfaces"][0], id="IF-BUILD", kind="CLI_COMMAND", name="build.sh", signature={"argv": "build.sh"}))
+    c["test_obligations"][0]["interfaces"] = ["IF-1", "IF-BUILD"]
+    for ref in ("IF-1", "IF-BUILD"):
+        said = errors(p.accept(run, proposal(run, "design_compilation.submit", {"compilation": contract(
+            c, trigger={"kind": "CALL", "ref": ref})})))
+        assert "one obligation is verified by one route" in said and "['IF-1']" in said, said
+
+
+def test_a_served_operation_triggered_by_cli_is_a_slip_that_names_the_right_trigger():
+    from asmh.verify import capabilities as CAP
+    rid = "req_01J00000000000000000000001"
+    crit = {"id": f"{rid}.AC1", "given": "the service runs", "when": "a client sends GET /units", "then": "the response is HTTP 200"}
+    tx = {crit["id"]: CAP.criterion_text_entry(crit, rid, 1, {"kind": "FUNCTIONAL", "statement": "It lists the units."})}
+    c = {"interfaces": [{"id": "IF-1", "kind": "API_OPERATION", "name": "units", "signature": {"operation": "GET /units"}, "realises": [crit["id"]]}],
+         "requirement_versions": [{"id": rid, "version": 1}],
+         "test_obligations": [{"id": "TO-1", "tier": 2, "level": "SYSTEM", "criteria": [crit["id"]], "interfaces": ["IF-1"], "contract": {
+             "trigger": {"kind": "CLI", "ref": "IF-1"}, "assertions": [{"subject": "status", "operator": "EQUALS", "expected": 200}]}}]}
+    (why,) = DS.contract_slips(c, criteria_texts=tx)
+    assert "['IF-1'], which is served over the network interface; write the trigger CALL" in why
+    c["test_obligations"][0]["contract"]["trigger"]["kind"] = "CALL"
+    assert DS.contract_slips(c, criteria_texts=tx) == [] == DS.capability_gaps(c, criteria_texts=tx)
 
 
 def test_a_real_gap_is_accepted_at_submit_and_stays_the_owners(wd):  # noqa: F811

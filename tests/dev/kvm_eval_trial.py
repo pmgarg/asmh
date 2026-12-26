@@ -151,6 +151,9 @@ def _diagnostics(p, roots: list) -> dict:
                            for r in u.projections.list("execution_run")}
             out["tasks"] = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state,
                                           "attempts": t.data.get("attempts")} for t in u.projections.list("task")}
+            out["refused_proposals"] = [{"run": r.data.get("run_id"), "kind": r.data.get("kind"),
+                                         "errors": json.dumps(thaw(r.data["ack"]).get("errors"), default=str)[:1500]}
+                                        for r in u.projections.list("record:proposal_ack") if r.data.get("status") == "REJECTED"][-30:]
             out["isolation"] = {r.entity_id: {k: thaw(r.data).get(k) for k in ("status", "error", "exit_code",
                                                                               "firecracker_exit")}
                                 for r in u.projections.list("record:run_isolation")}

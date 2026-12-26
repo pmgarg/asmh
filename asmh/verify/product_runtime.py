@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import json
 import shutil
 import subprocess
@@ -42,8 +43,9 @@ from typing import Callable, Mapping
 
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import product_deps as PD
+from asmh.verify.jcs_values import readable
 from asmh.verify.oracles import AWAITING_REVIEW, pending_review_reasons
 from asmh.verify.product_vm import CandidateOutputTooLarge, HostEngine, ran_on
 from asmh.verify.service import (RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, candidate_view,
@@ -87,8 +89,7 @@ print(json.dumps(out))
 """
 
 # HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
-_HTTP = r"""
-import json, sys, time, urllib.request, urllib.error
+_HTTP = "import json, sys, time, urllib.request, urllib.error\n" + inspect.getsource(readable) + r"""
 def ask(r):
     t0 = time.monotonic()
     data = None if r.get("body") is None else json.dumps(r["body"]).encode()
@@ -104,7 +105,7 @@ def ask(r):
     out["latency_ms"] = round((time.monotonic() - t0) * 1000, 3); out["cost_ms"] = out["latency_ms"]
     if len(raw) > r["max"]: raw, out["truncated"] = raw[:r["max"]], True
     text = raw.decode("utf-8", "replace")
-    try: out["body"] = json.loads(text)
+    try: out["body"] = readable(json.loads(text))
     except Exception: out["text"] = text
     return out
 for line in sys.stdin:
@@ -365,8 +366,10 @@ class ProductSandbox:
         handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe, "api": self._api,
                    "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap, "page": self._page, "click": self._click,
                    "db": self._db, "cli": self._cli, "file": self._file}.get(op)
-        self._seen = None
+        self._seen, self._took = None, {}
         obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r}"}
+        if action.get("timed"):                    # V-PA-02: the adapter's own measurement, for a check that judges time; every
+            obs = {**obs, **self._took}            # other caller gets the reduced answer the expected-state model compares whole
         if op in ("build", "install", "start"):
             obs.setdefault("t_ms", round((time.monotonic() - t0) * 1000, 3))
         entry = {"action": dict(action), "observation": obs}
@@ -399,7 +402,11 @@ class ProductSandbox:
         if self._caller is None:
             self._caller = _GuestProcess(self._run_on, self._adapter, "python", _HTTP)
         got = self._caller.ask({"url": url, "method": method, "body": body, "timeout": timeout, "max": MAX_BODY}, int(timeout) + 30)
-        return got if got is not None else {"code": None, "status": "DOWN", "error": "adapter produced no observation"}
+        return self._timed(got if got is not None else {"code": None, "status": "DOWN", "error": "adapter produced no observation"})
+
+    def _timed(self, o: dict) -> dict:
+        self._took = {k: o[k] for k in ("latency_ms", "cost_ms") if k in o}
+        return o
 
     def _tcp(self, send=(), timeout: float = 5) -> dict:
         """The messages ``send`` on one TCP connection to the product's port; ``message`` is the list of its answers."""
@@ -407,7 +414,7 @@ class ProductSandbox:
             {"host": "product", "port": int(self._readiness().get("port", 8080)), "send": list(send), "timeout": timeout,
              "max": MAX_BODY}), timeout=int(timeout) * (len(send) + 1) + 30)
         try:
-            return json.loads(r.stdout.decode().strip().splitlines()[-1])
+            return self._timed(json.loads(r.stdout.decode().strip().splitlines()[-1]))
         except (ValueError, IndexError):
             require_running(self._run_on, self._adapter)
             return {"status": "DOWN", "error": "adapter produced no observation"}

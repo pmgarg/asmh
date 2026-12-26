@@ -47,10 +47,10 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
-from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
+from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, checkout_baseline, recorded_suites, start_increment
 from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
-                           evaluation_of, k2, new_id, record_digest, thaw,
+                           evaluation_of, k2, new_id, record_digest, resolve_mismatch, thaw,
                            AHEAD_OF_LOG, RUNTIME_PHASE, projection_divergence)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
@@ -93,7 +93,7 @@ from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_co
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.turns import LockOrderViolation
-from asmh.sched.waits import (PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, integration_incident_wait_key,
+from asmh.sched.waits import (MAINTENANCE_WAIT, PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, integration_incident_wait_key,
                               parked_disposition_id, wait_binds)
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
@@ -881,6 +881,7 @@ class ControlPlane:
     # project -> the producer that signs a K3 revocation record as the verification controller (the project's
     # verification plane registers its own)
     owner_operations: Any = None
+    products: dict[str, Any] = field(default_factory=dict)       # project -> its verification plane's ProductValidation
     evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
     # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
@@ -1328,13 +1329,16 @@ class ControlPlane:
         def kms_of_backup(clean: Any, m: Mapping[str, Any]) -> Any:
             if custody is None:
                 return kms
-            if not m.get("kms_custody"):
+            copy = m.get("kms_custody")
+            if copy and copy not in custody.backups():      # V-RB-04: rotated away meanwhile, by another plane's clock
+                copy = custody.holding(logged_projects(Path(clean) / "state.db"))
+            if not copy:
                 raise PolicyDenied("no KMS custodian backup to restore the data keys from")
-            key = (os.fspath(clean), m["kms_custody"])
+            key = (os.fspath(clean), copy)
             if key not in restored_kms:                   # one restored KMS per drill and custodian copy, never the live KMS
                 if not any(k[0] == key[0] for k in restored_kms):
                     restored_kms.clear()
-                restored_kms[key] = custody.restore(m["kms_custody"], clean / f"kms-restored-{len(restored_kms)}.sqlite")
+                restored_kms[key] = custody.restore(copy, clean / f"kms-restored-{len(restored_kms)}.sqlite")
             return restored_kms[key]
 
         def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
@@ -2487,7 +2491,7 @@ class ControlPlane:
         with self.store.read() as u:
             view = ReadView(u)
             comp, _ = compilation_of(current_design_record(view, project_id))
-            st = suite_status(view, project_id, comp or {}, store, list(obligation_ids), purpose="P07")
+            st = suite_status(view, project_id, comp or {}, store, list(obligation_ids), purpose="P07", phase=self.deployed_phase)
         return {o: s == "READY" for o, s in st.items()}
 
     def _approval_ok(self, ctx: Any, kind: str):
@@ -3081,6 +3085,12 @@ class ControlPlane:
             return [str(e)]
         return []
 
+    def data_admission_recorded(self, project_id: str) -> bool:
+        """An admission of the project was committed, valid now or not (it is written once: `admit_project_data`)."""
+        from asmh.core.api import ADMISSION_RECORD
+        with self.store.read() as u:
+            return u.projections.get(f"record:{ADMISSION_RECORD}", project_id) is not None
+
     def run_data_admission(self, run_id: Any, req: Any = None) -> dict[str, Any]:
         """The data admission a run is bound to (its committed project's verified admission plus the run's committed
         classes), or PolicyDenied: no committed run; a project not admitted; a class the phase refuses on the run's
@@ -3286,6 +3296,9 @@ class ControlPlane:
                           and isinstance(r.data.get("version"), int)}
         current = baseline_currency(baseline, self._current_versions(project_id, {"project_id": project_id}),
                                     superseded=superseded)
+        fit = getattr(self.versions_provider(project_id), "with_suites_of", None)
+        if fit is not None:                 # the suites the baseline was verified with, when they only grew since
+            current = fit(project_id, current, recorded_suites(baseline, store))
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
                                approval_current=self.intake_approval_current(project_id))
 
@@ -3295,6 +3308,25 @@ class ControlPlane:
         through start_increment: the evidence re-verified against B's store and the versions in force, the merge
         commit checked out fresh with the integration-verified tree. No baseline, a record written by anyone else
         or rewritten after it was recorded, or evidence that no longer verifies: refused, never a fresh checkout."""
+        task, baseline = self._task_baseline(task_id)
+        return self.start_increment(baseline.project_id, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
+
+    def merged_baseline(self, project_id: str) -> bool:
+        """Whether something was merged and verified for the project (a verified baseline after the intake's own)."""
+        rec = latest_verified_baseline(self.engine, project_id)
+        return rec is not None and type(rec.get("sequence")) is int and rec["sequence"] > 0
+
+    def baseline_view(self, task_id: str, *, repo: Any, workspace: Any) -> IncrementStart:
+        """CORE2-02: the checkout a task that only READS the product gets (planning, design, discovery, elicitation): the
+        latest verified baseline's commit with the tree the integration verified. Its evidence is not judged again: such a
+        task is often opened BECAUSE a version changed or a verification failed, and nothing is built on this tree. The
+        record itself is trusted as for a build task (written once by the integration controller)."""
+        _, baseline = self._task_baseline(task_id)
+        head = checkout_baseline(repo, baseline.commit, workspace, tree=baseline.tree)
+        return IncrementStart(baseline.digest(), head, str(workspace), (), tuple(sorted(baseline.evidence)))
+
+    def _task_baseline(self, task_id: str) -> tuple[Any, VerifiedBaseline]:
+        """(task, its project's latest verified baseline), the record checked to be the integration controller's own."""
         with self.store.read() as u:
             task = u.projections.get("task", task_id)
         if task is None:
@@ -3310,13 +3342,12 @@ class ControlPlane:
         if p.version != 1 or ev.seq != p.last_seq or writer.get("id") != INTEGRATION_CONTROLLER["id"]:
             raise PreconditionFailed(f"verified baseline {rec['id']} was not written once by the integration "
                                      f"controller (writer {writer.get('id')!r}, version {p.version})")
-        baseline = VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec.get("config_digest"),
+        return task, VerifiedBaseline(project_id=pid, commit=rec["commit"], config_digest=rec.get("config_digest"),
                                     build_artifacts=dict(rec.get("build_artifacts") or {}),
                                     evidence=tuple(rec["evidence"]),
                                     capability_register_digest=rec.get("capability_register_digest"),
                                     verified_commit=rec.get("verified_commit"), tree=rec.get("tree"),
                                     sequence=rec.get("sequence"), basis=rec.get("basis"))   # CR-0010 baseline 0
-        return self.start_increment(pid, baseline, repo=repo, workspace=workspace, task_data=thaw(task.data))
 
     def approval_problems(self, rec: Mapping[str, Any]) -> list[str]:
         """B's currency check of one approval record at use time (CR-0010 intake): GRANTED, unexpired, its binds
@@ -3631,7 +3662,9 @@ class ControlPlane:
                 return                       # the owner DENIED it and released the hold: durable, listed
             self.waits.escalate(project_id, key,
                                 f"integration incident {inc.get('kind')} on {inc.get('target_branch')}: the owner "
-                                "decides (GRANT + hold release: the project continues; DENY: it stays held)",
+                                "decides (GRANT + hold release: the project continues, and the merge request is "
+                                "integrated and verified again on the branch as it is now, or goes back to planning "
+                                "when its evidence is no longer current; DENY: it stays stopped)",
                                 details={"incident": thaw(dict(inc))},      # held, as before, with its own reason
                                 hold_reason=f"{inc.get('kind')}: {inc.get('target_branch')}")
         ctl = IntegrationController(host, checks, engine=self.engine, project_id=project_id, open_incident=incident,
@@ -3722,9 +3755,11 @@ class ControlPlane:
             return False
         return port
 
-    def increment_workspaces(self, *, repo: Any, root: Any) -> IncrementWorkspaces:
-        """C's RequestBuilder workspace (S1.17.8): one increment workspace per task, from increment_workspace."""
-        return IncrementWorkspaces(self.engine, self.increment_workspace, repo=repo, root=root)
+    def increment_workspaces(self, *, repo: Any, root: Any, view: bool = False) -> IncrementWorkspaces:
+        """C's RequestBuilder workspace (S1.17.8): one increment workspace per task, from increment_workspace; ``view``: one
+        read-only checkout per task that only reads the product, from baseline_view (CORE2-02)."""
+        return IncrementWorkspaces(self.engine, self.baseline_view if view else self.increment_workspace, repo=repo, root=root,
+                                   view=view)
 
     def verification_executor(self, *, artefacts: Any = None, rootfs: Any = None,
                               require_microvm: bool = False) -> Any:
@@ -3924,18 +3959,30 @@ class ControlPlane:
     def _maintenance_failing(self, project_id: str, name: str, record: Mapping[str, Any]) -> None:
         """SW2-06: a maintenance job (backup, restore drill, chain check, lease reaper ...) that keeps failing is asked
         about once per streak of failures: an ask-only owner escalation, the project's work goes on."""
-        key = f"maintenance-job:{name}:{int(record['failing_since'])}"
+        key = f"{MAINTENANCE_WAIT}{name}:{int(record['failing_since'])}"
         if self.waits.record(project_id, key) is None:
             self.waits.escalate(project_id, key, f"the maintenance job {name} has failed {record['failures']} times in a "
                                 f"row: {record['last_error']}. GRANT: seen, the work goes on while it is retried",
                                 details={"job": name, "failures": record["failures"]}, hold=False)
+
+    def _maintenance_recovered(self, project_id: str, name: str, record: Mapping[str, Any]) -> None:
+        """V-RD-03: the job works again, so the question about it is withdrawn (A04 at once; the approval_restale job
+        does it when this process ends in between)."""
+        rid = self.waits.withdraw(project_id, f"{MAINTENANCE_WAIT}{name}:{int(record['failing_since'])}")
+        if rid is None:
+            return
+        try:
+            self.approvals.mark_stale(rid)
+        except AsmhError:
+            pass                                            # decided or lapsed already: nothing is open
 
     def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
         jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts,
-                               on_failing=lambda name, rec: self._maintenance_failing(project_id, name, rec))
+                               on_failing=lambda name, rec: self._maintenance_failing(project_id, name, rec),
+                               on_recovered=lambda name, rec: self._maintenance_recovered(project_id, name, rec))
         # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
         # (process gone, result refused, a budget refusal with nothing to checkpoint) leaves its task to R14 + T05/T08/
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
@@ -3944,6 +3991,8 @@ class ControlPlane:
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
                       due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("granted_reopens", HEARTBEAT,                                                 # V-RD-01
+                      lambda: len(self.lapsed_questions.reopen_granted(project_id)))
         jobs.register("lapsed_questions", HEARTBEAT, lambda: len(                                    # SW3-01
             [*self.requirements.ensure_resolution_asks(project_id), *self.lapsed_questions.sweep(project_id)]))
         if self.policy_engine is not None:      # checkpoint 27 (FR-POL-05): an unanswered ASK's expiry, independently
@@ -3957,6 +4006,8 @@ class ControlPlane:
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
         jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
+        jobs.register("escalated_constraints", HEARTBEAT,                                            # SW3-05
+                      lambda: self.requirements.settle_escalated_constraints(project_id))
         # owner decision 7 (FR-VR-21): a requirement misunderstanding is consulted on before T16 replans it
         jobs.register("recovery_consultation", HEARTBEAT, lambda: len(self.consult_before_replan(project_id)))
         # checkpoint 23 B2 (C06.7): a submitted requirement set has its human REQUIREMENT_REVIEW open (a crash between
@@ -4220,6 +4271,46 @@ class ControlPlane:
                                                       calibrated=False, decided_by=dict(actor),
                                                       idempotency_key=f"scope-review:{rec.id}")
         return thaw(rec.record)
+
+    def resolve_intent(self, intent_id: str, body: Mapping[str, Any], actor: Mapping[str, Any]) -> dict:
+        """K4 POST /v1/projects/{projectId}/intents/{id}:resolve (the API's `intents` component; SW3-11, K2 I07): the owner
+        states what the target really holds (PRESENT or ABSENT, and where that was seen). With the intent's ESCALATION
+        granted the intent is RECONCILED and later operations on its target go on; before the grant the statement is kept
+        and the open approval is returned: the owner grants it and sends the same call again. The guard decides
+        (mismatch_resolution_recorded: registered owner, their own session, B's current approval). Returns the approval."""
+        def newest(states: tuple[str, ...]) -> dict | None:
+            with self.store.read() as u:
+                mine = [a for a in u.projections.list("approval") if a.state in states and a.data.get("kind") == "ESCALATION"
+                        and a.data.get("subject") == {"type": "side_effect_intent", "id": intent_id}]
+            a = max(mine, key=lambda a: (str(a.data.get("created_at")), a.entity_id), default=None)
+            return None if a is None else {**thaw(a.data), "id": a.entity_id, "state": a.state, "version": a.version}
+        with self.mutations:
+            try:
+                resolve_mismatch(self.engine, intent_id, observed=body.get("observed"),
+                                 observation_ref=body.get("observation_ref"), by=dict(actor))
+            except PreconditionFailed:
+                waiting = newest(("REQUESTED",))
+                if waiting is None:
+                    raise
+                return waiting
+            return newest(("GRANTED",)) or {}
+
+    def intent_needs(self, project_id: str) -> list[dict]:
+        """SW3-11: a MISMATCH intent whose escalation the owner answered with a grant waits for their statement of what the
+        target holds (resolve_intent): a person's item, never a silent stop."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            asks: dict[str, set] = {}
+            for a in view.projections("approval"):
+                s = a.data.get("subject") or {}
+                if a.data.get("kind") == "ESCALATION" and s.get("type") == "side_effect_intent":
+                    asks.setdefault(str(s.get("id")), set()).add(a.state)
+            rows = [i for i in view.projections("side_effect_intent") if i.state == "MISMATCH"
+                    and i.data.get("project_id") == project_id]
+        return [{"kind": "INTENT_MISMATCH", "intent": i.entity_id, "operation": i.data.get("kind"),
+                 "action": "the owner states what the target holds, PRESENT or ABSENT, with where it was seen (API or CLI: "
+                           "intents resolve)"}
+                for i in rows if "GRANTED" in asks.get(i.entity_id, ()) and "REQUESTED" not in asks[i.entity_id]]
 
     def _criteria_texts(self, project_id: str) -> dict[str, dict[str, Any]]:
         """given/when/then of every criterion of the project's APPROVED, non-stale requirements (committed records), for
@@ -4743,10 +4834,13 @@ class ControlPlane:
         return self.design_compiler.architecture.owner_basis(project_id, weights, list(constraints),
                                                              {"id": aid, "kind": "human"})
 
-    def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
+    def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str],
+                               candidate: str | None = None) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the
         project's increment (its merge was refused for good, or the owner drops the work). Only this record lets P10's
-        increment_tasks_succeeded pass a SUCCEEDED build task that has no MERGED request of its candidate."""
+        increment_tasks_succeeded pass a SUCCEEDED build task that has no MERGED request of its candidate. `candidate`: the
+        one the owner named (their signed operation, asmh.sched.owner_operations); another current one is refused. Safe to
+        repeat: a candidate already excluded keeps its first record."""
         aid = (actor or {}).get("id")
         if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
                 or "owner" not in set(self.directory.human_roles(aid)):
@@ -4760,6 +4854,12 @@ class ControlPlane:
         cand = (thaw(t.data.get("verification_job")) or {}).get("candidate")
         if t.state != "SUCCEEDED" or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR") or not cand:
             raise ValidationError(f"task {task_id} is not a SUCCEEDED build task with a verified candidate")
+        if candidate is not None and candidate != cand:
+            raise ValidationError(f"task {task_id}'s verified candidate is {cand}, not {candidate}")
+        with self.store.read() as u:
+            for r in u.projections.list(f"record:{EXCLUSION_RECORD}"):
+                if (r.data.get("project_id"), r.data.get("task"), r.data.get("candidate")) == (project_id, task_id, cand):
+                    return r.entity_id
         rid = new_id("art")
         self.engine.put_record(EXCLUSION_RECORD, rid, {"project_id": project_id, "task": task_id, "candidate": cand,
                                                        "reason": str(reason), "by": {"id": aid, "kind": "human"},
@@ -4883,7 +4983,7 @@ class ControlPlane:
         # ThreatModelDesk over this plane's engine and trusted directory, serialized by the plane's mutation lock
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
-                         extra={"verification": self._api_verification_decision,
+                         extra={"verification": self._api_verification_decision, "intents": self.resolve_intent,
                                 "threat_models": self.threat_model_desk(),
                                 **({"statements": self.phase2.statements, "owner_operations": OwnerOperations(self)} if self.phase2 is not None else {}),
                                 **dict(extra or {})})

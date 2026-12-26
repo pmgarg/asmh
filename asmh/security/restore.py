@@ -110,6 +110,17 @@ def tree_files(root: str | os.PathLike) -> list[str]:
     return sorted(out)
 
 
+def make_private(root: Path) -> None:
+    """0700 and 0600 for `root` and everything in it: the stores refuse protected tests and keys that others can reach
+    (V-RB-02). `root` itself comes first, so nobody else reads meanwhile."""
+    os.chmod(root, 0o700)
+    for d, dirs, names in os.walk(root):
+        for n in (*dirs, *names):
+            p = Path(d) / n
+            if not p.is_symlink():
+                os.chmod(p, 0o700 if n in dirs else 0o600)
+
+
 def _backup_tree(root: Path, target: Path) -> dict[str, dict[str, Any]]:
     files: dict[str, dict[str, Any]] = {}
     for rel in tree_files(root):
@@ -133,7 +144,7 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
     if "state" not in stores:
         raise ValidationError("the state store (event log) is part of every backup")
     out = Path(dest)
-    out.mkdir(parents=True, exist_ok=False)
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
     manifest = {"taken_at": clock(), "stores": {}}
     if notes:
         manifest["notes"] = dict(notes)
@@ -147,6 +158,7 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
     manifest["newest_event"] = _newest_event_ts(st)
     manifest["events"] = sum(1 for _ in st.iter_events())
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+    make_private(out)
     return manifest
 
 
@@ -157,6 +169,7 @@ def _restore_files(b: Path, clean: Path) -> tuple[dict[str, Any], list[str]]:
     manifest = json.loads((b / "manifest.json").read_text())
     problems: list[str] = []
     clean.mkdir(parents=True, exist_ok=True)
+    make_private(clean)
     for name, m in manifest["stores"].items():
         src = b / m["file"]
         if _sha256(src) != m["sha256"]:
@@ -175,6 +188,7 @@ def _restore_files(b: Path, clean: Path) -> tuple[dict[str, Any], list[str]]:
             shutil.copy2(src, dest)
             if "counts" in m and _counts(dest) != m["counts"]:
                 problems.append(f"{name}/{rel}: restored row counts differ from the manifest")
+    make_private(clean)
     return manifest, problems
 
 

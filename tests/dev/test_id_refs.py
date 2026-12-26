@@ -130,6 +130,18 @@ def test_criterion_references_requirement_references_and_fixed_ids_are_checked_w
     assert "requirement-node ids" in f and "^RN-[0-9]+$" in f
 
 
+def test_a_test_author_reads_and_may_name_only_the_criteria_it_was_ordered_for():
+    """One job per criterion (E2E-04): with 35 criteria each of 33 authors read all 35 ids, and could name another one's."""
+    v = View(requirement=[requirement(n=35)])
+    job = {**DESIGN, "kind": "VERIFICATION_JOB", "assurance_type": "TEST_AUTHORING", "role": "verifier",
+           "test_order": {"obligation_id": "TO-A", "criteria": [f"{REQ}.AC7"]}}
+    text = id_reference_text(v, job, RID, ["protected_test.submit"])
+    assert f"Allowed: {REQ}.AC7." in text and f"{REQ}.AC8" not in text
+    assert id_findings(v, job, RID, "protected_test.submit", {"test": {"criterion": f"{REQ}.AC7"}}) == []
+    (f,) = id_findings(v, job, RID, "protected_test.submit", {"test": {"criterion": f"{REQ}.AC8"}})
+    assert f"Allowed: {REQ}.AC7." in f
+
+
 def test_the_design_context_states_each_id_field_and_the_ids_the_run_may_cite():
     kinds = proposal_kinds_for("planner", "DESIGN")
     text = id_reference_text(View(), DESIGN, RID, kinds)

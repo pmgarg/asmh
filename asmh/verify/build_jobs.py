@@ -23,7 +23,8 @@ repo, no design compilation, no protected store or no product configuration.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Mapping
+from dataclasses import replace
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import RUNTIME_PHASE, PolicyDenied, ReadView, Unavailable, new_id, thaw
@@ -71,7 +72,8 @@ def claims_of(result: Mapping, criteria) -> tuple[dict, ...]:
 
 def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy_digest_of: Callable[[str], str | None],
                           environment_digest_of: Callable[[], str | None] | None,
-                          product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
+                          product_suite_of: Callable[[str], tuple[str, str] | None] | None = None,
+                          product_suite_was: Callable[[str, str], tuple[str, str] | None] | None = None
                           ) -> Callable[[str, Mapping], CurrentVersions]:
     """B's ``current_versions_of`` port from committed state (no test hook): (project_id, task data) -> CurrentVersions.
 
@@ -107,6 +109,23 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
             requirements=reqs, source_commit=job.get("candidate") if mine else None,
             artifact_digests=frozenset([job["candidate_digest"]]) if mine and job.get("candidate_digest") else frozenset(),
             suites=suites, environment_digest=env, policy_bundle_digest=policy_digest_of(project_id), **extra)
+
+    def with_suites_of(project_id: str, cur: CurrentVersions, recorded: Mapping[str, Iterable[str]]) -> CurrentVersions:
+        """``cur`` for a verified baseline whose evidence was recorded with the suites ``recorded`` (suite id -> digests). A test or a
+        manifest added since says what the NEXT increment must meet, not that the baseline was verified wrongly, and that increment can
+        only start from the baseline: so a suite that only grew, and an earlier registered manifest, stay in force for it. A suite whose
+        tests were changed or taken away does not, nor does any other environment or policy."""
+        suites, envs = dict(cur.suites), dict(cur.suite_environments or {})
+        store = store_of(project_id)
+        for d in recorded.get(SUITE_ID, ()):
+            if store is not None and d != suites.get(SUITE_ID) and store.suite_grew_from(d):
+                suites[SUITE_ID] = d
+        for d in recorded.get(PRODUCT_SUITE_ID, ()):
+            was = product_suite_was(project_id, d) if product_suite_was is not None and d != suites.get(PRODUCT_SUITE_ID) else None
+            if was is not None:
+                suites[PRODUCT_SUITE_ID], envs[PRODUCT_SUITE_ID] = was
+        return replace(cur, suites=suites, suite_environments=envs)
+    versions.with_suites_of = with_suites_of
     versions.environment_digest_of = environment_digest_of      # Fverify-03: what the qualified runner checks
     return versions
 
@@ -369,7 +388,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         tier2 = [e["id"] for e in expected or () if e.get("requires_controller_observation")]
         if tier2 and hasattr(store, "obligation_status"):
             with engine.store.read() as u:      # E2E-04: and every criterion they serve has a test of its own
-                st = suite_status(ReadView(u), pid, comp, store, tier2, purpose=f"level 2 inputs of task {tid}")
+                st = suite_status(ReadView(u), pid, comp, store, tier2, purpose=f"level 2 inputs of task {tid}",
+                                  phase=engine.deployed_phase)
             waiting = sorted(o for o in tier2 if st.get(o) != "READY")
             if waiting:
                 # run 26 item 2: an obligation without a usable protected test is the test side's work (order_missing

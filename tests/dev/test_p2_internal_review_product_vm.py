@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.verify import bounded
+from asmh.core.api import bounded
 from asmh.verify import cli_runtime as CR
 from asmh.verify import journeys as J
 from asmh.verify import microvm as MV
@@ -386,7 +386,7 @@ def test_what_a_guest_left_on_its_drive_is_read_with_a_bound(tmp_path):
     assert MV.guest_log(job).endswith("last words")
     t0 = time.monotonic()
     assert MV.debugfs_cat(job, "/.asmh/out/io/junit.xml") is None
-    assert "larger than the 64 MB" in MV.collect_build(job, tmp_path / "got", tmp_path / "scratch")
+    assert "larger than the 64 MB" in MV.collect_build(job, tmp_path / "got", tmp_path / "scratch") and not list((tmp_path / "got").iterdir())
     assert time.monotonic() - t0 < 60
 
 
@@ -502,3 +502,14 @@ def test_the_verifiers_copy_of_the_root_file_system_goes_with_it(tmp_path, monke
     assert len(list((tmp_path / "w").glob("rootfs-*"))) == 1
     del ex
     assert list((tmp_path / "w").glob("rootfs-*")) == []
+
+
+def test_bytes_a_guest_wrote_that_are_no_text_are_read_and_not_raised(tmp_path):
+    """SW2-01: a build that printed one Latin-1 letter raised UnicodeDecodeError out of the trial."""
+    img, said = tmp_path / "guest.ext4", tmp_path / "said"
+    subprocess.run(["mkfs.ext4", "-q", str(img), "4M"], check=True)
+    for n, raw in enumerate((b"caf\xe9 built", bytes(range(128, 256)) * 64)):
+        said.write_bytes(raw)
+        assert MV._debugfs(img, f"write {said} log{n}", write=True).returncode == 0
+        assert "\ufffd" in MV._debugfs(img, f"cat log{n}").stdout
+    assert "\ufffd" in MV._run(["cat", str(said)]).stdout

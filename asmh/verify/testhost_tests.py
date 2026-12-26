@@ -443,7 +443,7 @@ def analyse_checks(body: bytes, obligation: Mapping, compilation: Mapping | None
                    negative: bool | None) -> dict[str, dict]:
     """The CR-0024 checks of a test host test, but the route check (:func:`asmh.verify.test_analysis.analyse` adds it).
     ``negative``: the criterion needs an error or refusal case (None: not applicable)."""
-    from asmh.verify.test_analysis import numbers_in
+    from asmh.verify.test_values import numbers_in
     spec, probs = parse(body, uncalibrated=lambda _library, _call: None)          # as null_library_runs
     if spec is None:
         return {"parse": {"ok": False, "detail": "; ".join(probs)[:500]}}

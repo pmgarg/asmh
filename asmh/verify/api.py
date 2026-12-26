@@ -144,8 +144,8 @@ from asmh.verify.qa_signers import (PROJECT_FORMAT, VERDICT_FORMAT, QaSignerRegi
 
 __all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "parse_public_key",
             "project_attestation_body", "register_entry", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
-from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
-__all__ += ["manifest_attestation"]
+from asmh.verify.manifest import manifest_attestation, replaced_obligations  # noqa: E402  (owner point 8: QA use of the active manifest)
+__all__ += ["manifest_attestation", "replaced_obligations"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
 from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store, unsealed_content  # noqa: E402
 
@@ -157,9 +157,9 @@ __all__ += ["qualification_problems", "run_suite", "suite_digest", "verifier_ver
 # signed typed records, signed qualification, execution environments (review N07, N03/N04; batch 35)
 from asmh.verify.environments import environment_of, isolation_of, record_environment  # noqa: E402
 # cp22 Fverify-07 (owner decision 2026-12-18): live verification environment identity, per-project pin, bounded recovery
-from asmh.verify.env_currency import (EnvironmentCurrency, environment_identity, pinned,  # noqa: E402
+from asmh.verify.env_currency import (EnvironmentChange, EnvironmentCurrency, environment_identity, pinned,  # noqa: E402
                                       recover_environment, verification_config)
-__all__ += ["EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
+__all__ += ["EnvironmentChange", "EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
 from asmh.verify.qualification import sign_result as sign_qualification  # noqa: E402
 # the owner's signed approval and aggregate result of a held-out suite (CR-0073, asmh.evals.heldout_approval)
 from asmh.verify.qualification import (REPORT_SCHEMA as QUALIFICATION_REPORT_SCHEMA,  # noqa: E402
@@ -316,7 +316,3 @@ from asmh.verify.native_verify import NATIVE_IMAGE  # noqa: E402
 from asmh.verify.service import RUNNER_IMAGE  # noqa: E402
 PRODUCT_SESSION_IMAGES = (RUNNER_IMAGE, BROWSER_IMAGE, CXX_IMAGE, NATIVE_IMAGE, ABI_IMAGE)
 __all__ += ["PRODUCT_SESSION_IMAGES", "PlaneEngine", "engine_for"]
-# output of candidate or agent code read with a bound (NFR-SE-01, VM-04): for asmh.evals
-from asmh.verify import bounded  # noqa: E402
-
-__all__ += ["bounded"]

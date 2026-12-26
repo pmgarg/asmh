@@ -142,7 +142,8 @@ def verified_baseline_at(engine: Any, project_id: str, commit: str | None, tree:
 
 
 def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> str:
-    return _git_bytes(repo, *args, env=env, input=input).decode()
+    """What git printed, as text (ids and messages; the names of files are read as bytes, :func:`_git_bytes`)."""
+    return _git_bytes(repo, *args, env=env, input=input).decode(errors="backslashreplace")
 
 
 def _git_bytes(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> bytes:

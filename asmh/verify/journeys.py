@@ -25,6 +25,7 @@ from typing import Callable, Mapping
 
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import PURE_KINDS, file_expectation, has_restart_check, needs_restart_check
+from asmh.verify.partial_views import ShownSoFar, narrowed_lists
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
@@ -154,6 +155,7 @@ class ShadowModel:
         self.dirty_since_restart: set = set()
         self.unverified: set = set()
         self.failed_reads: set = set()
+        self.shown = ShownSoFar()                  # what each view showed: some views show only some records (V-RE-02)
 
     def views_of(self, ent):
         out = []
@@ -167,7 +169,8 @@ class ShadowModel:
         return out
 
     def _full_views(self, ent):
-        return [n for n in self.views_of(ent)
+        narrow = narrowed_lists(self.ops.values())
+        return [n for n in self.views_of(ent) if n not in narrow
                 if self.ops[n].get("kind") == "list" or (self.ops[n].get("kind") == "search" and not self.ops[n].get("required"))]
 
     def entities(self):
@@ -218,9 +221,11 @@ class ShadowModel:
             if not (resp or {}).get("id") and eff == "create":
                 return "NO_ID"
             st[rid] = dict(b)
+            self.shown.make(ent, rid)
         elif eff in ("merge", "upsert"):
             if rid in st:
                 st[rid].update(b)
+                self.shown.change(ent, rid)
         elif eff == "delete":
             st.pop(rid, None)
         self.dirty_since_restart.add(ent)
@@ -248,10 +253,10 @@ class ShadowModel:
     def diff(self, do, ent, durable=False):
         out = []
         exp = self.state.get(ent, {})
-        full = self._full_views(ent)
+        full, narrow = self._full_views(ent), narrowed_lists(self.ops.values())
         for v in self.views_of(ent):
             k = self.ops[v].get("kind")
-            if v in full:
+            if v in full or v in narrow:
                 self._cmp_set(v, exp, self.read_view(do, v, ent), out)
             elif k == "search":
                 for rid, vals in sorted(exp.items()):
@@ -371,7 +376,7 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 obs_j.append({"action": st.get("action"), "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
                               "unauthenticated": bool((st.get("action") or {}).get("unauthenticated"))})
             elif d == "check":
-                v, w = OR.evaluate(st.get("oracle"), obs_j)
+                v, w = OR.decide(st.get("oracle"), obs_j)
                 trace.append(("check", (st.get("oracle") or {}).get("type"), v))
                 if v != "PASS":
                     ok, why, unv = False, f"check {(st.get('oracle') or {}).get('type')}: {v} {w}", unv or v == "UNVERIFIABLE"
@@ -424,6 +429,9 @@ class Explorer:
         self.used = 0
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
         self._sizes: dict[str, tuple[set, set]] = {}            # list view -> how many records it showed: all it should, or fewer
+        self._wents: dict[str, str] = {}                        # write -> its entity
+        self._clicks: dict[int, tuple] = {}                     # index in _later -> the finding of the control whose write it was
+        self._later: list[tuple] = []                           # what a view that never showed an unchanged record leaves out: judged at the end
 
     def _do(self, a):
         if self.budget is not None and self.used >= self.budget:
@@ -435,8 +443,11 @@ class Explorer:
         return o
 
     def _find(self, cls, where, repro, detail="", mandatory=True):
-        if any(f["class"] == cls and f["where"] == where for f in self.findings):
-            return
+        same = next((f for f in self.findings if f["class"] == cls and f["where"] == where), None)
+        if same is not None and (same["mandatory"] or not mandatory):
+            return                                              # one finding per class and place
+        if same is not None:
+            self.findings.remove(same)                          # a failure is never hidden behind a remark (V-PA-01)
         self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": mandatory,
                               "detail": str(detail)[:300]})
 
@@ -446,10 +457,11 @@ class Explorer:
             self.complete = not self.exhausted
         except _Exhausted:
             self.complete = False
+        self._judge_later()
         return self
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
-        d = self._beyond_pages(ent, self.M.diff(self._do, ent, durable=durable))
+        d = self._explained(ent, where, self.M.diff(self._do, ent, durable=durable), durable)
         if not d:
             return True
         failed = [x for x in d if x[2] == "observation failed"]
@@ -474,6 +486,69 @@ class Explorer:
             elif v != "db":
                 self.M.state.get(ent, {}).pop(rid, None)
         return False
+
+    def _explained(self, ent, where, d, durable):
+        """`d` without the records a view leaves out for a reason (V-RE-02, asmh.verify.partial_views; :meth:`_beyond_pages`). What only
+        the rest of the exploration can explain is put aside for :meth:`_judge_later`."""
+        shown, narrow = self.M.shown, narrowed_lists(self.M.ops.values())
+        failed = {x[0] for x in d if x[2] == "observation failed"}
+        exp, short = self.M.state.get(ent, {}), {}
+        for v, rid, why in d:
+            if why == "missing":
+                short.setdefault(v, set()).add(rid)
+        views = [v for v in [*self.M.views_of(ent), *(f"page:{p}" for p in self.M.pages)] if v not in failed]
+        lists = [v for v in views if v.startswith("page:") or self.M.ops[v].get("kind") == "list"]
+        rest = self._beyond_pages(ent, d)
+        later = []
+        gone = [x for x in rest if x[2] == "missing" and x[0] in lists]
+        if gone:
+            full = {*self.M._full_views(ent), *(v for v in views if v not in lists and self.M.ops[v].get("kind") != "search")}
+            o = self._do({"op": "db", "entity": ent})
+            rows = (o.get("records") if isinstance(o.get("records"), dict) else o.get("rows")) or ()
+            held = {x[1] for x in gone if x[1] in rows or any(v not in failed and x[1] not in short.get(v, ()) for v in full - {x[0]})}
+            for x in [x for x in gone if x[1] in held]:
+                if x[0] in narrow or shown.left(ent, x[0], x[1]):
+                    self._find("VIEW_MISMATCH", f"view {x[0]}", self.trajectory[-4:], f"it shows only some records: {x[1]} is left out "
+                               + ("(its name says so)" if x[0] in narrow else "since it was changed"), mandatory=False)
+                    rest.remove(x)
+                elif shown.old(ent, x[1]) or (x[0].startswith("page:") and not shown.seen_unchanged(ent, x[0])):
+                    later.append(x)
+        if any(x[2] == "unexpected record" and x[0] == "db" and shown.old(ent, x[1]) for x in rest) and (full := self.M._full_views(ent)):
+            later += [x for x in rest if x[2] == "unexpected record" and x[0] == "db" and shown.old(ent, x[1])]
+            for x in later:                                    # the store has older records than the list the exploration started from
+                self.M.state.setdefault(ent, {}).setdefault(x[1], {})
+                short.setdefault(full[0], set()).add(x[1])
+        for x in later:
+            rest.remove(x)
+            self._later.append((ent, where, x, shown.changed(ent, x[1]), copy.deepcopy(self.trajectory[-4:]), durable))
+        for v in lists:
+            shown.show(ent, v, [i for i in exp if i not in short.get(v, ())] if v in short or not v.startswith("page:") or v in self._pages_of(ent)
+                       else ())
+        return rest
+
+    def _pages_of(self, ent):
+        """The pages known to show the entity (a page of something else has no difference to report, and shows nothing of it)."""
+        out = set()
+        for e in reversed(self.trajectory):
+            a, o = e["action"], e["observation"]
+            if a.get("op") == "page" and self.M.page_entity(a.get("page"), o.get("controls")) == ent:
+                out.add(f"page:{a.get('page')}")
+        return out
+
+    def _judge_later(self):
+        """What the exploration showed until its end explains a record that was left out, or it is the finding it was."""
+        for n, (ent, where, (v, rid, why), changed, repro, durable) in enumerate(self._later):
+            full = self.M._full_views(ent)
+            if self.M.shown.explains(ent, full[0] if v == "db" and full else v, rid, changed):
+                self._find("VIEW_MISMATCH", f"view {full[0] if v == 'db' else v}", repro, f"it shows only some records: {rid} is left out",
+                           mandatory=False)
+                continue
+            core = v == "db" or v in full
+            self._find("UNEXPECTED_STATE" if why != "missing" else "VIEW_MISMATCH" if not core else
+                       "STATE_LOST_ON_RESTART" if durable else "NOT_PERSISTED", where, repro, [(v, rid, why)])
+            if n in self._clicks:
+                self._find(self._clicks[n][0], where, repro, self._clicks[n][1])
+            self.verified_writes -= {w for w, e in self._wents.items() if e == ent} if durable else {where}
 
     def _beyond_pages(self, ent, d):
         """`d` without the records a list or a page does not show although the product has them: a list may be one page (the rule of
@@ -506,7 +581,7 @@ class Explorer:
         apis = merged_operations(self.surfaces.get("api"), sm.get("api"))
         for name, why in redefined_operations(self.surfaces.get("api"), sm.get("api")):
             # reported, not a failure by itself: every check below holds the product to the approved definition
-            self._find("INTERFACE_MISMATCH", name, self.trajectory[-1:], why, mandatory=False)
+            self._find("INTERFACE_MISMATCH", f"sitemap:{name}", self.trajectory[-1:], why, mandatory=False)
         self.stateful = isinstance(self.surfaces.get("state"), ShadowModel)
         self.M = self.surfaces.get("state") if self.stateful else ShadowModel(list(apis.values()))
         self.M.ops.update(apis)
@@ -610,14 +685,16 @@ class Explorer:
                     if fields and eff is None and self.stateful:
                         self.unclassified.add(c.get("op") or c["id"])
                     continue
-                t = self.M.apply(c.get("op"), body, r.get("response") or {})
-                if t == "NO_ID" or not self._check(ent, c["id"]):
+                t, aside = self.M.apply(c.get("op"), body, r.get("response") or {}), len(self._later)
+                kept = t != "NO_ID" and self._check(ent, c["id"])
+                if not kept or len(self._later) > aside:
                     after = {lv: sorted(self.M.read_view(self._do, lv, None)) for lv in lists}
-                    if t == "NO_ID" or after == snap:
-                        self._find("CONTROL_NO_EFFECT", c["id"], self.trajectory[-3:], "request had no visible effect")
-                    else:
-                        self._find("NOT_PERSISTED", c["id"], self.trajectory[-3:], "views differ from the expected state")
-                    continue
+                    said = ("CONTROL_NO_EFFECT", "request had no visible effect") if t == "NO_ID" or after == snap else \
+                        ("NOT_PERSISTED", "views differ from the expected state")
+                    if not kept:
+                        self._find(said[0], c["id"], self.trajectory[-3:], said[1])
+                        continue
+                    self._clicks.update({k: said for k in range(aside, len(self._later))})     # judged with what was put aside
                 self._wents[c["id"]] = ent
                 wrote_by[ent] = c["id"]
                 e = self._do({"op": "click", "control": c["id"], "body": {}})
@@ -654,10 +731,16 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         obs["persistence_check_declared"] = has_restart_check(manifest) or not needs_restart_check(manifest, sm, rep_deps)
         obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
         obs["unverified_views"] = sorted(f"{v}: {why}" for v, why in model.unverified) if model is not None else []
-        obs["exploration"] = {"completed": ex.complete or bool(ex.findings), "incomplete": not ex.complete, "budget": ex.budget,
+        obs["exploration"] = {"completed": ex.complete or bool(_failing(ex.findings)), "incomplete": not ex.complete, "budget": ex.budget,
                               "actions": ex.used, "trajectory": ex.trajectory, "findings": ex.findings}
     obs["logs"] = act({"op": "logs"}).get("lines", [])
     return obs
+
+
+def _failing(findings) -> list:
+    """The findings that fail the product by themselves. Only these excuse an exploration that did not get to its end: a remark
+    (a sitemap that contradicts the approved interface) is no reason to believe the rest (V-PA-01)."""
+    return [f for f in findings or [] if f.get("mandatory", True)]
 
 
 def derive_product_verdict(obs, manifest) -> dict:
@@ -693,7 +776,7 @@ def derive_product_verdict(obs, manifest) -> dict:
     ex = (obs or {}).get("exploration")
     if not isinstance(ex, dict) or not ex.get("completed"):
         reasons.append("exploration: MISSING")
-    elif ex.get("incomplete") and not ex.get("findings"):
+    elif ex.get("incomplete") and not _failing(ex.get("findings")):
         reasons.append("exploration: NOT_RUN to completion (action budget exhausted)")
     else:
         for f in ex.get("findings") or []:
@@ -747,8 +830,9 @@ def exercised(obs, ticket, comparisons=()) -> bool:
         return life and where in set(comparisons)
     target = where.replace(" (invalid input)", "")
     done = life and bool(ex.get("completed")) and not ex.get("incomplete")
-    if target == "restart":
-        return done and any(t["action"].get("op") == "restart" for t in ex.get("trajectory") or [])
+    if target == "restart" or target.startswith("sitemap:"):
+        op = target.partition(":")[0]
+        return done and any(t["action"].get("op") == op for t in ex.get("trajectory") or [])
     acted = any(target in (t["action"].get("control"), t["action"].get("page"), t["action"].get("name") if t["action"].get("op") == "api" else None)
                 for t in ex.get("trajectory") or [])
     return done and acted

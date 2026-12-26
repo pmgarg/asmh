@@ -31,9 +31,10 @@ class Two(World):
         self.ac1, self.ac2 = f"{self.pl.rid}.AC1", f"{self.pl.rid}.AC2"
         obs = [(OB, 2, [self.ac1, self.ac2]), *((o, 2, [c.replace("RID", self.pl.rid) for c in cs]) for o, cs in more)]
         # the design alone (manual_design would also file the fixture's tests)
-        self.p.eng.put_record("design_compilation", new_id("art"), {"project_id": self.p.prj, "content": compilation(
-            self.p.prj, self.pl.rid, obs)}, project_id=self.p.prj, actor=IF.DESIGNER, idempotency_key=new_id("evt"),
-            expected_version=0)
+        IF.review_design(self.p, self.p.eng.put_record(
+            "design_compilation", new_id("art"), {"project_id": self.p.prj, "content": compilation(
+                self.p.prj, self.pl.rid, obs)}, project_id=self.p.prj, actor=IF.DESIGNER, idempotency_key=new_id("evt"),
+            expected_version=0))
 
     def file(self, crit, *, oid=OB, critical=False, criteria=None):
         self.n += 1

@@ -130,6 +130,9 @@ class VerifiedRecord:
     key_project: str | None = None          # the project of the project-scoped key that signed (None: unscoped key)
 
 
+VERIFIED_KEPT = 4096                         # verified records one verifier remembers
+
+
 class EvidenceVerifier:
     def __init__(self, trust_policy: Mapping[str, Any], keys: SignerKeyRegister,
                  security_approvers: Iterable[str] = (), *, require_project_keys: bool = False):
@@ -142,9 +145,12 @@ class EvidenceVerifier:
         self.keys = keys
         self.security_approvers = frozenset(security_approvers)
         self.require_project_keys = bool(require_project_keys)
+        # A verification is a function of the envelope's bytes, the register read for it and this verifier's fixed policy, and the
+        # trace graph, the reports and the gates read the same signed records in every round. What verified is remembered under a
+        # digest of the first two: a changed byte, a rotated or a revoked key is another key here and is verified in full. A refusal is never remembered.
+        self._verified: dict[tuple, tuple[str, str, str, str | None]] = {}
 
-    def _open(self, envelope: Mapping[str, Any]) -> tuple[dict, str, str | None]:
-        reg = self.keys.snapshot()       # one register read per verification (a live register may change)
+    def _open(self, envelope: Mapping[str, Any], reg: SignerKeyRegister) -> tuple[dict, str, str | None]:
         try:
             ver = verify_envelope(envelope, reg.keys())
         except ValidationError as e:
@@ -178,7 +184,22 @@ class EvidenceVerifier:
         return st, sorted(allowed)[0] + "|" + bytes_digest(ver.payload), next(iter(projects))
 
     def verify_evidence(self, envelope: Mapping[str, Any]) -> VerifiedRecord:
-        st, who, kp = self._open(envelope)
+        reg = self.keys.snapshot()       # one register read per verification (a live register may change)
+        try:
+            text = json.dumps(envelope, sort_keys=True)
+        except (TypeError, ValueError):                             # no JSON: verified, and so refused, in full
+            return self._verify_evidence(envelope, reg)
+        key = (bytes_digest(text.encode()), frozenset(reg.entries.items()), frozenset(reg.projects.items()))
+        known = self._verified.get(key)
+        if known is None:
+            v = self._verify_evidence(envelope, reg)
+            if len(self._verified) >= VERIFIED_KEPT:
+                self._verified = {}
+            known = self._verified[key] = (json.dumps(v.record), v.signer_identity, v.payload_digest, v.key_project)
+        return VerifiedRecord(EVIDENCE_PREDICATE, json.loads(known[0]), *known[1:])       # a record of its own for every caller
+
+    def _verify_evidence(self, envelope: Mapping[str, Any], reg: SignerKeyRegister) -> VerifiedRecord:
+        st, who, kp = self._open(envelope, reg)
         identity, pdigest = who.split("|", 1)
         if st["predicateType"] != EVIDENCE_PREDICATE:
             raise EvidenceRejected("not a verification-evidence statement")
@@ -196,7 +217,7 @@ class EvidenceVerifier:
         return VerifiedRecord(EVIDENCE_PREDICATE, rec, identity, pdigest, kp)
 
     def verify_revocation(self, envelope: Mapping[str, Any]) -> VerifiedRecord:
-        st, who, kp = self._open(envelope)
+        st, who, kp = self._open(envelope, self.keys.snapshot())
         identity, pdigest = who.split("|", 1)
         if st["predicateType"] != REVOCATION_PREDICATE:
             raise EvidenceRejected("not an evidence-revocation statement")

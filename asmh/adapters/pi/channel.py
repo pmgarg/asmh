@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable
 
-from asmh.core.api import body_length
+from asmh.core.api import body_length, cost_nothing
 
 TOKEN_HEADER = "Authorization"
 KEY_HEADER = "Idempotency-Key"
@@ -151,6 +151,7 @@ def _relay(listener: socket.socket, connect: Callable[[], socket.socket], stop: 
 
 
 INCOMPLETE_ANSWER = "incomplete_answer"
+NOTHING = "nothing"                    # what a failed call was booked at, in the model channel's own error event
 
 
 def _is_object(raw: str) -> bool:
@@ -182,12 +183,22 @@ def _error_message(text: str) -> str:
     return " ".join(said.split())[:300] if isinstance(said, str) else ""
 
 
+def _whole_message(text: str) -> bool:
+    """An answer without streaming: one JSON message that says why it stopped."""
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(doc, dict) and doc.get("type") == "message" and bool(doc.get("stop_reason"))
+
+
 class ModelTap:
     """Observes one model connection (HTTP/1.1, Anthropic Messages streaming) without changing a byte, and reports
     one model call per response: start (first request byte), end (response complete), model, the usage split
     from the `message_start` and `message_delta` events, the stop reason, the error type of a refused call, and per tool call
     id whether its input arrived whole (`tools`: Pi repairs a broken input and would run the call; review finding
-    RUN-02). Handles Content-Length and chunked bodies and keep-alive.
+    RUN-02), and whether a failed call was `lost`: booked at its maximum by the gateway (V-RA-01; the shared rule
+    asmh.core.api.cost_nothing). A 200 answer that is not a whole message is a failed one (V-RA-02). Handles Content-Length and chunked bodies and keep-alive.
     Telemetry only: the gateway books the authoritative usage record."""
 
     def __init__(self, on_call: Callable[[dict[str, Any]], None], clock: Callable[[], float] = time.time) -> None:
@@ -199,7 +210,7 @@ class ModelTap:
         self._need = 0
         self._chunked = False
         self._body = b""
-        self._status = 0
+        self._status, self._ctype = 0, ""
         self._req_open = False
 
     def request(self, data: bytes) -> None:
@@ -225,6 +236,7 @@ class ModelTap:
             hdr = {k.strip().lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:])}
             self._chunked = "chunked" in hdr.get("transfer-encoding", "").lower()
             self._need = int(hdr.get("content-length", "0") or 0)
+            self._ctype = hdr.get("content-type", "")
             self._body, self._state = b"", ("chunk-size" if self._chunked else "body")
             return True
         if self._state == "body":
@@ -273,9 +285,10 @@ class ModelTap:
         start = self._starts.pop(0) if self._starts else self.clock()
         call: dict[str, Any] = {"start": start, "end": self.clock(), "status": self._status, "model": None,
                                 "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
-                                "cache_write_tokens": None, "error": None, "stop_reason": None, "tools": {}}
+                                "cache_write_tokens": None, "error": None, "stop_reason": None, "tools": {}, "lost": False}
         text = self._body.decode("utf-8", errors="replace")
         opened: dict[Any, tuple[str, list[str]]] = {}        # content block index -> (tool call id, its input's fragments)
+        free = False
         for line in text.splitlines():
             if not line.startswith("data:"):
                 continue
@@ -303,12 +316,17 @@ class ModelTap:
             elif ev.get("type") == "error":
                 call["error"] = (ev.get("error") or {}).get("type", "error")
                 call["error_message"] = _error_message(json.dumps(ev))
+                free = (ev.get("error") or {}).get("booked") == NOTHING   # said by our own channel (sse_error)
         call["tools"] = {tid: _is_object("".join(parts)) for tid, parts in opened.values()}
         if self._status >= 400 and not call["error"]:
             call["error"] = _error_type(text) or f"http_{self._status}"
             call["error_message"] = _error_message(text)
-        elif call["model"] is not None and not call["error"] and not call["stop_reason"]:
-            call["error"] = INCOMPLETE_ANSWER             # the stream ended before the answer did
+            free = cost_nothing(self._status, self._ctype, self._body)
+        elif not call["error"] and not (call["model"] and call["stop_reason"]) and not _whole_message(text):
+            # the stream ended before the answer did, or a 200 brought no answer (an error object, nothing at all)
+            call["error"] = _error_type(text) or INCOMPLETE_ANSWER
+            call["error_message"] = _error_message(text)
+        call["lost"] = bool(call["error"]) and not free
         self._state, self._body, self._req_open = "head", b"", False
         self.on_call(call)
 

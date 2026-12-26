@@ -248,8 +248,7 @@ class Runtime:
             self._answered.update({i: CUT_CALL if cut else None if whole else BROKEN_CALL for i, whole in tools.items()})
             self._answers.notify_all()
         error, status = call.get("error"), call.get("status")
-        lost = error in LOST or (bool(error) and call.get("model") is not None)
-        self.lost_answers = self.lost_answers + 1 if lost else 0
+        self.lost_answers = self.lost_answers + 1 if call.get("lost") else 0
         if error in FINAL_ERRORS or self.lost_answers >= LOST_ANSWERS:
             self._kill_pi()                            # RUN-01: asking again cannot help, or is paid for each time
         elif not error and status == 200:              # RUN-12 (LLD C12.3): the limit on malformed answers
@@ -765,8 +764,7 @@ GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gat
                   ("authentication_error", "ENVIRONMENT"), ("billing_error", "ENVIRONMENT"),
                   ("permission_error", "ENVIRONMENT"))
 FINAL_ERRORS = ("budget_exhausted", "gateway_refused")             # the same request is refused again: Pi is stopped
-LOST = ("gateway_upstream_error", INCOMPLETE_ANSWER)               # sent, outcome unknown: booked at the maximum
-LOST_ANSWERS = 2                                                   # in a row: one lost answer is asked for again, once
+LOST_ANSWERS = 2         # in a row, booked at the maximum (V-RA-01: the tap says so): one lost answer is asked for again, once
 # RUN-02: an answer that stopped for its length is not whole
 CUT_OFF = ("max_tokens", "model_context_window_exceeded")
 CUT_CONTINUES = 2

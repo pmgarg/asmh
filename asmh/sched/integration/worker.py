@@ -71,7 +71,10 @@ MERGE_SUBJECT = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "
 INTENT_FAILED = ("ABORTED", "MISMATCH")
 RETURN_RECORD = "integration_return"     # a refused merge request whose SUCCEEDED task went back to planning (T20)
 MAX_INTEGRATION_RETURNS = 2              # per project; past it the owner decides (ESCALATION_NEEDED)
-STOPPED = frozenset({"REFUSED", "INTENT_ABORTED"})      # SW3-04: only the owner's decision moves such a request on
+# V-H2-02: a request that stopped after its commit reached the target branch -> the kind of its incident
+AFTER_MERGE = {"MISMATCH": "MERGE_TREE_MISMATCH", "EVIDENCE_NOT_CURRENT": "MERGED_EVIDENCE_NOT_CURRENT"}
+# SW3-04, V-H2-02: only the owner's decision moves such a request on
+STOPPED = frozenset({"REFUSED", "INTENT_ABORTED", *AFTER_MERGE})
 OUTSIDE_COMMIT = "CONFLICT with an outside commit"      # CORE2-10: first words of the refusal reason that names it
 MAX_J03_RUNS = 3                         # cp22 Fverify-05: undecided merge-tree verifications per target revision
 # checkpoint 23 B7: actions of a request that make no progress and are counted as its persistent wait
@@ -377,12 +380,14 @@ class IntegrationWorker:
         return out
 
     def _stopped(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, key: str) -> dict | None:
-        """SW3-04: one round of a request that stopped (REFUSED past its return bound, or INTENT_ABORTED) while its task is
-        still SUCCEEDED and unmerged. Nothing else moves such a task, so the owner's decision must reach it:
+        """SW3-04: one round of a request that stopped (REFUSED past its return bound, INTENT_ABORTED, or V-H2-02: MISMATCH
+        or EVIDENCE_NOT_CURRENT after its commit reached the branch) while its task is still SUCCEEDED and unmerged. Nothing else moves such a task, so the owner's decision must reach it:
 
         * GRANTED (this request's own escalation, its binds digest compared by WaitBounds; the hold released), used once: a
           refused request gets one more return to planning (T20), a request stopped by an outside commit (CORE2-10) or by
-          aborted intents is integrated again from the start;
+          aborted intents is integrated again from the start. After the merge call (V-H2-02) the grant never declares the
+          commit on the branch good: the candidate is integrated, verified and reconciled again on the branch as it is
+          now, or, when its evidence is still not current, its task goes back to planning for a new build;
         * open or DENIED: nothing (the ask is pending, or listed by ``WaitBounds.denied``); a lapsed ask is asked again;
         * never asked (a stop between the refusal and the ask): asked now.
 
@@ -394,18 +399,19 @@ class IntegrationWorker:
                 o.status != "SUPERSEDED" and o.task == mr.task and i != mr_id and i > mr_id
                 for i, o in ctl.project_requests().items()):
             return None
-        aborted = mr.status == "INTENT_ABORTED"
-        if aborted:
-            key = integration_incident_wait_key({"kind": "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch,
+        aborted, kind = mr.status == "INTENT_ABORTED", AFTER_MERGE.get(mr.status)
+        if aborted or kind:
+            key = integration_incident_wait_key({"kind": kind or "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch,
                                                  "intent": mr.intent, "merge_request": mr_id})
         dec = self.waits.owner_decision(project_id, key)
         if dec is not None and dec[0] == "GRANTED":
-            if aborted or self._outside_conflict(mr):
+            stale = ctl.evidence_problems(mr) if mr.status == "EVIDENCE_NOT_CURRENT" else []
+            if not stale and (aborted or kind or self._outside_conflict(mr)):
                 ctl.reopen(mr_id, approval=dec[1])
                 self.waits.dispose(project_id, key, approval=dec[1])
                 return {"action": "OPENED_AGAIN", "approval": dec[1],
                         "reason": "the owner's decision: integrated again on the current target"}
-            out = self._refused(ctl, project_id, mr_id, mr, list(mr.refusal), granted=dec[1])
+            out = self._refused(ctl, project_id, mr_id, mr, stale or list(mr.refusal), granted=dec[1])
             if out["action"] == "RETURNED_TO_PLANNING":
                 self.waits.dispose(project_id, key, approval=dec[1])
             return out
@@ -415,6 +421,8 @@ class IntegrationWorker:
             ctl.open_incident({"kind": "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch, "merge_request": mr_id,
                                "intent": mr.intent, "aborted_intents": len(ctl.aborted_intents(mr_id))})
             return {"action": "ESCALATED", "intent": mr.intent, "reason": "; ".join(mr.refusal)}
+        if kind:                                        # opened with the finding itself (reconcile): asked there
+            return None
         return self._refused(ctl, project_id, mr_id, mr, list(mr.refusal))
 
     @staticmethod

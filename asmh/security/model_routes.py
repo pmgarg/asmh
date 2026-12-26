@@ -63,7 +63,7 @@ NEVER = frozenset({"SECRET"})
 # --- what the gateway leaves in place (SEC-06). The model reads the product's own source through it, so a value that
 # belongs to nobody must arrive as written: replaced, it would make the agent's next exact edit fail or put a
 # placeholder into the product. Everything else of the shared redactor's shapes is still removed.
-_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]{1,256}+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 # no one's mailbox: the documentation and never-resolving names (RFC 2606, 6761, 6762), addresses a machine sends from
 # or that name a repository host's account or a key algorithm (ssh-ed25519-cert-v01@openssh.com), and a Python matrix product (`x@self.weights`)
 _NO_MAILBOX = re.compile(r"^(?:git|hg|svn|no-?reply|do-?not-?reply)@|@(?:[A-Za-z0-9-]+\.)*(?:example\.(?:com|net|org)|openssh\.com|"
@@ -149,9 +149,11 @@ def choose_route(routes: Iterable[ModelRoute], req: RunRequirements) -> ModelRou
 
 
 _NEVER_RESOLVES = re.compile(r"@(?:[A-Za-z0-9-]+\.)+(?:invalid|test|localhost)$", re.IGNORECASE)
+_MAIL_DOMAIN = re.compile(r"\.(?:com|org|net|edu|gov|eu|de|at|ch|fr|es|it|nl|be|uk|ie|dk|se|no|fi|pl|cz|pt|us|ca|au|nz|in|jp|cn|br|io|dev|app|ai|info|biz)$", re.I)
 _SLOT = "\ue000%s\ue001"                                    # private-use characters: no redaction pattern matches them
 _KEEP: tuple[tuple[re.Pattern[str], Any], ...] = (
-    (_EMAIL, lambda m: bool(_NO_MAILBOX.search(m.group(0))) or m.string[m.end():m.end() + 1] in ("(", "[")),
+    (_EMAIL, lambda m: bool(_NO_MAILBOX.search(m.group(0)))
+     or m.string[m.end():m.end() + 1] in ("(", "[") and not _MAIL_DOMAIN.search(m.group(0))),         # `x@w.dot(y)`
     (_BEARER, lambda m: is_words(m.group(1))),
     (_SAMPLE_KEY, lambda m: True), (_SAMPLE_IBAN, lambda m: True), (_FICTION_PHONE, lambda m: True),
     (_NO_SSN, lambda m: True), (_DIGITS, lambda m: re.sub(r"\D", "", m.group(0)) in _TEST_CARDS))

@@ -43,6 +43,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     from asmh.security.api import MicrovmRuntime
     from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
+    from tests.dev.owner_protocol import owner_signed_protocol
     run = os.environ["ASMH_LEDGER_RUN"]
     require_gate_pass(repo=K.ROOT, reservation=run)
     refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
@@ -53,6 +54,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     K._governance_register()
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
+    protocol = owner_signed_protocol(K.base_reservation(run))              # EV2-09: signed for exactly this run
     K.require_protected_runner()
     build_images()
     K.require_product_vm(artefacts, rootfs)
@@ -66,7 +68,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
         plane=lambda allowance, trial_budget, gateways: {
             "pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs, "image": P.AGENT_IMAGE},
             "real_model": K._real_model(allowance, run, key, gateways, limits_budget=trial_budget)},
-        policy_bundle=(owner_trust, owner_bundle), policy_activation=activation,
+        policy_bundle=(owner_trust, owner_bundle), policy_activation=activation, protocol=protocol,
         monkeypatch=monkeypatch, producer=producer, verifier=verifier, carry_of=K._pi_carry,
         environment=lambda variant: K._environment(variant, artefacts, rootfs, P.AGENT_IMAGE), process={"github_run": os.environ.get("GITHUB_RUN_ID")},
         anchor_witness=K.owner_checkpointed_anchor_problems)                                       # CR-0070: every paid resume
