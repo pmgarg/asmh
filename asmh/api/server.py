@@ -366,21 +366,26 @@ class ApiApp:
         tid = {"INTAKE": "P01", "OPERATIONS": "P15"}.get(proj.state)
         if tid is None:
             raise ValidationError(f"a request can be accepted only in INTAKE or OPERATIONS, not {proj.state}")
-        accepted = self.engine.put_record("project_request", r.entity_id, {**thaw(r.data), "status": "ACCEPTED",
-                                                                "accepted_by": req.actor,
-                                                                "comment": req.body.get("comment", "")},
-                               project_id=req.project_id, actor=req.actor, expected_version=r.version,
-                               idempotency_key=f"api:{req.idempotency_key}:record")
         owners = list(proj.data.get("owners") or [])
         first = owners[0] if owners else None
         owner = (first.get("id") if isinstance(first, Mapping) else first) or req.actor["id"]
-        self.engine.record_data("project", proj.entity_id,
-                                {"request_ref": request_ref_of(accepted),        # K5 artifactRef
-                                 "request_accepted": True, "owner": proj.data.get("owner") or owner},
-                                expected_version=proj.version, project_id=req.project_id, actor=req.actor,
-                                note="accepted request recorded (P01/P15 guard request_accepted reads it)")
-        return self._fire("project", req.project_id, tid, req,
-                          guard_inputs={"request_id": r.entity_id, "accepted_by": req.actor.get("id")})
+
+        def start(ctx: Any) -> None:
+            """RUN-11: the project's reference to the request and P01/P15 commit WITH the acceptance, or none of them does:
+            before, a crash, a version conflict or a refused P01 after the first write left the request ACCEPTED and the
+            project in INTAKE for good (the next accept was 409). Now the request stays SUBMITTED and is accepted again."""
+            accepted = ctx.view.projection("record:project_request", r.entity_id)
+            ctx.put_entity("project", proj.entity_id, proj.state,
+                           {**thaw(proj.data), "request_ref": request_ref_of(accepted),        # K5 artifactRef
+                            "request_accepted": True, "owner": proj.data.get("owner") or owner}, proj.version)
+            ctx.transition("project", proj.entity_id, tid,
+                           guard_inputs={"request_id": r.entity_id, "accepted_by": req.actor.get("id")})
+        self.engine.put_record("project_request", r.entity_id, {**thaw(r.data), "status": "ACCEPTED",
+                                                                "accepted_by": req.actor,
+                                                                "comment": req.body.get("comment", "")},
+                               project_id=req.project_id, actor=req.actor, expected_version=r.version,
+                               idempotency_key=f"api:{req.idempotency_key}:record", then=start)
+        return Response(202, _view(self._get("project", req.project_id, req.project_id)))
 
     # ------------------------------------------------------------------ requirements and spec
     def h_get_v1_projects_projectid_requirements(self, req: Request) -> Response:
