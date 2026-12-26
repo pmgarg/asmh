@@ -75,8 +75,9 @@ def packet_problems(packet: Mapping[str, Any]) -> list[str]:
 
 
 def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str, str]], *, identity: str, role: str,
-                  key_id: str, notes: str = "", reviewed_at: str | None = None) -> dict:
-    """The unsigned decision: a verdict and evidence for every item of exactly this packet's review."""
+                  key_id: str, notes: str = "", reviewed_at: str | None = None, withdraw: Any = ()) -> dict:
+    """The unsigned decision: a verdict and evidence for every item of exactly this packet's review. ``withdraw`` (RUN-09): the
+    requirements the owner takes out of the set for good (K2 Q05) instead of asking for a revision; see withdrawal_problem."""
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not a requirement review packet")
     if bad := packet_problems(packet):
@@ -88,11 +89,36 @@ def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str,
     extra = sorted(set(v) - set(packet["items"]))
     if extra:
         raise ValidationError(f"verdicts for items not in the review: {extra}")
-    return {"format": DECISION_FORMAT, "project_id": packet["project_id"], "review_id": packet["review_id"],
+    body = {"format": DECISION_FORMAT, "project_id": packet["project_id"], "review_id": packet["review_id"],
             "set_digest": packet["set_digest"], "binding": packet["binding"], "items": list(packet["items"]),
             "ask": packet.get("ask"),
             "verdicts": v, "notes": str(notes)[:2000],
             "reviewer": {"identity": identity, "role": role, "key_id": key_id}, "reviewed_at": reviewed_at or _now()}
+    if withdraw:
+        body["withdraw"] = sorted({str(r) for r in withdraw})
+        if why := withdrawal_problem(body):
+            raise ValidationError(why)
+    return body
+
+
+def withdrawal_problem(body: Mapping[str, Any]) -> str | None:
+    """RUN-09: why the ``withdraw`` list of a decision may not stand (None when absent or sound). Q05 is the owner's act, so only
+    the OWNER_APPROVER key signs it; each withdrawn requirement is one of the set and carries a verdict that is not PASS (the
+    reason, with its evidence), so the review's outcome is DEFECTS and the smaller set gets its own review; one stays."""
+    if "withdraw" not in body:
+        return None
+    w, items, verdicts = body["withdraw"], [str(i) for i in body.get("items") or ()], body.get("verdicts") or {}
+    members = {i.partition(":")[0] for i in items} - {"SET"}
+    if not isinstance(w, list) or not w or not all(isinstance(r, str) for r in w) or len(set(w)) != len(w):
+        return "withdraw is a list of the requirement ids to withdraw"
+    if (body.get("reviewer") or {}).get("role") != OWNER_APPROVER:
+        return f"a requirement is withdrawn by the owner: sign with an {OWNER_APPROVER} key (K2 Q05)"
+    if extra := sorted(set(w) - members):
+        return f"cannot withdraw {extra}: not a requirement of this review"
+    if members <= set(w):
+        return "cannot withdraw every requirement of the set: keep one, or fail it and have it revised"
+    bare = [r for r in w if all((verdicts.get(i) or {}).get("verdict") == "PASS" for i in items if i.startswith(f"{r}:"))]
+    return f"withdrawn without a reason: give a FAIL verdict with evidence on an item of {bare}" if bare else None
 
 
 def confirmation_phrase(body: Mapping[str, Any]) -> str:
@@ -122,6 +148,7 @@ def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[s
         raise ValidationError("not a requirement review decision")
     lines = [f"Requirement review {body['review_id']} (project {body['project_id']}, set {body['set_digest']})",
              "Verdicts:"] + [f"  {x['verdict']:13} {k}: {x['evidence'][:100]}" for k, x in sorted(body["verdicts"].items())]
+    lines += [f"WITHDRAWN FOR GOOD (never revised or built): {r}" for r in body.get("withdraw") or ()]
     return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)
 
 
@@ -156,6 +183,8 @@ def verify_decision(signed: Any, trust: Any, *, project_id: str, review_id: str,
         raise PolicyDenied(f"the signed requirement review answers ask {body.get('ask')!r}, not the open ask {ask!r} "
                            "of this review: a signed decision answers one ask once (an expired or revoked ask's "
                            "decision is never replayed; P2-RV-03)")
+    if why := withdrawal_problem(body):
+        raise PolicyDenied(f"the signed requirement review is refused: {why}")
     return body
 
 
@@ -253,4 +282,4 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
 __all__ = ["DECISION_FORMAT", "DEVELOPMENT", "HUMAN", "MAP_FORMAT", "MAP_PACKET_FORMAT", "MAP_SIGNER_ROLES",
            "PACKET_FORMAT", "REVIEW_SIGNER_ROLES", "SIGNED", "STAND_IN", "build_packet", "confirmation_phrase",
            "decision_body", "map_body", "map_packet", "qualified_problems", "sign_decision", "sign_map",
-           "verify_decision", "verify_map"]
+           "verify_decision", "verify_map", "withdrawal_problem"]

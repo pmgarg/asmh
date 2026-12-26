@@ -8,6 +8,7 @@ the committing transaction (C06 registers REQUIREMENT_GUARDS; other predicates b
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
@@ -20,6 +21,7 @@ OPERATOR_ID = "asmh-eval-operator"            # CR-0012 evaluation operator: nev
 USES = ("HUMAN", "DEVELOPMENT")              # DEVELOPMENT: a scripted development stand-in, never qualified evidence
 MAP_WAIT = "stakeholder-map"                  # P2-RV-01: WaitBounds key of a submitted set waiting for its stakeholder map
 MAX_REVIEW_REASKS = 3                         # TBC (owner-tunable): re-asks of a decided review's lapsed REVIEW approval
+WITHDRAWABLE = ("DRAFT", "PROPOSED")              # RUN-09: what the owner's requirement review may withdraw (Q05)
 SETTLEMENT_RECORD = "requirement_review_settlement"   # CP23-04: one row per (review, ask): RECORDED -> SETTLED | VOID
 # checkpoint 27 / CP26-01: the consumer's durable acknowledgement of a signed decision it applied, one per signed digest
 # (record_digest of the signed map / review decision as delivered), created only in the application's own transaction
@@ -157,7 +159,8 @@ class RequirementsService:
         gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on")
                 if k in p.data and k not in data]
         if gone:
-            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead")
+            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead (the owner "
+                                  "withdraws this one in the requirement review)")
         # Fruntime-02: the defects of the requirement review that sent it back are answered by this revision; the
         # revised content gets a new review of the new set (its set digest changes), so they no longer block Q01
         data = {**data, "quality_defects": [], "quality_review": None}
@@ -619,7 +622,7 @@ class RequirementsService:
         Returns what it opened ([] when nothing was due)."""
         # CP23-04: a recorded decision whose effects were not (all) applied (a crash, an error) is settled first, from
         # the store, re-verified; before, a REQUESTED ask of a DECIDED review made this job return for ever
-        settled = self.reconcile_quality_reviews(project_id)
+        settled = self.reconcile_quality_reviews(project_id) + self._review_without_withdrawn(project_id)
         return self._ensure_quality_review(project_id) + settled
 
     def _ensure_quality_review(self, project_id: str) -> list[str]:
@@ -702,7 +705,7 @@ class RequirementsService:
         No register composed, a bad or revoked signature, a foreign or stale review: refused, nothing recorded."""
         from asmh.req import review as RV
         from asmh.req import signed_review as SR
-        entries, m, digest, _ = self._review_state(project_id)
+        entries, m, digest, members = self._review_state(project_id)
         rid = RV.review_id(project_id, digest)
         with self.engine.store.read() as u:
             p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
@@ -717,6 +720,13 @@ class RequirementsService:
                                   set_digest=digest, binding=RV.review_binding(rec), items=list(rec["items"]),
                                   ask=ask[-1][1] if ask else None)
         who = {"id": str(body["reviewer"]["identity"]), "kind": "human"}
+        if fixed := [r for r in body.get("withdraw") or () if self.get("requirement", r).state not in WITHDRAWABLE]:
+            raise ValidationError(f"cannot withdraw {fixed}: an approved requirement is changed by a change request, not by the "
+                                  "review of the set")
+        if held := sorted({q.entity_id for q in members.values() if q.entity_id not in (body.get("withdraw") or ())
+                           and any(f'"{r}"' in json.dumps([thaw(q.data).get(k) for k in ("depends_on", "parent", "derived_from")])
+                                   for r in body.get("withdraw") or ())}):
+            raise ValidationError(f"cannot withdraw {body['withdraw']}: {held} depend on what is withdrawn; have them revised first")
         ack = self._unapplied(signed)               # checkpoint 27 / CP26-01: after verification, before any effect
         try:
             return self._decide_quality_review(project_id, who, body["verdicts"], idempotency_key=idempotency_key,
@@ -1125,12 +1135,68 @@ class RequirementsService:
                 except AsmhError as exc:
                     if not self._decided_by(spec, "DENIED", who):
                         failed.append(f"SPEC {spec} of {q.entity_id} not denied: {exc}"[:500])
+            if not failed:
+                done, failed = self._withdraw(project_id, rid, d, rec, who)
+                out += done
             if failed:
                 return out + self._settle_failed(project_id, rid, key, failed)
         self._put_row(project_id, sid, {"status": "SETTLED", "settled_at": self.now(), "effects": out})
         if self.waits is not None:
             self.waits.clear(project_id, key)
         return out
+
+    def _withdraw(self, project_id: str, rid: str, row: Mapping[str, Any], rec: Mapping[str, Any],
+                  who: Mapping[str, str]) -> tuple[list[str], list[str]]:
+        """RUN-09: the requirements the owner's signed decision withdraws leave the set (K2 Q05, the owner's own act: the actor
+        is the signer, and the kept signature is verified again here, whatever the stored row says). Before, a requirement
+        the reviewer found unnecessary stayed a DRAFT for ever and held every other SPEC back. Only content the decision
+        was made for: one revised since is left alone and said so. Returns (done, failed)."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        signed = (row.get("authentication") or {}).get("signed")
+        if not ((signed or {}).get("body") or {}).get("withdraw"):
+            return [], []
+        try:
+            body = SR.verify_decision(signed, self.reviewer_trust, project_id=project_id, review_id=rid,
+                                      set_digest=rec["set_digest"], binding=RV.review_binding(rec),
+                                      items=list(rec["items"]), ask=row.get("ask"))
+            if body["reviewer"]["identity"] != who.get("id"):
+                raise PolicyDenied("the signed decision is not its reviewer's")
+        except AsmhError as exc:
+            return [], [f"withdrawal of {signed['body']['withdraw']}: {exc}"[:500]]
+        bound = {e["id"]: e.get("spec_binding") for e in rec["set"]}
+        done, failed = [], []
+        for r in body["withdraw"]:
+            q = self.get("requirement", r)
+            if q.state == "WITHDRAWN":
+                continue                               # withdrawn before a crash: nothing to redo
+            if q.state not in WITHDRAWABLE or records.spec_binding(q.data) != bound.get(r):
+                done.append(f"{r} not withdrawn: it was changed since requirement review {rid}")
+                continue
+            try:
+                self.engine.transition(Command("requirement", r, "Q05", q.version, dict(who), f"requirement-withdraw:{rid}:{r}",
+                                               project_id, guard_inputs={"session": True, "requirement_review": rid},
+                                               payload={"review_id": rid, "ask": row.get("ask")}))
+                done.append(f"withdrew {r} by {who.get('id')} (Q05, requirement review {rid})")
+            except AsmhError as exc:
+                failed.append(f"{r} not withdrawn: {exc}"[:500])
+        return done, failed
+
+    def _review_without_withdrawn(self, project_id: str) -> list[str]:
+        """RUN-09: drafts whose attached automated review (FR-RQ-07, with the request coverage) still speaks of a set with a
+        withdrawn requirement are reviewed again as the set they now are, so a part of the request only the withdrawn one
+        carried is reported missing before anybody submits. Waits until every denied member is a DRAFT again (Q03)."""
+        with self.engine.store.read() as u:
+            mine = [p for p in u.projections.list("requirement") if p.data.get("project_id") == project_id]
+            spec = {p.entity_id: u.projections.get("approval", p.data.get("pending_spec_approval") or "") for p in mine
+                    if p.state == "PROPOSED"}
+        gone = {p.entity_id for p in mine if p.state == "WITHDRAWN"}
+        stale = sorted(p.entity_id for p in mine if p.state == "DRAFT" and not p.data.get("derived_from")
+                       and gone & set(p.data.get("review_set") or ()))
+        if not stale or any(a is not None and a.state == "DENIED" for a in spec.values()):
+            return []
+        self.attach_review(project_id, report=self.linked_report(stale[0]))
+        return [f"requirement set reviewed again without {sorted(gone)}"]
 
     def _decided_by(self, approval_id: str, state: str, who: Mapping[str, str]) -> bool:
         with self.engine.store.read() as u:

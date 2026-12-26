@@ -67,7 +67,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         check a signed test review against its packet and the reviewer register
 
   reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
-        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT]
+        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT] [--withdraw REQ_ID ...]
         Checkpoint 23 fix wave Fruntime-01 (C06.7, FR-RQ-13): the person's REQUIREMENT_REVIEW of a project's submitted
         requirement set (the packet the controller writes to <review dir>/<project>/<review id>/packet.json). Each
         requirement is shown; give PASS, FAIL or UNVERIFIABLE AND the evidence for every item (each requirement x the
@@ -75,7 +75,9 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         given; type the confirmation phrase; the decision is signed with your own INDEPENDENT_VERIFIER or
         OWNER_APPROVER key. Write it as decision.json next to the packet: the controller verifies it against the
         reviewer register and records it as a HUMAN review by you (never a stand-in). FAIL/UNVERIFIABLE send the
-        defective requirements back for revision
+        defective requirements back for revision. --withdraw REQ_ID (OWNER_APPROVER only) takes a requirement out of the
+        set for good instead (an invented feature, a duplicate): give it a FAIL on one of its own items, such as
+        REQ_ID:necessary, and judge the SET items as the set will be without it
   reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
         Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
         NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
@@ -162,7 +164,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         no runner state, no register, no key): well formed, packet digest, scope, expiry, and the digest the runner
         printed. Prints what it asks for; non-zero exit when it does not verify
   reviewer_cli.py sign-offline --request REQUEST.json --expect-digest sha256:... --credential-file PATH
-        --out DECISION.json [--verdict ...] [--notes TEXT]
+        --out DECISION.json [--verdict ...] [--notes TEXT] [--withdraw REQ_ID ...]
         ON THE OWNER'S OWN MACHINE: verify-request, then the usual stakeholder-map / requirement-review signing of the
         request's packet (shown, verdicts, confirmation phrase), sealed to exactly this request with the same key
         (SSH-ED25519 only: the runner verifies with the register alone). Transfer ONLY DECISION.json back
@@ -502,8 +504,9 @@ def _ask_requirement_item(item: str, packet: dict) -> dict:
 
 
 def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
-                       ask=_ask_requirement_item) -> dict:
-    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review)."""
+                       ask=_ask_requirement_item, withdraw=()) -> dict:
+    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review). `withdraw`: requirements the owner
+    takes out for good (RUN-09); each needs a FAIL verdict on one of its own items, the SET items are judged without it."""
     from asmh.req.api import review_decision_body, sign_review_decision
     given = {}
     for v in verdicts:
@@ -517,7 +520,7 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
         raise ValidationError(f"verdicts for items not in the review: {extra}")
     items = {i: given[i] if i in given else ask(i, packet) for i in packet.get("items") or ()}
     body = review_decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id,
-                                notes=notes)
+                                notes=notes, withdraw=withdraw)
     return sign_review_decision(body, cred, confirm)
 
 
@@ -767,6 +770,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="take this requirement out for good")
     p = sub.add_parser("stakeholder-map")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
@@ -824,6 +828,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
         p.add_argument(a, required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="as for requirement-review")
     p = sub.add_parser("data-admission-packet")
     for a in ("--project", "--dataset-description", "--out"):
         p.add_argument(a, required=True)
@@ -900,7 +905,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
         elif args.cmd in ("requirement-review", "stakeholder-map"):
             cred = load_credential(_cred_path(args))
             packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
-            signed = (requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm)
+            signed = (requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm,
+                                         withdraw=args.withdraw)
                       if args.cmd == "requirement-review" else stakeholder_map(cred, packet, confirm=confirm))
             if Path(args.out).exists():
                 raise ValidationError(f"{args.out} exists: nothing written")
@@ -953,7 +959,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             if req["kind"] == OD.DATA_ADMISSION:          # CR-0029: the owner's signed data-admission statement
                 inner = data_admission(cred, req["packet"], confirm=ask)
             elif req["kind"] == OD.REQUIREMENT_REVIEW:
-                inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask)
+                inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask,
+                                           withdraw=args.withdraw)
             else:
                 inner = stakeholder_map(cred, req["packet"], confirm=ask)
             _write_new(args.out, OD.seal(req, inner, cred))
