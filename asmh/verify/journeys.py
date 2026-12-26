@@ -44,6 +44,7 @@ DEFECT_ROUTES = {
     "EXPECTATION_UNCLEAR": "REQUIREMENT_CLARIFICATION", "UNKNOWN_TECHNOLOGY_BEHAVIOUR": "RESEARCH",
 }
 EXPLORE_ACTIONS_PER_SURFACE = 12      # threshold site: action allowance per discovered page or control
+MIN_PAGE = 5                          # a list that leaves records out is taken for one page only when it shows this many
 EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the exploration INCOMPLETE (UNVERIFIABLE), never PASS
 
 
@@ -403,6 +404,7 @@ class Explorer:
         self.complete = self.exhausted = False
         self.used = 0
         self.write_ops, self.verified_writes, self.unclassified = set(), set(), set()
+        self._sizes: dict[str, tuple[set, set]] = {}            # list view -> how many records it showed: all it should, or fewer
 
     def _do(self, a):
         if self.budget is not None and self.used >= self.budget:
@@ -428,7 +430,7 @@ class Explorer:
         return self
 
     def _check(self, ent, where, cls_missing="NOT_PERSISTED", durable=False):
-        d = self.M.diff(self._do, ent, durable=durable)
+        d = self._beyond_pages(ent, self.M.diff(self._do, ent, durable=durable))
         if not d:
             return True
         failed = [x for x in d if x[2] == "observation failed"]
@@ -453,6 +455,26 @@ class Explorer:
             elif v != "db":
                 self.M.state.get(ent, {}).pop(rid, None)
         return False
+
+    def _beyond_pages(self, ent, d):
+        """`d` without the records a list or a page does not show although the product has them: a list may be one page (the rule of
+        asmh.verify.explorer_job). A page that leaves records out is full, so it always shows the same number, MIN_PAGE or more; the
+        durable store says that the product has them (the check after a restart needs it too). Anything else is still a finding, as in
+        the reference: in a shorter list a hidden record is a lost one, which nobody would find if it were taken for a page."""
+        lists = [v for v in {*self.M._full_views(ent), *(f"page:{p}" for p in self.M.pages)} if (v, None, "observation failed") not in d]
+        short: dict[str, list] = {v: [x[1] for x in d if x[0] == v and x[2] == "missing"] for v in lists}
+        for v in lists:
+            n = len(self.M.state.get(ent, {})) - len(short[v]) + sum(x[0] == v and x[2] == "unexpected record" for x in d)
+            if v.startswith("page:") and not short[v]:
+                continue                                       # nothing is missing, or it is a page of something else
+            self._sizes.setdefault(v, (set(), set()))[bool(short[v])].add(n)
+        full = {v for v in lists if short[v] and len(self._sizes[v][1]) == 1
+                and min(self._sizes[v][1]) >= max(MIN_PAGE, *self._sizes[v][0], 0)}
+        if not full:
+            return d
+        o = self._do({"op": "db", "entity": ent})
+        rows = o.get("records") if isinstance(o.get("records"), dict) else o.get("rows")
+        return [x for x in d if not (x[0] in full and x[2] == "missing" and x[1] in (rows or ()))]
 
     def _restart_check(self, wrote_by):
         self._do({"op": "restart"})

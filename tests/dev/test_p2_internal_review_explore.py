@@ -400,6 +400,49 @@ def test_every_oracle_reads_a_list_as_a_page_until_it_is_shown_to_be_more(cls, w
     assert bool(found) is want
 
 
+def session_explorer(p, records=12):
+    """The exploration of a validation session (asmh.verify.journeys.validate) after journeys that made ``records`` records."""
+    ops, model = p.surfaces["api"], J.ShadowModel(p.surfaces["api"], pages=["notes"], page_views={"notes": "note"})
+    model.baseline(p.act)
+    for i in range(records):
+        body = {f: f"{f} {i}" for f in p.fields}
+        model.apply("create_note", body, p.act({"op": "api", "name": "create_note", "body": body}))
+    return J.Explorer(p.act, {"pages": ["notes"], "api": ops, "state": model}).run()
+
+
+@pytest.mark.parametrize("newest", [True, False])
+@pytest.mark.parametrize("page", [5, 10])
+def test_the_sessions_own_exploration_reads_a_full_list_as_a_page(page, newest):
+    """The same fault in Explorer._check, whose findings are the session's verdict: more records than the list shows were "not persisted"."""
+    x = session_explorer(Notes(FIELDS[:2], page=page, newest=newest))
+    assert x.findings == [] and x.complete and x.verified_writes == x.write_ops == {"create_note"}
+
+
+class Hiding(Notes):
+    """The store is right; the list and the page never show the oldest record."""
+
+    def shown(self):
+        return sorted(self.rows)[1:]
+
+
+class LateHiding(Notes):
+    """The list shows everything until there are 13 records, then ten."""
+
+    def shown(self):
+        return sorted(self.rows) if len(self.rows) < 13 else sorted(self.rows)[-10:]
+
+
+@pytest.mark.parametrize("make, cls", [
+    (lambda: Notes(FIELDS[:2], page=10, volatile=True), "STATE_LOST_ON_RESTART"),
+    (lambda: Notes(FIELDS[:2], page=10, drop=lambda b: str(b["name"]).startswith("synthetic")), "NOT_PERSISTED"),     # nor in the store
+    (lambda: Hiding(FIELDS[:2]), "NOT_PERSISTED"), (lambda: LateHiding(FIELDS[:2]), "NOT_PERSISTED"),
+    (lambda: Notes(FIELDS[:2], page=0), "NOT_PERSISTED"), (lambda: Notes(FIELDS[:2], page=3), "NOT_PERSISTED"),
+    (lambda: Notes(FIELDS[:2], page=10, db=False), "NOT_PERSISTED")],
+    ids=["lost-at-restart", "never-stored", "one-hidden", "shorter-than-before", "empty", "too-short-for-a-page", "no-store-to-ask"])
+def test_what_is_no_page_is_still_a_finding_of_the_session(make, cls):
+    assert cls in {f["class"] for f in session_explorer(make()).findings}
+
+
 def scenario(p, cls, where):
     f = next(f for f in p.explore()["findings"] if (f["class"], f["where"]) == (cls, where))
     return scenario_from_ticket({**f, "regression_test": "RT-1", "defect_key": "k"})
