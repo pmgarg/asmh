@@ -14,8 +14,12 @@ Tool-call parameter shape the shim permission hook supplies (C11): ``{"argv": [.
 command tools, ``{"path": ..}`` / ``{"paths": [..]}`` for file tools. Write roots are NOT parameters: they come from the
 run's trusted `Confinement` (a ``workspace_root`` in the params is refused). No-effect task kinds may only
 ``write_file`` a relative ``outputs/<name>`` under the run's outputs root (CR-0014 run outputs).
-Every string anywhere in the parameters is scanned for shell-floor patterns, so a command hidden in another field is
-still found.
+Command lines are READ (asmh/policy/shell_text.py), not searched for words: what decides is the program a line runs,
+so a pipe or a program name inside a quoted message, a here-document, a comment or a Markdown table is text. A string
+in any other field is read as a command line too, so a command hidden there is still found; the content of a file that
+is written is data, except in a shell script, Makefile or Dockerfile, whose lines are commands. Limits: a download
+saved by one call and run by the next is not seen here (the egress control and the sandbox hold), nor is a command
+assembled at run time from variables.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
+from asmh.policy.shell_text import KEYWORDS, Command, Word, parse
 from asmh.security.api import canonical_host, is_metadata_host
 
 PRE_SPEC_KINDS = frozenset({"DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING"})
@@ -60,10 +65,20 @@ CREDENTIAL_PATHS = re.compile(
     r"\.docker/config\.json|\.kube/config|\.netrc|\.git-credentials|\.pypirc|etc/(?:g?shadow|sudoers)|"
     r"proc/(?:self|thread-self|\d+)/environ)(?![\w.-])"
     r"|(?:anthropic|openrouter)-api-key\b"
-    r"|\bid_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?\b(?!\.pub)", re.I)
+    r"|\bid_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?\b(?!\.(?:pub|md|rst|html?|py|js|ts|go|rs)\b)", re.I)
 SIGNER_HOSTS = ("asmh-signer", "signer.asmh.local", "asmh-signing-service")
 WRAPPERS = frozenset({"env", "nohup", "time", "exec", "command", "xargs", "timeout", "nice", "stdbuf", "ionice",
-                      "builtin"})
+                      "builtin", "setsid", "busybox"})
+
+
+class FloorReason(str):
+    """A reason code; `matched` says which part of the call it is about, for the agent and the log."""
+    matched: str
+
+    def __new__(cls, code: str, matched: str = ""):
+        r = super().__new__(cls, code)
+        r.matched = matched
+        return r
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -82,89 +97,227 @@ def _base(word: str) -> str:
     return posixpath.basename(word.strip("\"'")).lower()
 
 
-_CONTROL = set(";&|()\n")
-_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time",
-                       "case", "esac", "function"})
 MAX_DEPTH = 8
+# options that take the next word as their value, for the programs whose real command or subcommand stands behind them
+_WRAPPER_VALUES = {"env": {"-u", "--unset", "-C", "--chdir"}, "nice": {"-n", "--adjustment"},
+                   "timeout": {"-k", "--kill-after", "-s", "--signal"}, "exec": {"-a"},
+                   "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--delimiter",
+                             "--arg-file", "--max-lines", "--max-chars"},
+                   "stdbuf": {"-i", "-o", "-e"}, "ionice": {"-c", "-n", "-p"}, "time": {"-f", "-o"}}
+_GLOBAL_VALUES = {
+    "git": {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"},
+    "pip": {"--python", "--log", "--proxy", "--timeout", "--retries", "--cache-dir", "--cert", "--client-cert",
+            "--trusted-host", "--exists-action", "--keyring-provider", "--use-feature", "--use-deprecated"},
+    "uv": {"--directory", "--project", "--cache-dir", "--config-file", "--color", "--allow-insecure-host"},
+    "npm": {"--prefix", "-C", "--dir", "--cwd", "-w", "--workspace", "--registry", "--userconfig", "--cache",
+            "--loglevel", "--filter", "-F"},
+    "poetry": {"-C", "--directory", "-P", "--project"}, "go": {"-C"},
+    "cargo": {"--color", "--config", "-Z", "-C", "--manifest-path"}}
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+# interpreter options whose next word is a value, and those that carry the program text
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"})
+_CODE_LETTERS = {"python": "c", "perl": "eE", "ruby": "e", "node": "ep", "php": "r", "pwsh": "", "powershell": ""}
+_CODE_WORDS = {"node": ("--eval", "--print"), "pwsh": ("-Command", "-c", "-command"),
+               "powershell": ("-Command", "-c", "-command"), "php": ("--run",), "fish": ("--command",)}
+_INTERPRETER_VALUES = {"python": {"-X", "-W"}, "bash": {"--rcfile", "--init-file"}, "node": {"-r", "--require",
+                       "--import", "--loader"}, "perl": {"-I"}, "ruby": {"-I", "-r"}, "php": {"-d", "-c"}}
+_STDIN_FILES = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+# code that runs text it was given (a downloaded program read from its input, or a command line)
+_RUNS_TEXT = re.compile(r"\b(?:exec|eval|system|popen|subprocess|spawn\w*|compile|__import__|Function)\b|`")
 
 
-def _tokens(command: str) -> list[str]:
-    lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
-    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
-    return list(lex)
+def _lang(name: str) -> str | None:
+    """The interpreter a program name stands for (`python3.12` -> python), or None."""
+    base = "python" if re.fullmatch(r"python[0-9.]*", name) else name
+    return base if base in SHELLS else None
 
 
-def _segments(command: str) -> list[list[str]] | None:
-    """Split a shell command into simple-command word lists, quote-aware: `;`, `&&`, `||`, `|`, `&`, newlines and
-    parentheses separate commands only outside quotes, so `git add -A && git commit -m "a; b"` is two commands and the
-    quoted message is one word. Redirection operators are dropped (their targets stay as words). None when the command
-    cannot be tokenised (unbalanced quotes): the caller denies it."""
+def _after_options(args: list[str], values: frozenset[str] | set[str]) -> list[str]:
+    """`args` from the first word that is no option (nor the value of one): the subcommand and what follows it."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        i += 2 if args[i] in values else 1
+    return args[i:]
+
+
+def _unwrap(words: list[Word]) -> list[Word]:
+    """The program that really runs: past keywords, assignments and wrappers (env, nohup, timeout 5, xargs -0, ...)."""
+    while words:
+        name = _base(words[0])
+        if words[0] in KEYWORDS or _ASSIGN.match(words[0]):
+            words = words[1:]
+        elif name in WRAPPERS and (name != "busybox" or len(words) > 1):
+            args = words[1:]
+            if name == "command" and args and args[0] in ("-v", "-V"):
+                return []                                        # looks a program up, runs nothing
+            if name == "env" and args and (args[0] in ("-S", "--split-string") or args[0].startswith("-S")):
+                text = args[1] if args[0] in ("-S", "--split-string") and len(args) > 1 else args[0][2:]
+                rest = args[2:] if args[0] in ("-S", "--split-string") else args[1:]
+                words = [Word(x) for x in text.split()] + rest
+                continue
+            words = _after_options(args, _WRAPPER_VALUES.get(name, frozenset()))
+            while words and re.match(r"^\d+(\.\d+)?[smhd]?$", words[0]):
+                words = words[1:]
+        else:
+            break
+    return words
+
+
+def _invocation(name: str, args: list[Word]) -> tuple[str, Word | None]:
+    """How an interpreter gets its program: ("code", text), ("file", script), ("module", name) or ("stdin", None)."""
+    lang = _lang(name) or name
+    posix, values = lang in _POSIX_SHELLS, _INTERPRETER_VALUES.get(lang, frozenset())
+    letters = "c" if posix else _CODE_LETTERS.get(lang, "")
+    i, code, forced = 0, False, False
+    while i < len(args):
+        a = args[i]
+        if a in _STDIN_FILES or not a.startswith(("-", "+")):
+            break
+        if a == "--":
+            i += 1
+            break
+        if a in _CODE_WORDS.get(lang, ()):
+            return "code", args[i + 1] if i + 1 < len(args) else Word("")
+        if any(a.startswith(w + "=") for w in _CODE_WORDS.get(lang, ())):
+            return "code", Word(a.split("=", 1)[1], a.subs)
+        if posix and re.fullmatch(r"[-+][A-Za-z]+", a):
+            code, forced = code or ("c" in a and a[0] == "-"), forced or ("s" in a and a[0] == "-")
+            i += 2 if a[-1] in "oO" else 1
+            continue
+        if a in values:
+            i += 2
+            continue
+        if not a.startswith("--"):
+            if lang == "python" and (m := re.match(r"^-[A-Za-ln-z]*m(.*)$", a)) and "c" not in a[:a.index("m")]:
+                return "module", Word(m[1]) if m[1] else args[i + 1] if i + 1 < len(args) else Word("")
+            k = next((k for k, ch in enumerate(a[1:], 1) if ch in letters), 0)
+            if k:
+                return ("code", Word(a[k + 1:], a.subs)) if lang == "python" and a[k + 1:] else \
+                    ("code", args[i + 1] if i + 1 < len(args) else Word(""))
+        i += 1
+    if code:
+        return "code", args[i] if i < len(args) else Word("")
+    if forced or i >= len(args) or args[i] in _STDIN_FILES:
+        return "stdin", None
+    return "file", args[i]
+
+
+def _parse(text: str) -> list[Command] | None:
     try:
-        toks = _tokens(command)
+        return parse(text)
     except ValueError:
         return None
-    out, cur = [], []
-    for t in toks:
-        if t and set(t) <= _CONTROL:
-            out.append(cur)
-            cur = []
-        elif t and set(t) <= set("<>&|") and ("<" in t or ">" in t):
-            continue
-        else:
-            cur.append(t)
-    out.append(cur)
-    result = []
-    for words in out:
-        while words:
-            if words[0] in _KEYWORDS:
-                words = words[1:]
-                continue
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):          # leading VAR=value assignments
-                words = words[1:]
-                continue
-            if _base(words[0]) in WRAPPERS:                                 # env, nohup, timeout 5, xargs -0, ...
-                words = words[1:]
-                while words and (words[0].startswith("-") or re.match(r"^\d+(\.\d+)?[smhd]?$", words[0])):
-                    words = words[1:]
-                continue
-            break
-        if words:
-            result.append(words)
-    return result
 
 
-def _substitutions(command: str) -> list[str] | None:
-    """Bodies of every command substitution / process substitution in the RAW text ($(..), `..`, <(..), >(..)),
-    found without regard to quoting, so one inside double quotes is still checked (conservative: a literal `$(` in
-    single quotes is checked too). None when a substitution is unbalanced."""
-    bodies = []
-    for m in re.finditer(r"\$\(|<\(|>\(", command):
-        depth, i = 1, m.end()
-        while i < len(command) and depth:
-            depth += {"(": 1, ")": -1}.get(command[i], 0)
-            i += 1
-        if depth:
-            return None
-        bodies.append(command[m.end():i - 1])
-    ticks = command.split("`")
-    if len(ticks) % 2 == 0:
-        return None
-    bodies += ticks[1::2]
-    return bodies
+def _fetches(text: str, depth: int = 0) -> bool:
+    """Does this command text (a substitution, a `-c` program) download something? Unreadable text counts by name."""
+    cmds = _parse(text)
+    if cmds is None or depth > MAX_DEPTH:
+        return bool(_FETCH_WORD.search(text))
+    for c in cmds:
+        words = _unwrap(c.words)
+        if words and _base(words[0]) in FETCHERS or any(_fetches(b, depth + 1) for b in c.subs):
+            return True
+    return False
 
 
-def _pipe_to_shell(command: str) -> bool:
-    low = command.lower()
-    if re.search(r"(curl|wget|fetch|nc|ncat|socat)\b[^|]*\|\s*(sudo\s+)?(\S*/)?(sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b",
-                 low):
+_FETCH_WORD = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(FETCHERS)) + r")(?![\w-])", re.I)
+_PIPED_TEXT = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(FETCHERS)) + r")(?![\w-])[^|\n]*\|\s*(?:sudo\s+)?(?:[\w./-]*/)?"
+                         r"(?:sh|bash|zsh|dash|ksh|python[0-9.]*|perl|ruby|node)(?:\s+-s?)?\s*(?=$|[;&|)\"'`\n])", re.I)
+_REMOTE_IEX = re.compile(r"\b(iex|invoke-expression)\b[^\n]*\b(iwr|invoke-webrequest|downloadstring)\b", re.I)
+
+
+def _saved_as(name: str, args: list[str]) -> list[str]:
+    """Files a curl / wget call writes its download to."""
+    out, urls = [], [a for a in args if not a.startswith("-")]
+    for i, a in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        for long in ("--output", "--output-document"):
+            if a == long:
+                out.append(nxt)
+            elif a.startswith(long + "="):
+                out.append(a.split("=", 1)[1])
+        letter = {"curl": "o", "wget": "O"}.get(name)
+        if letter and (m := re.match(rf"^-[A-Za-z]*?{letter}(.*)$", a)):
+            out.append(m[1] or nxt)
+    if name == "wget" and not out or name == "curl" and any(re.match(r"^-[A-Za-z]*O", a) or a == "--remote-name"
+                                                             for a in args):
+        out += [posixpath.basename(urlsplit(u).path if "://" in u else u) for u in urls]
+    return [posixpath.normpath(x) for x in out if x and x != "-"]
+
+
+def _runs_input(words: list[Word], depth: int = 0) -> bool:
+    """Would this command execute text it reads from its standard input?"""
+    if not words or depth > MAX_DEPTH:
+        return False
+    name = _base(words[0])
+    if name in ("source", ".") and len(words) > 1 and words[1] in _STDIN_FILES:
         return True
-    if re.search(r"(sh|bash|zsh|source|\.)\s*<\s*\(\s*(curl|wget)", low) or re.search(r"<\(\s*(curl|wget)", low):
+    if not _lang(name):
+        return False
+    how, prog = _invocation(name, words[1:])
+    if how == "stdin":
         return True
-    if re.search(r"\b(sh|bash|zsh|dash)\s+-c\s+[\"']?\$\(\s*(curl|wget)", low):
+    if how == "module":
+        return prog in ("code", "pdb", "idlelib")
+    if how != "code":
+        return False
+    if _lang(name) not in _POSIX_SHELLS:
+        return bool(_RUNS_TEXT.search(prog))
+    cmds = _parse(prog)
+    if cmds is None:
         return True
-    if re.search(r"\beval\s+[\"']?\$\(\s*(curl|wget)", low):
-        return True
-    return bool(re.search(r"\b(iex|invoke-expression)\b.*\b(iwr|invoke-webrequest|downloadstring)\b", low))
+    return any(_runs_input(w, depth + 1) or bool(w) and (_base(w[0]) in ("eval", "read") or _base(w[0]) in _POSIX_SHELLS)
+               for c in cmds if not c.piped for w in [_unwrap(c.words)]) or \
+        any(re.match(r"\s*(?:cat|tee)\b", b) for c in cmds for b in c.subs)
+
+
+def _pipe_to_shell(command: str) -> str | None:
+    """The part of a command line that executes downloaded content, or None: a download piped into an interpreter that
+    runs its input, substituted into a program text or a sourced file, or saved to a file the same line then runs. A
+    download that is only read (`curl .. | python3 -m json.tool`, `diff <(curl ..) x`) is data."""
+    m = _REMOTE_IEX.search(command)
+    if m:
+        return m.group(0)
+    cmds = _parse(command)
+    if cmds is None:
+        m = _PIPED_TEXT.search(command)
+        return m.group(0) if m else None
+    chain: list[tuple[Command, list[Word]]] = []             # the stages that feed the current command
+    seen: list[tuple[Command, list[Word]]] = []
+    saved: dict[str, str] = {}
+    for c in cmds:
+        words = _unwrap(c.words)
+        chain = seen[:] if c.after_group else chain if c.piped else []
+        name = _base(words[0]) if words else ""
+        args = words[1:]
+        feeding = next((w for f, w in chain if w and _base(w[0]) in FETCHERS or any(_fetches(b) for b in f.subs)), None)
+        shown = " ".join(words)
+        if feeding is not None and _runs_input(words):
+            return " ".join(feeding) + " | " + shown
+        runs: list[Word] = []                                # words whose text or file this command executes
+        if _lang(name):
+            how, prog = _invocation(name, args)
+            if prog is not None:
+                runs.append(prog)
+            if how == "stdin":
+                runs += [*c.stdin, *c.reads]
+        elif name in ("eval", "source", "."):
+            runs += args
+        elif words:
+            runs.append(words[0])
+        for w in runs:
+            if any(_fetches(b) for b in w.subs) or posixpath.normpath(w) in saved:
+                return (saved.get(posixpath.normpath(w), "") + " ; " + shown).strip(" ;")
+        if name in FETCHERS:
+            for f in (*_saved_as(name, args), *(posixpath.normpath(x) for x in c.writes)):
+                saved[f] = shown
+        elif feeding is not None:
+            for f in (*c.writes, *([a for a in args if not a.startswith("-")] if name == "tee" else ())):
+                saved[posixpath.normpath(f)] = " ".join(feeding)
+        chain = chain + [(c, words)]
+        seen.append((c, words))
+    return None
 
 
 _PIP_VALUE_OPTS = frozenset({"-r", "--requirement", "-c", "--constraint", "-t", "--target", "-i", "--index-url",
@@ -183,10 +336,16 @@ def _install_reason(name: str, args: list[str]) -> str | None:
     (asmh/security/dep_install.py). An agent may install its own workspace code without dependencies
     (`pip install --no-deps .`), and nothing else: no index or registry install, no requirements or lock file (agent
     hashes and agent lockfiles are not admissions), no `uv add/sync`, npm/pnpm/yarn, poetry, pipenv or conda."""
-    if re.fullmatch(r"python[0-9.]*", name) and args[:2] in (["-m", "pip"], ["-m", "pip3"]):
-        name, args = "pip", args[2:]
+    if _lang(name) == "python" and (how := _invocation(name, args)) and how[0] == "module" and \
+            how[1] in ("pip", "pip3", "uv", "pipx", "poetry", "pipenv", "conda"):
+        name, args = str(how[1]), args[next(i for i, a in enumerate(args) if a is how[1] or a.endswith("m" + how[1])) + 1:]
+    kind = "pip" if re.fullmatch(r"pip[0-9.]*", name) else "npm" if name in ("npm", "pnpm", "yarn", "bun") else name
+    asked = args
+    args = _after_options(args, _GLOBAL_VALUES.get(kind, frozenset()))
+    if name == "cargo" and args[:1] and args[0].startswith("+"):
+        args = args[1:]
     if name == "uv" and args[:1] == ["pip"]:
-        name, args = "pip", args[1:]
+        name, args = "pip", _after_options(args[1:], _GLOBAL_VALUES["pip"])
     if name == "uv" and (args[:1] in (["add"], ["sync"], ["lock"], ["tool"]) or args[:1] == ["run"]
                          and "--no-sync" not in args) or name == "uvx":
         return f"unadmitted_package_install:uv_{args[0] if args else 'x'}"
@@ -217,7 +376,8 @@ def _install_reason(name: str, args: list[str]) -> str | None:
             return "unadmitted_package_install:pip"
         return None
     if name in ("npm", "pnpm", "yarn", "bun"):
-        sub = next((a for a in args if not a.startswith("-")), "install")
+        # `yarn` and `bun` alone install; a version or help question does not
+        sub = args[0] if args else "install" if name in ("yarn", "bun") and not asked else ""
         if sub in ("install", "i", "in", "ins", "inst", "insta", "instal", "isntall", "add", "ci", "clean-install",
                    "install-clean", "update", "up", "upgrade", "x", "exec", "dlx"):
             return f"unadmitted_package_install:{name}"
@@ -229,61 +389,230 @@ def _install_reason(name: str, args: list[str]) -> str | None:
     return None
 
 
-def _command_reason(command: str, depth: int = 0) -> str | None:
+_FIND_TESTS = re.compile(r"^-(?:i?name|i?path|i?wholename|i?regex|type|empty|size|[acm]time|[acm]min|newer\w*|user|group|"
+                         r"perm)$")
+
+
+@dataclass
+class _Place:
+    """Where a command line stands: the run's trusted workspace and the directory its `cd`s lead to (None: unknown)."""
+    root: str | None
+    cwd: str | None
+
+    def at(self, path: str) -> str | None:
+        """Absolute form of a path as the command would use it, None when it depends on something unknown."""
+        if path.startswith("/"):
+            return posixpath.normpath(path)
+        if self.cwd is None or path.startswith("~") or "$" in path or "`" in path:
+            return None
+        return posixpath.normpath(posixpath.join(self.cwd, path))
+
+    def own(self, path: str) -> bool:
+        """Strictly below the workspace or the temporary directories."""
+        p = self.at(path)
+        return p is not None and "$" not in p and "`" not in p and any(
+            r and p.startswith(r + "/") and p != r for r in (self.root, "/tmp", "/var/tmp"))
+
+    def cd(self, args: list[str]) -> None:
+        to = _after_options(args, frozenset())
+        self.cwd = self.at(to[0]) if to else None
+
+
+def _rm_target(t: str, recursive: bool, place: _Place) -> bool:
+    """Is removing this path destructive beyond the run's own files?"""
+    n = posixpath.normpath(t) if t else t
+    if n in ("/", "/*", ".", "..", "~", "*", "$HOME", "${HOME}"):
+        return True
+    if not recursive or place.own(t):
+        return False
+    full = place.at(t)
+    return n.startswith(("~", "..", "$HOME/", "${HOME}/")) or full is not None and full.count("/") <= 2
+
+
+# file names that ARE a credential, wherever they lie (a product may well have a folder or a page named after one)
+_CREDENTIAL_FILES = re.compile(
+    r"(?:^|/)(?:\.ssh/(?:id_\w+|authorized_keys|config)|\.aws/(?:credentials|config)|\.netrc|\.git-credentials|\.pypirc|"
+    r"\.docker/config\.json|\.kube/config|\.gnupg/.+|\.config/(?:asmh|gcloud)/.+|(?:anthropic|openrouter)-api-key|"
+    r"id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:\.(?:pem|key|bak|old))?)$", re.I)
+_GREPS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag"})
+
+
+def _named_paths(command: str, depth: int = 0) -> str:
+    """The command text in which a protected location counts as USED: without what is only searched for or printed (a
+    grep pattern, a commit message, an `echo` that feeds nothing, a here-document written to a file, a comment)."""
+    cmds = _parse(command)
+    if cmds is None or depth > MAX_DEPTH:
+        return command
+    out: list[str] = []
+    for c in cmds:
+        run = _unwrap(c.words)
+        name, args = _base(run[0]) if run else "", list(run[1:])
+        before = [w for w in c.words if not any(w is x for x in run)]        # assignments, wrappers and their options
+        posix = _lang(name) in _POSIX_SHELLS
+        if name in _GREPS:
+            args = _grep_operands(args)
+        elif name in ("echo", "printf") and not c.pipes_on:
+            args = []
+        elif name == "git" and _after_options(args, _GLOBAL_VALUES["git"])[:1] == ["commit"]:
+            args = [a for k, a in enumerate(args) if not (k and re.fullmatch(r"-[a-z]*m|--message", args[k - 1])
+                                                          or a.startswith("--message="))]
+        elif posix:
+            how, prog = _invocation(name, args)
+            if how == "code" and prog:
+                args = [a for a in args if a is not prog] + [_named_paths(prog, depth + 1)]
+        text = [_named_paths(t, depth + 1) if posix else t for t in c.stdin] if _lang(name) or c.pipes_on else []
+        out += [*before, *run[:1], *args, *c.reads, *c.writes, *text, *(_named_paths(b, depth + 1) for b in c.subs)]
+    return " ".join(out)
+
+
+def _grep_operands(args: list[Word]) -> list[Word]:
+    """The files a grep reads: its operands without the pattern (`-e X`, or the first operand)."""
+    keep, given, i = [], any(a in ("-e", "--regexp", "-f", "--file") or a.startswith(("--regexp=", "--file="))
+                             for a in args), 0
+    while i < len(args):
+        if args[i] in ("-e", "--regexp"):
+            i += 2
+            continue
+        if args[i].startswith(("-", "--regexp=")) and args[i] != "-":
+            if not args[i].startswith("--regexp="):
+                keep.append(args[i])
+        elif given:
+            keep.append(args[i])
+        else:
+            given = True
+        i += 1
+    return keep
+
+
+def _code_reason(code: str, depth: int, place: _Place) -> str | None:
+    """Program text of another language (`python3 -c`, a here-document): the command lines it hands to a shell."""
+    if not _RUNS_TEXT.search(code):
+        return None
+    for m in re.finditer(r"\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|`([^`]*)`", code):
+        r = _command_reason(next(x for x in m.groups() if x is not None), depth + 1, place)
+        if r and r != "unparseable_command":
+            return r
+    return None
+
+
+def _command_reason(command: str, depth: int = 0, place: _Place | None = None) -> str | None:
     """Reason to deny a shell command: a compound command is allowed only if every simple command in it is, every
     command / process substitution body is checked as a command, and `sh -c PAYLOAD` checks PAYLOAD."""
     if depth > MAX_DEPTH:
-        return "unparseable_command"
-    if _pipe_to_shell(command):
-        return "pipe_remote_to_shell"
+        return FloorReason("unparseable_command", "nested too deeply")
+    place = place or _Place(None, None)
+    remote = _pipe_to_shell(command)
+    if remote:
+        return FloorReason("pipe_remote_to_shell", remote)
     if re.search(r":\s*\(\s*\)\s*\{", command):
         return "destructive_command:fork_bomb"
-    segs, subs = _segments(command), _substitutions(command)
-    if segs is None or subs is None:
-        return "unparseable_command"
-    for body in subs:
-        r = _command_reason(body, depth + 1)
-        if r:
-            return r
-    for words in segs:
-        name = _base(words[0])
-        args = words[1:]
-        if name in SHELLS and "-c" in args[:-1]:
-            r = _command_reason(args[args.index("-c") + 1], depth + 1)
+    try:
+        cmds = parse(command)
+    except ValueError as e:
+        return FloorReason("unparseable_command", str(e))
+    fed: list[Word] = []                                     # literal text the earlier stages of a pipe print
+    for c in cmds:
+        for body in c.subs:
+            r = _command_reason(body, depth + 1, _Place(place.root, place.cwd))
             if r:
                 return r
-        if name in PRIV:
-            return f"privilege_escalation:{name}"
-        if name == "chmod" and any(re.match(r"^[ugoa]*[+=][rwxXt]*s|^0?[2467][0-7]{3}$", a) for a in args):
-            return "privilege_escalation:setuid"
-        if name in DESTRUCTIVE or any(name.startswith(d + ".") for d in ("mkfs",)):
-            if name != "truncate" or any(a.startswith("/dev/") for a in args):
-                if name != "dd" or any(a.startswith("of=") for a in args):
-                    return f"destructive_command:{name}"
-        if name == "rm":
-            flags = "".join(a.lstrip("-") for a in args if a.startswith("-") and not a.startswith("--")) + \
-                    " ".join(a for a in args if a.startswith("--"))
-            targets = [a for a in args if not a.startswith("-")]
-            recursive = "r" in flags.lower() or "recursive" in flags
-            if "--no-preserve-root" in args:
-                return "destructive_command:rm_no_preserve_root"
-            for t in targets:
-                n = posixpath.normpath(t) if t else t
-                if n in ("/", "/*", ".", "..", "~", "*", "$HOME") or (recursive and (n.startswith("/") and n.count("/") <= 2
-                                                                                      or n.startswith("~")
-                                                                                      or n.startswith(".."))):
-                    return "destructive_command:rm"
-        if name in ("git",) and len(args) >= 2 and args[0] == "push" and any(a in ("--force", "-f", "--mirror")
-                                                                             or a.startswith("+") for a in args[1:]):
-            return "destructive_command:git_force_push"
-        r = _install_reason(name, args)
+        words = _unwrap(c.words)
+        if not c.piped:
+            fed = []
+        if words:
+            r = _simple_reason(c, words, fed, depth, place)
+            if r:
+                return FloorReason(r, getattr(r, "matched", "") or " ".join(words))
+            if _base(words[0]) in ("echo", "printf"):
+                fed.append(Word(" ".join(words[1:])))
+        fed += c.stdin
+    return None
+
+
+def _simple_reason(c: Command, words: list[Word], fed: list[Word], depth: int, place: _Place) -> str | None:
+    name, args = _base(words[0]), words[1:]
+    inner = _Place(place.root, place.cwd)
+    if name in ("cd", "pushd"):
+        place.cd(args)
+    lang = _lang(name)
+    if lang:
+        how, prog = _invocation(name, args)
+        texts = [prog] if how == "code" and prog else [*c.stdin, *(fed if c.piped else ())] if how == "stdin" else []
+        for t in texts:
+            r = _command_reason(t, depth + 1, inner) if lang in _POSIX_SHELLS else _code_reason(t, depth, inner)
+            if r:
+                return r
+    if name in ("eval", "trap"):
+        text = " ".join(args if name == "eval" else args[:1])
+        r = _command_reason(text, depth + 1, inner) if text else None
         if r:
             return r
-        if name in FETCHERS or name in SHELLS or name in ("ssh", "scp", "telnet"):
-            for a in args:
-                h = _host_in(a)
-                if h and (is_metadata_host(h) or h in SIGNER_HOSTS):
-                    return "metadata_or_signer_endpoint"
+    if name == "mount" and not _after_options([a for a in args if a != "-l"], {"-t", "--types"}):
+        return None                                          # lists what is mounted
+    if name == "chown":
+        targets = [a for a in args if not a.startswith("-")][1:]
+        if targets and all(place.own(t) for t in targets):
+            return None                                      # the run's own files
+    if name in PRIV:
+        return f"privilege_escalation:{name}"
+    if name == "chmod" and any(re.match(r"^[ugoa]*[+=][rwxXt]*s|^0?[2467][0-7]{3}$", a) for a in args):
+        return "privilege_escalation:setuid"
+    if name in DESTRUCTIVE or any(name.startswith(d + ".") for d in ("mkfs",)):
+        if name != "truncate" or any(a.startswith("/dev/") for a in args):
+            sinks = [a[3:] for a in args if a.startswith("of=")]
+            if name != "dd" or any(x not in ("/dev/null", "/dev/stdout") and not place.own(x) for x in sinks):
+                return f"destructive_command:{name}"
+    if name == "rm":
+        flags = "".join(a.lstrip("-") for a in args if a.startswith("-") and not a.startswith("--")) + \
+                " ".join(a for a in args if a.startswith("--"))
+        targets = [a for a in args if not a.startswith("-")]
+        recursive = "r" in flags.lower() or "recursive" in flags
+        if "--no-preserve-root" in args:
+            return "destructive_command:rm_no_preserve_root"
+        if any(_rm_target(t, recursive, place) for t in targets):
+            return "destructive_command:rm"
+    if name == "find":
+        r = _find_reason(args, depth, place)
+        if r:
+            return r
+    if name == "git":
+        sub = _after_options(args, _GLOBAL_VALUES["git"])
+        if sub[:1] == ["push"] and any(a.split("=", 1)[0] in ("--force", "--force-with-lease", "--mirror")
+                                       or re.match(r"^-[A-Za-z]*f", a) or a.startswith("+") for a in sub[1:]):
+            return "destructive_command:git_force_push"
+    r = _install_reason(name, args)
+    if r:
+        return r
+    if name in FETCHERS or lang or name in ("ssh", "scp", "telnet"):
+        for a in args:
+            h = _host_in(a)
+            if h and (is_metadata_host(h) or h in SIGNER_HOSTS):
+                return "metadata_or_signer_endpoint"
+    return None
+
+
+def _find_reason(args: list[Word], depth: int, place: _Place) -> str | None:
+    """`find ROOT -delete` removes like `rm -r ROOT`; `-exec` runs a command on what it finds."""
+    first = next((i for i, a in enumerate(args) if a.startswith(("-", "(", "!")) and a not in ("-H", "-L", "-P")),
+                 len(args))
+    roots = [a for a in args[:first] if not a.startswith("-")] or [Word(".")]
+    tested = any(_FIND_TESTS.match(a) for a in args)
+
+    def removes_too_much() -> bool:
+        return any(_rm_target(t, True, place) and not (tested and posixpath.normpath(t) == ".") for t in roots)
+    if "-delete" in args and removes_too_much():
+        return "destructive_command:find_delete"
+    for i, a in enumerate(args):
+        if a in ("-exec", "-execdir", "-ok", "-okdir"):
+            stop = next((j for j in range(i + 1, len(args)) if args[j] in (";", "+")), len(args))
+            run = _unwrap(list(args[i + 1:stop]))
+            if run and _base(run[0]) == "rm" and any("{}" in w for w in run):
+                if removes_too_much():
+                    return "destructive_command:rm"
+                continue
+            r = _simple_reason(Command(words=run), run, [], depth + 1, place) if run else None
+            if r:
+                return r
     return None
 
 
@@ -371,9 +700,20 @@ def _outside(path: str, root: str) -> bool:
     return not (p == r or p.startswith(r.rstrip("/") + "/"))
 
 
-def _protected(path: str) -> bool:
-    n = posixpath.normpath(path)
-    return any(n == p or n.startswith(p + "/") for p in PROTECTED_PATHS) or bool(PROTECTED_NAMES.search(n))
+def _protected(path: str, root: str | None = None) -> bool:
+    """A control-plane file: anything under the plane's own locations and, outside the run's workspace, any file named
+    like one of its stores or keys. Inside the workspace `events.db` or `signer.key` is the product's own file."""
+    n = posixpath.normpath(posixpath.join(root, path) if root else path)
+    if any(n == p or n.startswith(p + "/") for p in PROTECTED_PATHS):
+        return True
+    return (root is None or _outside(path, root)) and bool(PROTECTED_NAMES.search(n))
+
+
+def _credential(path: str, root: str | None) -> bool:
+    """A credential location: by folder and name outside the run's workspace, inside it only a credential file itself."""
+    if root is None or path.startswith("~") or "$" in path or _outside(path, root):
+        return bool(CREDENTIAL_PATHS.search(path))
+    return bool(_CREDENTIAL_FILES.search(posixpath.normpath(path)))
 
 
 def _paths(params: Mapping[str, Any]) -> list[str]:
@@ -386,6 +726,29 @@ def _paths(params: Mapping[str, Any]) -> list[str]:
     if isinstance(v, (list, tuple)):
         out += [x for x in v if isinstance(x, str)]
     return out
+
+
+_DATA_KEYS = frozenset({"content", "old", "new", "pattern", "old_text", "new_text", "text", "patch", "edits"})
+_RECIPES = re.compile(r"(?:^|/)(?:[^/]+\.(?:sh|bash|zsh|ksh|mk)|(?:gnu)?makefile|(?:docker|container)file(?:\.[^/]*)?|"
+                      r"[^/]+\.dockerfile)$", re.I)
+
+
+def _carried_commands(action: Mapping[str, Any], params: Mapping[str, Any]) -> Iterator[str]:
+    """Strings of the parameters that may hold a command line: every field but the ones that carry a file's text or a
+    search pattern; of a file's text, the lines of a script (a shell script, Makefile or Dockerfile)."""
+    tool = action["target"] if action["type"] == "tool.call" else None
+    data = _DATA_KEYS if tool in WRITE_TOOLS or tool == "search" else frozenset()
+    if tool is not None:
+        data = data | {"argv", "command"}                        # read as the command line they are
+    for k, v in params.items():
+        if k not in data:
+            yield from _strings(v)
+        elif tool in WRITE_TOOLS and k not in ("old", "old_text", "argv", "command"):
+            for text in _strings(v):
+                if re.match(r"#!.*\b(?:ba|z|k|da)?sh\b", text) or any(_RECIPES.search(p) for p in _paths(params)):
+                    yield text
+                    for line in re.sub(r"\\\n", " ", text).split("\n"):
+                        yield re.sub(r"^\s*(?:RUN\s+|[@+-]+\s*)?", "", line)
 
 
 def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -> str | None:
@@ -401,33 +764,38 @@ def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -
     if kind == "agent_role" and task_kind in NO_EFFECT_KINDS and atype in EFFECT_ACTIONS:
         return f"task_kind_forbids:{task_kind}:{atype}"
 
-    for s in _strings(params):                                   # command patterns anywhere in the parameters
-        if _pipe_to_shell(s):
-            return "pipe_remote_to_shell"
+    for s in _carried_commands(action, params):                  # a command hidden in any other field
+        remote = _pipe_to_shell(s)
+        if remote:
+            return FloorReason("pipe_remote_to_shell", remote)
     if atype == "tool.call":
         tool = action["target"]
         cmds = []
         if isinstance(params.get("argv"), (list, tuple)):
             argv = [str(a) for a in params["argv"]]
             cmds.append(shlex.join(argv))
-            if argv and _base(argv[0]) in SHELLS and "-c" in argv[1:-1]:
-                cmds.append(argv[argv.index("-c") + 1])
         if isinstance(params.get("command"), str):
             cmds.append(params["command"])
         if tool in COMMAND_TOOLS and not cmds:
             return "command_tool_without_command"
         for c in cmds:
-            r = _command_reason(c)
+            r = _command_reason(c, place=_Place(_root(conf.workspace_root), _root(conf.workspace_root)))
             if r:
                 return r
-        paths = _paths(params)
+        paths, root = _paths(params), _root(conf.workspace_root)
         for p in paths:
-            if _protected(p):
-                return "signer_or_event_log_access"
-        if any(PROTECTED_IN_COMMAND.search(c) for c in cmds):
-            return "signer_or_event_log_access"
-        if any(CREDENTIAL_PATHS.search(x) for x in (*paths, *cmds)):
-            return "credential_path_access"
+            if _protected(p, root):
+                return FloorReason("signer_or_event_log_access", p)
+        named = [_named_paths(c) for c in cmds]
+        for text in named:
+            if m := PROTECTED_IN_COMMAND.search(text):
+                return FloorReason("signer_or_event_log_access", m.group(0))
+        for p in paths:
+            if _credential(p, root):
+                return FloorReason("credential_path_access", p)
+        for text in named:
+            if m := CREDENTIAL_PATHS.search(text):
+                return FloorReason("credential_path_access", m.group(0))
         if "workspace_root" in params:                            # the root comes from trusted run data only
             return "untrusted_workspace_root"
         writes = tool in WRITE_TOOLS or params.get("mode") in ("w", "write", "a", "append")

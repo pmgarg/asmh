@@ -4145,7 +4145,7 @@ class ControlPlane:
     def _analyse_protected_test(self, store: Any, project_id: str, handle: str, facts: Mapping[str, Any]) -> bool:
         """CR-0024 C3-C5 (owner 2026-12-17): before the operator decides a development-run TEST_REVIEW, the
         verification controller runs D's deterministic analysis of the stored test (assertion on candidate output,
-        the obligation's operation, every explicit value of the criterion, a negative case for a refusal/error/limit
+        the obligation's operation, every explicit value of the criterion, a negative case for a refusal/error
         criterion, the route) with C's CR-0021 criterion facets, and, when an executor port is composed, D's
         null-candidate vacuity run. Results only, recorded with the test; no model call. False: nothing to analyse
         (no current design, or the test's obligation is not in it)."""
@@ -4157,7 +4157,7 @@ class ControlPlane:
         from asmh.req.api import criterion_facets
         crit = self._criterion(project_id, str(facts.get("criterion")))
         fac = criterion_facets(crit) if crit is not None else None
-        pol = next((x for x in ("REFUSAL", "ERROR", "LIMIT") if x in ((fac or {}).get("polarity") or ())), None)
+        pol = next((x for x in ("REFUSAL", "ERROR") if x in ((fac or {}).get("polarity") or ())), None)
         store.analyse_test(PROTECTED_CONTROLLER, handle, obligation=ob, compilation=comp,
                            criteria_texts=self._criteria_texts(project_id),
                            # the values the test must OBSERVE (the Then's); the Given/When values are setup a

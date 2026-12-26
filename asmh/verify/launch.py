@@ -47,6 +47,24 @@ RESERVED_LAUNCH_NAMES = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "
                                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "FTP_PROXY", "TZ", "TERM"})
 RESERVED_LAUNCH_PREFIXES = ("LD_", "PYTHON", "ASMH_", "DOCKER_", "SSL_", "REQUESTS_CA", "CURL_CA", "GIT_", "PIP_")
 RESERVED_LAUNCH_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+# SW1-08: a name is read by its parts. A tool's own variables (closed lists, the documented names of git and Python) and a part
+# that is a credential are reserved; "GIT_REPO_NAME", "MONKEY_COUNT", "SORT_KEY" and "MAX_TOKENS" are the product's. TZ stays
+# reserved: the sandbox sets it, in the guest image too, and a setting never replaces a variable of the sandbox.
+_TOOL_VARIABLES = {
+    "GIT_": re.compile(r"GIT_(DIR|WORK_TREE|INDEX\w*|OBJECT\w*|ALTERNATE\w*|CONFIG\w*|EXEC_PATH|TEMPLATE_DIR|SSH\w*|ASKPASS|EDITOR|SEQUENCE_EDITOR|"
+                       r"PAGER\w*|PROXY\w*|SSL\w*|CURL\w*|HTTP\w*|TRACE\w*|TERMINAL\w*|ALLOW\w*|PROTOCOL\w*|NO_\w+|CEILING\w*|DISCOVERY\w*|COMMON\w*|"
+                       r"NAMESPACE|DEFAULT\w*|EXTERNAL\w*|DIFF\w*|MERGE\w*|ATTR\w*|REPLACE\w*|GRAFT\w*|SHALLOW\w*|LITERAL\w*|GLOB\w*|NOGLOB\w*|"
+                       r"ICASE\w*|REFLOG\w*|REF_\w+|OPTIONAL\w*|REDIRECT\w*|PRINT\w*|ADVICE|FLUSH|AUTHOR\w*|COMMITTER\w*|LFS\w*|HOOKS?\w*)"),
+    "PYTHON": re.compile(r"PYTHON([A-Z0-9]\w*|_(COLORS|HISTORY|GIL|JIT|BASIC_REPL|CPU_COUNT|FROZEN_MODULES|PERF\w*|PRESITE|DISABLE\w*|THREAD\w*|"
+                         r"CONTEXT\w*|STDLIB\w*|TLBC|UOPS\w*|PATH|HOME)|)$")}
+_CREDENTIAL_PARTS = frozenset(("SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PASSWD", "PWD", "PASSPHRASE", "PASSCODE", "CREDENTIAL", "CREDENTIALS",
+                               "CREDS", "APIKEY", "ACCESSKEY", "PRIVATEKEY", "SECRETKEY", "AUTHTOKEN"))
+# a word after a credential part that makes the name a rule about it, not the thing (PASSWORD_MIN_LENGTH, TOKEN_TTL)
+_ABOUT = re.compile(r"(?:_(?:MIN|MAX|LENGTH|LEN|SIZE|TTL|LIFETIME|EXPIRY|EXPIRES|COUNT|LIMIT|POLICY|REQUIRED|ENABLED|DAYS|HOURS|MINUTES|SECONDS|"
+                    r"ROUNDS|HINT|LABEL|ATTEMPTS|RETRIES|FORMAT|TYPE|COLUMN|FIELD|HEADER))+$")
+# a KEY or a TOKEN is a credential unless the word before it says what else it is
+_DATA_KEY = re.compile(r"^(?:SORT|PRIMARY|FOREIGN|PARTITION|GROUP|INDEX|LOOKUP|CACHE|ROW|MAP|HOT|SHORTCUT|MENU|ORDER|DEFAULT_SORT|SEARCH)$")
+_DATA_TOKEN = re.compile(r"^(?:MAX|MIN|NUM|TOTAL|STOP|CONTEXT|OUTPUT|INPUT|LIMIT|COUNT)$")
 MAX_VALUE = 1024
 DEFAULT_LAUNCH = record_digest({})
 
@@ -59,14 +77,30 @@ def reserved_launch_name(name: str, sandbox_names: Iterable[str] = ()) -> str | 
     up = name.upper()
     if up in RESERVED_LAUNCH_NAMES:
         return f"{name} is reserved (process, user or network environment)"
-    p = next((x for x in RESERVED_LAUNCH_PREFIXES if up.startswith(x)), None)
+    p = next((x for x in RESERVED_LAUNCH_PREFIXES if up.startswith(x) and (x not in _TOOL_VARIABLES or _TOOL_VARIABLES[x].match(up))), None)
     if p:
         return f"{name} is reserved (prefix {p}: loader, interpreter, harness or tool environment)"
-    m = next((x for x in RESERVED_LAUNCH_MARKERS if x in up), None)
+    m = _credential_part(up)
     if m:
         return f"{name} is reserved (credential-like name, contains {m}): secrets are never test launch settings"
     if up in {str(s).upper() for s in sandbox_names}:
         return f"{name} is set by the controller's sandbox profile"
+    return None
+
+
+def _credential_part(up: str) -> str | None:
+    """The part of an upper-case name that makes it a credential (API_KEY, SESSION_SECRET, GITHUBTOKEN), or None."""
+    if _ABOUT.search(up) and _ABOUT.sub("", up):
+        return None
+    parts = [x for x in up.split("_") if x]
+    for i, x in enumerate(parts):
+        before = parts[i - 1] if i else ""
+        one = x[:-1] if x.endswith("S") and x[:-1] in ("KEY", "TOKEN") else x
+        if x in _CREDENTIAL_PARTS or one == "KEY" and not _DATA_KEY.match(before) or one == "TOKEN" and not _DATA_TOKEN.match(before):
+            return one
+        # written together: GITHUBTOKEN, MYAPIKEY, DBPASSWORD (a word that only begins or ends alike is not one: KEYBOARD, MONKEY)
+        if m := re.fullmatch(r"\w+?(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|(?:API|ACCESS|PRIVATE|SIGNING|AUTH|SSH|ENCRYPTION|MASTER)KEY)", x):
+            return m[1]
     return None
 
 

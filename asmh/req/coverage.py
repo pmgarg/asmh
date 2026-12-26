@@ -21,7 +21,8 @@ Deterministic, no model call (CR-0021 section 7):
    subject ("a request without a token") and quoted text do not negate the statement. They are conditions: the
    criterion must have them in its Given/When. A value in a limit ("not shorter than 12 characters", "at most 10") is
    judged by the direction of the limit (`_limit_carried`), so a criterion that states the limit positively carries it
-   and one that states the opposite limit is REVERSED.
+   and one that states the opposite limit is REVERSED. A period is also carried by two dates that far apart, and a rule that
+   refuses what is beyond a limit by the first value beyond it, refused (SW1-12).
 4. Findings: MISSING (part not cited, or a facet not carried), CHANGED_VALUE (a citing carrier has another value of
    the same kind: 8081 for 8080, 404 for 400, "5 ms" for "5 s"), REVERSED (opposite polarity), CONTRADICTION (two
    citing criteria with the same Given/When and a different Then), STALE_CITATION (unknown part, wrong digest),
@@ -95,6 +96,14 @@ _BAN = re.compile(r"\b(?:cannot|can['’]t|can not|may not|not (?:be )?(?:allowe
                   r"allow|permit|let)\w*|not (?:be )?(?:empty|blank|null|negative|zero))\b(?!\s+(?:to\s+)?(?:be\s+)?(?:requir|need|ask|"
                               r"demand|reject|refus|block|den|fail))",
                   re.IGNORECASE)
+# a rule about the product's data, whose breach is refused ("bookings must not overlap", "a name must not repeat"): the subject
+# is no part of the product itself ("the service must not store passwords" is about what it does)
+_RULE = re.compile(r"^\W*(?P<subject>(?:[\w'’-]+\s+){1,9}?)(?:must|shall|should|may)\s+(?:not|never)\s+(?:overlap|exceed|repeat|collide|conflict|"
+                   r"clash|intersect|cross|duplicate|contain|include|have|end|start|begin|lie|fall|differ|see|read|edit|change|delete|open|book|vote|join|"
+                   r"be\s+(?:empty|blank|null|negative|zero|in the (?:past|future)|the same|equal|identical|duplicated?|before|after|older|newer|"
+                   r"longer|shorter|larger|smaller|higher|lower|more|less|earlier|later))\b", re.IGNORECASE)
+_ITSELF = re.compile(r"\b(?:services?|systems?|apps?|applications?|servers?|apis?|pages?|programs?|products?|it|site|website|tool|responses?|answers?|"
+                     r"requests?|ui|interface|process|log|logs|code|front\s*end|back\s*end|we)\b", re.IGNORECASE)
 # markers of a subordinate clause: the CR-0021 conditions, and time clauses, which only matter to the polarity
 _WHEN = re.compile(r"\b(?:if|when|whenever|unless|except|otherwise|in case|as (?:long|soon) as|after|before|until|while|where|because"
                    r"|(?<!only )(?<!at )once(?! (?:a|an|per|every|only)\b))\b", re.IGNORECASE)
@@ -126,8 +135,8 @@ _NOT_UNDER = re.compile(r"\b(?:no|not|never)\s+(?:be\s+|(?:any)\s+)?" + _CMP_LOW
                         r"(?:under|below))\b", re.IGNORECASE)
 _SIDES = (("max", False, re.compile(r"\b(?:at most|up to|within|maximum(?: \w+){0,2}?(?: of| is|:)?|max\.?|no later than)\W*$", re.I)),
           ("min", False, re.compile(r"\b(?:at least|minimum(?: \w+){0,2}?(?: of| is|:)?|min\.?)\W*$", re.I)),
-          ("above", True, re.compile(r"\b(?:" + _CMP + r" than|over|above|beyond|exceed(?:s|ed|ing)?)(?: \w+)?\W*$", re.I)),
-          ("below", True, re.compile(r"\b(?:" + _CMP_LOW + r" than|under|below)(?: \w+)?\W*$", re.I)))
+          ("above", True, re.compile(r"\b(?:" + _CMP + r"(?: \w+)? than|over|above|beyond|exceed(?:s|ed|ing)?)(?: \w+)?\W*$", re.I)),
+          ("below", True, re.compile(r"\b(?:" + _CMP_LOW + r"(?: \w+)? than|under|below)(?: \w+)?\W*$", re.I)))
 _SIDES_AFTER = (("max", False, re.compile(r"^\W*(?:\w+\s+)?(?:or (?:less|fewer|shorter|smaller|lower|under)|at most|maximum|max)\b", re.I)),
                 ("min", False, re.compile(r"^\W*(?:\w+\s+)?(?:or (?:more|longer|larger|higher|over)|at least|minimum|min)\b", re.I)))
 _INSTEAD = re.compile(r"\W*(?:instead of|rather than)\b", re.IGNORECASE)
@@ -142,6 +151,17 @@ _NUMBER_WORDS = {w: str(n) for n, w in enumerate(("two", "three", "four", "five"
 _NUMBER_WORD = re.compile(r"\b(?:" + "|".join(_NUMBER_WORDS) + r")\b", re.IGNORECASE)
 _PLACEHOLDER = re.compile(r"<[A-Za-z_][\w .-]*>|\{[A-Za-z_]\w*\}|(?<=/):[A-Za-z_]\w*")
 _NOT_A_PATH = re.compile(r"(?:and/or|either/or|he/she|she/he|his/her|him/her|s/he|yes/no|on/off|24/7|n/a|w/o)", re.IGNORECASE)
+# two ordinary words with a slash ("read/write access", "km/h") are words, not a path (SW1-12); a folder's name or a word that
+# says "folder" before it keeps the path
+_WORD_PAIR = re.compile(r"[A-Za-z]+/[A-Za-z]+")
+_FOLDERS = frozenset("src dist build bin lib app apps test tests doc docs static public assets data config configs etc out output outputs logs log "
+                     "tmp var usr opt home www web client server api scripts tools images img css js media uploads exports reports templates "
+                     "packages vendor target release releases node modules resources migrations fixtures examples".split())
+_PATH_BEFORE = re.compile(r"\b(?:folder|directory|dir|file|path|package|module|branch|image|in|into|under|from|at|to|inside|named|called|run|open|see)"
+                          r"\s+(?:the\s+)?$", re.IGNORECASE)
+# names of technologies written like a file ("Node.js"): how the product is built, so a requirement's statement carries one too
+_TECHNOLOGY = re.compile(r"(?:Node|Vue|Next|Nuxt|Express|Three|D3|React|Chart|Angular|Ember|Backbone|Moment|Alpine|P5|Nest|Socket|Paper|Fabric|Knockout|"
+                         r"Meteor|Day|Phaser|Pixi|Babylon|Discord|Underscore|Require|Electron|Tensorflow|TensorFlow|Mathjax|MathJax)\.js")
 _PAREN_ALT = re.compile(r"\s*\((or|unless|except|otherwise|if|when|default)\b([^)]*)\)", re.IGNORECASE)
 _CLAUSE = re.compile(r",?\s+(?:and|but|while|whereas)\s+(?=\S)", re.IGNORECASE)
 _STOP = {"the", "and", "with", "that", "this", "from", "into", "when", "once", "only", "other", "each", "every",
@@ -194,6 +214,12 @@ def _number(n: str, unit: str | None) -> str:
     return f"{n} {_UNIT_ALIASES.get(u, u)}"
 
 
+def _words_with_slash(pair: str, before: str) -> bool:
+    if re.fullmatch(r"[A-Za-z]{1,4}/(?:s|h|min|sec|day)", pair):                                  # km/h, MB/s
+        return True
+    return bool(_WORD_PAIR.fullmatch(pair)) and not {w.lower() for w in pair.split("/")} & _FOLDERS and not _PATH_BEFORE.search(before)
+
+
 def statement_values(text: str) -> list[str]:
     """The explicit values of a text, in order, without duplicates: code spans, quoted strings, $VARIABLES, relative
     paths (dist/product.tar.gz), file names, URL paths (without the query), HTTP methods and numbers with their unit
@@ -215,7 +241,7 @@ def statement_values(text: str) -> list[str]:
         take("$" + m.group(1))
     rest = _VAR.sub(" ", rest)
     for m in _REL_PATH.finditer(rest):                    # dist/product.tar.gz
-        if not _NOT_A_PATH.fullmatch(m.group(1).rstrip(".")):                     # "and/or", "24/7"
+        if not _NOT_A_PATH.fullmatch(m.group(1).rstrip(".")) and not _words_with_slash(m.group(1).rstrip("."), rest[:m.start()]):
             take(m.group(1).rstrip("."))
     rest = _REL_PATH.sub(" ", rest)
     for m in _FILE.finditer(rest):
@@ -610,7 +636,76 @@ def _negates(part: Mapping[str, Any], c: Mapping[str, Any]) -> bool:
     criterion's Then refuses it ("users cannot delete ..." -> HTTP 403). A ban on a demand ("must not require auth")
     is not carried by a refusal: the refusal is the reversal."""
     main = _reading(str(part["text"])).main
-    return c["negative"] or bool((_BAN.search(main) or _REFUSING.search(main)) and _REFUSED.search(_mask(c["then"])))
+    rule = _RULE.match(_mask(str(part["text"])))
+    ban = _BAN.search(main) or _REFUSING.search(main) or rule and not _ITSELF.search(rule["subject"])
+    if c["negative"] or ban and _REFUSED.search(_mask(c["then"])):
+        return True
+    # "has no error": its field is null, empty or 0, or the answer is a success (SW1-12)
+    gone = {_stem(w) for m in _NONE_OF.finditer(_mask(main)) for w in _words(m["what"]) if w.lower() not in _FUNCTION}
+    then = _mask(c["then"])
+    if any(_stem(m["what"].lower()) in gone for m in _IS_ABSENT.finditer(then)):
+        return True
+    left = _IS_ABSENT.sub(" ", then)
+    return bool(gone) and gone <= _FAILURES and bool(_SUCCESS.search(then)) and not _REFUSED.search(left) and not gone & _all_words(left)
+
+
+_NONE_OF = re.compile(r"(?<![\w-])(?:no|without(?: an?| any)?|not (?:have|contain|show|return)(?: an?| any)?)\s+(?P<what>[\w-]+)(?![\w-])", re.IGNORECASE)
+_IS_ABSENT = re.compile(r"(?<![\w-])(?P<what>[A-Za-z][\w-]*)[`\"']?\s*(?:is|are|=|:)\s*(?:null|none|empty|absent|missing|false|zero|0|an? empty \w+|\[\]|\{\})"
+                        r"(?![\w.])", re.IGNORECASE)
+_FAILURES = {_stem(w) for w in ("error", "errors", "failure", "failures", "exception", "exceptions", "crash", "warning", "warnings", "problem")}
+_SUCCESS = re.compile(r"\b(?:HTTP|status(?: code)?(?: is)?|answers?|returns?)\s+2\d\d\b|\bstatus (?:is|=) [`\"']?ok\b", re.IGNORECASE)
+
+
+# the value of a rule shown by its result (SW1-12)
+_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d))?)?(?![\w-])")
+_CLOCK = re.compile(r"(?<![\w:.-])([01]?\d|2[0-3]):([0-5]\d)(?![\w:])")
+_CALENDAR_UNIT = re.compile(r"^\s*(weeks?|months?|years?|days?|nights?)\b", re.IGNORECASE)
+
+
+def _shown_by_dates(c: Mapping[str, Any], value: str, text: str) -> bool:
+    """A criterion that states two dates or times exactly the period apart carries it: "expires after 30 days" with a booking of
+    2026-01-01 and expires_on 2026-01-31. Another end date does not."""
+    from datetime import datetime, timedelta
+    num, _, unit = value.partition(" ")
+    if c["kind"] != "criterion" or not num.isdigit():
+        return False
+    n = int(num)
+    if not unit:
+        spans = _number_spans(text, value)
+        m = _CALENDAR_UNIT.match(_digits(text)[spans[0][1]:]) if spans else None
+        unit = m[1].lower().rstrip("s") if m else ""
+    step = {"days": 86400, "night": 86400, "week": 604800, "h": 3600, "min": 60, "s": 1}.get(unit)
+    if step is None and unit not in ("month", "year") or not n:
+        return False
+    ends: dict[str, list[datetime]] = {"gw": [], "then": []}
+    for where, found in ends.items():
+        for m in _DATE.finditer(c[where]):
+            try:
+                found.append(datetime(*(int(x or 0) for x in m.groups())))
+            except ValueError:
+                continue
+        if unit in ("h", "min"):
+            found += [datetime(2000, 1, 1, int(m[1]), int(m[2])) for m in _CLOCK.finditer(_DATE.sub(" ", c[where]))]
+
+    def later(a: datetime) -> datetime | None:
+        if step is not None:
+            return a + timedelta(seconds=step * n)
+        months = a.month - 1 + n * (12 if unit == "year" else 1)
+        try:
+            return a.replace(year=a.year + months // 12, month=months % 12 + 1)
+        except ValueError:
+            return None
+    return any(later(a) == b or later(b) == a for a in ends["gw"] + ends["then"] for b in ends["then"])
+
+
+def _beside_the_limit(c: Mapping[str, Any], value: str, text: str, limits: Mapping[str, str]) -> bool:
+    """A rule that REFUSES what lies beyond a limit ("a title longer than 80 characters is refused") is shown by the first
+    value beyond it (81) and a refusal. A rule that allows up to a limit is not: 80 itself must then be accepted."""
+    num, _, unit = value.partition(" ")
+    if c["kind"] != "criterion" or value not in limits or not num.isdigit() or not _REFUSING.search(_reading(text).main):
+        return False
+    beyond = str(int(num) + (1 if limits[value] == "max" else -1))
+    return bool(_REFUSED.search(_mask(c["then"]))) and bool(_number_spans(c["gw"], f"{beyond} {unit}".strip()))
 
 
 def _polarity_right(part: Mapping[str, Any], c: Mapping[str, Any], value: str, limits: Mapping[str, str]) -> bool:
@@ -638,21 +733,22 @@ def _carriers(req: Mapping[str, Any]) -> list[dict[str, Any]]:
     """What can carry a facet in one requirement: each criterion (given/when kept apart from then), each prohibition
     (negative) and an NFR target."""
     out = []
+    says = str(req.get("statement") or "")
     for c in req.get("acceptance_criteria") or []:
         if isinstance(c, Mapping):
             gw = f"{c.get('given', '')} {c.get('when', '')}"
             then = str(c.get("then", ""))
-            out.append({"ref": str(c.get("id") or req.get("id")), "kind": "criterion", "gw": gw, "then": then,
+            out.append({"statement": says, "ref": str(c.get("id") or req.get("id")), "kind": "criterion", "gw": gw, "then": then,
                         "text": f"{gw} {then}", "clauses": _clauses(then), "negative": any(n for _t, n in _clauses(then)),
                         "key": (_norm(gw).lower(), _norm(then).lower())})
     for p in req.get("prohibitions") or []:
         rule = p.get("rule", "") if isinstance(p, Mapping) else str(p)
         ref = p.get("id") if isinstance(p, Mapping) else None
-        out.append({"ref": str(ref or req.get("id")), "kind": "prohibition", "gw": "", "then": rule, "text": rule,
+        out.append({"statement": says, "ref": str(ref or req.get("id")), "kind": "prohibition", "gw": "", "then": rule, "text": rule,
                     "clauses": [(rule, True)], "negative": True, "key": None})
     if req.get("target"):
         t = str(req.get("target"))
-        out.append({"ref": f"{req.get('id')}.target", "kind": "target", "gw": "", "then": t, "text": t,
+        out.append({"statement": says, "ref": f"{req.get('id')}.target", "kind": "target", "gw": "", "then": t, "text": t,
                     "clauses": [(t, _negative(t))], "negative": _negative(t), "key": None})
     return out
 
@@ -761,6 +857,11 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
             placed = [c for c in right if c["kind"] != "criterion" or cond_ok(c) and mods_ok(c)]
             if placed:
                 continue
+            if _TECHNOLOGY.fullmatch(v) and any(_carries(c["statement"], v) and _negative(c["statement"]) == p["negative"] for c in carriers):
+                continue                                   # no test sees what the product is built with; the requirement says it
+            if not holders and any((_shown_by_dates(c, v, text) or _beside_the_limit(c, v, text, limits)) and cond_ok(c) and mods_ok(c)
+                                   for c in carriers):
+                continue
             other = next((o for c in carriers if (o := _same_kind_other(c["text"], v))), None)
             if holders and not right:
                 find("REVERSED", pid, f"{pid} value {v} is carried only with the opposite polarity "
@@ -782,7 +883,8 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
             about = [c for c in carriers if words & _all_words(c["text"])]
             if p["negative"]:
                 same = [c for c in about if _negates(p, c)]
-                opposite = [c for c in carriers if not _negates(p, c) and words & _all_words(c["then"])]
+                object_ = {_stem(w) for m in _NONE_OF.finditer(_mask(_reading(text).main)) for w in _words(m["what"])} & words or words
+                opposite = [c for c in carriers if not _negates(p, c) and object_ & _all_words(c["then"])]
                 if not same:
                     find("REVERSED" if opposite else "MISSING", pid,
                          f"{pid} is a prohibition and no citing requirement has a prohibition or negated criterion about "
