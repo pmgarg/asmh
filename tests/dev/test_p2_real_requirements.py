@@ -100,7 +100,7 @@ def test_the_real_models_requirements_reach_a_merged_verified_product(evidence, 
     try:
         refused = [a for a in agents.acks if a[2] != "ACCEPTED"]
         with p.store.read() as u:
-            left = [(o.effect, o.status) for o in u.outbox.items() if o.status not in ("DISPATCHED", "DONE")]
+            left = [(o.effect, o.state) for o in u.outbox.items() if o.state != "DONE"]
         assert rec.outcome == "DONE", json.dumps([rec.outcome, rec.final_state, refused[:6], rec.blockers, rec.errors[-6:], left[:40]],
                                                  default=str, indent=1)
     finally:
