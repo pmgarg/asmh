@@ -327,12 +327,12 @@ def _trusted_report(out: Path) -> str | None:
         return None
 
 
-def remove_container(name: str, env: Mapping[str, str], command: tuple[str, ...] = ("docker",)) -> None:
+def remove_container(name: str, env: Mapping[str, str]) -> None:
     """End a container whose client was ended (a time limit, too much output, a cancelled job): the engine goes on without its client,
     and may still be making the container, so it is asked until it removed one, for REMOVE_S at most."""
     until = time.monotonic() + REMOVE_S
     try:
-        while name.encode() not in subprocess.run([*command, "rm", "-f", name], capture_output=True, env=dict(env), timeout=60).stdout.split():
+        while name.encode() not in subprocess.run(["docker", "rm", "-f", name], capture_output=True, env=dict(env), timeout=60).stdout.split():
             if time.monotonic() > until:
                 return
             time.sleep(0.1)
