@@ -1022,7 +1022,10 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         def protect(new_plane):
             """The composed plane's data protection, before its first write; a paid generation is refused without it."""
             new_plane.cp.owner_operations = owner_operations(new_plane.cp, state)
-            return _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required)
+            st = _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required)
+            if st.composed:                                 # SEC-02: sealed, in the evidence root and so in every backup
+                protected_evidence(evidence, new_plane.cp.data_protection)
+            return st
 
         def before_first_call(new_plane):
             """Independent review CP33-IR02: the generation's first provider call comes only after everything that can refuse it."""
@@ -1142,6 +1145,17 @@ def owner_trust():
         return PolicyTrust.from_records(json.loads(protected_register())["signers"])
     except OwnerPolicyRefused as e:
         raise Unavailable(str(e)) from None
+
+
+def protected_evidence(evidence, dp) -> None:
+    """The trial's evidence goes into the plane's own encrypted stores (SEC-02, SEC-03): before, it lay in clear beside the
+    trial's state, outside the evidence root, so no backup held it. A trial begun that way is not continued."""
+    from asmh.core.api import PolicyDenied
+    old = sorted(Path(evidence.root).glob("*.sqlite"))
+    if old:
+        raise PolicyDenied(f"the kept trial state holds unencrypted evidence ({old[0].name}), written before the evidence was "
+                           "part of the plane's data protection: start a new trial")
+    evidence.opener = dp.evidence_store
 
 
 def _data_protection(report: dict, plane, producer, *, required: bool = False):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -53,6 +54,7 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
     seen: list = []
     gateways_seen: list = []
     planes: list = []
+    moved: list = []
 
     def probe(rm, calls, **kw):
         seen.append(("probe", rm is real_model, len(calls)))
@@ -104,6 +106,7 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
         m.setattr(K, "protocol_probe", probe)
         m.setattr(K, "pre_call_checks", checks)
         m.setattr(D, "compose_data_protection", compose)
+        m.setattr(K, "protected_evidence", lambda ev, dp: moved.append(dp))      # the stand-in composes no stores
         m.setattr(ControlPlane, "start", start)
         m.setattr(PolicyBundleRegistry, "load", load)
         m.setattr(K.F.ScriptedAgents, "launch_all", launch)
@@ -114,6 +117,7 @@ def _drive(tmp_path, producer, verifier, monkeypatch, *, real_model, status=None
                       requirement_review=lambda report, state: None, data_protection_required=required,
                       policy_activation=activation)
     report = json.loads((tmp_path / "r.json").read_text())
+    assert len(moved) == bool(report["data_protection"]["holds"])   # SEC-02: it holds, so the evidence goes to its stores
     assert all(g == [] for g in gateways_seen), "no gateway was made: no provider call"
     return got.value, seen, report, TR.read_record(d)
 
@@ -308,3 +312,18 @@ def test_a_product_that_would_not_run_in_a_microvm_stops_the_trial_before_it_ope
     monkeypatch.setattr(V, "engine_for", lambda executor, images: HostEngine())
     with pytest.raises(AssertionError, match="CONTAINER_NOT_MICROVM"):
         K.require_product_vm(tmp_path, tmp_path / "rootfs.ext4")
+
+
+def test_a_protected_trial_keeps_its_evidence_in_the_planes_own_stores(tmp_path, producer, verifier):  # noqa: F811
+    """SEC-02: before, the trial's evidence lay in clear beside its state, where no backup looked."""
+    from tests.dev.test_integration_flow import Evidence
+    opened = []
+    dp = SimpleNamespace(evidence_store=lambda pid, v: opened.append((pid, v)) or "the plane's")
+    ev = Evidence(producer, verifier, tmp_path)
+    K.protected_evidence(ev, dp)
+    pid = new_id("prj")
+    assert ev.store(pid) == "the plane's" and opened == [(pid, verifier)] and not list(tmp_path.iterdir())
+    old = Evidence(producer, verifier, tmp_path)
+    old.store(pid)                                                                  # a trial begun the earlier way
+    with pytest.raises(PolicyDenied, match="unencrypted evidence"):
+        K.protected_evidence(Evidence(producer, verifier, tmp_path), dp)

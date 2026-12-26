@@ -34,6 +34,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -719,6 +720,64 @@ def _run_profile(task_data: Mapping[str, Any]) -> str | None:
     return (ASSURANCE.get(str(task_data.get("assurance_type"))) or ("",))[0]
 
 
+_EVIDENCE_ID = re.compile(r"evd_[0-9A-HJKMNP-TV-Z]{26}\Z")
+
+
+def _named_evidence(value: Any, under: bool = False) -> set[str]:
+    """Every evidence id a record names: an `evd_` id under a field whose name says evidence."""
+    if isinstance(value, Mapping):
+        return set().union(*(_named_evidence(v, under or "evidence" in str(k)) for k, v in value.items()))
+    if isinstance(value, (list, tuple)):
+        return set().union(*(_named_evidence(v, under) for v in value))
+    return {value} if under and isinstance(value, str) and _EVIDENCE_ID.match(value) else set()
+
+
+def _restored_tree_problems(clean: Any, cipher: Any, *, sample: int = 8) -> list[str]:
+    """SEC-02: whether the restored evidence and artifact stores are the ones the restored state needs. Every evidence id a
+    readable project's restored records name is in that project's restored evidence store, and the newest evidence rows
+    and artifact objects open with the RESTORED keys (an artifact to its own digest)."""
+    import sqlite3
+    from asmh.core.api import SqliteStateStore
+    from asmh.thread.api import ArtifactStore, EvidenceStore
+    out: list[str] = []
+    held: dict[str, set[str]] = {}
+    for f in sorted((clean / "trees" / "evidence").glob("*.sqlite")):
+        pid = f.stem
+        if not cipher.readable(pid):
+            continue
+        ev = EvidenceStore(f, None, project_id=pid, cipher=cipher)
+        try:
+            held[pid] = {r[0] for r in ev._conn.execute("SELECT evidence_id FROM evidence WHERE kind='EVIDENCE'")}
+            newest = ev._conn.execute("SELECT record_id FROM evidence ORDER BY seq DESC LIMIT ?", (sample,)).fetchall()
+            for (rid,) in newest:
+                ev._envelopes("record_id = ?", (rid,))
+        except (sqlite3.Error, PolicyDenied, ValueError) as e:
+            out.append(f"restored evidence of {pid} does not open: {e}"[:300])
+        finally:
+            ev.close()
+    state = SqliteStateStore(clean / "state.db", verify_on_open=False)
+    state.content_cipher = cipher
+    named: dict[str, set[str]] = {}
+    with state.read() as u:
+        for p in u.projections.list():
+            if isinstance(p.data.get("project_id"), str):
+                named.setdefault(p.data["project_id"], set()).update(_named_evidence(p.data))
+    for pid, ids in sorted(named.items()):
+        missing = sorted(ids - held.get(pid, set()))
+        if missing and cipher.readable(pid):
+            out.append(f"the restored state of {pid} names {len(missing)} evidence records that the backup does not hold: "
+                       f"{', '.join(missing[:3])}")
+    objects = [f for f in (clean / "trees" / "artifacts").glob("prj_*/??/*") if f.suffix != ".class"]
+    for f in sorted(objects, key=lambda p: p.stat().st_mtime_ns, reverse=True)[:sample]:
+        root = f.parent.parent
+        if cipher.readable(root.name):
+            try:
+                ArtifactStore(root, project_id=root.name, cipher=cipher).get("sha256:" + f.name)
+            except (PolicyDenied, NotFound, Conflict, ValidationError, OSError) as e:
+                out.append(f"restored artifact {root.name}/{f.name[:12]} does not open: {e}"[:300])
+    return out
+
+
 @dataclass
 class ControlPlane:
     store: StateStore
@@ -1195,13 +1254,16 @@ class ControlPlane:
             data_file = clean / m["stores"]["data"]["file"]
             if custody is not None and not m.get("kms_custody"):
                 return ["no KMS custodian backup to restore the data keys from"]
-            return restored_sample_problems(kms_of_backup(clean, m), data_file, live=store)
+            return (restored_sample_problems(kms_of_backup(clean, m), data_file, live=store)
+                    + _restored_tree_problems(Path(clean), restored_cipher(clean, m)))
+        # SEC-02 (NFR-PR-07 "state, event log and evidence"): the stores that hold one file per project or object
+        trees = {"evidence": evidence_root, "artifacts": artifacts_root, "protected_tests": self.protected_root}
         backups = None
         if backups_root is not None:
             backups = BackupSchedule(
                 self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
                 backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
-                clock=self.clock.ts, verify_restored=verify_restored,
+                clock=self.clock.ts, verify_restored=verify_restored, trees={k: v for k, v in trees.items() if v is not None},
                 # cp23 B1: the operations project's content key (which seals the backup record itself) exists before
                 # the custodian copy is taken, so a KMS lost after it is recovered with every key the backup needs
                 kms_custody=(lambda: (kms.project_content_key(operations_project, create=True),

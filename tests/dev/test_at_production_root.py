@@ -339,3 +339,83 @@ def test_a_deployment_without_the_owners_signer_register_is_refused(tmp_path, li
         compose(dep.plane(), dep.config, qualified=True, **kw)
     st = compose(dep.plane(), dep.config, qualified=False, **kw)
     assert not st.composed and any("no signer register of the owner" in x for x in st.problems)
+
+
+# ------------------------------------------------------------------------------------------------ SEC-02
+@pytest.fixture
+def lived_in(tmp_path, lifecycle_signer, producer, verifier):  # noqa: F811
+    """A protected plane whose trial project has evidence that its state names, and an artifact."""
+    from types import SimpleNamespace
+    from tests.dev.test_gates_composed import gate_evidence
+    dep = Deployment(tmp_path)
+    cp = dep.plane()
+    compose(cp, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT, encryption_status=dep.status)
+    trial = new_id("prj")
+    _project(cp, dep.ops)
+    _project(cp, trial)
+    dp = cp.data_protection
+    artifact = dp.artifact_store(trial).put(b"artifact body", data_class="SPEC")
+    store = dp.evidence_store(trial, verifier)
+    eid = store.append_evidence(producer.produce(gate_evidence(trial, "SEC-1", "PASS")))
+    cp.engine.put_record("verification_attempt", new_id("art"), {"project_id": trial, "evidence_ids": [eid]}, project_id=trial,
+                         actor=SVC, idempotency_key="names-it")
+    yield SimpleNamespace(dep=dep, cp=cp, dp=dp, trial=trial, eid=eid, store=store, artifact=artifact, b=dp.backups,
+                          root=lambda k: Path(dep.doc[k]), backup=lambda b: Path(dep.doc["backups_root"]) / b["dir"])
+    store.close()
+
+
+def test_a_backup_holds_evidence_and_artifacts_and_the_drill_opens_them(lived_in):
+    w = lived_in
+    b = w.b.backup()
+    assert b["files"] == {"artifacts": 2, "evidence": 1} and "lost" not in b                # the object and its class tag
+    kept = w.backup(b) / "trees"
+    assert (kept / "evidence" / f"{w.trial}.sqlite").is_file()
+    assert b"artifact body" not in b"".join(f.read_bytes() for f in kept.rglob("*") if f.is_file())      # sealed there too
+    assert w.b.drill()["verdict"] == "PASS"
+    (kept / "evidence" / f"{w.trial}.sqlite").unlink()                                        # the backup itself damaged
+    with pytest.raises(Exception, match="missing from the backup"):
+        w.b.drill()
+
+
+def test_the_drill_fails_when_the_evidence_was_lost_before_the_backup(lived_in):
+    import shutil
+    w = lived_in
+    w.store.close()
+    shutil.rmtree(w.root("evidence_root"))
+    shutil.rmtree(w.root("artifacts_root"))
+    b = w.b.backup()
+    assert b["files"] == {"artifacts": 0, "evidence": 0}
+    with pytest.raises(Exception, match="names 1 evidence records that the backup does not hold"):
+        w.b.drill()
+
+
+def test_a_store_file_or_row_lost_since_the_last_backup_is_recorded_and_fails_the_drill(lived_in):
+    import sqlite3
+    w = lived_in
+    w.b.backup()
+    obj = next(f for f in w.root("artifacts_root").rglob("*") if f.is_file() and not f.name.endswith(".class"))
+    kept = obj.read_bytes()
+    obj.unlink()
+    lost = w.b.backup()
+    assert lost["lost_count"] == 1 and obj.name in lost["lost"][0]["file"]
+    w.b.backup()                                                                              # still said by a later one
+    with pytest.raises(Exception, match="an earlier backup held are gone"):
+        w.b.drill()
+    obj.write_bytes(kept)                                                                     # put back from the backup
+    assert "lost" not in w.b.backup() and w.b.drill()["verdict"] == "PASS"
+    c = sqlite3.connect(w.root("evidence_root") / f"{w.trial}.sqlite", isolation_level=None)
+    for (name,) in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+        c.execute(f"DROP TRIGGER {name}")
+    c.execute("DELETE FROM evidence")
+    c.close()
+    assert w.b.backup()["lost"] == [{"file": f"evidence/{w.trial}.sqlite", "rows": 1}]
+
+
+def test_a_swapped_artifact_or_another_projects_evidence_fails_the_drill(lived_in):
+    w = lived_in
+    f = w.root("evidence_root") / f"{w.trial}.sqlite"
+    w.store.close()
+    f.rename(f.with_name(f"{w.dep.ops}.sqlite"))                                              # presented as another project's
+    w.b.backup()
+    with pytest.raises(Exception, match="does not open"):
+        w.b.drill()
