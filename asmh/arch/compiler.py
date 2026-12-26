@@ -29,8 +29,8 @@ from typing import Any, Iterable, Mapping, Protocol, Sequence
 from asmh.arch.api_spec import SpecError, openapi, proto
 from asmh.arch.coverage import is_tested_command
 from asmh.arch.profiles import USER_FACING, Profile
-from asmh.arch.semantic import (canon_route, contract_digest, derive_flow_compat, derive_interface_reuse,
-                                interface_change, normalise_signature, sr08_interface)
+from asmh.arch.semantic import (SUBJECT_KEY, contract_digest, derive_flow_compat, derive_interface_reuse, differing_parts,
+                                interface_change, normalise_signature, sr08_interface, subject_name)
 from asmh.core.api import ValidationError
 
 LOW_CONFIDENCE = 0.7            # C10.2 (TBC)
@@ -284,6 +284,7 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
     decisions: list[dict] = []
     pending: list[dict] = []
     problems: list[str] = []
+    taken: dict[str, dict] = {}                        # a catalogue interface this design reuses -> what the design called it
     stack: list[str] = []
 
     def visit(r: str) -> None:
@@ -312,7 +313,8 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
                 same["requirement_nodes"] = sorted(set(same["requirement_nodes"]) | {r}, key=lambda x: int(x[3:]))
                 ids.append(i["id"])
                 continue
-            known = [x for x in list(interfaces.values()) + list(catalogue) if x["id"] != i["id"]]
+            # an interface this design has under an id of the catalogue stands for the catalogue's: its older form is no match
+            known = [x for x in [*interfaces.values(), *(x for x in catalogue if x["id"] not in interfaces)] if x["id"] != i["id"]]
             held = next((x for x in catalogue if x["id"] == i["id"]), None)
             if held is not None:                       # the interface the project already has under this id
                 d, match, ev = _same_id_change(held, i)
@@ -322,6 +324,16 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
                 d, match, ev = derive_interface_reuse(i, known)
                 if d == "CREATE" and (old := _same_subject(i, known)) is not None:
                     d, match, ev = "ADAPT_NEEDS_REVIEW", old["id"], {"compatibility": ["UNKNOWN"]}
+            if d == "REUSE" and match != i["id"]:      # C10.15: two that say different things are never made one
+                own = taken.get(match) or interfaces.get(match)            # what this design itself has said about it so far
+                if own is not None and (differs := differing_parts(own, i)):
+                    problems.append(_duplicate(i, own, differs))
+                    continue
+                if own is None and ev.get("differs") and not match.startswith(READ_FROM_CODE):
+                    problems.append(f"SR-27: {i['id']} has the signature of {match}, which the project already has, but another "
+                                    f"{' and '.join(ev['differs'])}: use the id {match} to reuse or change it, or "
+                                    f"{_telling_apart(i['kind'])}")
+                    continue
             decisions.append({"interface": i["id"], "decision": d, "existing": match, "evidence": ev, "node": r})
             if d == "REUSE" and match == i["id"]:
                 i["reuse"] = {"decision": "REUSED", "of": match}
@@ -334,7 +346,7 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
                     tgt["status"] = "PROPOSED"
                     tgt.pop("verification", None)
                     tgt.pop("origin", None)
-                    interfaces[match] = tgt
+                    interfaces[match], taken[match] = tgt, i
                 tgt["realises"] = sorted(set(tgt["realises"]) | set(i["realises"]))
                 tgt["requirement_nodes"] = sorted(set(tgt["requirement_nodes"]) | {r}, key=lambda x: int(x[3:]))
                 ids.append(match)
@@ -365,13 +377,13 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
         visit(n)
 
     ifs = list(interfaces.values())
-    seen: dict[tuple, str] = {}
+    seen: dict[tuple, dict] = {}
     for i in ifs:                                      # SR-08 and the duplicate guard (G12)
         problems += sr08_interface(i)                  # status is PROPOSED here, so only keys and postconditions
-        k = (i["kind"], repr(normalise_signature(i["signature"])))
+        k = (i["kind"], repr(normalise_signature(i["signature"], i["kind"])))
         if k in seen:
-            problems.append(f"SR-08: {i['id']} duplicates {seen[k]} (same normalised signature)")
-        seen[k] = i["id"]
+            problems.append(_duplicate(i, seen[k], differing_parts(seen[k], i)))
+        seen[k] = i
     events, flows, ev_problems = derive_events(ifs)
     problems += ev_problems
     edges = derive_call_edges(ifs, flows, profile)
@@ -425,19 +437,32 @@ def compile_design(graph: RequirementGraph, profile: Profile, synthesizer: Synth
     return CompileResult(comp, decisions, pending, needs_decomp, problems)
 
 
-_SUBJECT_KEY = {"LIBRARY_API": "symbol", "DATA_ENTITY": "entity", "PROTOCOL_MESSAGE": "message", "EVENT_MESSAGE": "name"}
+# catalogue entries whose semantics were read from a specification or from code (asmh.sched.phase2_design.build_catalogue): no designer
+# promised them, so another wording of the same operation reuses the entry and stays in the decision's evidence
+READ_FROM_CODE = ("IF-SPEC-", "IF-REPO-")
+
+
+def _telling_apart(kind: str) -> str:
+    key = SUBJECT_KEY.get(kind) or {"API_OPERATION": "operation", "CLI_COMMAND": "command", "JOB": "operation", "UI_VIEW": "layout_ref"}.get(kind)
+    return f"give each its own signature.{key}" if key else "if they are two things, name each in its signature (\"symbol\": its own name)"
+
+
+def _duplicate(i: Mapping[str, Any], of: Mapping[str, Any], differs: Iterable[str]) -> str:
+    """The refusal of a second interface with the signature of a first one of the same design, and what its author can do."""
+    how = f", but another {' and '.join(differs)}: {_telling_apart(i['kind'])}, or" if differs else ":"
+    return f"SR-08: {i['id']} duplicates {of['id']} (same normalised signature){how} keep one interface that realises the criteria of both"
 
 
 def _same_subject(new: Mapping[str, Any], known: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     """C10.15 for the kinds derive_interface_reuse has no name for (it compares operation, command and event_in): an
     existing interface of the same kind about the same symbol, entity, message or event. Its compatibility is not
     decided here, so the design is an adaptation that waits for a REVIEW, never silently a new interface."""
-    key = _SUBJECT_KEY.get(str(new.get("kind")))
+    key = SUBJECT_KEY.get(str(new.get("kind")))
     name = (new.get("signature") or {}).get(key) if key else None
     if not isinstance(name, str) or not name:
         return None
     return next((x for x in known if x.get("kind") == new["kind"] and isinstance((x.get("signature") or {}).get(key), str)
-                 and canon_route(x["signature"][key]) == canon_route(name)), None)
+                 and subject_name(x["signature"][key]) == subject_name(name)), None)
 
 
 def _same_id_change(old: Mapping[str, Any], new: Mapping[str, Any]) -> tuple[str, str, dict[str, Any]]:

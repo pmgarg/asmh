@@ -399,6 +399,53 @@ def test_signature_and_part_verdicts_match_reference():
         assert S.sr08_interface(a) == RS.sr08_interface(a)
 
 
+def test_sr08_differs_from_the_reference_only_where_an_empty_value_is_an_answer():
+    """DEV-AR-1: every required key of every kind with every value; the reference refuses each falsy one. It is accepted here unless it is
+    null, an empty string, or the empty value of a key that names the thing (or of a machine's states, a command's exit codes)."""
+    RS, _ = _ref()
+    assert S.SIGNATURE_KEYS == RS.SIGNATURE_KEYS
+    never = {"layout_ref", "event_in", "operation", "event_out", "entity", "name", "message", "encoding", "command", "symbol", "bus",
+             "trigger", "states", "exit_codes"}
+    deviations = 0
+    for kind, keys in S.SIGNATURE_KEYS.items():
+        for key in keys:
+            for v in ("x", ["x"], {"x": 1}, 1, True, None, "", [], {}, 0, 0.0, False, "ABSENT"):
+                sig = {**{k: "x" for k in keys}, key: v}
+                if v == "ABSENT":
+                    del sig[key]
+                i = {"id": "IF-X", "kind": kind, "signature": sig, "semantics": sem()}
+                mine, ref = S.sr08_interface(i), RS.sr08_interface(i)
+                if key not in never and v is not None and v != "" and not v:
+                    assert (mine, len(ref)) == ([], 1), (kind, key, v)
+                    deviations += 1
+                else:
+                    assert mine == ref, (kind, key, v)
+    answers = sum(k not in never for ks in S.SIGNATURE_KEYS.values() for k in ks)
+    assert deviations == 5 * answers and answers == 19
+
+
+def test_the_duplicate_guard_differs_from_the_reference_only_in_the_name_of_the_thing():
+    """DEV-AR-2: without a kind the normal form is the reference's; with one, the key that names a symbol, entity, message or event is kept
+    as a name. A key of that name deeper in the signature is still dropped, and a kind without such a key is compared as before."""
+    RS, _ = _ref()
+    schema = {"type": "object", "properties": {"id": {"type": "string", "title": "Id"}}}
+    base = {"EVENT_MESSAGE": {"name": "order:shipped", "payload_schema": schema},
+            "DATA_ENTITY": {"entity": "Order", "attributes": [{"name": "id", "type": "int"}]},
+            "PROTOCOL_MESSAGE": {"message": "Ping", "fields": [{"name": "id", "tag": 1}], "encoding": "JSON"},
+            "LIBRARY_API": {"symbol": "stats.py::mean", "parameters": {}, "returns": "number"},
+            "API_OPERATION": {"event_in": "a", "operation": "GET /orders/{id}", "event_out": "b", "name": "x"},
+            "STATE_MACHINE": {"states": ["A"], "transitions": [], "name": "x"}}
+    other = {"EVENT_MESSAGE": {"name": "order:cancelled"}, "LIBRARY_API": {"symbol": "stats.py::median"}}
+    for kind, sig in base.items():
+        assert S.normalise_signature(sig) == RS.normalise_signature(sig)
+        deep = {**sig, "extra": {"name": "a"}}
+        assert S.normalise_signature(deep, kind) == S.normalise_signature({**deep, "extra": {"name": "b"}}, kind)
+        renamed = {**sig, **other.get(kind, {"name": "y"})}
+        assert RS.normalise_signature(sig) == RS.normalise_signature(renamed)                   # the reference: always duplicates
+        assert (S.normalise_signature(sig, kind) != S.normalise_signature(renamed, kind)) == (kind in other)
+    assert S.normalise_signature({"name": " Order.Shipped "}, "EVENT_MESSAGE") == S.normalise_signature({"name": "order.shipped"}, "EVENT_MESSAGE")
+
+
 # ------------------------------------------------------------------------------------------------ coverage (S2.4.3, H04, J06)
 CT = {"trigger": {}, "expected": {}, "assertions": [{"operator": "EQUALS"}]}
 
