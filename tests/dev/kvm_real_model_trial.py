@@ -114,6 +114,9 @@ def documented_profile(model_id: str, price, data_classes) -> dict:
     return profile
 
 
+# Every call holds the price of its longest possible answer until it ends, and a call that no longer fits ends the trial: the
+# route's 64,000 kept a fifth of a USD 5 trial out of use. The longest answer of all paid runs so far had 13,126 tokens.
+MAX_ANSWER_TOKENS = 40_000
 INFLIGHT: dict = {}          # id -> {"started": epoch s, "max_tokens": n, "path": ...}: calls not settled yet (run 42)
 
 
@@ -148,7 +151,7 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, lim
     from asmh.security.model_routes import ModelRoute
     route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]}
                                                                     if MODEL_ID in CACHE_READ else {}))}, budget,
-                                                  lambda: key_file.read_text().strip()),
+                                                  lambda: key_file.read_text().strip(), max_output_tokens=MAX_ANSWER_TOKENS),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     # cold review cp21 P1-1: the AUTHORITATIVE ledger is the protected governance ref's copy the workflow fetched to the
     # runner (ASMH_MODEL_LEDGER), never the dispatched checkout's file; the gateway re-reads it before every paid call

@@ -297,6 +297,13 @@ NFR_PHASE1_RULE = ("Phase 1 cannot verify non-functional targets: no phase 1 ver
                    "can observe (Given/When/Then); record a quality goal the request states as an open question or "
                    "assumption for the owner instead of a requirement.")
 
+# paid run 51946599942 wrote 35 criteria for a service of two endpoints, eight of them one rule with eight wrong inputs
+CRITERION_COUNT_RULE = (
+    "Each criterion gets one protected test, written by an author of its own. So state each behaviour once: requests that get "
+    "the same answer for the same reason belong in ONE criterion whose When names every one of them (e.g. When a client sends "
+    "each of GET /<path>?n=x, GET /<path>?n= and GET /<path>, Then every response status is 400), and no criterion repeats "
+    "what another one already states. Leave no case of the request out.\n")
+
 DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
                  "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
@@ -324,6 +331,7 @@ DELIVERABLES: dict[str, str] = {
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
+                   + CRITERION_COUNT_RULE +
                    "Do not send `constraint.add`: phase 1 refuses it (CR-0023), because no phase 1 check evaluates "
                    "a recorded constraint before merge. Write every rule the request imposes on the product as an "
                    "acceptance criterion of a requirement (an observable Given/When/Then, verified by a protected "
