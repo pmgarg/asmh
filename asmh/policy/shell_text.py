@@ -17,7 +17,7 @@ _OPS = ("&&", "||", ";;", "|&", ";", "&", "|", "(", ")")
 _REDIRECTS = ("<<-", "<<<", "<<", "<>", "<&", ">>", ">|", ">&", "&>>", "&>", "<", ">")
 KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time", "case",
                       "esac", "function"})
-_CLOSERS = frozenset({"}", "done", "fi", "esac"})
+CLOSERS = frozenset({"}", "done", "fi", "esac"})
 
 
 class Word(str):
@@ -190,7 +190,7 @@ def parse(s: str) -> list[Command]:
             last = op if op != "\n" else last
             return
         nxt = Command(piped=pipe, after_group=pipe and (last == ")" and empty or
-                                                         bool(cur.words) and cur.words[0] in _CLOSERS))
+                                                         bool(cur.words) and cur.words[0] in CLOSERS))
         if not empty:
             cur.pipes_on = pipe
             out.append(cur)
