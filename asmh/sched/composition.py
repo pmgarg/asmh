@@ -2491,7 +2491,7 @@ class ControlPlane:
         with self.store.read() as u:
             view = ReadView(u)
             comp, _ = compilation_of(current_design_record(view, project_id))
-            st = suite_status(view, project_id, comp or {}, store, list(obligation_ids), purpose="P07")
+            st = suite_status(view, project_id, comp or {}, store, list(obligation_ids), purpose="P07", phase=self.deployed_phase)
         return {o: s == "READY" for o, s in st.items()}
 
     def _approval_ok(self, ctx: Any, kind: str):

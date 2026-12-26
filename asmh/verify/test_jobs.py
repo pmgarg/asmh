@@ -231,23 +231,23 @@ _BARE_ANSWER = ("; if the criterion states no more than a success status, the te
                 "a request the product serves and asserts its success; without that the test is refused as vacuous")
 
 
-def served_criteria(view: Any, project_id: str, comp: Mapping) -> dict[str, list[str]]:
+def served_criteria(view: Any, project_id: str, comp: Mapping, *, phase: int) -> dict[str, list[str]]:
     """Per tier-2 obligation of the design, the criteria a protected test must exercise: all it covers but the CLI-only
     ones (the product journey's, CR-0018) and those of requirements that are not APPROVED (no evidence is ever signed
     for them)."""
     approved = {p.entity_id for p in view.projections("requirement") if p.data.get("project_id") == project_id
                 and p.state == "APPROVED" and not p.data.get("stale")}
-    cli_only = cli_only_criteria(comp.get("interfaces"))
+    cli_only = cli_only_criteria(comp.get("interfaces"), phase=phase)
     return {o["id"]: [c for c in o.get("criteria") or () if c not in cli_only and criterion_requirement(c) in approved]
             for o in comp.get("test_obligations") or () if o.get("tier") == 2}
 
 
-def suite_status(view: Any, project_id: str, comp: Mapping, store: Any, obligation_ids: Any, *, purpose: str) -> dict[str, str]:
+def suite_status(view: Any, project_id: str, comp: Mapping, store: Any, obligation_ids: Any, *, purpose: str, phase: int) -> dict[str, str]:
     """E2E-04: ``obligation_status`` of the named obligations, READY only when every criterion they serve is exercised by a
     usable test of the current design's obligations too; else the worst of those criteria (AWAITING_TEST_REVIEW only
     when each lacks nothing but its review, else MISSING)."""
     out = store.obligation_status(CONTROLLER, purpose=purpose, obligation_ids=obligation_ids)
-    served = served_criteria(view, project_id, comp)
+    served = served_criteria(view, project_id, comp, phase=phase)
     have = store.criterion_status(CONTROLLER, purpose=purpose, obligation_ids=sorted(served)) if out else {}
     for o, st in out.items():
         left = {have.get(c, "MISSING") for c in served.get(o, ())} - {"READY"}
@@ -327,7 +327,7 @@ class ProtectedTestJobs:
         waiting for its first test waits too (that test may be filed under it)."""
         from asmh.verify.product_loop import criteria_texts
         from asmh.verify.test_analysis import operation_names
-        served = served_criteria(view, project_id, comp)
+        served = served_criteria(view, project_id, comp, phase=self.engine.deployed_phase)
         waiting = {c for o in tier2 for c in served.get(o["id"], ()) if status.get(o["id"]) != "READY"}
         crits = [c for c in dict.fromkeys(c for o in tier2 for c in served.get(o["id"], ())) if c not in waiting]
         if not crits:
@@ -538,7 +538,7 @@ class ProtectedTestJobs:
         with self.engine.store.read() as u:
             view = ReadView(u)
             comp, _ = _compilation(current_design_record(view, project_id))
-            served = {} if comp is None else served_criteria(view, project_id, comp)
+            served = {} if comp is None else served_criteria(view, project_id, comp, phase=self.engine.deployed_phase)
         have = store.criterion_status(CONTROLLER, purpose=PURPOSE, obligation_ids=sorted(served))
         return {c for cs in served.values() for c in cs if have.get(c) != "READY"}
 

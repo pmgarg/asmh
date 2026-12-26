@@ -369,7 +369,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         tier2 = [e["id"] for e in expected or () if e.get("requires_controller_observation")]
         if tier2 and hasattr(store, "obligation_status"):
             with engine.store.read() as u:      # E2E-04: and every criterion they serve has a test of its own
-                st = suite_status(ReadView(u), pid, comp, store, tier2, purpose=f"level 2 inputs of task {tid}")
+                st = suite_status(ReadView(u), pid, comp, store, tier2, purpose=f"level 2 inputs of task {tid}",
+                                  phase=engine.deployed_phase)
             waiting = sorted(o for o in tier2 if st.get(o) != "READY")
             if waiting:
                 # run 26 item 2: an obligation without a usable protected test is the test side's work (order_missing
