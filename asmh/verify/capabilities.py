@@ -469,20 +469,24 @@ def _foreign(text: str) -> str:
 _DURATION = rf"{_NUMS1}[\s-]*(?:{_UNIT}|ns|µs|us|ms|s|h|hr|min)(?![\w-])"
 _DURATION_RE = re.compile(rf"(?<![\w.-]){_DURATION}")
 _VALUE_BEFORE_RE = re.compile(
-    r"(?:(?<![\w-])(?:is|are|was|were|equals?|shows?|reads?|returns?|contains?|lists?|gives?|adds?|with|plus|minus|of|says?|has|have|"
-    r"sum|total|result|answer|duration|length|into|convert\w*|turn(?:s|ed)?|"
+    r"(?:(?<![\w-])(?:(?:sum|total|result|answer|duration|length|value|difference|average|running\s+time|playing\s+time|field\s+\w+)\s+"
+    r"(?:is|was|=|equals?|shows?|reads?|of)|equals?|shows?|returns?|contains?|lists?|adds?|with|plus|minus|sum\s+of|total\s+of|into|"
+    r"convert\w*|"
     r"(?:films?|movies?|songs?|videos?|recordings?|courses?|lessons?|class|classes|events?|meetings?|trips?|tours?|flights?|matches|match|shifts?|"
-    r"appointments?|bookings?|talks?|episodes?|tracks?)(?:\s+[\w-]+){0,2}\s+(?:runs?|lasts?))|=|:)\s*(?:(?:exactly|a|an|the|total|value|of)\s+)*$")
+    r"appointments?|talks?|episodes?|tracks?)(?:\s+[\w-]+){0,2}\s+(?:runs?|lasts?|is|has))|=|:)\s*(?:(?:exactly|a|an|the|total|value|of)\s+)*$")
 _MEASURES_RE = re.compile(      # words that make the duration of a clause something that passes, in the same clause
     r"(?<![\w-])(?:response\s+times?|respon(?:ds?|ded)|latenc\w+|delay\w*|takes?|took|elapsed|time[- ]?outs?|times?\s+out|wait\w*|sleep\w*|"
     r"expir\w*|valid|cached?|ttl|deadline|arriv\w*|paus\w*|intervals?|refresh\w*|retr\w*|every|each\s+time|within|budget|limit\w*|"
+    r"(?:total|whole|full|complete)\s+(?:response|request|call|reply)|response\s+(?:is|was|of)|"
+    r"(?:of|for)\s+(?:the|a|an|each|every)\s+(?:call|request|response|answer|reply|import|export|job|upload|download)|late|lag\w*|"
     r"maximum|minimum|at\s+(?:most|least)|bound\w*|window|polls?|polling|idle|inactiv\w*|quick\w*|fast\w*|slow\w*)(?![\w-])")
-_PASSES_AFTER_RE = re.compile(r"\s*(?:later|ago|after|before|earlier|old|apart|elapsed|long|or\s+(?:less|faster|more)|at\s+(?:most|least)|"
+_PASSES_AFTER_RE = re.compile(r"\s*(?:to\s+(?!\d)[a-z]+|later|ago|after|before|earlier|old|apart|elapsed|long|or\s+(?:less|faster|more)|at\s+(?:most|least)|"
                               r"time[- ]?outs?|delay|window|limit|interval|deadline|pause|wait|expiry|period)(?![\w-])")
 # "the step reads wait for 40 minutes": what a text of the product says is its content
 _SAYS_RE = re.compile(
     r"(?<![\w-])((?:recipe|step|text|note|page|message|instruction|label|title|sign|description|heading|comment|entry|post|"
-    r"answer|field|body|quote|hint|tooltip|caption)s?\s+(?:(?:\d+|[a-z]\d*)\s+)?(?:says?|reads?|tells?|states?)\s+)[^.;]+")
+    r"answer|field|body|quote|hint|tooltip|caption)s?\s+(?:(?:\d+|[a-z]\d*)\s+)?(?:says?|reads?|tells?|states?)\s+)"
+    r"(?:(?!\s\d+\s*[a-z]+\s+(?:after|later|before)\s)(?!\s(?:after|before|when|once|while|until|if|as|then|because|(?:and|but|or)\s+(?:the|a|an|then|it|its|each|every|all|is|are))\s)[^.;,])+")
 _QUOTED_RE = re.compile(r"((?<![\w-])(?:says?|reads?|shows?|titled|named|called|text|message|title|heading|label|contains?)\s+)"
                         r"(?:\"(?![^\"]*://)[^\"]*\"|“(?![^”]*://)[^”]*”|'(?![^']*://)[^']*'(?![a-z]))")
 _REQUEST_LINE_RE = re.compile(r"(?<![\w-])((?:get|head|post|put|patch|delete|options)\s+)/[^\s,;]*")
@@ -492,14 +496,30 @@ _DEVICE = (r"(?:cameras?|webcams?|microphones?|printers?|motors?|thermostats?|th
            r"touch\s*screens?|dongles?|hardware)")
 _PEOPLE = (r"(?:user|person|customer|visitor|admin(?:istrator)?|player|opponent|owner|member|editor|author|reader|guest|patient|student|teacher|"
            r"driver|clerk|manager|participant)")
+# a device that does something, or that something is done with: no record of a device then, in the whole text
+_OPERATED_RE = re.compile(
+    rf"(?<![\w-]){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?(?:\s+(?:in|of|at|on)\s+(?:the|a|its|this)\s+[\w-]+)?\s+(?:(?:then|also|must|shall|can|will|"
+    r"should|may|automatically)\s+)*(?:prints?|records?\s+(?:a|an|the|each|every|all|its|what|who|\w+ing)|captures?|takes?|shoots?|films?|"
+    r"opens?|closes?|moves?|turns?|beeps?|sends?|scans?|measures?|starts?|stops?|heats?|cools?|flies|fly|detects?|streams?|sees|reports?|"
+    r"(?:is|are)\s+(?:turned|switched|started|stopped|moved|attached|connected|triggered|told|asked|driven|controlled|opened|closed))(?![\w-])|"
+    r"(?<![\w-])(?:printed|recorded|captured|taken|filmed|scanned|measured|detected|sent|streamed|read|reads|prints?|moved)\s+(?:[\w-]+\s+){0,3}?"
+    rf"(?:by|on|with|from|to|at)\s+(?:(?:the|a|an|its|each|every)\s+)?(?:[\w-]+\s+)?{_DEVICE}(?![\w-])")
+# a text that tells of work going on (a worker, calls beside each other, a fetch, a reminder, a release) is about what the
+# candidate does: only quoted content and request lines are set aside in it
+_WORK_RE = re.compile(
+    r"(?<![\w-])(?:(?:by|to|for)\s+(?:a|the|its|each)\s+workers?|workers?\s+(?:takes?|pulls?|picks?|process\w*|handles?|reads?|sends?|runs?|starts?)|background|parallel|concurren\w*|simultaneous\w*|transactions?|threads?|(?:requests|calls|clients|callers|writers|"
+    r"readers|writes)|two\s+(?:buyers|users)|(?:and|,)\s+then|afterwards|remind\w*|notif(?:y|ies|ied)|e?mails|fetch\w*|pull(?:s|ed)|refresh\w*|"
+    r"re-?load\w*|released?|releases|updated\s+(?:each|every)|redis|rabbitmq|kafka|brokers?|consum\w*|dequeue\w*|enqueue\w*|"
+    r"processed\s+by|from\s+(?:the|a|an)\s+(?:supplier|exchange|provider|vendor|partner))(?![\w-])")
+_CONTENT_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    (_QUOTED_RE, r"\1its text"), (_SAYS_RE, r"\1its text"), (_REQUEST_LINE_RE, r"\1/path"))
 _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
-    (_SAYS_RE, r"\1its text"), (_QUOTED_RE, r"\1its text"), (_REQUEST_LINE_RE, r"\1/path"),
     # one word as the value of a field: "the label is fresh", "marked as pending"
     (re.compile(r"(?<![\w-])((?:label|status|state|flag|tag|badge|category|type|field\s+\w+|column\s+\w+)\s+(?:is|reads|shows|equals|=)\s+|"
                 r"marked\s+(?:as\s+)?)(?:fresh|stale|pending|running|delayed|expired|scheduled|overlapping|queued|cached|remote|"
                 r"instant|fast|slow|urgent|racing|normal|sent|paged)(?![\w-])"), r"\1value"),
-    (re.compile(r"(?<![\w-])fresh\s+(?!data|cop|cach|value|result|response|content|information|reading|list|state|start|install|token|"
-                r"session|database|instance|process|every|each|and\b|or\b)(?=[a-z])"), "new "),
+    (re.compile(r"(?<![\w-])fresh\s+(?=(?:bread|food|fruits?|vegetables?|fish|milk|meat|flowers?|produce|goods|eggs?|herbs?|pasta|coffee|juice|"
+                r"salads?|cheese|bakery|products?|ingredients?)(?![\w-]))"), "new "),
     # a delay or a race as a thing with a value or a result
     (re.compile(r"(?<![\w-])delays?\s+(?:is|are|of|=)\s+(?=(?:\d+|each|every|the|all|a|an)(?![\w-]))(?!\d+(?:\.\d+)?\s*(?:ms|s|h|min|\w*sec|"
                 r"minute|hour))(?!(?:the|each|every|all|an?)\s+(?:\w+\s+)?(?:respon|request|answer|call|repl|service|server|api|\d))"),
@@ -513,7 +533,7 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
                 rf"(?:\s+(?:is|of)\s+[\d.,]+(?:\s+\w+)?)?\s+)per\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])"), r"\1each"),
     (re.compile(r"(?<![\w-])(?:hourly|nightly)\s+(?=(?:rates?|wages?|prices?|fees?|costs?|forecasts?|pay)(?![\w-]))"), "own "),
     # a queue of people or things, and a place in it
-    (re.compile(r"(?<![\w-])(?:(?:ticket|waiting|checkout|play|print|patient|customer|visitor|support|song|service\s+desk)\s+queues?|"
+    (re.compile(r"(?<![\w-])(?:(?:ticket|waiting|checkout|play|patient|customer|visitor|song|service\s+desk)\s+queues?|"
                 r"queues?\s+(?:of|at|for)\s+(?:(?:the|a|an|its|all|waiting)\s+)?(?:tickets?|desks?|people|persons|customers?|patients?|"
                 r"visitors?|players?|songs?|cars?|tills?|counters?|shops?|offices?|doctors?|rides?)(?:\s+desks?)?)(?![\w-])"), "waiting-line"),
     (re.compile(r"(?<![\w-])((?:next|first|last|second|third|place|position|number\s+\d+|\d+(?:st|nd|rd|th))\s+)in\s+(?:the|a|its|their)"
@@ -524,19 +544,17 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
      "the vote"),
     (re.compile(rf"(?<![\w-])wait(?:s|ed|ing)?\s+for\s+(?=(?:(?:a|an|another|the|its|one|\d+)\s+)?(?:(?:second|next|other|more|new|first)\s+)?"
                 rf"(?:{_PEOPLE}s?|approval|payment|review|delivery|pickup)(?![\w-]))"), "lacks "),
-    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}\s+(?:[\w:.-]+\s+){{0,8}}?)overlap\w*(?!\s+(?:\w+\s+)?(?:requests?|calls?))"), r"\1collide"),
+    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}\s+(?:[\w:.-]+\s+){{0,8}}?)overlap\w*(?![\w-])(?!\s+(?:[\w-]+\s+){{0,2}}(?:requests?|calls?|clients?|sessions?|submissions?))"), r"\1collide"),
     (re.compile(rf"(?<![\w-])overlap\w*(?=\s+(?:[\w-]+\s+){{0,3}}?{_PRODUCT_THING}(?![\w-]))"), "colliding"),
     (re.compile(r",\s*if\s+any\s*(?=[,.;)]|$)"), ""),
     # a device the product keeps a record of (a shop's cameras, an office's printers), not one it operates
     (re.compile(rf"(?<![\w-])(?<!attached )(?<!connected )(?<!physical ){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?"
                 r"(?=\s+(?:lists?|catalog\w*|inventor\w+|names?|ids?|records?|entry|entries|tables?|pages?|models?|brands?|prices?|costs?)(?![\w-])|"
-                r"\s+(?:in|of)\s+(?:the|a|its|this)\s+(?:shop|store|catalog\w*|list|inventory|office|warehouse|cart|order)(?![\w-])|"
+                r"\s+(?:in|of)\s+(?:the|a|its|this)\s+(?:shop|store|catalog\w*|list|inventory|cart|order)(?![\w-])|"
                 r"\s+(?:has|have)\s+(?:a|an|the|no|its|one|\d+)\s+(?:prices?|names?|rooms?|owners?|ids?|numbers?|labels?|photos?|descriptions?)"
                 r"(?![\w-])|\s+(?:is|are|was|were)\s+(?:in\s+(?:room|stock|the\s+(?:list|cart|shop))|listed|named|booked|reserved|available|"
                 r"added|shown|deleted|assigned|sold|rented|out\s+of\s+stock)(?![\w-]))"), "article"),
-    (re.compile(rf"(?<![\w-])(?<!attached )(?<!connected )(?<!physical ){_DEVICE}\s+(?=[a-z-]*\d)[\w-]+"
-                r"(?!\s+(?:prints?|records?|captures?|takes?|shoots?|films?|opens?|moves?|turns?|beeps?|sends?|scans?|measures?|starts?|stops?|"
-                r"heats?|flies|is\s+(?:turned|switched|started|stopped|moved|attached|connected)))(?![\w])"), "article"),
+    (re.compile(rf"(?<=/path with ){_DEVICE}\s+(?=[a-z-]*\d)[\w-]+"), "article"),
     # a course or an event of the product's calendar that recurs (not a job of the candidate)
     (re.compile(rf"(?<![\w-])({_PRODUCT_THING}(?:\s+[\w-]+){{0,2}}\s+)(?:takes?\s+place|is\s+held|are\s+held|meets?)\s+(?:every|each|once\s+an?)\s+"
                 r"[\w-]+"), r"\1is listed"),
@@ -546,7 +564,8 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
 # in the STATEMENT of a requirement, beside a criterion that already fixes the case: who ends a state, and an "and/or" the
 # criterion's own Then decides
 _STATEMENT_RULES: tuple[tuple[re.Pattern, str], ...] = (
-    (re.compile(rf"(?<![\w-])(?:until|till|as\s+long\s+as|while|whenever)\s+(?:the|a|an|this|that)\s+{_PEOPLE}\s+(?=\w)"), "and then the person "),
+    (re.compile(rf"(?<![\w-])((?:keeps?|kept|stays?|remains?|shows?|shown|holds?|held|visible|hidden)(?:\s+[\w-]+){{0,8}}?\s+)"
+                rf"(?:until|till|as\s+long\s+as)\s+(?:the|a|an|this|that)\s+{_PEOPLE}\s+(?=\w)"), r"\1and then the person "),
     (re.compile(r"(?<![\w-])and/or(?![\w-])"), "or"))
 _DATED_RE = re.compile(r"(?<!\d)\d{4}-(?:\d\d-\d\d|w\d\d|\d\d)(?!\d)", re.I)
 _CALENDAR_RE = re.compile(rf"(?<![\w-])(?:(?:expir(?:e|es|ed|y)|{_BOUND})\s+)*(?:{_BOUND}\s+)(?:{_NUMS}\s+)?{_UNIT_DAY}(?![\w-])|"
@@ -570,8 +589,14 @@ def _durations_as_data(text: str) -> str:
 
 def _as_data(text: str) -> str:
     """`text` (one text of its own, lower-cased) with the phrases that are the product's own data replaced (see above)."""
-    for pattern, neutral in _DATA_RULES:
+    for pattern, neutral in _CONTENT_RULES:
         text = pattern.sub(neutral, text)
+    if _WORK_RE.search(text):
+        return text
+    operated = _OPERATED_RE.search(text) is not None
+    for pattern, neutral in _DATA_RULES:
+        if not (operated and neutral in ("article", r"\1article")):
+            text = pattern.sub(neutral, text)
     return _durations_as_data(text)
 
 
@@ -993,7 +1018,11 @@ _RESTART_RE = re.compile(r"\b(?:restart(?:s|ed|ing)?|reboot(?:s|ed|ing)?|re-?lau
                          r"|\b(?:power|current)\s+(?:fails|failed|failures?|cuts?|outages?|loss|is\s+lost|goes\s+(?:out|off))\b"
                          r"|\b(?:survives?|surviving|after|across|between|through|despite)\s+(?:(?:a|an|the|each|every|any|new|next|later)\s+)*"
                          r"(?:re-?deploy\w*|deployments?|upgrades?\s+of\s+the\s+\w+|(?:program|process|server|service)\s+(?:starts?|stops?|crash\w*))\b"
-                         r"|\bredeploy\w*\b")
+                         r"|\bredeploy\w*\b"
+                         rf"|\b(?:when|if|after|once|even\s+if)\s+{_PROGRAM}\s+(?:dies|died|crashes|crashed)\b"
+                         r"|\b(?:machine|computer|host|server|device|laptop|pc)\s+(?:is|was|gets?)\s+(?:switched|turned|powered)\s+off\b"
+                         rf"|\b{_PROGRAM}\s+(?:is|was|gets?)\s+(?:updated|upgraded|replaced)\b(?:\s+\w+){{0,3}}?\s+(?:without\s+los\w+|and\s+(?:keeps?|no|all|the))\b"
+                         r"|\bagain\b[^.;]{0,40}\b(?:at|on|during)\s+(?:each\s+|every\s+|the\s+next\s+)?start(?:[- ]?up)?\b")
 
 
 def _all_text(value: Any) -> str:
