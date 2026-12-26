@@ -1107,8 +1107,21 @@ def _evidence_binding_problem(rec: Mapping[str, Any], *, project_id: str, obliga
 
 
 # isolation_detail keys: run:<agent run>, attempt:<verification attempt>, product-session:<whole-product validation>,
-# product-evidence:<its signed records>, verification:<task> (the current job); evidence:/evidence_store only for a problem
+# product-evidence:<its signed records>, verification:<task> (the current job), judgement:<signed gate or trace record of phase 2>;
+# evidence:/evidence_store only for a problem
 ATTEMPT_KEYS = {"product_session": "product-session", "product_evidence": "product-evidence"}
+# phase 2: a gate item (architecture, quality) or a trace validation is the controller's own judgement of a tree, not an attempt that ran a
+# test, so no attempt claims its record. It binds the pinned verification environment, where a rule's command runs too.
+JUDGEMENT_SCOPES = frozenset({"GATE_ITEM", "TRACE_VALIDATION"})
+
+
+def _judgement(rec: Mapping[str, Any]) -> bool:
+    """Is this signed record a judgement of the verification controller itself (and in no way the result of a test)?"""
+    who = "asmh-verification-controller"
+    return (rec.get("scope") in JUDGEMENT_SCOPES and rec.get("execution_profile") == "static" and rec.get("obligation_id") is None
+            and (rec.get("created_by") or {}).get("id") == who and (rec.get("verifier") or {}).get("identity") == who
+            and (rec.get("observation") or {}).get("channel") == "CONTROLLER_OBSERVED"
+            and not (rec.get("subject") or {}).get("requirement"))
 
 
 def isolation_problems(detail: Mapping[str, str], *, needs: Iterable[str] = (), not_started: Iterable[str] = ()) -> list[str]:
@@ -1129,8 +1142,9 @@ def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[st
     an executed or aborted attempt without an executor identity, missing or foreign evidence, a recorded isolation the
     registered executor identity contradicts, or a record not written as STARTED-then-one-terminal-state by the
     controller is UNAUTHENTICATED. Every signed verification evidence in the project's evidence store must belong to
-    exactly one recorded attempt, and every current verification job and observation set must name its own task's
-    recorded attempt (a replaced or stale observation is refused). Returns {detail: {key: class}, attempts: [...],
+    exactly one recorded attempt, or be a judgement of the controller itself (phase 2's gate items and trace validations:
+    `_judgement`), which carries the class of the environment it binds; every current verification job and observation
+    set must name its own task's recorded attempt (a replaced or stale observation is refused). Returns {detail: {key: class}, attempts: [...],
     digest}; the digest is what the signed execution record binds (`execution_body(verification_history=)`)."""
     from asmh.verify.api import attempts_of, evidence_attempt_problems, isolation_of, job_attempt_problems
     attempts = attempts_of(cp.engine, project_id)
@@ -1167,7 +1181,9 @@ def verification_history(cp: Any, project_id: str, store: Any = None) -> dict[st
             recs = None
             detail["evidence_store"] = "UNAUTHENTICATED:the project's evidence store is unreadable"
         for r in recs or ():
-            if str(r.get("id")) not in claimed:
+            if str(r.get("id")) not in claimed and _judgement(r):          # it counts like any other: the class of where it was made
+                detail[f"judgement:{r['id']}"] = isolation_of(cp.engine, project_id, str(r["environment_digest"]))
+            elif str(r.get("id")) not in claimed:
                 detail[f"evidence:{r.get('id')}"] = ("UNAUTHENTICATED:verification evidence of no recorded attempt "
                                                      f"(environment {r.get('environment_digest')})")
     with cp.store.read() as u:
