@@ -164,8 +164,10 @@ def spans(text: str) -> list[tuple[tuple, int, int]]:
                 if m["exp"][0] in "^*":             # 10^3: the mantissa is the base
                     v = _D(10) ** int(e) if v == 10 else v ** int(e)
                 else:
-                    v = v * _D(10) ** int(e)
-        except (InvalidOperation, OverflowError):
+                    read, v = v, v * _D(10) ** int(e)
+                    if read and not v:             # below the smallest number that can be held: it is not zero
+                        raise InvalidOperation
+        except (ArithmeticError, ValueError):
             pos = b
             out.append((("name", "unreadable " + m[0]), a, b))     # a number that cannot be read is never "stated"
             continue
