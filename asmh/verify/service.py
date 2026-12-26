@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, extract_tree, record_digest, tree_archive
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, extract_tree, record_digest, shown_path, tree_archive
 from asmh.schemas import k5
 from asmh.verify import behaviour as BEHAVIOUR
 from asmh.core.api import bounded as BOUNDED
@@ -117,12 +117,17 @@ def _git(repo: Path, *args: str, binary: bool = False):
 
 
 def _hash_tree(root: Path) -> dict[str, str]:
+    """Every file's digest by its shown name (V-RD-04: a record can hold no other). Two files whose names would be shown alike are refused, so a change of one
+    can never hide behind the other."""
     out = {}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         for n in sorted(filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]):
             p = Path(dirpath) / n
             rel = p.relative_to(root).as_posix()
-            out[rel] = "sha256:" + (hashlib.sha256(os.readlink(p).encode()) if p.is_symlink() else BOUNDED.sha256(p)).hexdigest()
+            rel = shown_path(rel)
+            if rel in out:
+                raise ValidationError(f"two files of the tree are both named {rel}")
+            out[rel] = "sha256:" + (hashlib.sha256(os.fsencode(os.readlink(p))) if p.is_symlink() else BOUNDED.sha256(p)).hexdigest()
     return dict(sorted(out.items()))
 
 

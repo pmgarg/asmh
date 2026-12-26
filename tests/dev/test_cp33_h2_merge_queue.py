@@ -107,6 +107,35 @@ def test_sw2_07_a_file_name_that_is_not_utf8_is_read_not_raised(tmp_path):
     assert [is_dependency_manifest(p) for p in host.tree_paths(tree)] == [False, True]      # still found where it hides
 
 
+# ----------------------------------------------------------------------------------------------------------- V-RD-04
+def test_v_rd_04_a_candidate_with_such_a_name_is_frozen_recorded_and_still_watched(tmp_path):
+    import os
+
+    from asmh.adapters.tools import run_tool
+    from asmh.core.api import canonical_json, shown_path
+    from asmh.verify.service import candidate_view, freeze, snapshot_problems, tree_view_problems
+    odd = os.fsdecode(b"caf\xe9.txt")
+    assert [shown_path(p) for p in (odd, "caf\u00e9.txt", "a\\b")] == ["caf\\xe9.txt", "caf\u00e9.txt", "a\\b"]
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / odd).write_text("menu\n")
+    os.symlink(odd, repo / "link")
+    for a in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "names"]):
+        subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=TIC.ENV)
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    fc = freeze(repo, sha, tmp_path / "frozen")
+    assert sorted(fc.files) == ["caf\\xe9.txt", "link"] and fc.digest and canonical_json(dict(fc.files))
+    view, want = candidate_view(fc, tmp_path / "view")
+    assert snapshot_problems(fc) == [] and tree_view_problems(view, want) == []
+    (view / odd).write_text("changed\n")
+    (problem,) = tree_view_problems(view, want)
+    assert "caf\\xe9.txt" in problem and problem.encode()
+    assert "caf\\xe9.txt" in run_tool(repo, "search", {"term": "menu"})["results"]
+    (view / "caf\\xe9.txt").write_text("hides behind the other name\n")
+    with pytest.raises(ValidationError, match="both named"):
+        tree_view_problems(view, want)
+
+
 # ------------------------------------------------------------------------------------------------- SW3-04 / CORE2-10
 def _stopped(b, tmp_path, *, returns=MAX_INTEGRATION_RETURNS):  # noqa: F811
     """A SUCCEEDED task whose merge request cannot be brought in, on the composed plane's waits."""

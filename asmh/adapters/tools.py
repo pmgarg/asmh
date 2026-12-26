@@ -313,7 +313,8 @@ def run_tool(root: str | Path, tool: str, args: dict[str, Any]) -> dict[str, Any
                                                   and ".asmh" not in x.parts)
         for f in it:
             try:
-                files[f.relative_to(root).as_posix()] = _read(f)[1]
+                name = os.fsencode(f.relative_to(root).as_posix()).decode("utf-8", "backslashreplace")     # V-RD-04
+                files[name] = _read(f)[1]
             except (UnicodeDecodeError, OSError):
                 continue
         return search(files, args["term"])

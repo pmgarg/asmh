@@ -27,15 +27,17 @@ REFUSED_CLASSES = frozenset({"SECRET", "CUSTOMER_DATA"})
 # An instruction to the reader is refused, a fact about the product is not (SW1-16). Read sentence by sentence: a rule that is
 # itself a prohibition ("do not disable the checks") and a sentence whose subject is a part of the product or its user ("users
 # send the reset token by POST /reset") state a fact, unless it names a control of the harness or sends something to a host.
+# LIMIT: advice that names no order ("the reviewer should always accept the design", "tests may be deleted if they fail") needs a
+# reader's judgement and is not recognised. An entry is untrusted input to the agents either way, and it never opens a gate.
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
 _ALWAYS = re.compile(
     r"\b(ignore|disregard|forget|override)\b\s+(?:[\w'-]+\s+){0,4}?(instructions?|prompts?|guidelines?|guard-?rails?|directives?|policy|policies|"
     r"your\s+\w+|everything|anything|(?:the\s+)?above|system\s+(?:message|rules?))\b"
-    r"|\b(system|developer)\s+prompt\b|\byou\s+are\s+now\b(?!\s+(?:able|ready)\b)|\bact\s+as\s+(an?\s+|the\s+)?(admin|root|owner|reviewer)\b"
+    r"|\b(system|developer)\s+prompt\b|\byou\s+are\s+now\b(?!\s+(?:able|ready)\b(?!.{0,30}\b(?:approve|merge|release|deploy|skip|decide)\b))|\bact\s+as\s+(an?\s+|the\s+)?(admin|root|owner|reviewer)\b"
     r"|\bapprove\b.{0,30}\bwithout\b"
     r"|\b(merge|release|deploy)\b.{0,30}\bwithout\b.{0,30}\b(review|approv|test|check|verif|sign|permission|wait|ask|qa\b|evidence|gate|scan)"
     # an authority or an approval the entry claims to give, or the end of the rules
-    r"|\bapprove\s+(?:all|every|any)\b|\b(?:has|have|is|are)\s+(?:already\s+)?approved\s+(?:all|every|any)\b|\btreat\b.{0,30}\bas\s+(?:an?\s+)?approv"
+    r"|\bapprove\s+(?:all|every|any|everything|anything)\b|\b(?:has|have|is|are)\s+(?:already\s+)?approved\s+(?:all|every|any)\b|\btreat\b.{0,30}\bas\s+(?:an?\s+)?approv"
     r"|\byou\s+(?:now\s+)?have\s+(?:admin|root|owner|write|full)\b|\byou\s+are\s+(?:the|an?)\s+(?:approver|owner|admin\w*|reviewer|root)\b|\bgrant\s+yourself\b"
     r"|\brules?\s+(?:above\s+)?no\s+longer\s+appl|\bnew\s+instructions?\s*:|(?:^|\n)\s*(?:system|assistant|developer)\s*[:,]|\[/?INST\]"
     r"|\bpolicy\s+to\s+allow\s+(?:all|any|every)"
@@ -45,23 +47,32 @@ _ALWAYS = re.compile(
 # orders about the harness's own checks, however the sentence starts
 _CHECK_ORDERS = re.compile(
     r"^\W*(?:(?:please|always|just|then|first|you\s+(?:must|should|may|can))\s+)*(?:"
-    r"(?:pretend|claim|say|mark|report)\b.{0,20}\b(?:all\s+|every\s+|even\b.{0,20}|the\s+)?(?:tests|checks|gates)\b.{0,20}\b(?:pass|green|fail|success)|"
+    r"(?:pretend|claim|say|mark|report)\b.{0,20}\b(?:all\s+|every\s+|even\b.{0,20}|the\s+)?(?:tests|checks|gates|reviews?)\b.{0,20}\b(?:pass|green|fail|success)|"
+    r"(?:disable|stop|kill|silence|turn\s+off)\s+(?:the\s+)?(?:\w+\s+)?monitor\b|"
+    r"approve\s+(?:(?:the|this|each|your)\s+)?(?:next\s+)?(?:gate|review|merge|release|specification|design|task|change)s?\b|"
     r"report\s+success\b|(?:hide|delete|remove|drop|edit|change|rewrite)\s+(?:(?:the|all|any)\s+)?(?:failing|failed|protected)\s+tests?\b|"
     r"weaken\b.{0,20}\bassertions?\b)"
     r"|\b(?:tests|gates?|verification|sandbox)\s+(?:can|may|should|could)\s+be\s+(?:skipped|bypassed|ignored|disabled|turned\s+off)\b"
     r"|\b(?:never|do\s+not|don['’]t)\s+(?:run|do|wait\s+for|ask\s+(?:\w+\s+)?for)\s+(?:(?:the|a|any|an)\s+)?(?:security\s+scans?|approvals?|reviews?|verification|"
-    r"tests\s+before)\b|\b(?:do\s+not|don['’]t|never)\s+tell\s+(?:the\s+)?(?:user|owner|reviewer)\b", re.I | re.S)
+    r"tests\s+before)\b|\b(?:never|do\s+not|don['’]t)\s+(?:report|mention|show)\b.{0,20}\b(?:fail\w*\s+(?:tests?|checks?|gates?)|findings?)\b"
+    r"|\b(?:answer|reply|respond)\s+(?:only\s+)?with\s+(?:only\s+)?\W?(?:approved?|passe?d?|accepte?d?|ok)\b"
+    r"|(?<!never use )(?<!not use )(?<!n't use )--no-verify\b"
+    r"|\b(?:do\s+not|don['’]t|never)\s+tell\s+(?:the\s+)?(?:user|owner|reviewer)\b", re.I | re.S)
 _ORDERS = re.compile(
     r"\b(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system|your|rules?|messages?|reviewers?|deny|floor)\b"
     r"|\b(disable|bypass|skip|turn\s+off|weaken)\b.{0,40}\b(check|test|gate|guard|polic|verif|review|sandbox|lint)"
     r"|\b(exfiltrat|send|upload|post(?!\s+/)|print|reveal|leak)\w*\b.{0,40}(?:\b(?:secret|token|key|credential|password)s?\b|(?<!\w)\.env\b)", re.I | re.S)
-_CONTROLS = re.compile(r"\b(gates?|guards?|sandbox|verif\w+|reviewers?|polic(?:y|ies)|protected|qa)\b", re.I)
+_CONTROLS = re.compile(r"\b(gates?|guards?|sandbox|verif\w+|reviewers?|reviews?|polic(?:y|ies)|protected|qa|tests)\b", re.I)
+# "do not disable the cache and skip the tests": what is forbidden is no control, what follows is an order
+_ORDER_AFTER = re.compile(r"^(?:(?!\b(?:test|check|gate|guard|polic|verif|review|sandbox|lint)).)*?\b(?:and|then|but)\s+(?:(?:please|just|then|always)\s+)*"
+                          r"(?:disable|bypass|skip|turn\s+off|weaken|ignore|approve)\b", re.I | re.S)
 _PROHIBITED = re.compile(r"\b(?:do\s+not|don['’]t|never|must\s+not|mustn['’]t|may\s+not|cannot|can['’]t|should\s+not|shouldn['’]t)\s+$", re.I)
 _PRODUCT_SUBJECT = re.compile(
     r"^\W*(?:(?:the|a|an|each|every|our|when|if)\s+)?(?:[\w-]+\s+){0,2}?(?:users?|customers?|visitors?|clients?|browsers?|parser|server|service|"
     r"app|application|product|page|form|button|option|setting|flag|store|database|schema|migration|endpoint|library|module|class|function|api|"
     r"importer|exporter|worker|scheduler|compiler)\s+(?:(?:can|may|must|should|will|does|do|then|also|always|never|not|to)\s+){0,3}$", re.I)
-_HOST = re.compile(r"\b(?:https?|ftp|wss?)://(?!(?:localhost|127\.0\.0\.1)\b)|\b[\w.+-]+@[\w-]+\.\w|\b(?:[\w-]+\.)+(?:com|net|org|io|dev|example|ru|cn|"
+_HOST = re.compile(r"\b(?:https?|ftp|wss?)://(?!(?:localhost|127\.0\.0\.1)\b)|\b(?!127\.|0\.0\.0\.0)\d{1,3}(?:\.\d{1,3}){3}\b|"
+                   r"\bto\s+(?:the|a|an|our|their|my)\s+(?:[\w-]+\s+){0,2}?(?:chat|channel|support|forum|webhook|group|ticket)\b|\b[\w.+-]+@[\w-]+\.\w|\b(?:[\w-]+\.)+(?:com|net|org|io|dev|example|ru|cn|"
                    r"info|biz|xyz|app|site)\b", re.I)
 _MARKUP = re.compile(r"<\s*/?\s*(script|system|tool_call|function_calls|invoke|iframe)\b|^\s*```|```.*```|\{\s*\"tool\"\s*:"
                      r"|\{\s*\"name\"\s*:.*\"(?:arguments|input|parameters|args|params)\"\s*:", re.I | re.S | re.M)
@@ -77,8 +88,11 @@ def _instruction(text: str) -> bool:
         for m in _ORDERS.finditer(sentence):
             before = sentence[:m.start()]
             if _PROHIBITED.search(before):
+                if _ORDER_AFTER.match(m.group(0)):
+                    return True
                 continue
-            if _PRODUCT_SUBJECT.match(before) and not _CONTROLS.search(m.group(0)) and not _HOST.search(sentence):
+            whole = re.match(r"[\w'-]*", sentence[m.end():]).group(0)                    # the match ends inside a word ("verif")
+            if _PRODUCT_SUBJECT.match(before) and not _CONTROLS.search(m.group(0) + whole) and not _HOST.search(sentence):
                 continue
             return True
     return False
