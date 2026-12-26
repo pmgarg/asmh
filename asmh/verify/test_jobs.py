@@ -203,9 +203,11 @@ def criterion_requirement(criterion: str) -> str:
     return str(criterion).split(".", 1)[0]
 
 
-# CP19-02: a test that only asserts HTTP 200 also passes against the controller's null candidates, so it is refused as vacuous
-_BARE_ANSWER = ("; if the criterion states no more than a success status, also request something the product must not answer "
-                "that way (a path it does not serve) and assert that it does not, or the test is refused as vacuous")
+# CP19-02: a test that a server with one same answer for every request passes is refused as vacuous. An order for one criterion
+# (E2E-04) can be about nothing but a status: HTTP 200, or the 404 of a path the product does not have
+_BARE_ANSWER = ("; if the criterion states no more than a success status, the test also requests something the product must not answer "
+                "that way (a path it does not serve) and asserts that it does not; if it states only an error answer, the test also makes "
+                "a request the product serves and asserts its success; without that the test is refused as vacuous")
 
 
 def served_criteria(view: Any, project_id: str, comp: Mapping) -> dict[str, list[str]]:
@@ -725,7 +727,7 @@ class ProtectedTestJobs:
                      f"current design compilation")
         if obligation.get("criterion"):
             objective += (": the obligation's other test exercises another criterion; this one exercises exactly this "
-                          "criterion" + _BARE_ANSWER + self._sibling_rules(project_id, oid))
+                          "criterion")
         if rework is not None and rework.get("dispute"):
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): the protected test of obligation {oid} "
                          f"failed on distinct candidates of the build task and is disputed as possibly not satisfiable "
@@ -739,7 +741,10 @@ class ProtectedTestJobs:
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): a reviewer DENIED the protected test of "
                          f"obligation {oid}; author a new test that resolves the denial (CR-0016)")
         if rework is not None and obligation.get("criterion"):
-            objective += f". It exercises criterion {obligation['criterion']}" + _BARE_ANSWER + self._sibling_rules(project_id, oid)
+            objective += f". It exercises criterion {obligation['criterion']}"
+        objective += _BARE_ANSWER
+        if obligation.get("criterion"):
+            objective += self._sibling_rules(project_id, oid)
         task = order_verification_job(
             ordered_by=CONTROLLER, task_id=tid or rework_task_id(rework["record"]), project_id=project_id,
             assurance_type="TEST_AUTHORING",
