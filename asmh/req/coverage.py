@@ -640,19 +640,21 @@ def _negates(part: Mapping[str, Any], c: Mapping[str, Any]) -> bool:
     ban = _BAN.search(main) or _REFUSING.search(main) or rule and not _ITSELF.search(rule["subject"])
     if c["negative"] or ban and _REFUSED.search(_mask(c["then"])):
         return True
-    # "has no error": its field is null, empty or 0, or the answer is a success (SW1-12)
+    # "has no error": its field is null, empty or 0; "runs without an error": that, or the answer is a success (SW1-12). A
+    # success alone does not show that an answer has no error field or lists no warnings.
     gone = {_stem(w) for m in _NONE_OF.finditer(_mask(main)) for w in _words(m["what"]) if w.lower() not in _FUNCTION}
     then = _mask(c["then"])
     if any(_stem(m["what"].lower()) in gone for m in _IS_ABSENT.finditer(then)):
         return True
     left = _IS_ABSENT.sub(" ", then)
-    return bool(gone) and gone <= _FAILURES and bool(_SUCCESS.search(then)) and not _REFUSED.search(left) and not gone & _all_words(left)
+    return bool(gone) and gone <= _FAILURES and bool(_WITHOUT.search(_mask(main))) and bool(_SUCCESS.search(then)) and not _REFUSED.search(left) and not gone & _all_words(left)
 
 
 _NONE_OF = re.compile(r"(?<![\w-])(?:no|without(?: an?| any)?|not (?:have|contain|show|return)(?: an?| any)?)\s+(?P<what>[\w-]+)(?![\w-])", re.IGNORECASE)
 _IS_ABSENT = re.compile(r"(?<![\w-])(?P<what>[A-Za-z][\w-]*)[`\"']?\s*(?:is|are|=|:)\s*(?:null|none|empty|absent|missing|false|zero|0|an? empty \w+|\[\]|\{\})"
                         r"(?![\w.])", re.IGNORECASE)
-_FAILURES = {_stem(w) for w in ("error", "errors", "failure", "failures", "exception", "exceptions", "crash", "warning", "warnings", "problem")}
+_FAILURES = {_stem(w) for w in ("error", "errors", "failure", "failures", "exception", "exceptions", "crash")}
+_WITHOUT = re.compile(r"(?<![\w-])without(?:\s+(?:an?|any))?\s+[\w-]+", re.IGNORECASE)
 _SUCCESS = re.compile(r"\b(?:HTTP|status(?: code)?(?: is)?|answers?|returns?)\s+2\d\d\b|\bstatus (?:is|=) [`\"']?ok\b", re.IGNORECASE)
 
 
