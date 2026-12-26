@@ -17,8 +17,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT
 
@@ -28,6 +30,9 @@ PRIVATE_ENV = "ASMH_PRIVATE_RUN"           # set by run_private for the process 
 SUITE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
+FETCH_TIMEOUT_S = 60.0                     # a hanging connection is a failed read
+
+
 class AcceptanceRefused(RuntimeError):
     pass
 
@@ -35,12 +40,56 @@ class AcceptanceRefused(RuntimeError):
 def protected_file(path: str, root: Path = ROOT) -> bytes | None:
     """A file of the protected governance ref as it is now (fetched read-only); None when the ref does not have it."""
     ref = f"refs/remotes/origin/{GOVERNANCE_REF}"
-    fetch = subprocess.run(["git", "-C", str(root), "fetch", "--no-tags", "--depth=1", "origin",
-                            f"+refs/heads/{GOVERNANCE_REF}:{ref}"], capture_output=True, text=True)
-    if fetch.returncode != 0:
+    try:
+        fetched = subprocess.run(["git", "-C", str(root), "fetch", "--no-tags", "--depth=1", "origin",
+                                  f"+refs/heads/{GOVERNANCE_REF}:{ref}"], capture_output=True, timeout=FETCH_TIMEOUT_S).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        fetched = False
+    if not fetched:
         raise AcceptanceRefused("the protected governance ref could not be fetched")
-    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True)
+    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True, timeout=FETCH_TIMEOUT_S)
     return show.stdout if show.returncode == 0 and show.stdout.strip() else None
+
+
+class SignerRegister:
+    """The QA signer register of the protected ref while a trial runs: read again every ``REFRESH_S``, so a key revoked during the run
+    stops counting. One failed read never ends a run (EV2-01): the last read counts for ``MAX_AGE_S``; after that the register is
+    unavailable (the run waits, no key is accepted) until a read works again. The first read is made by the caller, before anything is
+    spent; every later one in a thread of its own, because callers hold the plane's lock."""
+    REFRESH_S, MAX_AGE_S = 60.0, 600.0
+
+    def __init__(self, read: Callable[[], bytes | None] | None = None, clock: Callable[[], float] = time.monotonic):
+        self.read, self.clock = read or (lambda: protected_file(QA_SIGNERS_PATH)), clock
+        self._lock, self._reader = threading.Lock(), None
+        self.problem = ""
+        self.refresh()
+        if self.problem:
+            raise AcceptanceRefused(self.problem)
+
+    def refresh(self) -> None:
+        from asmh.core.api import AsmhError
+        from asmh.verify.api import QaSignerRegister
+        asked = self.clock()                               # the age counts from before the read, never from after it
+        try:
+            raw = self.read()
+            register = QaSignerRegister(json.loads(raw)["entries"]) if raw else None
+        except (AcceptanceRefused, AsmhError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            self.problem = f"the QA signer register could not be read: {type(exc).__name__}: {str(exc)[:200]}"
+            return
+        self._last, self.problem = (asked, register), ""
+
+    def __call__(self) -> Any:
+        from asmh.core.api import Unavailable
+        at, register = self._last
+        age = self.clock() - at
+        if age > self.REFRESH_S:
+            with self._lock:
+                if self._reader is None or not self._reader.is_alive():
+                    self._reader = threading.Thread(target=self.refresh, name="qa-signer-register", daemon=True)
+                    self._reader.start()
+        if age > self.MAX_AGE_S:
+            raise Unavailable(f"the QA signer register was last read {age:.0f} s ago" + (f" ({self.problem})" if self.problem else ""))
+        return register
 
 
 def recorded_suite(reservation: str, raw: bytes | None) -> dict | None:
@@ -63,6 +112,14 @@ def recorded_suite(reservation: str, raw: bytes | None) -> dict | None:
     return mine[0] if mine else None
 
 
+def refuse_recorded_suite(reservation: str) -> None:
+    """Every driver whose QA is the development stand-in asks this before anything is opened or spent (CP33-IR04, EV2-07): a
+    reservation the owner recorded an independent suite for never runs without that suite and the QA person's signature."""
+    if recorded_suite(reservation, protected_file(SUITES_PATH)) is not None:
+        raise AcceptanceRefused("an independent acceptance suite is recorded for this reservation: dispatch tests/dev/kvm_real_e07_trial.py "
+                                "(or tests/dev/kvm_real_attended_e07_trial.py while the person is present)")
+
+
 def private_dir() -> Path:
     return Path(os.environ.get("ASMH_ACCEPTANCE_DIR") or Path.home() / "asmh-private")
 
@@ -72,7 +129,6 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
     ``require_use`` exist for tests and a local rehearsal; a dispatched run passes none."""
     from asmh.core.api import AsmhError
     from asmh.evals.qa_review import load_suite
-    from asmh.verify.api import QaSignerRegister
     row = recorded_suite(reservation, protected_file(SUITES_PATH) if suites is None else suites)
     if row is None:
         raise AcceptanceRefused("no independent acceptance suite is recorded for this reservation on the protected governance ref")
@@ -87,10 +143,10 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
         raise AcceptanceRefused(str(exc)) from None
     if loaded["task"] is None:
         raise AcceptanceRefused("the acceptance suite holds no task")
-    if signers is None:
-        def signers():                                    # read again at every use: a key revoked during the run stops counting
-            raw = protected_file(QA_SIGNERS_PATH)
-            return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
+    signers = signers or SignerRegister()
+    # without such a key nobody could ever sign the manifest: the run would spend and then wait for good
+    if not any(e["status"] == "ACTIVE" and e["use"] == require_use for e in getattr(signers(), "entries", ())):
+        raise AcceptanceRefused(f"no ACTIVE {require_use} QA key is registered in {QA_SIGNERS_PATH}, so nobody could sign the manifest")
     return {"name": row["name"], "loaded": loaded, "signers": signers, "require_use": require_use}
 
 

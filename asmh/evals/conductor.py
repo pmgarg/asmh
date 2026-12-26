@@ -72,6 +72,7 @@ PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusa
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
                     "no_open_mandatory_defects", "all_tasks_done", "no_live_runs", "no_open_approvals")
 LIMITS_RECORD = "trial_limits"
+UNREADABLE_NEED = "NEED_UNREADABLE"              # what a person must do could not be read this round: a wait, never a crash
 AUTHORIZATION_RECORD = "trial_authorization"     # CP16-03: the authority a registered trial started under
 AUTHORITY_WITHDRAWN = "AUTHORITY_WITHDRAWN"      # its authority failed a recheck after it started: never a result
 
@@ -696,10 +697,11 @@ class Conductor:
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                 "expires_at": a.get("expires_at")} for a in self.open_approvals()
                if not self._held_for_requirement_review(a)]
-        for name, fn in self.builtin_human_dependencies().items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
-        for name, fn in self.human_dependencies.items():
-            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+        for name, fn in [*self.builtin_human_dependencies().items(), *self.human_dependencies.items()]:
+            try:
+                out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+            except AsmhError as exc:         # EV2-01: this runs outside every actor's turn; a refusal here ended the whole run
+                out.append({"dependency": name, "kind": UNREADABLE_NEED, "action": f"could not be read: {type(exc).__name__}: {exc}"[:500]})
         return out
 
     def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:

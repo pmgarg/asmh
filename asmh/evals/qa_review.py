@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
 from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
                              sign_attestation, verdict_body, verify_attestation)
@@ -218,6 +218,8 @@ class QaManifestChannel:
                 raise PolicyDenied("; ".join(why), problems=why)
             r = pv.register_signed(project_id, a["manifest"], a.get("signed") or {}, registrar=CONTROLLER,
                                    require_use=self.require_use)
+        except Unavailable as exc:                           # nobody judged the answer: it stays, and is read again next round
+            return out + [f"the signed QA manifest waits: {exc}"]
         except (AsmhError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as exc:
             refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
@@ -226,8 +228,11 @@ class QaManifestChannel:
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     def needs(self, pv: Any, project_id: str) -> list[dict]:
-        if pv.qa_packet(project_id) is None or pv.manifest_ready(project_id)[0]:
-            return []
+        try:
+            if pv.qa_packet(project_id) is None or pv.manifest_ready(project_id)[0]:
+                return []
+        except Unavailable as exc:          # EV2-01: the signer register cannot be read now: the run waits for it, never a crash
+            return [{"kind": "QA_SIGNERS_UNAVAILABLE", "action": f"nothing to sign; the run goes on when the register can be read: {exc}"}]
         return [{"kind": "QA_MANIFEST", "action": "the QA person maps the acceptance checks and signs the runtime manifest"}]
 
 

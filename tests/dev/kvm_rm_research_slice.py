@@ -57,9 +57,11 @@ def baseline_controls(*, budget: float, ledger_run: str, key: Path, runtime, ima
 def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image):  # noqa: F811
     from asmh.evals.replay_gate import require_gate_pass
     from asmh.security.api import MicrovmRuntime
+    from tests.dev.acceptance_run import refuse_recorded_suite
     from tests.dev.owner_policy import owner_signed_policy
     run = os.environ["ASMH_LEDGER_RUN"]
     require_gate_pass(repo=K.ROOT, reservation=run)
+    refuse_recorded_suite(K.base_reservation(run))                 # its QA is the development stand-in
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
     key = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))

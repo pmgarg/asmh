@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from asmh.verify.api import QaSignerRegister
 from tests.dev import acceptance_run as A
 from tests.dev import protected_run_product as P
 
@@ -36,9 +35,14 @@ def listed(*rows, fmt=A.SUITES_FORMAT):
     return json.dumps({"format": fmt, "suites": list(rows)}).encode()
 
 
+def registered(use="QUALIFIED", status="ACTIVE"):
+    from tests.dev.test_cp33_independent_qa import register
+    return lambda: register(status, use)
+
+
 def test_the_recorded_suite_is_loaded_for_its_reservation_only(owner):
     _d, row = owner
-    signers = lambda: QaSignerRegister([])  # noqa: E731
+    signers = registered()
     got = A.acceptance_for(RUN, suites=listed(row), signers=signers)
     assert got["loaded"]["task"] == P.TASK and got["require_use"] == "QUALIFIED"
     assert A.identity_of(got) == {"suite": "synthetic", "digest": got["loaded"]["digest"], "file_sha256": row["sha256"], "checks": 13,
@@ -156,6 +160,7 @@ def test_the_ordinary_paid_trial_refuses_a_reservation_with_a_recorded_suite(mon
     from tests.dev import kvm_real_model_trial as K
     monkeypatch.setenv("ASMH_LEDGER_RUN", RUN + "-resume-1")
     monkeypatch.setattr(A, "protected_file", lambda path: listed(owner[1]))
-    monkeypatch.setattr(K, "_drive", lambda *a, **k: pytest.fail("the trial opened"))
-    with pytest.raises(AssertionError, match="kvm_real_e07_trial"):
+    monkeypatch.setattr("asmh.evals.replay_gate.require_gate_pass", lambda **k: None)
+    monkeypatch.setattr(K, "drive_trial", lambda *a, **k: pytest.fail("the trial opened"))
+    with pytest.raises(A.AcceptanceRefused, match="kvm_real_e07_trial"):
         K.test_one_real_model_composed_trial_in_microvms(*[None] * 7)

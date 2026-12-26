@@ -784,9 +784,6 @@ def test_one_real_model_composed_trial_in_microvms(producer, verifier, policy_tr
     and drives the SAME project on; the project's committed budget account stays the hard cap on the total and the
     conductor's limits continue. Any other reservation starts a new trial (refused if that reservation already has
     one)."""
-    from tests.dev import acceptance_run as AR
-    assert AR.recorded_suite(base_reservation(os.environ["ASMH_LEDGER_RUN"]), AR.protected_file(AR.SUITES_PATH)) is None, \
-        "an independent acceptance suite is recorded for this reservation: dispatch tests/dev/kvm_real_e07_trial.py"
     _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image)
 
 
@@ -805,6 +802,9 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # the trial's paid composition (test_integration_flow.PiRuntime) checks it again before anything paid is composed
     from asmh.evals.replay_gate import require_gate_pass
     require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
+    if acceptance is None:          # the development QA stand-in below: never for a reservation with an independent suite
+        from tests.dev.acceptance_run import refuse_recorded_suite
+        refuse_recorded_suite(base_reservation(os.environ["ASMH_LEDGER_RUN"]))
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])        # this dispatch's budget (a resume's is capped below)
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
@@ -950,9 +950,11 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
                     "dispatch_budget_usd": budget, "ledger_run": ledger_run,
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
                     "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
+                    "qa_verdict": "NONE: a stand-in wrote the manifest, so nobody can sign a QA PASS for this run",
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
     if acceptance is not None:
         report["qa_manifest"] = "signed by the QA person for this project's requirements and design, over an independent suite"
+        report["qa_verdict"] = "NOT SIGNED: only the QA person decides it, after the run, on its evidence packet"
     if policy_activation is not None:           # which signed policy was in force (digest and signers; no secret)
         report["policy_activation"] = dict(policy_activation)
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
