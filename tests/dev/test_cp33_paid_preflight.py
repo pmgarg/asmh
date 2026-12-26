@@ -166,6 +166,8 @@ def test_the_probe_is_the_first_call_and_comes_after_every_check(tmp_path, produ
     assert report["data_protection"]["holds"] is True and report["model_calls"] == 0
     assert report["pre_call_checks"] == {"recovery": "RECOVERED", "policy": seen[2][1], "problems": [],
                                          "reservation": {"run": RES, "usd": 2.0, "admitted": True}}
+    # EV2-05: the trial composes no model inventory gate, and its report says so instead of staying silent
+    assert report["model_inventory"]["in_force"] is False and "S1.17.3" in report["model_inventory"]["problems"][0]
 
 
 def _refused_before_the_probe(got, why):

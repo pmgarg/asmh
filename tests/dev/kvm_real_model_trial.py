@@ -1212,6 +1212,9 @@ def _plane_report(report: dict, p, op, log_anchor=None) -> None:
                   isolation_detail=st["isolation_detail"],
                   budget_account_usd=st["model_usd"])
     report.update(_evidence_classes(p, report))
+    # EV2-05 (FR-POL-12, S1.17.3): a development trial may run without the model inventory gate; its report says so
+    inventory = p.cp.model_inventory_problems()
+    report["model_inventory"] = {"in_force": not inventory, "problems": inventory}
     report["usage"] = _usage(p, [r.entity_id for r in runs])
     report["accounting"] = _accounting(p, report, [r.entity_id for r in runs])
     report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
