@@ -1,17 +1,24 @@
-"""Internal review of phases 0 to 2, the smaller rows on the composed plane: SW3-06 (one run that cannot start),
-SW3-10 (the verification environment changed), SW3-11 (a side effect whose outcome differs)."""
+"""Internal review of phases 0 to 2, the smaller rows, on the composed plane where the row is one of the plane: SW3-06 (one
+run that cannot start), SW3-09, SW3-10 (the verification environment changed), SW3-11 (a side effect whose outcome differs),
+CORE2-02 to CORE2-06 and CORE2-08."""
 from __future__ import annotations
 
+import dataclasses
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 
 import tests.dev.test_integration_flow as F
+from asmh.adapters.container.adapter import ContainerAdapter
 from asmh.adapters.runflow import RunLauncher
-from asmh.core.api import InMemoryStateStore, PolicyDenied, Unavailable
+from asmh.context.bundle import BundleStore
+from asmh.context.task_context import TaskContext
+from asmh.core.api import InMemoryStateStore, PolicyDenied, Unavailable, thaw
+from asmh.evals.conductor import Conductor, HumanDecision
 from tests.dev.test_cp22d_env_currency import FakeExecutor
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
-from tests.dev.test_integration_flow import OWNER, evidence  # noqa: F401
+from tests.dev.test_integration_flow import OWNER, ended_runs, evidence  # noqa: F401
 from tests.dev.test_verification_plane import _ports
 
 
@@ -241,3 +248,121 @@ def test_sw3_09_a_withdrawal_during_the_build_sends_the_project_back_and_one_bef
     withdraw(rid)                                                            # now the design rests on it
     assert "P06" in [t for _, _, t in p.cp.triggers.advance(p.prj)] and p.state("project", p.prj) == "REQUIREMENTS"
     assert p.cp.triggers.advance(p.prj) == []
+
+
+# ------------------------------------------------------ CORE2-05: the ask of a verifier capability gap is never lost
+PLANNER = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
+
+
+def _in_design(p):
+    rid, spec = F.approved_requirement(p, F.to_requirements(p))
+    p.grant(spec, OWNER)
+    p.fire("requirement", rid, "Q02")
+    F.to_design(p)
+
+
+def _design(p, content):
+    did = F.new_id("art")
+    p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": content, "submitted_by": PLANNER},
+                     project_id=p.prj, actor=PLANNER, idempotency_key="dc-1")
+
+
+def test_core2_05_a_gap_whose_ask_was_not_made_is_asked_the_next_round(p, monkeypatch):
+    _in_design(p)
+    c = F.compilation(p)
+    c["test_obligations"][0]["contract"] = dict(c["test_obligations"][0]["contract"], trigger={"kind": "EVENT", "ref": "order placed"})
+    _design(p, c)
+    asks = lambda: [a for a in p.listing("approval") if a.data["kind"] == "ESCALATION"]                # noqa: E731
+    real, calls = p.cp.waits.escalate, []
+
+    def refused_once(*a, **k):
+        calls.append(a)
+        if len(calls) == 1:
+            raise Unavailable("the store is busy")
+        return real(*a, **k)
+    monkeypatch.setattr(p.cp.waits, "escalate", refused_once)
+    with pytest.raises(Unavailable):
+        p.cp.design_stage.step(p.prj)
+    (gap,) = p.listing("record:verifier_capability_gap")
+    assert not gap.data.get("approval") and not asks()                        # stopped between the record and the ask
+    p.cp.design_stage.step(p.prj)
+    (gap,), (ask,) = p.listing("record:verifier_capability_gap"), asks()
+    assert gap.data["approval"] == ask.entity_id and ask.state == "REQUESTED"
+    for _ in range(3):
+        p.cp.design_stage.step(p.prj)
+    assert len(asks()) == 1 and len(calls) == 2                               # and only once
+
+
+# ------------------------------------------------- CORE2-06: the words of a denial reach the work that answers it
+def _shown(p, kind, **kw):
+    ctx = TaskContext(p.cp.store, bundles=BundleStore(), model_of=lambda t: ("m", {}), gateway_allows=lambda c: True,
+                      proposal_kinds_of=lambda r, k: (), **kw)
+    task = [t for t in p.tasks() if t.data["kind"] == kind and t.data.get("reason")][-1]
+    with p.cp.store.read() as u:
+        return ctx, ctx._withhold_quotes(p.prj, ctx._rework(u, p.prj, kind, {**thaw(task.data), "id": task.entity_id}))
+
+
+def _conductor_denies(p, kind, words):
+    human = SimpleNamespace(decide=lambda a: HumanDecision(False, OWNER if a["required_role"] == "owner" else F.REVIEWER,
+                                                           reason=words) if a["kind"] == kind else None)
+    out = Conductor(p.cp, p.prj, human=human, clock=p.clock.dt)._answer_approvals()
+    assert any(x.startswith("denied") for x in out), out
+
+
+def test_core2_06_a_denied_design_comes_back_with_the_owners_words_and_a_quote_of_a_test_is_withheld(p, ended_runs):
+    words = "Keep the units in one table.\nDo not add a second service."
+    _in_design(p)
+    _design(p, F.compilation(p))
+    p.cp.design_stage.step(p.prj)
+    _conductor_denies(p, "REVIEW", words)
+    assert any("rework DESIGN task" in x for x in p.cp.design_stage.step(p.prj))
+    ctx, items = _shown(p, "DESIGN", protected_of=lambda pid: [])
+    text = {i.ref: i.text for i in items}
+    (apr,) = [a for a in p.listing("approval") if a.state == "DENIED"]
+    assert words in text[f"rework/{apr.entity_id}/approver-words"] and "records no reasons" not in "".join(text.values())
+    assert "decision_notes" not in p.approvals.record(apr.entity_id)          # not a K5 field of the approval
+    body = "def test_units(client):\n    assert client.get('/units/kilogram').json()['table'] == 'measurement_units'\n"
+    assert len(ctx._withhold_quotes(p.prj, items)) == 2
+    ctx.protected_of = lambda pid: [body]
+    told = [dataclasses.replace(i, text=i.text + body) if i.ref.endswith("approver-words") else i for i in items]
+    kept = {i.ref: i.text for i in ctx._withhold_quotes(p.prj, told)}
+    assert "withheld" in kept[f"rework/{apr.entity_id}/approver-words"] and body not in "".join(kept.values())
+    assert kept[f"rework/{apr.entity_id}"] == text[f"rework/{apr.entity_id}"]                    # the denial itself stays
+
+
+def test_core2_06_a_denied_requirement_carries_the_words_too(p, ended_runs):
+    rid, _ = F.approved_requirement(p, F.to_requirements(p))
+    _conductor_denies(p, "SPEC", "Say who approves above 500 EUR.")
+    p.cp.triggers.advance(p.prj)
+    assert any("rework ELICITATION task" in x for x in p.cp.design_stage.step(p.prj))
+    _, items = _shown(p, "ELICITATION", protected_of=lambda pid: [])
+    assert any("Say who approves above 500 EUR." in i.text and rid in i.text for i in items), items
+
+
+# ----------------------------------------------- CORE2-08: a nested repository does not make a restart impossible
+@pytest.mark.parametrize("committed", [False, True])
+def test_core2_08_a_checkpoint_is_restored_over_a_nested_repository(tmp_path, committed):
+    def git(d, *a):
+        return subprocess.run(["git", "-C", str(d), "-c", "user.name=x", "-c", "user.email=x@example.invalid", *a],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    git(tmp_path, "init", "-q")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    (tmp_path / ".gitignore").write_text("cache/\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "checkpoint")
+    head = git(tmp_path, "rev-parse", "HEAD")
+    web = tmp_path / "web"
+    web.mkdir()
+    git(web, "init", "-q")
+    (web / "index.js").write_text("1\n")
+    git(web, "add", "-A")
+    git(web, "commit", "-qm", "scaffold")
+    if committed:
+        git(tmp_path, "add", "-A")
+        git(tmp_path, "commit", "-qm", "with the scaffold")
+    (tmp_path / "a.py").write_text("x = 2\n")
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "kept").write_text("ignored files stay\n")
+    ContainerAdapter._restore_checkpoint(tmp_path, head)
+    assert sorted(x.name for x in tmp_path.iterdir()) == [".git", ".gitignore", "a.py", "cache"]
+    assert (tmp_path / "a.py").read_text() == "x = 1\n" and (tmp_path / "cache" / "kept").exists()
