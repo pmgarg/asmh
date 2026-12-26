@@ -55,7 +55,8 @@ from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, Side
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark, with_gate_item_overlays
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
-from asmh.policy.api import HIGH_RESIDUAL_CHECK, EngineBundleHighWater, PolicyBundleRegistry, high_residual_check
+from asmh.policy.api import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, EngineBundleHighWater, PolicyBundleRegistry,
+                             RiskRegister, high_residual_check, risk_binds)
 from asmh.policy.api import (ASK_SUBJECT, DEFAULT_REJECTION_LIMIT, REQUEST_REFUSED, approval_operator_overlay,
                              policy_scope_binds)
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
@@ -850,6 +851,7 @@ class ControlPlane:
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
                               QUALITY_SUBJECT: requirement_review_binds,
+                              RISK_SUBJECT: risk_binds,     # B: RISK_ACCEPTANCE of a registered risk (FR-POL-13)
                               WAIT_SUBJECT: wait_binds,     # A: escalated persistent wait (checkpoint 23 B7)
                               # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
                               # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
@@ -4244,6 +4246,12 @@ class ControlPlane:
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
                          extra={"verification": self.verification_decision,
                                 "threat_models": self.threat_model_desk(), **dict(extra or {})})
+
+    def risk_register(self, project_id: str) -> RiskRegister:
+        """The project's risk register on this plane (FR-POL-13): its records go through the plane's engine and its
+        owners are humans of the plane's directory. An acceptance is `request_acceptance(self.approvals, ...)`, the
+        owner's ordinary approval decision (K4), then `accept`."""
+        return RiskRegister(self.engine, project_id=project_id, now=self.clock.iso, directory=self.directory)
 
     def threat_model_desk(self):
         """D's K4 threat-model component (asmh.verify threat_model.ThreatModelDesk) on this plane: records through the

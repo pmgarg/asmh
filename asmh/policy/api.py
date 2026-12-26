@@ -39,10 +39,10 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "Loade
            "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "K4_OVERLAYS", "api_request_schema_files",
            "enforced_openapi", "AutonomyMatrix",
            "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]
-from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402
-                              SupplierRegister, high_residual_check, select_architecture)
+from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, ConfigurationBaselines, RiskRegister,  # noqa: F401,E402
+                              SupplierRegister, high_residual_check, risk_binds, select_architecture)
 
-__all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RiskRegister", "SupplierRegister", "high_residual_check",
+__all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RISK_SUBJECT", "RiskRegister", "risk_binds", "SupplierRegister", "high_residual_check",
             "select_architecture"]
 from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
 
