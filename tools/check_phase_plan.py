@@ -15,6 +15,8 @@ Fails (exit 1) when:
     file, or an existing shared file it does not own; a workstream branch whose ledger change touches another
     workstream's stories, acceptance or independent-review fields, risks or phase reviews (no self-acceptance); a
     governance branch that changes product code;
+ 5b. (SW4-06) any other branch (claude/*, phase0/*, ...) that changes a protected path, unless the file is exactly as on
+    a governance/* branch or the change goes into a governance/* branch, where the owner reviews it;
  6. a CANDIDATE_READY or ACCEPTED story without full traceability: its backlog requirement ids, acceptance tests that
     exist (path::test), code refs that exist, the candidate commit (full SHA) and the CI run of that commit;
  7. (integration checkpoint, owner review 2026-12-12 items 2 and 4) the integration branch (plan `integration_branch`)
@@ -346,7 +348,23 @@ def _verbatim_addition(plan: dict, f: str, status: str, prefix: str, head: str |
     return mine is not None and any(_blob(head, src + name) == mine for src in sources)
 
 
-def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None) -> list[str]:
+def protected_copy_errors(plan: dict, changes, head: str | None) -> list[str]:
+    """Rule 5b (SW4-06): on a branch in no lane, a protected path is as on a governance branch, exactly."""
+    hit = [f for f, _ in changes if any(_under(f, p) for p in plan.get("protected_paths", []))]
+    if not hit:
+        return []
+    refs = _origin_refs(("governance/",))
+    trees = _trees(refs + ([head] if head else []))
+    here = trees.get(head, {}) if head else {}
+    return [f"{f}: protected path (plan, CI, policies, acceptance or risk decisions) that differs from every governance "
+            f"branch; change it on a governance/* branch for the owner to review" for f in hit
+            if here.get(f) is None or not any(trees.get(r, {}).get(f) == here[f] for r in refs)]   # a deletion never
+
+
+def check_changes(plan: dict, branch: str, files, base: str | None = None, head: str | None = None,
+                  target: str = "") -> list[str]:
+    """`target`: the branch the change goes to. Into a governance/* branch the owner reviews the protected paths there,
+    so rule 5b does not apply."""
     errors: list[str] = []
     phase = plan["phase"]
     changes = [(x, "M") if isinstance(x, str) else x for x in files]           # (path, git status letter)
@@ -366,8 +384,10 @@ def check_changes(plan: dict, branch: str, files, base: str | None = None, head:
     m = re.match(rf"^phase{phase}/ws-([a-z]+)-", branch)
     if branch.startswith(f"phase{phase}/") and (not m or (pats and not re.match(pats["workstream"], branch))):
         return errors + [f"branch {branch}: not a recognised phase {phase} workstream branch (phase{phase}/ws-<x>-<topic>)"]
-    if not m:
-        return errors                                   # not a phase branch: only the global rules apply
+    if not m:                                           # not a phase branch: the global rules and rule 5b
+        if pats and re.match(pats["governance"], target):
+            return errors
+        return errors + protected_copy_errors(plan, changes, head)
     w = m.group(1).upper()
     if w not in plan["workstreams"]:
         return errors + [f"branch {branch}: unknown workstream {w}"]
@@ -416,7 +436,8 @@ def main(argv=None) -> int:
     errors = check_plan(plan, ledger)
     if a.changed:
         base = subprocess.run(["git", "merge-base", *a.changed], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1])
+        errors += check_changes(plan, a.branch, changed_files(*a.changed), base or a.changed[0], a.changed[1],
+                                target=a.changed[0].removeprefix("origin/"))
     counts: dict[str, int] = {}
     for v in plan["stories"].values():
         counts[v["ws"]] = counts.get(v["ws"], 0) + 1
