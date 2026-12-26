@@ -3374,7 +3374,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
-          log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None):
+          log_anchor=None, requirement_review=None, data_protection=None, before_first_call=None, qa_review=None,
+          project_owners=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3420,6 +3421,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `qa_review` (independent review CP33-IR04; asmh.evals.qa_review.QaManifestChannel): the person's QA channel instead of the
     `dev_qa` stand-in: the project waits (a declared human dependency) until the runtime manifest a QA key of the channel's
     register signed is registered; no stand-in writes, attests or registers one.
+    `project_owners` (review finding SW4-07): the human owners of the new project, whose own signed data admission the driver
+    takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request.
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
@@ -3506,7 +3509,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.registration = registration
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
     if not resume:
-        _new_trial_project(p, proto, runtime)
+        _new_trial_project(p, proto, runtime, owners=project_owners)
     ids = p.cp.run_identity(RUN_KEYS, "k1")
     agents: list = []
     p.work, p.repos = work, (resume["agents"]["repos"] if resume else {})
@@ -3673,7 +3676,7 @@ def _cli_journey_criteria(manifest) -> set:
     return out
 
 
-def _new_trial_project(p, proto, runtime):
+def _new_trial_project(p, proto, runtime, owners=None):
     """The trial's project with its ACCEPTED request (TRIAL_REQUEST, bound by K5 request_ref), then P01."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
@@ -3686,11 +3689,13 @@ def _new_trial_project(p, proto, runtime):
                        "kind": "GREENFIELD",
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
+                       **({"owners": [{"kind": "human", "id": o} for o in owners]} if owners else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}}))
     # checkpoint 27 CP26-02 (CR-0025): the trial product is the synthetic TRIAL_REQUEST fixture, admitted by its owner
-    admit_synthetic(p.cp, p.prj, by=OWNER)
+    if owners is None:
+        admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by
