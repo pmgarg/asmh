@@ -14,6 +14,8 @@ checkout of whatever a branch points at:
   record and the rename is finished by the next start (the recorded staging directory is renamed);
 * no verified baseline, a forged or rewritten baseline, or evidence that no longer verifies: the increment port
   raises PreconditionFailed and the start is refused (no fallback checkout);
+* a task that only reads the product (planning, design, discovery, elicitation; CORE2-02) gets the same kind of checkout
+  once something was merged, made by `ControlPlane.baseline_view` and marked `view` in its record;
 * the mount mode is the trust-zone profile's (B's role matrix): builder rw, planner ro; a role whose profile has no
   workspace mount gets no workspace at all (PolicyDenied).
 
@@ -154,7 +156,8 @@ class IncrementWorkspaces:
     workspace so a restarted control plane reuses it."""
 
     def __init__(self, engine: Any, increment: Callable[..., Any], *, repo: str | os.PathLike,
-                 root: str | os.PathLike):
+                 root: str | os.PathLike, view: bool = False):
+        self.view = view                    # CORE2-02: checkouts of tasks that only read the product
         self.engine, self.increment = engine, increment
         self.repo, self.root = Path(repo).resolve(), Path(root).resolve()
 
@@ -178,6 +181,8 @@ class IncrementWorkspaces:
     def __call__(self, task: Mapping[str, Any]) -> dict[str, str]:
         task_id = task.get("id")
         mode = workspace_mode(task.get("role"))
+        if self.view and mode != "ro":
+            raise PolicyDenied(f"task {task_id}: a view of the verified baseline is read-only, its profile mounts {mode}")
         ref = self.ref_of(task_id)
         path = self.root / ref
         rec = self.record(task_id)
@@ -195,7 +200,7 @@ class IncrementWorkspaces:
         self.engine.put_record(RECORD, task_id, {
             "task_id": task_id, "ref": ref, "staging": staging, "mode": mode,
             "baseline_digest": start.baseline_digest, "workspace_commit": start.workspace_commit,
-            "evidence": list(start.evidence)},
+            "evidence": list(start.evidence), **({"view": True} if self.view else {})},
             project_id=task.get("project_id"), actor=ACTOR, idempotency_key=f"checkout:{task_id}")
         os.rename(path.parent / staging, path)
         return {"ref": ref, "mode": mode}

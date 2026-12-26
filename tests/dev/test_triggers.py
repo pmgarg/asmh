@@ -77,7 +77,8 @@ def test_tables_name_only_condition_triggered_transitions_of_the_right_machines_
 
 def test_event_triggers_are_never_polled():
     """P06, P08, P09, P11 read standing facts or the triggering report: polled, P05/P08 would loop while the project
-    is new and P06 while any requirement is superseded. Their sources fire them."""
+    is new and P06 while any requirement is superseded. Their sources fire them (P06 only for a change after the project
+    left REQUIREMENTS: test_cp33_h2_small_rows)."""
     polled = {t for ts in PROJECT.values() for t in ts}
     assert not polled & {"P06", "P08", "P09", "P11"}
     eng = FakeEngine(project("DESIGN"), enabled={"P06", "P08", "P09"})

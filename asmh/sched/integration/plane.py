@@ -26,7 +26,7 @@ from asmh.core.api import ValidationError
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
+from asmh.verify.api import (EnvironmentChange, EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
                              system_jobs, test_plan, verification_versions)
 from asmh.verify.api import PRODUCT_SESSION_IMAGES, PlaneEngine
@@ -53,6 +53,7 @@ class VerificationPlane:
     checks: Any = None
     # cp22 Fverify-07: the project's verification environment currency (live identity, pin, owner recovery)
     environment: Any = None
+    environment_change: Any = None      # SW3-10: EnvironmentChange (the owner's question and its recovery)
     integration: IntegrationController | None = None
     worker: IntegrationWorker | None = None
     composed: dict = field(default_factory=dict)
@@ -60,14 +61,23 @@ class VerificationPlane:
     def workers(self) -> dict[str, Callable[[str], list]]:
         """{name: fn(project_id) -> actions} for one conductor round: verification of build tasks, system verification
         and, when merges are composed, the integration worker (merge requests, product validation, merge)."""
+        # SW3-10: while the live environment is not the pinned one nothing is verified, so no worker counts a wait of its own;
+        # the owner has the one question about it, and a granted one is recovered before the verification turn
+        def turn(fn: Callable[[str], Any], ask: bool = False) -> Callable[[str], list]:
+            def run(pid: str) -> list:
+                change = self.environment_change
+                said = change.step() if change is not None and ask else []
+                return said if change is not None and change.blocked() else said + list(fn(pid))
+            return sandbox_worker(run)
+
         # each runs sandboxes in its turn (candidate builds and suites, the system suite, the merge's product
         # validation): its turn is taken without the plane's mutation lock (asmh.sched.turns, CP19-01)
         out: dict[str, Callable[[str], list]] = {
-            "verification": sandbox_worker(lambda pid: list(self.controller.work(pid, build_job=self.build_job))),
-            "system": sandbox_worker(lambda pid: list(self.system.work(pid, system_job=self.system_job))),
+            "verification": turn(lambda pid: self.controller.work(pid, build_job=self.build_job), ask=True),
+            "system": turn(lambda pid: self.system.work(pid, system_job=self.system_job)),
         }
         if self.worker is not None:
-            out["integration"] = sandbox_worker(lambda pid: list(self.worker.work(pid)))
+            out["integration"] = turn(lambda pid: self.worker.work(pid))
         return out
 
 
@@ -179,6 +189,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
                               composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env)
+    roles = human_roles or getattr(getattr(cp, "directory", None), "human_roles", None)
+    if getattr(cp, "waits", None) is not None and roles is not None:
+        plane.environment_change = EnvironmentChange(env, cp.waits, human_roles=roles)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
                                            environment_digest_of=env_of)
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,

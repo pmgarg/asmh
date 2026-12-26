@@ -9,7 +9,10 @@ refused statement against the rewrite's criteria and prohibitions, deterministic
 CHANGED_VALUE or REVERSED facet refuses the rewrite and escalates the constraint to the owner as a verifier
 capability gap (status ESCALATED); so does a rewrite the verifier cannot route (workstream D's obligation_route,
 reported by the composition through `escalate`). An ESCALATED constraint is never rewritten again, deleted or
-weakened by an agent: the owner decides. A constraint already REWRITTEN is not rewritten a second time (the draft
+weakened by an agent: the owner decides (internal review SW3-05: `RequirementsService.settle_escalated_constraints` asks,
+one ask-only bounded wait per escalation; GRANT = the owner drops the constraint, status DROPPED; DENY = it is REFUSED
+again and gets one more rewrite, status REFUSED with the decision). No requirement is submitted (Q01) while a constraint is
+REFUSED or ESCALATED (`unsettled`). A constraint already REWRITTEN is not rewritten a second time (the draft
 that carries it may be revised, and is re-checked). ELICITATION does not complete while a refused constraint of the
 project is still REFUSED (neither rewritten nor escalated).
 
@@ -25,7 +28,7 @@ from asmh.core.api import ValidationError, record_digest, thaw
 REFUSED_RECORD = "refused_constraint"
 SOURCE_ID = "refused-constraint"
 LOCATOR_KIND = "SECTION"
-STATES = ("REFUSED", "REWRITTEN", "ESCALATED")
+STATES = ("REFUSED", "REWRITTEN", "ESCALATED", "DROPPED")
 BLOCKING_FINDINGS = ("MISSING", "CHANGED_VALUE", "REVERSED")
 
 
@@ -151,13 +154,51 @@ def refused_constraints(view: Any, project_id: str) -> list[dict[str, Any]]:
         d = thaw(p.data)
         if d.get("project_id") == project_id:
             out.append({"id": p.entity_id, "version": p.version, **{k: d.get(k) for k in (
-                "status", "statement", "proposal_id", "task_id", "rewritten_as", "escalation", "attempts")}})
+                "status", "statement", "proposal_id", "task_id", "rewritten_as", "escalation", "attempts", "decisions")}})
     return out
 
 
 def escalations(view: Any, project_id: str) -> list[dict[str, Any]]:
     """The owner's queue (verifier capability gaps): refused constraints ESCALATED, with their reason."""
     return [r for r in refused_constraints(view, project_id) if r["status"] == "ESCALATED"]
+
+
+def unsettled(view: Any, project_id: str) -> list[str]:
+    """SW3-05: why the specification of the project is not submitted yet: each constraint that waits for its rewrite or for
+    the owner's decision, in words."""
+    what = {"REFUSED": "waits for its rewrite", "ESCALATED": "waits for the owner's decision"}
+    return [f"refused constraint {r['id']} (\"{str(r['statement'])[:160]}\") {what[r['status']]}"
+            for r in refused_constraints(view, project_id) if r["status"] in what]
+
+
+def sent_back(view: Any, project_id: str) -> tuple[str, dict[str, Any]] | None:
+    """SW3-05: (digest, {constraint id: what failed}) of the constraints the owner's DENY gave one more rewrite that nobody
+    has written yet; None without one. The digest covers the decisions, so a later DENY is a new one."""
+    back = {r["id"]: r for r in refused_constraints(view, project_id) if r["status"] == "REFUSED" and r.get("decisions")}
+    if not back:
+        return None
+    return record_digest({"constraints_sent_back": {c: r["decisions"][-1]["approval"] for c, r in back.items()}}), {
+        c: {"statement": r["statement"], "decision": r["decisions"][-1]["approval"],
+            "failed_rewrites": [a for a in r["attempts"] or () if a.get("outcome") != "ACCEPTED"][-2:]}
+        for c, r in back.items()}
+
+
+def escalation_key(record_id: str, data: Mapping[str, Any]) -> str:
+    """The wait key of one escalation: the constraint and exactly what is asked about it (a changed record is another
+    question; a decision of the old one does not count for it)."""
+    d = thaw(data)
+    return f"refused-constraint:{record_id}:" + record_digest({k: d.get(k) for k in (
+        "statement", "attempts", "escalation", "decisions")}).split(":", 1)[-1][:16]
+
+
+def decided(data: Mapping[str, Any], *, drop: bool, approval: str, by: Any, key: str, at: str) -> dict[str, Any]:
+    """The ESCALATED record after the owner's decision: DROPPED, or REFUSED again for one more rewrite. The history of
+    attempts and decisions is kept."""
+    d = thaw(data)
+    return {**d, "status": "DROPPED" if drop else "REFUSED", "escalation": None, "rewritten_as": None,
+            "decisions": [*(d.get("decisions") or ()), {
+                "outcome": "DROPPED" if drop else "REWRITE_AGAIN", "approval": approval, "by": thaw(by), "wait": key,
+                "at": at, "escalation": d.get("escalation")}]}
 
 
 def rewrites_of(view: Any, requirement_id: str) -> list[dict[str, Any]]:
@@ -192,6 +233,9 @@ def rewrite_check(view: Any, project_id: str, body: Mapping[str, Any], *, requir
             refusals.append(f"refused constraint {cid} is escalated to the owner as a verifier capability gap "
                             f"({(d.get('escalation') or {}).get('reason', '')}); it is not rewritten again: leave it "
                             "to the owner")
+            continue
+        if d["status"] == "DROPPED":
+            refusals.append(f"refused constraint {cid} was dropped by the owner: do not cite or carry it")
             continue
         if d["status"] == "REWRITTEN" and d.get("rewritten_as") != requirement_id:
             refusals.append(f"refused constraint {cid} is already rewritten as {d.get('rewritten_as')}; a constraint "
@@ -253,5 +297,6 @@ def _get(view: Any, entity_type: str, entity_id: str) -> Any:
 
 
 __all__ = ["BLOCKING_FINDINGS", "LOCATOR_KIND", "REFUSED_RECORD", "SOURCE_ID", "STATES", "cited_constraints",
-           "criterion_facets", "named_statuses", "refused_outcome", "escalation_update", "escalations", "open_findings", "refused_constraints",
+           "criterion_facets", "decided", "escalation_key", "escalation_update", "escalations", "named_statuses",
+           "open_findings", "refused_constraints", "refused_outcome", "sent_back", "unsettled",
            "refused_record", "rewrite_check", "rewrites_of", "rewritten", "semantic_findings"]

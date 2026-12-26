@@ -48,7 +48,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from asmh.arch.api import current_design_record, design_record_digest
+from asmh.arch.api import current_design_record, design_record_digest, manual_design_reviewed
 import hashlib
 
 from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
@@ -60,6 +60,7 @@ from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 
 REVIEW_SUBJECT = "protected_test"
 REVIEW_EXPIRES_S = 7 * 86400
+UNREVIEWED = "the current design record has no granted REVIEW yet: its protected tests wait for it"
 
 
 def review_binds(item: Mapping) -> dict:
@@ -333,6 +334,8 @@ class ProtectedTestJobs:
         jobs = {k: t for k, t in jobs.items() if k in current}
         if not tier2:
             return out
+        if not self._design_reviewed(project_id):              # CORE2-07: no paid author run for a design nobody accepted
+            return out + [{"action": "WAITING", "design": rec.entity_id, "reason": UNREVIEWED}]
         store = self.protected_store_of(project_id)
         if store is None:
             return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
@@ -438,7 +441,7 @@ class ProtectedTestJobs:
             aps = [(p.entity_id, p.state, thaw(p.data)) for p in ReadView(u).projections("approval")
                    if p.data.get("project_id") == project_id and p.data.get("kind") == "TEST_REVIEW"
                    and (p.data.get("subject") or {}).get("type") == REVIEW_SUBJECT]
-        out, denied = [], []
+        out, denied, reviewed = [], [], self._design_reviewed(project_id)
         for it in items:
             h = it["handle"]
             mine = [(rid, st, d) for rid, st, d in aps if (d.get("subject") or {}).get("id") == h
@@ -465,6 +468,8 @@ class ProtectedTestJobs:
                 continue
             elif self.approvals is None:
                 out.append({"handle": h, "action": "WAITING", "reason": "no approval service composed to request a review"})
+            elif not reviewed:
+                out.append({"handle": h, "action": "WAITING", "reason": UNREVIEWED})
             else:
                 rid = _request_review(self.approvals, project_id, it, CONTROLLER, self.review_role, attempt=len(mine))
                 out.append({"handle": h, "approval": rid, "action": "REQUESTED_NEW"})
@@ -484,6 +489,9 @@ class ProtectedTestJobs:
         # (or the design no longer asks for one), the denial is answered: no rework, no spent bound, no escalation
         wanted = self._unexercised(project_id, store) if any(o[1] for o in latest) else set()
         for it, rid in denied:
+            if not reviewed:                                    # CORE2-07: a rework would write the test of this design
+                out.append({"handle": it["handle"], "approval": rid, "action": "DENIED", "reason": UNREVIEWED})
+                continue
             o = slot[it["handle"]]
             if o[1] is not None and o[1] not in wanted:
                 out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
@@ -519,6 +527,13 @@ class ProtectedTestJobs:
         if ob is not None and item.get("criterion") is None:
             rec["criterion"] = next(iter(ob.get("criteria") or ()), None)
         return LAUNCH.launch_problems(rec, ob, comp.get("configuration"))
+
+    def _design_reviewed(self, project_id: str) -> bool:
+        """CORE2-07: tests are written, reviewed and reworked for a design its reviewer accepted. The review binds the
+        current record's digest (arch: manual_design_reviewed), so a replaced design waits for its own review. Its age does
+        not matter here: a review that passed its date after the build began must not stop the repair of a test."""
+        with self.engine.store.read() as u:
+            return manual_design_reviewed(ReadView(u), project_id)
 
     # ------------------------------------------------------------------ bounded rework (CR-0016 revision 2)
     def _after_denial(self, project_id: str, item: Mapping, approval_id: str, *, newer_pending: bool = False,

@@ -1,7 +1,7 @@
 """Internal review of phases 0 to 2: decisions that must stay reachable, on the composed plane. SW3-01 and CORE2-01 (a
 question nobody answered in time is asked again while the work waits for it), SW3-02 (the owner's answer moves a
 suspended task), SW3-03 (no runtime left), SW3-07 (a reopened task's bounds), CORE2-09 (system evidence that went stale)
-and CORE2-11 (a defect of a rejected build)."""
+CORE2-11 (a defect of a rejected build) and SW3-05 (a constraint of the request that no rewrite carried)."""
 from __future__ import annotations
 
 import subprocess
@@ -9,11 +9,14 @@ import subprocess
 import pytest
 
 import tests.dev.test_integration_flow as F
+import tests.dev.test_cr0024_constraint_rewrite as CR
 import tests.dev.test_request_coverage as Q
 import tests.dev.test_runflow as TR
-from asmh.core.api import Conflict, InMemoryStateStore, PreconditionFailed, new_id, thaw
+from asmh.core.api import Conflict, InMemoryStateStore, PreconditionFailed, ValidationError, new_id, thaw
 from asmh.context.loop import RunLoopMonitor
 from asmh.evals.conductor import Conductor
+from asmh.req.proposals import proposal_committers
+from asmh.sched import design_stage as DSM
 from asmh.sched.integration.controller import BaselineSources, IntegrationController, MergeChecks
 from asmh.sched.integration.githost import GitHost
 from asmh.verify.api import DefectReportDesk
@@ -429,3 +432,66 @@ def test_core2_09_a_rerun_that_is_stale_at_once_asks_the_owner_and_an_unknown_en
     (ask,) = [a for a in asks(s.p, "ESCALATION") if a.state == "REQUESTED"]             # asked once, no loop of runs
     never_current.basis = lambda view, pid: None
     assert s.rounds(2) == ["SYSTEM_STALE_WAITING"] * 2
+
+
+# ------------------------------------------------------------------ SW3-05: a constraint whose rewrite changed its meaning
+def _escalated_constraint(p):
+    """The agent states the request's limit as a constraint (refused, CR-0023), and its one rewrite says 200."""
+    p.c = proposal_committers(p.req)
+    elic = F.to_requirements(p).entity_id
+    cid = CR.refuse(p, elic)
+    body = CR.draft_body(title="Rate limit", statement="Clients are rate limited.", acceptance_criteria=[CR.rate(200)],
+                         source_refs=CR.cite(cid))
+    with pytest.raises(ValidationError, match="escalated to the owner"):
+        p.c["requirement.draft"](CR.ctx(p, elic, "requirement.draft", body, key="d1"))
+    other = p.req.draft({**thaw(p.proj("task", elic).data), "id": elic}, CR.draft_body(), idempotency_key="other")
+    return elic, cid, body, other
+
+
+def _submit(p, rid):
+    return p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key=f"s-{rid}")
+
+
+def test_sw3_05_the_owner_drops_an_escalated_constraint_and_the_specification_waits_for_it(p):
+    _, cid, body, other = _escalated_constraint(p)
+    with pytest.raises(ValidationError, match="waits for the owner's decision"):
+        _submit(p, other)
+    assert later(p, seconds=60) == ["ESCALATION"] and later(p, seconds=60) == ["ESCALATION"]       # asked once, shown
+    assert len(asks(p, "ESCALATION", "persistent_wait")) == 1
+    assert later(p, days=8) == ["DISCOVERY", "ESCALATION"]                   # nobody answered: asked again, same question
+    first, second = asks(p, "ESCALATION", "persistent_wait")
+    assert first.state == "EXPIRED" and not p.proj("project", p.prj).data.get("on_hold")
+    p.grant(second.entity_id)
+    assert "ESCALATION" not in later(p, seconds=60) and CR.state(p, cid)["status"] == "DROPPED"
+    (dec,) = CR.state(p, cid)["decisions"]
+    assert dec["approval"] == second.entity_id and dec["by"]["id"] == OWNER["id"]
+    assert _submit(p, other) == "PROPOSED"
+    with pytest.raises(ValidationError, match="dropped by the owner"):
+        p.c["requirement.draft"](CR.ctx(p, p.tasks("ELICITATION")[0].entity_id,
+                                        "requirement.draft", body, key="d3"))
+
+
+def test_sw3_05_the_owner_keeps_the_constraint_one_more_rewrite_and_a_second_failure_asks_again(p, monkeypatch):
+    elic, cid, body, other = _escalated_constraint(p)
+    later(p, seconds=60)
+    (a,) = asks(p, "ESCALATION", "persistent_wait")
+    p.approvals.deny(a.entity_id, OWNER)
+    assert later(p, seconds=60) == [] and CR.state(p, cid)["status"] == "REFUSED"
+    assert p.cp.waits.denied(p.prj) == []                                    # the decision was used: nothing is left open
+    with pytest.raises(ValidationError, match="waits for its rewrite"):
+        _submit(p, other)
+    assert not any("refused constraint" in x for x in p.cp.design_stage.step(p.prj))   # the author's task still runs
+    monkeypatch.setattr(DSM.DesignStageController, "_live_task", staticmethod(lambda view, pid, kind: False))    # it ended
+    assert [x for x in p.cp.design_stage.step(p.prj) if cid in x], "one ELICITATION rework for the constraint"
+    (t,) = [t for t in p.tasks("ELICITATION") if t.entity_id != elic]
+    assert t.data["reason"][0]["type"] == "CONSTRAINT_SENT_BACK"
+    assert not [x for x in p.cp.design_stage.step(p.prj) if cid in x]        # once
+    with pytest.raises(ValidationError, match="escalated to the owner"):     # wrong again: the owner decides again
+        p.c["requirement.draft"](CR.ctx(p, elic, "requirement.draft", body, key="d4"))
+    assert later(p, seconds=60) == ["ESCALATION"]
+    b = asks(p, "ESCALATION", "persistent_wait")[-1]
+    p.approvals.deny(b.entity_id, OWNER)
+    later(p, seconds=60)
+    good = dict(body, acceptance_criteria=[CR.rate(100)])
+    out = p.c["requirement.draft"](CR.ctx(p, elic, "requirement.draft", good, key="d5"))
+    assert CR.state(p, cid)["rewritten_as"] == out["id"] and p.req.spec_held(p.prj) == []

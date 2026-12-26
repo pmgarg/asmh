@@ -19,6 +19,7 @@ Every item is capped (`max_item_chars`) and says so when cut (token-efficiency r
 here decides: an artifact's approval is whatever the control plane recorded."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from typing import Any, Callable, Mapping, Sequence
@@ -397,6 +398,7 @@ REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type,
     # record:test_rework named by the task's test_order.rework. The denied test body is protected and never shown.
     "VERIFICATION_JOB/TEST_AUTHORING": ("test_rework", "", "protected_test.submit"),
 }
+DENIAL_NOTES = "/approver-words"          # CORE2-06: the ref ending of the item that carries an approver's words
 REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY",
                    "VERIFICATION_JOB/TEST_AUTHORING": "TEST_REVIEW"}
 TEST_DISPUTE_RECORD = "test_dispute"                  # D's asmh.verify.failure_route.DISPUTE_RECORD (cp44)
@@ -720,7 +722,7 @@ class TaskContext:
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
             if kind != "VERIFICATION_JOB":
                 items += self._owner_answers(u, pid, kind, task)
-            rework = self._rework(u, pid, kind, task)
+            rework = self._withhold_quotes(pid, self._rework(u, pid, kind, task))
             items += rework
             items += self._id_references(u, run, task, role, kind)
             if kind == "ELICITATION":
@@ -1135,7 +1137,7 @@ class TaskContext:
         from asmh.core.interfaces import record_digest
         if kind == "ELICITATION":
             return (self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
-                    + self._capability_gap_rework(u, pid, task))
+                    + self._constraint_rework(u, pid, task) + self._capability_gap_rework(u, pid, task))
         if kind == "VERIFICATION_JOB" and task.get("assurance_type") == "TEST_AUTHORING":
             return self._test_review_rework(u, pid, task)
         if kind in DEFECT_REPORT_KINDS:
@@ -1174,15 +1176,17 @@ class TaskContext:
                      (f"Its content is the context item {ref}; it is still the denied version."
                       if current == r.get("digest")
                       else f"Its current content (item {ref}) has changed since the denial (now {current}).")]
+            notes = self._denial_notes(apr)
             if findings:
                 lines += ["Findings of the independent check (each must be resolved):", _json(findings)]
-            else:
+            elif not notes:
                 lines += ["The approval records no reasons. Check the report against every approval check in "
                           "'What to deliver' above."]
             lines.append(f"Revise that {what} and resubmit it with `{proposal}`. Do not start over, and do not "
                          "resubmit the denied content unchanged: a denial of a digest stands.")
             out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+            out += notes
             if rtype == "project" and not any(i.ref == ref for i in out):   # DISCOVERY does not CONSUME its report
                 out += self._discovery(u, pid, dict(rec.data), task)
         return out
@@ -1198,6 +1202,35 @@ class TaskContext:
                                  list(self.kinds_of(role, kind)))
         return [CandidateItem("REMINDER", "id-references", _cap(text, self.max_chars), "SPEC", pinned=True)] \
             if text else []
+
+    @staticmethod
+    def _denial_notes(apr: Any, of: str = "") -> list[CandidateItem]:
+        """CORE2-06 (CR-0016 item 2): the words the approver wrote with this DENIED approval, for the task that answers it.
+        An item of its own, so that words which quote a protected test are withheld without losing the denial
+        (``_withhold_quotes``). Read from the committed decision only: nobody but the approver can have written them."""
+        words = apr.data.get("decision_notes") if apr is not None and apr.state == "DENIED" else None
+        if not words:
+            return []
+        by = thaw(apr.data).get("approver") or {}
+        if by.get("kind") != "human":           # a service's reasons are its recorded checks (the findings)
+            return []
+        return [CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}{DENIAL_NOTES}",
+                              f"Why {by.get('id')} DENIED approval {apr.entity_id}{f' of {of}' if of else ''}, in their own words. Resolve what "
+                              f"they ask for; every rule of this task still applies:\n{words}", "SPEC", pinned=True)]
+
+    def _withhold_quotes(self, pid: str, items: list[CandidateItem]) -> list[CandidateItem]:
+        """An approver's words that quote protected material are replaced by a line that says so: before the scan of the
+        whole context, which refuses it (a refused context would stop the rework for good)."""
+        out = []
+        for i in items:
+            if i.ref.endswith(DENIAL_NOTES):
+                try:
+                    self._refuse_leaks(pid, [i])
+                except PolicyDenied:
+                    i = dataclasses.replace(i, text="The approver's words on this denial quote protected test material and are "
+                                                    "withheld. Check your work against every criterion in your inputs.")
+            out.append(i)
+        return out
 
     def _test_review_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. The reason {type
@@ -1231,18 +1264,19 @@ class TaskContext:
                     or rd.get("approval") != apr.entity_id or rd.get("digest") != r.get("digest")
                     or rd.get("task") != task.get("id") or rd.get("attempt") != rw.get("attempt")):
                 continue
-            findings = rd.get("findings") or {}
+            findings, notes = rd.get("findings") or {}, self._denial_notes(apr)
             lines = [f"Rework (attempt {rw.get('attempt')}) after a DENIED TEST_REVIEW (CR-0016). Approval "
                      f"{apr.entity_id} DENIED the protected test {r.get('record')} (body digest {r.get('digest')}) of "
                      f"obligation {order.get('obligation_id')} for requirement {req.get('id')} version "
                      f"{req.get('version')}. The denied test itself is protected and is not shown here."]
             lines += (["Findings recorded with the denial (each must be resolved):", _json(findings)] if findings
-                      else ["The reviewer recorded no reasons. Check the new test against the criteria and the "
+                      else [] if notes else ["The reviewer recorded no reasons. Check the new test against the criteria and the "
                             "obligation in your inputs."])
             lines.append("Author a NEW test for the same obligation and submit it with `protected_test.submit`. A test "
                          "with the same body digest stays denied.")
             out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap("\n".join(lines), self.max_chars),
                                      "SPEC", pinned=True))
+            out += notes
         return out
 
     def _test_dispute_rework(self, u, pid: str, task: Mapping[str, Any], order: Mapping[str, Any],
@@ -1330,7 +1364,10 @@ class TaskContext:
                 continue
             lines = ["Rework after DENIED SPEC approvals (CR-0016). These requirements were returned to DRAFT; each "
                      "must be revised before it is submitted again:"]
+            words: list[CandidateItem] = []
             for rid, f in sorted(now[1].items()):
+                notes = self._denial_notes(u.projections.get("approval", str(f.get("approval"))), of=rid)
+                words += notes
                 req = u.projections.get("requirement", rid)
                 title = req.data.get("title") if req is not None else None
                 checks = f.get("checks") or {}
@@ -1339,7 +1376,7 @@ class TaskContext:
                     checks = {**checks, "requirement_review_defects": list(f["quality_defects"])}
                 lines.append(f"- {rid} \"{title}\" (approval {f.get('approval')} DENIED)"
                              + (": failed checks " + _json(checks) if checks
-                                else ": the approver recorded no reasons; check it against every rule in 'What to "
+                                else ": the approver's words are below" if notes else ": the approver recorded no reasons; check it against every rule in 'What to "
                                      "deliver' above"))
             lines += ["Revise each one by sending `requirement.draft` again with the SAME title: it replaces that "
                       "DRAFT's content. To correct a title, send the new title and add {\"source_id\": \"draft\", \"kind\": "
@@ -1348,6 +1385,31 @@ class TaskContext:
                       "submit a new `elicitation_report.submit`."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+            out += words
+        return out
+
+    def _constraint_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """SW3-05: an ELICITATION rework task opened because the owner kept a refused constraint whose rewrite changed its
+        meaning. The reason {type CONSTRAINT_SENT_BACK, record <project>, digest} is shown only while the committed
+        constraint records say so (same digest)."""
+        from asmh.core.api import ReadView
+        from asmh.req.api import constraints_sent_back, refused_constraint_findings
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "CONSTRAINT_SENT_BACK" or r.get("record") != pid:
+                continue
+            now = constraints_sent_back(ReadView(u), pid)
+            if now is None or now[0] != r.get("digest"):
+                continue
+            text = "\n".join([
+                "The owner keeps these constraints of the request. An earlier rewrite changed their meaning (what it changed "
+                "is below), so each gets one more rewrite. Keep every value, unit, condition and polarity:",
+                _json(now[1]), *(f"- {f}" for f in refused_constraint_findings(ReadView(u), pid)),
+                "Then submit a new `elicitation_report.submit`."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/constraint/{str(r.get('digest'))[-16:]}",
+                                     _cap(text, self.max_chars), "SPEC", pinned=True))
+            for cid, c in sorted(now[1].items()):
+                out += self._denial_notes(u.projections.get("approval", str(c.get("decision"))), of=cid)
         return out
 
     def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
@@ -1370,6 +1432,7 @@ class TaskContext:
                 "`requirement.clarify` (an APPROVED requirement changes only through that path)."])
             out.append(CandidateItem("DEFECT_REPORT", f"rework/capability-gap/{str(r.get('digest'))[-16:]}",
                                      _cap(text, self.max_chars), "SPEC", pinned=True))
+            out += self._denial_notes(u.projections.get("approval", str(d.get("approval"))))
         return out
 
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:

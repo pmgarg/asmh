@@ -155,9 +155,9 @@ __all__ += ["qualification_problems", "run_suite", "suite_digest", "verifier_ver
 # signed typed records, signed qualification, execution environments (review N07, N03/N04; batch 35)
 from asmh.verify.environments import environment_of, isolation_of, record_environment  # noqa: E402
 # cp22 Fverify-07 (owner decision 2026-12-18): live verification environment identity, per-project pin, bounded recovery
-from asmh.verify.env_currency import (EnvironmentCurrency, environment_identity, pinned,  # noqa: E402
+from asmh.verify.env_currency import (EnvironmentChange, EnvironmentCurrency, environment_identity, pinned,  # noqa: E402
                                       recover_environment, verification_config)
-__all__ += ["EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
+__all__ += ["EnvironmentChange", "EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
 from asmh.verify.qualification import sign_result as sign_qualification  # noqa: E402
 # the owner's signed approval and aggregate result of a held-out suite (CR-0073, asmh.evals.heldout_approval)
 from asmh.verify.qualification import (REPORT_SCHEMA as QUALIFICATION_REPORT_SCHEMA,  # noqa: E402

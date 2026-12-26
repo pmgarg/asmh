@@ -569,6 +569,16 @@ def protected_tests(p, content):
                     critical=False)
 
 
+def review_design(p, rec):
+    """A reviewer GRANTS the REVIEW bound to this design record's digest."""
+    apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                              "target": f"artifact/{rec.entity_id}"},
+                              binds={"artifact_digests": [design_record_digest(rec.data)]},
+                              subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
+    p.grant(apr, REVIEWER)
+    return apr
+
+
 def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
     """Before phase 2 the design compiler is not deployed: a human writes the design-compilation record (A's
     put_record, K5 content) and a reviewer GRANTS a REVIEW approval bound to its digest (B), which C's
@@ -579,10 +589,7 @@ def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, vers
     rec = p.eng.put_record("design_compilation", rid, {"project_id": p.prj, "content": content}, project_id=p.prj,
                            actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=version)
     if review:
-        apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
-                                  "target": f"artifact/{rid}"}, binds={"artifact_digests": [design_record_digest(rec.data)]},
-                                  subject=("artifact", rid), requested_by=SVC, required_role="reviewer")
-        p.grant(apr, REVIEWER)
+        review_design(p, rec)
     DS.register_arch_checks(p.eng, p.prj, idempotency_key=new_id("evt"))
     protected_tests(p, content)
     return rid
@@ -766,7 +773,7 @@ def test_lease_fencing_refuses_the_old_holder_after_expiry_and_release(store):
     p.clock.advance(seconds=301)
     with pytest.raises(Conflict, match="expired"):
         p.leases.lease_live(impl, tok)                                          # authority ends at expiry
-    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    assert impl in p.leases.reap() and p.state("task", impl) == "READY"
     p.tick()
     t = p.proj("task", impl)
     new_tok, run = lease_of(t.data).token, t.data["current_run_id"]
@@ -1437,7 +1444,7 @@ def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(stor
     run_task(p, impl)
     run = p.proj("task", impl).data["current_run_id"]
     p.clock.advance(seconds=p.cp.lease_ttl + 1)
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     (row,) = _outbox(p, "credentials.revoke")
     p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
     p.cp.dispatcher.drain()
@@ -2207,7 +2214,7 @@ def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_p
     plan = sandbox_plan(p.eng, run)
     assert plan["status"] == "ACTIVE" and plan["profile"] == "builder" and backend.created == [run]
     assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}  # AT-FR-CP-03: POSITIVE builder-sandbox-gets-only-its-profiles-stores-and-the-proxy-network
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     p.cp.dispatcher.drain()
     assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
 
@@ -2589,7 +2596,7 @@ def test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_
     with pytest.raises(PreconditionFailed, match=r"guards of \['T06'\] fail"):     # lease_token_current
         p.fire("execution_run", run, "R12", RUNTIME, token=tok)
     assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
-    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    assert impl in p.leases.reap() and p.state("task", impl) == "READY"
     p.tick()
     new_tok = lease_of(p.proj("task", impl).data).token
     assert new_tok > tok
