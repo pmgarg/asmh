@@ -1,7 +1,7 @@
 """KVM runner: a product session in a real Firecracker microVM (asmh/verify/product_vm.py), and what it must refuse. No model.
 
 Needs /dev/kvm, $ASMH_BENCH_ARTEFACTS (tools/bench_env.py fetch) and $ASMH_PRODUCT_VM_ROOTFS (asmh/verify/images/product-vm/build.sh).
-The report ($ASMH_KVM_REPORT) holds the engine's identity and the times."""
+The report ($ASMH_PRODUCT_VM_REPORT, else $ASMH_KVM_REPORT) holds the engine's identity and the times."""
 from __future__ import annotations
 
 import json
@@ -35,7 +35,7 @@ def engine(executor):
     assert isinstance(e, PV.MicrovmEngine)
     FACTS["identity"] = e.identity()
     yield e
-    if out := os.environ.get("ASMH_KVM_REPORT"):
+    if out := os.environ.get("ASMH_PRODUCT_VM_REPORT") or os.environ.get("ASMH_KVM_REPORT"):
         Path(out).write_text(json.dumps(FACTS, indent=1, sort_keys=True))
 
 
