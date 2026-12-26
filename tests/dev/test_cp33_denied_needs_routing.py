@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from asmh.verify import capabilities as C
-from tests.dev.test_cp33_own_surface_routing import _admitted, _design
+from tests.dev.test_p2_own_surface_routing import _admitted, _design
 
 DENIED = [
     "There is no login, database, outside service, or web page.",
