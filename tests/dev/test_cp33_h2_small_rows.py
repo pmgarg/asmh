@@ -1,4 +1,5 @@
-"""Internal review of phases 0 to 2, the smaller rows on the composed plane: SW3-06 (one run that cannot start)."""
+"""Internal review of phases 0 to 2, the smaller rows on the composed plane: SW3-06 (one run that cannot start),
+SW3-10 (the verification environment changed)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -8,7 +9,10 @@ import pytest
 import tests.dev.test_integration_flow as F
 from asmh.adapters.runflow import RunLauncher
 from asmh.core.api import InMemoryStateStore, PolicyDenied, Unavailable
-from tests.dev.test_integration_flow import evidence  # noqa: F401
+from tests.dev.test_cp22d_env_currency import FakeExecutor
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_integration_flow import OWNER, evidence  # noqa: F401
+from tests.dev.test_verification_plane import _ports
 
 
 @pytest.fixture
@@ -71,3 +75,88 @@ def test_sw3_06_a_run_that_never_starts_ends_at_the_infrastructure_limit_and_an_
     monkeypatch.setattr(launcher, "requested", lambda pid: ["a", "b"])
     with pytest.raises(Unavailable):
         launcher.launch_all(p.prj)
+
+
+# ------------------------------------------------------------------ SW3-10: the verification environment changed
+@pytest.fixture
+def ep(evidence, tmp_path):  # noqa: F811
+    """A project with a build task that is VERIFYING, on the composed plane, its environment pinned."""
+    from asmh.sched.integration.plane import verification_plane
+    p = F.Platform(InMemoryStateStore(), evidence=evidence)
+    _, p.impl = F.to_implementation(p)
+    p.tick()
+    p.ex, p.lock = FakeExecutor(), tmp_path / "requirements.txt"
+    p.lock.write_text("pytest==9.1.1\n")
+    p.plane = verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path, executor=p.ex, environment_ttl_s=0,
+                                                       dependency_lockfile=p.lock))
+    p.plane.environment.verification_identity()                              # the first verification pins it
+    p.pinned = p.plane.environment.pin()["digest"]
+    return p
+
+
+def rounds(p, n=1):
+    return [a["action"] for _ in range(n) for w in p.plane.workers().values() for a in w(p.prj)]
+
+
+def env_asks(p):
+    rows = [a for a in p.listing("approval") if a.data["kind"] == "ESCALATION" and a.data["project_id"] == p.prj]
+    return sorted(rows, key=lambda a: (a.data["created_at"], a.entity_id))
+
+
+def test_sw3_10_the_owner_accepts_a_changed_verification_environment_from_the_running_project(ep):
+    p = ep
+    assert rounds(p) == [] and env_asks(p) == []
+    p.ex.ident["image_id"] = "sha256:" + "b" * 64                            # the verifier image was patched
+    assert rounds(p, 30) == ["WAITING"] * 30                                 # one question, no other wait counted
+    (ask,) = env_asks(p)
+    assert ask.state == "REQUESTED" and not p.proj("project", p.prj).data.get("on_hold")
+    p.ex.ident["image_id"] = "sha256:" + "c" * 64                            # yet another one: another question
+    assert rounds(p) == ["WAITING"] and len(env_asks(p)) == 2
+    p.grant(ask.entity_id)                                                   # the answer to the first counts only for it
+    assert rounds(p) == ["WAITING"] and p.plane.environment.pin()["digest"] == p.pinned
+    p.ex.ident["image_id"] = "sha256:" + "b" * 64
+    assert rounds(p)[0] == "ENVIRONMENT_REPINNED"
+    pin = p.plane.environment.pin()
+    assert pin["digest"] != p.pinned and pin["by"]["id"] == OWNER["id"] and ask.entity_id in pin["reason"]
+    assert p.plane.environment.problem() is None and "ENVIRONMENT_REPINNED" not in rounds(p, 2)
+
+
+def test_sw3_10_a_refused_change_waits_for_the_pinned_environment_and_the_limit_is_said(ep):
+    p = ep
+    p.ex.ident["image_id"] = "sha256:" + "b" * 64
+    rounds(p)
+    p.approvals.deny(env_asks(p)[0].entity_id, OWNER)
+    assert rounds(p, 3) == ["WAITING"] * 3 and len(env_asks(p)) == 1 and p.cp.waits.denied(p.prj)
+    p.ex.ident["image_id"] = "sha256:" + "a" * 64                            # brought back: verified again, nothing pending
+    assert "WAITING" not in rounds(p) and p.plane.environment.pin()["digest"] == p.pinned
+    assert p.cp.waits.denied(p.prj) == []
+    for i in "123":                                                          # MAX_REPINS changes, each accepted
+        p.ex.ident["image_id"] = "sha256:" + i * 64
+        rounds(p)
+        p.grant(env_asks(p)[-1].entity_id)
+        assert rounds(p)[0] == "ENVIRONMENT_REPINNED"
+    last, p.ex.ident["image_id"] = p.plane.environment.pin()["digest"], "sha256:" + "4" * 64
+    rounds(p)
+    ask = env_asks(p)[-1]
+    esc = p.proj("record:persistent_wait", ask.data["subject"]["id"]).data["escalation"]
+    assert "change request" in esc["reason"]
+    p.grant(ask.entity_id)                                                   # no decision goes past the limit
+    assert rounds(p, 3) == ["WAITING"] * 3 and p.plane.environment.pin()["digest"] == last
+
+
+def test_sw3_10_a_recovery_cut_short_by_a_crash_is_completed(ep, monkeypatch):
+    from asmh.verify import env_currency as EC
+    p = ep
+    p.ex.ident["image_id"] = "sha256:" + "b" * 64
+    rounds(p)
+    p.grant(env_asks(p)[0].entity_id)
+    done = []
+    monkeypatch.setattr(EC, "recover_environment", lambda cur, who, why, human_roles: (
+        cur.repin(who, why, human_roles=human_roles), (_ for _ in ()).throw(KeyboardInterrupt()))[0])
+    with pytest.raises(KeyboardInterrupt):                                   # the process stops right after the re-pin
+        rounds(p)
+    monkeypatch.undo()
+    real = EC.recover_environment
+    monkeypatch.setattr(EC, "recover_environment", lambda *a, **kw: done.append(1) or real(*a, **kw))
+    rounds(p, 3)
+    assert done == [1]                                                       # completed once

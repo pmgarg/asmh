@@ -284,6 +284,13 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "AUTHORITY", "SW3-05: the owner's decision of an escalated constraint's own wait, read through "
         "WaitBounds.owner_decision (an ESCALATION whose subject is the wait record and whose binds hold its digest); the "
         "wait key holds the digest of the constraint record as it was asked about"),
+    "asmh/verify/env_currency.py::step": (
+        "AUTHORITY", "SW3-10: the owner's decision of exactly this environment change (WaitBounds.owner_decision: an "
+        "ESCALATION whose binds hold the wait's digest; the key names the pinned and the live digest); repin checks the "
+        "approver's owner role again"),
+    "asmh/verify/env_currency.py::_finish": (
+        "AUTHORITY", "SW3-10: the same decision, still unused, of the change the committed pin records as made (its history "
+        "digest to its digest): the recovery a crash cut short is completed"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),
