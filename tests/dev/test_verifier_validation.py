@@ -130,8 +130,8 @@ def test_tally_counts_detection_at_the_seeded_level_and_unverifiable_known_good_
              (SuiteCandidate("s1", "SEEDED", "MUTATION", 2, lambda: None), Run((1, "PASS"), (2, "PASS"))),
              (SuiteCandidate("s2", "SEEDED", "REGRESSION_INJECTION", 1, lambda: None), Run((1, "FAIL"), (2, "PASS")))]
     per, detail = tally(cands)
-    assert per == [{"level": 1, "detected": 1, "missed": 0, "false_alarms": 0},
-                   {"level": 2, "detected": 0, "missed": 1, "false_alarms": 1}]
+    assert per == [{"level": 1, "detected": 1, "missed": 0, "false_alarms": 0, "incomplete": 0},
+                   {"level": 2, "detected": 0, "missed": 1, "false_alarms": 1, "incomplete": 0}]
 
 
 @pytest.mark.parametrize("th", [{"max_fnr_mandatory": 1.0, "max_fpr": 1.0}, {"max_fnr_mandatory": float("nan")}, {"max_fpr": "1"}, None])

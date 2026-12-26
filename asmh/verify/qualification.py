@@ -338,6 +338,10 @@ def _main(argv: list[str] | None = None) -> int:
     rows = {x["level"]: x for x in res["report"]["per_level"]}
     print(f"{res['suite']['kind']} {res['suite']['id']} {res['suite']['digest']}: {res['report']['status']} "
           + " ".join(f"L{lv} det={x['detected']} miss={x['missed']} fa={x['false_alarms']}" for lv, x in sorted(rows.items())))
+    incomplete = {c for d in res["detail"].values() for c in d["incomplete"]}
+    if incomplete:                      # counts only: a held-out suite's candidate ids stay in the owner's result file
+        print(f"INCOMPLETE: the verifier did not complete on {len(incomplete)} candidate(s) (a missing level or an ERROR): "
+              "an infrastructure failure, not a verdict; repair it and run the suite again")
     return 0 if res["report"]["status"] == "VALID" else 1
 
 
