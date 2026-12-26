@@ -356,9 +356,10 @@ class Scheduler:
     Room for a run: a phase 2 design orders one test author per criterion, all READY in the same tick. Each run needs a
     sandbox, and each of its model calls reserves its worst case on the project's budget, so more runs than the budget can
     hold calls for were leased together, refused at their first call and suspended for an exhausted budget that was nearly
-    unspent. Beside live runs a task is leased only while fewer than ``max_live`` runs are live (None: no bound) and what the
-    project has not spent covers one call of every live run and of this one (``call_reservation(task)``: the composed
-    per-call reservation port). With no run live the task is tried as before: T03's own guards decide. Holding a task is no
+    unspent. Beside live runs a task is leased only while fewer than ``max_live`` runs of its kind are live (None: no bound;
+    the stages of a project order one another, so what comes in numbers is always of one kind) and what the project has not
+    spent covers one call of every live run and of this one (``call_reservation(task)``: the composed per-call reservation
+    port). With no run live the task is tried as before: T03's own guards decide. Holding a task is no
     refusal: it stays READY for a later tick."""
 
     def __init__(self, engine: TransitionEngine, project_id: str, *, clock: Callable[[], float] | None = None,
@@ -432,20 +433,18 @@ class Scheduler:
                     t = u.projections.get("task", t.entity_id)
                 if t.state != "READY":
                     continue
-            if not self._room_for(t):
-                continue
             lease = self._cmd(t, "T03", f"T03:{t.entity_id}:{t.version}")
             failed = self.engine.check(lease)
-            if not failed:
+            if not failed and self._room_for(t):
                 self._fire(lease, moved)
                 if t.entity_id in moved["T03"]:
                     self._port(self.on_leased, t.entity_id)
-            else:
+            elif failed:
                 self._log_runtime_rejection(t, failed)
         return moved
 
     def _room_for(self, t) -> bool:
-        """Whether a run of this READY task has room beside the live ones (class docstring)."""
+        """Whether a run of this leasable task has room beside the live ones (class docstring)."""
         with self.engine.store.read() as u:
             live = [x for x in u.projections.list("task")
                     if x.data.get("project_id") == self.project_id and x.state in WRITER_STATES]
@@ -453,7 +452,7 @@ class Scheduler:
             acc = budget_account(ReadView(u), "project", self.project_id)       # None before the first reservation
         if not live:
             return True
-        if self.max_live is not None and len(live) >= self.max_live:
+        if self.max_live is not None and sum(x.data.get("kind") == t.data.get("kind") for x in live) >= self.max_live:
             return False
         budget = acc["limits"] if acc is not None else thaw(project.data.get("budget") or {})
         if self.call_reservation is None or not budget:
