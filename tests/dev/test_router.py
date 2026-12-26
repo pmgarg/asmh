@@ -71,7 +71,7 @@ def test_judge_prefers_a_different_family_from_the_builder_and_records_it():
 
 
 def _report(models, *, trials=5, status="COMPLETE"):
-    r = {"status": status, "trials_per_task": trials, "configurations": [{"model": m} for m in models]}
+    r = {"status": status, "grading": "SEPARATE_PROCESS/1", "trials_per_task": trials, "configurations": [{"model": m} for m in models]}
     r["report_digest"] = record_digest(r)
     return r
 
