@@ -11,7 +11,7 @@ import dataclasses
 import pytest
 
 from asmh.core.interfaces import PolicyDenied, new_id
-from asmh.thread.product_package import ProtectedSet, Sources, check, generate
+from asmh.thread.product_package import ProtectedSet, Sources, check, generate, own_files
 
 REQ, REQ_SECRET, PRJ, CON = new_id("req"), new_id("req"), new_id("prj"), new_id("con")
 HELD = "SEALED-2-task-17"
@@ -87,3 +87,19 @@ def test_protected_items_never_exported():
         generate(marker, PROT)
     files["engineering/domain-knowledge.md"] += f"\n{HELD}\n"
     assert check(files, sample(), PROT)["leaks"]
+
+
+def test_a_readme_without_the_generated_header_is_the_products_own():
+    """P2C-07: a brownfield README, or one a builder wrote, was a hand edit of the package: one escalation to the owner per version of it."""
+    files = generate(sample(), PROT)
+    own = "# simdjson\nParsing gigabytes of JSON per second\n"
+    r = check({**files, "README.md": own}, sample(), PROT)
+    assert r == {"stale": [], "hand_edited": [], "missing": [], "extra": [], "proposals": [], "leaks": []} and own_files({"README.md": own}) == {"README.md"}
+    assert check({"README.md": own, "src/a.cpp": "int x;"}, sample(), PROT)["proposals"] == []
+    # an edit of the generated one still is one, also when it breaks the header, and so is any other package file without a header
+    for path, text in (("README.md", files["README.md"] + "\nmore\n"), ("README.md", files["README.md"].replace("{", "", 1)),
+                       ("AGENTS.md", "# mine\n"), ("engineering/build-and-test.md", "# mine\n")):
+        assert check({**files, path: text}, sample(), PROT)["hand_edited"] == [path], (path, text[:40])
+    # what the product put on the package branch itself is compared without the exception, so nothing there is lost unseen
+    assert check({**files, "README.md": own}, sample(), PROT, own=())["hand_edited"] == ["README.md"]
+    assert check({**files, "README.md": f"{HELD}\n"}, sample(), PROT)["leaks"]

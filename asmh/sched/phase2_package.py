@@ -107,7 +107,8 @@ class PackageControl:
         head = host.head(BRANCH)
         disk = self.cp.phase2.files(host, base["tree"])
         try:
-            files = product_package.generate(src, prot)
+            own = product_package.own_files(disk)                      # the product's own README stays in the package branch too
+            files = {p: t for p, t in product_package.generate(src, prot).items() if p not in own}
             state = product_package.check({p: t for p, t in disk.items()}, src, prot)
         except PolicyDenied as e:                                   # protected material in an authoritative entity
             self.cp.waits.escalate(project_id, "product-package", str(e)[:300], hold=False)
@@ -117,7 +118,7 @@ class PackageControl:
         recorded = prior.data.get("commit") if prior is not None else None
         if head is not None and head != recorded:                       # somebody else committed to the package branch
             theirs = self._read(host, head)
-            for x in product_package.check(theirs, src, prot)["proposals"]:
+            for x in product_package.check(theirs, src, prot, own=())["proposals"]:       # an own README as on the base is no difference below
                 if disk.get(x["path"]) != theirs[x["path"]]:
                     out += self._propose(project_id, head, x, theirs[x["path"]])
         digest = record_digest({"files": {p: bytes_digest(t.encode()) for p, t in files.items()}, "base": base["commit"]})

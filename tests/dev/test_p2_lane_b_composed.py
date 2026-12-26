@@ -534,3 +534,14 @@ def test_a_constraint_contradicting_an_accepted_mandatory_one_escalates_and_bind
     assert len(asks) == 1 and asks[0]["required_role"] == "owner", asks
     f.maintain()
     assert len([a for a in f.p.listing("approval") if a.data["kind"] == "ESCALATION"]) == 1       # asked once
+
+
+@needs_grader
+def test_the_products_own_readme_is_no_edit_of_the_package_and_stays_on_its_branch(flow):
+    """P2C-07: the builder's README.md was one escalation to the owner per version, and the package branch replaced it."""
+    f = flow(extra={"README.md": "# calc\n\nThe product's own words.\n"})
+    f.verify()
+    f.merge()
+    acts = f.worker("phase2")
+    assert not [a for a in acts if a["action"] == "PACKAGE_HAND_EDIT"] and not f.rows("package_change_proposal")
+    assert "own words" in git(f.host.repo, "show", f"{BRANCH}:README.md") and "asmh-generated" in git(f.host.repo, "show", f"{BRANCH}:AGENTS.md")
