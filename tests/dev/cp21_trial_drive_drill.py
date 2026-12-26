@@ -322,7 +322,8 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
     keep = ("outcome", "errors", "exception", "trial_status", "resumable", "charged_usd", "charged_upper_usd",
             "charged_usd_cumulative", "generation", "reservation_id", "continuation", "resumed_from",
             "carry_reconciled", "budget_usd", "trial_budget_usd", "budget_account_usd", "model_calls",
-            "plane_report_error", "store_spend", "resume_blocked", "run_archive", "log_anchor", "tasks", "data_protection")
+            "plane_report_error", "store_spend", "resume_blocked", "run_archive", "log_anchor", "tasks",
+            "data_protection", "data_admission")
     out = {"report": {k: report.get(k) for k in keep}, "error": err,
            "requirement_review": report.get("requirement_review"), "final_state": report.get("final_state"),
            "source_review": report.get("source_review"), "approval_review": report.get("approval_review"),

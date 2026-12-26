@@ -67,10 +67,10 @@ def observed(f):
 
 def verifies(f):
     """{obligation: the validation of its evidence's `verifies` link}. The plane's first design left a second obligation
-    (TO-AC1-1-APPROVE) whose passing test states no behaviour: its link must stay unvalidated throughout."""
+    (TO-AC1-1-APPROVE): the design in force does not have it, so nothing is verified for it."""
     ob = {r["id"]: r.get("obligation_id") for r in f.evidence.store(f.p.prj).all_evidence()}
     out = {ob[x["from"]["id"]]: x["validation"] for x in f.rows("trace_link") if x["edge"] == "verifies"}
-    assert out.pop("TO-AC1-1-APPROVE")["status"] == "PROPOSED"
+    assert "TO-AC1-1-APPROVE" not in out
     return out
 
 

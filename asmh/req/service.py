@@ -333,6 +333,7 @@ class RequirementsService:
             recorded = records.project_blocking_open(ReadView(u), p.data["project_id"])
         if recorded:
             errs.append(f"BLOCKING ambiguity open in the project's recorded elicitation report: {recorded}")
+        errs += self.spec_held(p.data["project_id"])                     # SW3-05
         if errs:
             raise ValidationError("; ".join(errs))
         own = self.current_review(req_id, elicitation_report=elicitation_report)
@@ -540,7 +541,8 @@ class RequirementsService:
         revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in reopened)
         if revoked:
             raise ReviewRevoked(f"the owner revoked the REVIEW approval {revoked[-1]} of requirement review {rid}: "
-                                "not asked again until the owner re-opens it (reopen_quality_review) or the set "
+                                "not asked again until the owner re-opens it (signed owner operation "
+                                f"REQUIREMENT_REVIEW_CONTROL reopen: review={rid}, approval={revoked[-1]}) or the set "
                                 "is revised")
         if d.get("status") == "DECIDED":
             # Fcold-03: the decision is kept (the record is never decided twice), but its REVIEW approval lapsed
@@ -577,10 +579,13 @@ class RequirementsService:
                                      binds_digest=RV.review_binding(d), requested_by=ACTOR["id"], authors=authors)
         return rid, apr
 
-    def reopen_quality_review(self, project_id: str, *, by: Mapping[str, str]) -> tuple[str, str]:
+    def reopen_quality_review(self, project_id: str, *, by: Mapping[str, str],
+                              revoked: tuple[str, str] | None = None) -> tuple[str, str]:
         """P2-RV-03: the human OWNER re-opens the current set's requirement review whose REVIEW grant they revoked: a
         NEW ask (a new approval id) that only a NEW decision answers (a kept signature answers the ask it was signed
-        for, never this one). Returns (review id, the new ask)."""
+        for, never this one). `revoked`: the (review, revoked approval) the owner named in their signed operation
+        (asmh.sched.owner_operations): another current one is refused, and a repeat after a crash only completes the ask.
+        Returns (review id, the new ask)."""
         from asmh.req import review as RV
         who = self._authenticated_human(by, frozenset({"owner"}), "re-opening a revoked requirement review")
         entries, m, digest, _ = self._review_state(project_id)
@@ -590,17 +595,22 @@ class RequirementsService:
         if p is None:
             raise ValidationError(f"no requirement review of the current set of {project_id}")
         asks = self._review_approvals(rid)
-        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
-            raise ValidationError(f"requirement review {rid} has a live ask: nothing to re-open")
         d = thaw(p.data)
         done = {x.get("revoked") for x in d.get("reopened") or ()}
-        revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in done)
-        if not revoked:
+        if revoked is not None:
+            if revoked[0] != rid or revoked[1] not in {a.entity_id for a in asks if a.state == "REVOKED"}:
+                raise ValidationError(f"{revoked[1]} is not a revoked grant of the current requirement review {rid}")
+            if revoked[1] in done:
+                return self.open_quality_review(project_id)
+        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
+            raise ValidationError(f"requirement review {rid} has a live ask: nothing to re-open")
+        open_ = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in done)
+        if not open_:
             raise ValidationError(f"requirement review {rid} has no revoked ask to re-open")
         self.engine.put_record(RV.QUALITY_RECORD, rid, {
             **{k: x for k, x in d.items() if k != "project_id"},
-            "reopened": [*(d.get("reopened") or ()), *({"revoked": r, "by": who, "at": self.now()} for r in revoked)]},
-            project_id=project_id, actor=ACTOR, idempotency_key=f"requirement-review-reopen:{rid}:{revoked[-1]}",
+            "reopened": [*(d.get("reopened") or ()), *({"revoked": r, "by": who, "at": self.now()} for r in open_)]},
+            project_id=project_id, actor=ACTOR, idempotency_key=f"requirement-review-reopen:{rid}:{open_[-1]}",
             expected_version=p.version)
         return self.open_quality_review(project_id)
 
@@ -633,7 +643,8 @@ class RequirementsService:
             return [{"kind": "REQUIREMENT_REVIEW_REVOKED", "project_id": project_id, "review_id": rid,
                      "approval": revoked[-1],
                      "action": "the owner revoked the review's grant: the owner re-opens it "
-                               "(RequirementsService.reopen_quality_review) or the set is revised"}]
+                               f"(tools/reviewer_cli.py owner-operation, REQUIREMENT_REVIEW_CONTROL reopen, targets "
+                               f"review={rid}, approval={revoked[-1]}, reason) or the set is revised"}]
         return []
 
     def ensure_quality_review(self, project_id: str) -> list[str]:
@@ -1459,6 +1470,71 @@ class RequirementsService:
         return self.engine.put_record(RC.REFUSED_RECORD, record_id, data, project_id=p.data["project_id"],
                                       actor=ACTOR, idempotency_key=f"refused-constraint:{record_id}:{p.version}:"
                                                                    "ESCALATED", expected_version=p.version).version
+
+    def spec_held(self, project_id: str) -> list[str]:
+        """SW3-05: why no requirement of the project is submitted (Q01) now: a constraint the request states and the
+        verifier refused waits for its rewrite or for the owner. Empty when nothing waits."""
+        from asmh.core.api import ReadView
+        from asmh.req import constraints as RC
+        with self.engine.store.read() as u:
+            return RC.unsettled(ReadView(u), project_id)
+
+    def settle_escalated_constraints(self, project_id: str) -> list[str]:
+        """Internal review SW3-05 (CR-0024: "the constraint then goes to the owner"): maintenance. Each ESCALATED constraint
+        is ONE ask-only bounded wait of the owner (asked again when it lapses), and the owner's decision is used once:
+        GRANT = the owner drops the constraint, DENY = one more rewrite (A's DesignStageController opens the ELICITATION
+        rework). Trusts: the wait's own escalation, whose key and digest bind this record's content (WaitBounds)."""
+        from asmh.core.api import ReadView
+        from asmh.req import constraints as RC
+        if self.waits is None:
+            return []
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            rows = [(p.entity_id, p.version, thaw(p.data)) for p in view.projections(f"record:{RC.REFUSED_RECORD}")
+                    if p.data.get("project_id") == project_id]
+        for cid, version, d in sorted(rows):
+            for past in d.get("decisions") or ():               # used; also after a crash between the two writes
+                self.waits.dispose(project_id, past["wait"], approval=past["approval"])
+            if d.get("status") != "ESCALATED":
+                continue
+            key = RC.escalation_key(cid, d)
+            dec = self.waits.owner_decision(project_id, key)
+            if dec is None:
+                why = str((d.get("escalation") or {}).get("reason") or "")
+                r = self.waits.escalate(
+                    project_id, key, f"the request's constraint \"{str(d.get('statement'))[:300]}\" cannot be verified as "
+                    f"rewritten ({why}). GRANT: drop this constraint from the product. DENY: keep it, the requirements "
+                    "agent gets one more rewrite. No requirement is submitted before the decision",
+                    details={"constraint": cid, "statement": d.get("statement"), "attempts": (d.get("attempts") or [])[-3:],
+                             "escalation": d.get("escalation")}, hold=False)
+                if r["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
+                    out.append(f"refused constraint {cid}: the owner is asked ({r['escalation']})")
+                continue
+            state, approval, by = dec
+            data = RC.decided(d, drop=state == "GRANTED", approval=approval, by=by, key=key, at=self.now())
+            try:
+                self.engine.put_record(RC.REFUSED_RECORD, cid, data, project_id=project_id, actor=ACTOR,
+                                       idempotency_key=f"refused-constraint:{cid}:decision:{approval}",
+                                       expected_version=version)
+            except Conflict:
+                continue
+            self.waits.dispose(project_id, key, approval=approval)
+            out.append(f"refused constraint {cid}: {data['decisions'][-1]['outcome']} by the owner")
+        return out
+
+    def constraint_needs(self, project_id: str) -> list[dict]:
+        """SW3-05: a constraint sent back for a rewrite after the project left REQUIREMENTS: no agent writes requirements
+        any more, so it is a person's item, never silent."""
+        from asmh.core.api import ReadView
+        from asmh.req import constraints as RC
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            prj, back = view.projection("project", project_id), RC.sent_back(view, project_id)
+        if prj is None or back is None or prj.state in ("DISCOVERY", "REQUIREMENTS"):
+            return []
+        return [{"kind": "REFUSED_CONSTRAINT", "constraint": c, "statement": f["statement"],
+                 "action": "the owner changes the requirement that must carry this constraint"} for c, f in back[1].items()]
 
     def attach_review(self, project_id: str, *, report: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
         """FR-RQ-07 automated specification review (S1.7.1): run the deterministic review over the project's DRAFT

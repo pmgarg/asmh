@@ -173,13 +173,17 @@ def _temporal(obs, spec):
     return ("PASS", "") if tb - ta <= mx else ("FAIL", f"{b!r} after {tb - ta} ms > {mx} ms")
 
 
+def _said(o) -> tuple:
+    """(status, HTTP code or 0) of what one action got back."""
+    a = o.get("observation") if isinstance(o.get("observation"), dict) else {}
+    r = a.get("response") if isinstance(a.get("response"), dict) else a
+    return a.get("status"), r["code"] if isinstance(r.get("code"), int) else 0
+
+
 def _performance(obs, spec):
     """VER-05: how fast the product answers, not how fast it fails: one action it did not answer, or answered with a server
     error, is a FAIL; an unmeasured request, or answers that are all refusals, is no measurement. Nothing is dropped."""
-    def said(o):
-        a = o.get("observation") if isinstance(o.get("observation"), dict) else {}
-        r = a.get("response") if isinstance(a.get("response"), dict) else a
-        return a.get("status"), r["code"] if isinstance(r.get("code"), int) else 0
+    said = _said
     failed = [(i, s or c) for i, (s, c) in enumerate(map(said, obs)) if s in ("DOWN", "FAIL", "TIMEOUT") or c >= 500]
     if failed:
         return "FAIL", f"{len(failed)} of {len(obs)} actions not answered or answered with a server error: {failed[:3]}"
@@ -254,6 +258,40 @@ def evaluate(oracle, observations) -> tuple[str, str]:
         return "UNVERIFIABLE", str(e)
     except (TypeError, ValueError, KeyError, AttributeError, IndexError, OverflowError) as e:
         return "UNVERIFIABLE", f"oracle could not be evaluated: {type(e).__name__}"
+
+
+# the oracles that read several answers as one sequence: what an answer does not show would silently shorten it
+SEQUENCE_FIELD = {"STATE_MACHINE": "state", "PROTOCOL": "message", "TEMPORAL": "event", "PROPERTY": None}
+
+
+def decide(oracle, observations) -> tuple[str, str]:
+    """SW4-01: :func:`evaluate` of a check or journey, where no observation is dropped. For an oracle over a sequence, an action
+    the product did not answer, or answered with a server error, is a FAIL (unless the state machine names that very code). A state
+    machine or protocol reads every action but a restart: one that does not show the field makes it UNVERIFIABLE. An oracle whose
+    actions do not all show it lists those that do in ``observations``; the others must still be answered."""
+    kind = oracle.get("type") if isinstance(oracle, dict) else None
+    if kind not in SEQUENCE_FIELD:
+        return evaluate(oracle, observations)
+    field = oracle.get("field", SEQUENCE_FIELD[kind])
+    named = [oracle.get("initial"), *(s for t in oracle.get("transitions") or [] if isinstance(t, (list, tuple)) for s in t)] \
+        if field == "code" and kind != "PROPERTY" else []
+    failed = [(i, s if s in ("DOWN", "TIMEOUT") else c or s) for i, (s, c) in enumerate(map(_said, observations))
+              if s in ("DOWN", "TIMEOUT") or observations[i]["observation"].get("crash") or (c >= 500 and c not in named)
+              or (s == "FAIL" and not c)]
+    if failed:
+        return "FAIL", f"{len(failed)} of {len(observations)} actions not answered or answered with a server error: {failed[:3]}"
+    if kind in ("STATE_MACHINE", "PROTOCOL"):
+        listed = oracle.get("observations")
+        if listed is None:
+            listed = [i for i, o in enumerate(observations) if (o.get("action") or {}).get("op") != "restart"]
+        elif not isinstance(listed, list) or not listed or any(type(i) is not int or not 0 <= i < len(observations) for i in listed) \
+                or listed != sorted(set(listed)):
+            return "UNVERIFIABLE", "observations must list the indexes of the actions that show the state, in order"
+        blind = [i for i in listed if observations[i]["observation"].get(field) is None]
+        if blind:
+            return "UNVERIFIABLE", f"action(s) {blind[:5]} show no {field!r}: list the ones that do in the oracle's observations"
+        observations = [observations[i] for i in listed]
+    return evaluate(oracle, observations)
 
 
 def limit_errors(limits, where: str) -> list[str]:
@@ -404,7 +442,7 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
             v, why = judged_verdict(c["oracle"], res)
             awaiting = awaiting_review_of(res) if v == "UNVERIFIABLE" else None
         else:
-            v, why = evaluate(c.get("oracle"), observations)
+            v, why = decide(c.get("oracle"), observations)
             ended = next((o for o in (x["observation"] for x in observations) if o.get("timed_out") is True or o.get("crash") is True), None)
             if v == "UNVERIFIABLE" and ended is not None:            # the product, not the adapter, left the oracle nothing to read
                 cls = "TIME_LIMIT" if ended.get("timed_out") is True else "RUNTIME_ERROR"
@@ -418,7 +456,7 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
                 v, why = "UNVERIFIABLE", rwhy
         wv = None
         if c.get("corroboration_oracle") is not None and wb:
-            wv, wwhy = evaluate(c["corroboration_oracle"], wb)
+            wv, wwhy = decide(c["corroboration_oracle"], wb)
             if v == "PASS" and wv == "FAIL":
                 v, why = "FAIL", f"white-box inspection contradicts the observed behaviour: {wwhy}"
         out.append({"id": c.get("id"), "criteria": list(c.get("criteria") or []), "mandatory": c.get("mandatory", True),

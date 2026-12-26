@@ -487,7 +487,7 @@ class ApiApp:
     def h_post_v1_projects_projectid_approvals_id_deny(self, req: Request) -> Response:
         svc = self._need("approvals")
         self._get("approval", req.params["id"], req.project_id)
-        svc.deny(req.params["id"], req.actor)
+        svc.deny(req.params["id"], req.actor, notes=req.body["reason"])
         return Response(202, svc.record(req.params["id"]))
 
     def h_post_v1_projects_projectid_verification_jobs_id_human_decision(self, req: Request) -> Response:
@@ -550,7 +550,9 @@ class ApiApp:
         return Response(202, out)
 
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
-        return Response(202, self._need("intents")(req.params["id"], dict(req.body), req.actor))
+        resolve = self._need("intents")                          # unwired: 503 (fail closed)
+        self._get("side_effect_intent", req.params["id"], req.project_id)       # an intent of THIS project (404 otherwise)
+        return Response(202, resolve(req.params["id"], dict(req.body), req.actor))
 
     # ------------------------------------------------------------------ evidence, artifacts, trace, events
     def h_get_v1_projects_projectid_evidence_id(self, req: Request) -> Response:

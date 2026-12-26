@@ -386,7 +386,7 @@ def test_what_a_guest_left_on_its_drive_is_read_with_a_bound(tmp_path):
     assert MV.guest_log(job).endswith("last words")
     t0 = time.monotonic()
     assert MV.debugfs_cat(job, "/.asmh/out/io/junit.xml") is None
-    assert "larger than the 64 MB" in MV.collect_build(job, tmp_path / "got", tmp_path / "scratch")
+    assert "larger than the 64 MB" in MV.collect_build(job, tmp_path / "got", tmp_path / "scratch") and not list((tmp_path / "got").iterdir())
     assert time.monotonic() - t0 < 60
 
 

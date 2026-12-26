@@ -22,7 +22,8 @@ controller (always, in an evaluation trial) works in its OWN checkout of the pro
 ControlPlane.increment_workspace; the evidence re-verified at use; baseline 0 is the owner-accepted intake, CR-0010;
 no baseline: the start is refused, never a shared or fresh checkout). Every other run of a project shares one git
 repository under `<root>/projects/<project id>` (an empty initial commit, or a clone of `repo_of(project)`): planner
-runs mount it read-only (K5: pre-spec kinds are ro), and the builders of a project WITHOUT an integration controller (a
+runs mount it read-only (K5: pre-spec kinds are ro) until something is merged, then their own read-only checkout of the
+latest verified baseline (CORE2-02, ControlPlane.baseline_view), and the builders of a project WITHOUT an integration controller (a
 development trial with no merges, so no verified baseline) read-write, as B's role matrix says. CR-0014: a profile with no
 workspace mount (research; a VERIFICATION_JOB's assurance profile, e.g. test_author) works in its own read-only input
 store (K1 workspace.ref = the store name), and the adapter enforces it. The run's profile comes from committed state:
@@ -170,7 +171,7 @@ class PiTrial:
         self._manifests: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._checkout_lock = threading.RLock()         # one task checkout at a time (checkpoint 29)
-        self._increment_ports: dict[str, Any] = {}       # project id -> IncrementWorkspaces
+        self._increment_ports: dict[tuple[str, bool], Any] = {}       # (project id, view) -> IncrementWorkspaces
         self._opened: set[str] = set()                   # increment work trees made writable for the run's user
         self.cp: Any = None
         self.experiments: ExperimentWorkspaces | None = None
@@ -585,9 +586,11 @@ class PiTrial:
         integrates = getattr(self.cp, "integrates", None)
         return bool(callable(integrates) and integrates(project_id))
 
-    def _increments(self, project_id: str) -> Any:
-        """The project's IncrementWorkspaces (C's RequestBuilder workspace port over A's increment_workspace)."""
-        inc = self._increment_ports.get(project_id)
+    def _increments(self, project_id: str, view: bool = False) -> Any:
+        """The project's IncrementWorkspaces (C's RequestBuilder workspace port over A's increment_workspace, or, for a
+        task that only reads the product, over its baseline_view)."""
+        key = (project_id, view)
+        inc = self._increment_ports.get(key)
         if inc is not None:
             return inc
         repo = self._repo_of(project_id) if self._repo_of is not None else None
@@ -595,9 +598,19 @@ class PiTrial:
         if repo is None or not callable(make):
             raise PolicyDenied(f"project {project_id}: no project repository or no increment workspace port composed: "
                                "a build task gets no checkout of the verified baseline (fail closed)")
-        inc = make(repo=repo, root=self.root)
-        self._increment_ports[project_id] = inc
+        inc = make(repo=repo, root=self.root, **({"view": True} if view else {}))
+        self._increment_ports[key] = inc
         return inc
+
+    def _reads_baseline(self, task: Mapping[str, Any], shared: Mapping[str, str]) -> bool:
+        """CORE2-02: whether a task that builds nothing reads the product from its own checkout of the latest verified
+        baseline: its profile mounts the workspace read-only and something was merged (or its checkout is recorded). The
+        shared clone is made at the project's first run and never moves: a planner of a repair or of a change read an
+        empty tree there."""
+        if shared["mode"] != "ro" or shared["ref"] != f"projects/{task['project_id']}" or self._repo_of is None:
+            return False
+        merged = getattr(self.cp, "merged_baseline", None)
+        return callable(merged) and (self._increment_record(task.get("id")) is not None or merged(task["project_id"]))
 
     def _increment_record(self, task_id: Any) -> Mapping[str, Any] | None:
         from asmh.adapters.workspaces import increment_record
@@ -614,18 +627,22 @@ class PiTrial:
         tree; reused only while it descends from the recorded commit). Before the first verified merge, baseline 0 is
         recorded by the integration controller from the owner's GRANTED, current DISCOVERY approval
         (ControlPlane.intake_baseline_due, CR-0010 item 2). No current baseline, a forged record, a planted path:
-        refused, never the shared project tree. Every other task: the project workspace (_project_workspace)."""
-        if task.get("kind") not in BUILD_KINDS:
-            return self._project_workspace(task)
+        refused, never the shared project tree. Every other task: the project workspace (_project_workspace), or, once
+        something was merged, its own read-only checkout of the latest verified baseline (_reads_baseline)."""
         pid, tid = task["project_id"], task.get("id")
-        if not self.verified_starts(pid) and self._increment_record(tid) is None:
+        view = task.get("kind") not in BUILD_KINDS
+        if view:
+            shared = self._project_workspace(task)
+            if not self._reads_baseline(task, shared):
+                return shared
+        elif not self.verified_starts(pid) and self._increment_record(tid) is None:
             # a development project that never integrated (no controller composed and none of its merge requests or
             # verified baselines in the log: ControlPlane.integrates): no verified baseline exists. Checkpoint 30: an
             # integrated project never comes here, also on a plane started again before its controller is composed
             return self._project_workspace(task)
         with self._checkout_lock:
-            inc = self._increments(pid)
-            if self._increment_record(tid) is None:
+            inc = self._increments(pid, view)
+            if not view and self._increment_record(tid) is None:
                 due = getattr(self.cp, "intake_baseline_due", None)
                 if callable(due):
                     due(pid)

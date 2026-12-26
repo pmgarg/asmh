@@ -210,6 +210,8 @@ class LeaseManager:
             if lease.lease_id is None or lease.expires is None or now < lease.expires:
                 continue
             run = runs.get(t.entity_id)
+            if run is not None and run.state == "REQUESTED":
+                run = self._open_for_expiry(t, run, lease)          # SW3-06
             if run is None or "R14" not in self.engine.k2.machine("execution_run").transitions or \
                     run.state not in self.engine.k2.transition("R14").from_states:
                 continue
@@ -227,6 +229,19 @@ class LeaseManager:
                                            guard_inputs={"failure_class": "INFRA_LIMIT"} if over else None))
             expired.append(t.entity_id)
         return expired
+
+    def _open_for_expiry(self, task: Any, run: Any, lease: Any) -> Any:
+        """SW3-06: a run that never started (REQUESTED: nobody could launch it) and whose lease is over ends like any other,
+        so its task gets a new lease and a new run. K2 lets a run expire from NEGOTIATING on, so R01 is recorded first; the
+        R14 that follows at once ends the run, and the negotiation effect of R01 then finds an ended run and is
+        dropped. A crash between the two leaves NEGOTIATING, which the next reap expires. Idempotent with the launcher's R01
+        (same key)."""
+        if "R01" not in self.engine.k2.machine("execution_run").transitions:
+            return run
+        self.engine.transition(Command("execution_run", run.entity_id, "R01", run.version, REAPER, f"R01:{lease.token}",
+                                       task.data.get("project_id"), fencing_token=lease.token))
+        with self.engine.store.read() as u:
+            return u.projections.get("execution_run", run.entity_id)
 
     def _record_infra_limit(self, task: Any, run_id: str, lease: Any) -> None:
         """Checkpoint 22 full review Fe2e-03 (LLD C03.3: above the infra limit the task fails "with class

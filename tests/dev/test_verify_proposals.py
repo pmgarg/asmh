@@ -87,6 +87,16 @@ def test_protected_test_submit_refusals(case):
     assert not [r for r in p.store.access_log() if r.action == "admit" and r.allowed] or case == "sr15"
 
 
+def test_a_test_filed_under_another_criterion_than_the_ordered_one_is_refused_and_named():
+    """V-PB-02 (E2E-04): accepted, it left the ordered criterion without a test, and the run stalled."""
+    p = Ports()
+    ordered = {**TA_TASK, "test_order": {"obligation_id": "TO-SUBMIT", "criteria": [PS.CRIT2]}}
+    with pytest.raises(PolicyDenied, match=f"ordered for {PS.CRIT2}, and the test is filed under {PS.CRIT}: set test.criterion"):
+        submit(p, task=ordered)
+    assert submit(p, test=PS.ptest(criterion=PS.CRIT2), task=ordered)["entity"] == "protected_test"
+    assert submit(Ports(), task={**TA_TASK, "test_order": {"criteria": [PS.CRIT, PS.CRIT2]}})["entity"] == "protected_test"
+
+
 def test_a_kind_with_a_missing_port_has_no_committer():
     assert set(proposal_committers()) == set()
     p = Ports()

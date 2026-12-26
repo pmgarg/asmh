@@ -425,10 +425,12 @@ def _candidates(S, depth=0):
     base = {}
     for k in S.get("required", []):
         base[k] = next((v for v in _candidates(props.get(k, {}), depth + 1) if _valid(props.get(k, {}), v)), None)
+    if (whole := len(_canon(base))) > MAX_CANDIDATE: return
     yield dict(base)
     keys = list(props) + ["zz_extra"]
     for k in keys:
         for v in islice(_candidates(props.get(k, {}), depth + 1), 60):
+            if whole + len(_canon(v)) > MAX_CANDIDATE: continue
             _spend(len(base) + 1)
             yield dict(base, **{k: v})
 

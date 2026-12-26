@@ -239,7 +239,7 @@ def test_the_merge_check_refuses_what_is_found_and_what_cannot_be_read(repo, mon
                               policy_allows=lambda a, b: True, policy_version=lambda: "1", host_of=lambda pid: host,
                               outside_code_of=port).undeclared_dependencies("tsk_1")
     repo.git("branch", "-f", "side", base)
-    host = SimpleNamespace(**{n: getattr(repo.host, n) for n in ("changed_paths", "merge_base", "entries", "blobs")}, head=lambda b: base)
+    host = SimpleNamespace(**{n: getattr(repo.host, n) for n in ("changed_paths", "merge_base", "entries", "blobs", "file_reader")}, head=lambda b: base)
     assert "evil.example" in str(undeclared(host)) and undeclared(host, None) == []
 
     def unreadable(oids):

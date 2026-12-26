@@ -79,3 +79,46 @@ def test_a_sitemap_still_adds_operations_to_verify():
     assert v["verdict"] == "FAIL" and any("list_again" in r or "VIEW_MISMATCH" in r or "NOT_PERSISTED" in r for r in v["reasons"]), v
     obs, v = run(API, broken=False)
     assert v["verdict"] == "PASS" and obs["exploration"]["findings"] == []
+
+
+# ------------------------------------------------------------- V-PA-01: the remark about the sitemap excuses nothing
+def test_a_failure_takes_the_place_of_a_remark_and_is_never_hidden_by_one():
+    ex = J.Explorer(lambda a: {}, {})
+    ex._find("INTERFACE_MISMATCH", "create_note", [], "a remark", mandatory=False)
+    ex._find("INTERFACE_MISMATCH", "create_note", [], "the form is refused")
+    ex._find("INTERFACE_MISMATCH", "create_note", [], "another remark", mandatory=False)
+    assert [(f["mandatory"], f["detail"]) for f in ex.findings] == [(True, "the form is refused")]
+
+
+@pytest.mark.parametrize("sitemap", [API, *REDEFINED])
+def test_an_exploration_cut_short_is_no_pass_whatever_the_sitemap_says(sitemap):
+    """The sitemap adds more operations than the exploration may call; the rest of the product was never looked at."""
+    pad = [{"name": f"aa{i:05d}", "kind": "calculate", "required": []} for i in range(J.EXPLORE_MAX_ACTIONS)]
+
+    class Padded(Notes):
+        def act(self, a):
+            return {"code": 200} if str(a.get("name")).startswith("aa") else super().act(a)
+    obs = J.validate(MANIFEST, Padded([*sitemap, *pad], False).act)
+    v = J.derive_product_verdict(obs, MANIFEST)
+    assert obs["exploration"]["incomplete"] and v["verdict"] == "UNVERIFIABLE" and any(r.startswith("exploration") for r in v["reasons"]), v
+
+
+def test_a_page_control_that_is_refused_fails_although_the_sitemap_names_its_operation_wrongly():
+    """The form has the operation's own name and sends a wrong field."""
+    m = {**MANIFEST, "interfaces": {"api": API, "pages": {"notes": [{"id": "create_note", "api": "create_note"}]}}}
+
+    class Page(Notes):
+        def act(self, a):
+            if a["op"] == "sitemap":
+                return {"api": copy.deepcopy(self.sitemap), "pages": ["notes"]}
+            if a["op"] == "page":
+                return {"status": "PASS", "controls": [{"id": "create_note", "op": "create_note", "fields": ["who"]}]}
+            if a["op"] == "click":
+                return {"network": True, "response": {"code": 400}}
+            return super().act(a)
+    seen = {}
+    for name, sm in (("honest", API), ("slip", REDEFINED[2])):
+        obs = J.validate(m, Page(sm, False).act)
+        seen[name] = J.derive_product_verdict(obs, m)["verdict"], sorted(
+            (f["class"], f["where"]) for f in obs["exploration"]["findings"] if f["mandatory"])
+    assert seen["honest"] == seen["slip"] and seen["slip"][0] == "FAIL", seen

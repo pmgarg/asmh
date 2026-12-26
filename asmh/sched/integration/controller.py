@@ -159,6 +159,7 @@ REASON_KINDS: Mapping[str, str] = {
     "CONSTRAINT_TREE_UNREADABLE": PLAN,      # a rule covers what the merge tree only points at (a dangling link, a submodule)
     "PV_SESSION_FAILED": PLAN,
     "PV_NOT_PASS": WAIT, "PV_NO_SESSION": WAIT, "PV_NO_MANIFEST": WAIT, "PV_MANIFEST_NOT_CURRENT": WAIT,
+    "PV_SIGNERS_UNAVAILABLE": WAIT,          # EV2-01: the protected QA signer register cannot be read now
     "PV_ENVIRONMENT_UNAVAILABLE": WAIT,      # checkpoint 23 Fverify-04: an image of the PV environment cannot be inspected
     "PV_NO_TREE": WAIT,
     "QUALITY_TARGET_MISSED": PLAN,

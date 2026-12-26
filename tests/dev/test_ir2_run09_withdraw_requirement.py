@@ -10,6 +10,7 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ReadView, ValidationError, thaw
 from asmh.req.api import review_decision_body, sign_review_decision
+from tests.dev import test_integration_flow as IF
 from tests.dev.test_cp23_fix_review import _confirm, _review_approval, keys  # noqa: F401
 from tests.dev.test_cp24_requirement_review_crash import Crash, _asked, _boot, _crash_after, _settlements, _specs, _verdicts
 
@@ -123,3 +124,30 @@ def test_the_command_line_tool_signs_the_withdrawal(tmp_path, keys):
                                                  _verdicts(s.packet, **{f"{a}:necessary": "FAIL"}).items()], notes="",
         confirm=lambda text: (shown.append(text), _confirm(text))[1], withdraw=[a])
     assert signed["body"]["withdraw"] == [a] and f"WITHDRAWN FOR GOOD (never revised or built): {a}" in shown[0]
+
+
+def _planning(p):
+    return [t for t in p.listing("task") if t.data.get("kind") == "PLANNING"]
+
+
+def test_withdrawing_a_draft_nothing_depends_on_orders_no_planning(tmp_path, keys):
+    """V-PC-01: Q05's fan-out opened a PLANNING task before there was a design; its planner could not succeed."""
+    s = _asked(tmp_path, keys, n=3)
+    before = len(_planning(s.p))
+    _withdraw(s, keys, s.rids[1])
+    s.rr.step(s.p.prj)
+    s.p.cp.triggers.advance(s.p.prj)
+    assert _states(s.p, s.rids)[1] == "WITHDRAWN" and len(_planning(s.p)) == before
+
+
+def test_withdrawing_an_approved_requirement_still_replans():
+    from asmh.core.api import Command, InMemoryStateStore
+    p = IF.Platform(InMemoryStateStore())
+    elic = IF.to_requirements(p)
+    rid, apr = IF.approved_requirement(p, elic)
+    p.grant(apr, IF.OWNER)
+    p.fire("requirement", rid, "Q02")
+    before = {x.entity_id for x in _planning(p)}
+    p.eng.transition(Command("requirement", rid, "Q05", p.proj("requirement", rid).version, IF.OWNER, "q05", p.prj,
+                             guard_inputs={"session": True}))
+    assert {x.entity_id for x in _planning(p)} - before

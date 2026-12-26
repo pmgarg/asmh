@@ -282,6 +282,8 @@ class EvaluationOperator:
         operator_allowed port says so). A requirement whose checks fail is left for a human; each (requirement,
         reviewed version) is decided and logged once."""
         self.reconcile(project_id, requirements=requirements)
+        if requirements.spec_held(project_id):           # SW3-05: nothing is decided (and logged) while it waits
+            return []
         with self.store.read() as u:
             project = u.projections.get("project", project_id)
             ok, _ = self.rule_check(None if project is None else project.data)

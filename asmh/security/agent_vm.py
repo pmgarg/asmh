@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from asmh.security.drive_tree import dump_tree, move
 from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
 
 KIND = "microvm"
@@ -881,24 +882,30 @@ def _debugfs_cat(image: Path, path: str) -> str | None:
 
 
 def _copy_back(image: Path, host_dir: Path, scratch: Path) -> None:
-    """Replace the contents of `host_dir` with the drive's tree (rootless debugfs rdump)."""
-    scratch.mkdir()
-    ls = subprocess.run(["debugfs", "-R", "ls -p /", str(image)], capture_output=True, text=True, timeout=120)
-    names = [ln.split("/")[5] for ln in ls.stdout.splitlines() if ln.count("/") >= 6]
-    for n in names:
-        if n in (".", "..", "lost+found", ""):
-            continue
-        r = subprocess.run(["debugfs", "-R", f'rdump "/{n}" "{scratch}"', str(image)], capture_output=True,
-                           text=True, timeout=1200)
-        if r.returncode != 0:
-            raise ValidationError(f"copy-back of {n} failed: {r.stderr[-200:]}")
+    """Replace the contents of `host_dir` with the drive's tree. VM-06: the whole tree is copied and compared with the drive's own
+    listing first, and brought onto the host folder's disk; only then does the folder's old content go. On any fault nothing of
+    it is touched and the run fails."""
+    dump_tree(image, "/", scratch)
+    if (scratch / "lost+found").is_dir():
+        shutil.rmtree(scratch / "lost+found")
+    incoming = host_dir / f".asmh-incoming-{os.urandom(6).hex()}"
+    incoming.mkdir()
+    try:
+        for p in scratch.iterdir():
+            move(p, incoming / p.name)
+    except BaseException:
+        shutil.rmtree(incoming, ignore_errors=True)
+        raise
     for p in list(host_dir.iterdir()):
+        if p == incoming:
+            continue
         if p.is_dir() and not p.is_symlink():
             shutil.rmtree(p)
         else:
             p.unlink()
-    for p in scratch.iterdir():
-        shutil.move(str(p), host_dir / p.name)
+    for p in list(incoming.iterdir()):
+        move(p, host_dir / p.name)
+    incoming.rmdir()
     scratch.rmdir()
 
 

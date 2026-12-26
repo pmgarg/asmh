@@ -599,6 +599,14 @@ def review_compiled_design(p, rid):
                 and a.data["subject"]["id"] == rid:
             p.grant(a.entity_id, REVIEWER)
     p.cp.design_stage.step(p.prj)
+def review_design(p, rec):
+    """A reviewer GRANTS the REVIEW bound to this design record's digest."""
+    apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                              "target": f"artifact/{rec.entity_id}"},
+                              binds={"artifact_digests": [design_record_digest(rec.data)]},
+                              subject=("artifact", rec.entity_id), requested_by=SVC, required_role="reviewer")
+    p.grant(apr, REVIEWER)
+    return apr
 
 
 def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
@@ -611,10 +619,7 @@ def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, vers
     rec = p.eng.put_record("design_compilation", rid, {"project_id": p.prj, "content": content}, project_id=p.prj,
                            actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=version)
     if review:
-        apr = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
-                                  "target": f"artifact/{rid}"}, binds={"artifact_digests": [design_record_digest(rec.data)]},
-                                  subject=("artifact", rid), requested_by=SVC, required_role="reviewer")
-        p.grant(apr, REVIEWER)
+        review_design(p, rec)
     DS.register_arch_checks(p.eng, p.prj, idempotency_key=new_id("evt"))
     protected_tests(p, content)
     return rid
@@ -803,7 +808,7 @@ def test_lease_fencing_refuses_the_old_holder_after_expiry_and_release(store):
     p.clock.advance(seconds=301)
     with pytest.raises(Conflict, match="expired"):
         p.leases.lease_live(impl, tok)                                          # authority ends at expiry
-    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    assert impl in p.leases.reap() and p.state("task", impl) == "READY"
     p.tick()
     t = p.proj("task", impl)
     new_tok, run = lease_of(t.data).token, t.data["current_run_id"]
@@ -1482,7 +1487,7 @@ def test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox(stor
     run_task(p, impl)
     run = p.proj("task", impl).data["current_run_id"]
     p.clock.advance(seconds=p.cp.lease_ttl + 1)
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     (row,) = _outbox(p, "credentials.revoke")
     p.clock.advance(days=30)                    # the store fixture stamps outbox rows with wall time, not p.clock
     p.cp.dispatcher.drain()
@@ -2252,7 +2257,7 @@ def test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox(store, tmp_p
     plan = sandbox_plan(p.eng, run)
     assert plan["status"] == "ACTIVE" and plan["profile"] == "builder" and backend.created == [run]
     assert plan["network"] == "proxy_only" and plan["stores"] == {"context_bundle": "ro", "workspace": "rw"}  # AT-FR-CP-03: POSITIVE builder-sandbox-gets-only-its-profiles-stores-and-the-proxy-network
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     p.cp.dispatcher.drain()
     assert sandbox_plan(p.eng, run)["status"] == "DESTROYED" and [r for r, _ in backend.destroyed] == [run]
 
@@ -2634,7 +2639,7 @@ def test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_
     with pytest.raises(PreconditionFailed, match=r"guards of \['T06'\] fail"):     # lease_token_current
         p.fire("execution_run", run, "R12", RUNTIME, token=tok)
     assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
-    assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+    assert impl in p.leases.reap() and p.state("task", impl) == "READY"
     p.tick()
     new_tok = lease_of(p.proj("task", impl).data).token
     assert new_tok > tok
@@ -3498,7 +3503,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
           log_anchor=None, requirement_review=None, data_protection=None, plane_kw=None, extra_workers=None,
-          before_first_call=None, qa_review=None):
+          before_first_call=None, qa_review=None, project_owners=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3544,6 +3549,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `qa_review` (independent review CP33-IR04; asmh.evals.qa_review.QaManifestChannel): the person's QA channel instead of the
     `dev_qa` stand-in: the project waits (a declared human dependency) until the runtime manifest a QA key of the channel's
     register signed is registered; no stand-in writes, attests or registers one.
+    `project_owners` (review finding SW4-07): the human owners of the new project, whose own signed data admission the driver
+    takes in `before_first_call`; None: the synthetic owner admits the synthetic trial request.
     `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
     production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
     development run records in its report (tests/dev/kvm_real_model_trial.py).
@@ -3632,7 +3639,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.registration = registration
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
     if not resume:
-        _new_trial_project(p, proto, runtime)
+        _new_trial_project(p, proto, runtime, owners=project_owners)
     else:       # the admission the first process signed as the trial's synthetic owner is re-verified at every use
         trust_synthetic_owner(p.cp, OWNER["id"])
         REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
@@ -3804,7 +3811,7 @@ def _cli_journey_criteria(manifest) -> set:
     return out
 
 
-def _new_trial_project(p, proto, runtime):
+def _new_trial_project(p, proto, runtime, owners=None):
     """The trial's project with its ACCEPTED request (TRIAL_REQUEST, bound by K5 request_ref), then P01."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
@@ -3818,11 +3825,13 @@ def _new_trial_project(p, proto, runtime):
                        **({"profile_ids": list(TRIAL_PROFILES)} if TRIAL_PROFILES is not None else {}),
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
+                       **({"owners": [{"kind": "human", "id": o} for o in owners]} if owners else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}}))
     # checkpoint 27 CP26-02 (CR-0025): the trial product is the synthetic TRIAL_REQUEST fixture, admitted by its owner
-    admit_synthetic(p.cp, p.prj, by=OWNER)
+    if owners is None:
+        admit_synthetic(p.cp, p.prj, by=OWNER)
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by

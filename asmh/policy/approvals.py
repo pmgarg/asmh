@@ -84,7 +84,8 @@ TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
-                 "renews")
+                 "renews", "decision_notes")
+MAX_DECISION_NOTES = 2000            # characters of the approver's words kept with a denial (as the signed reviews keep)
 # FR-DT-01, owner decision 4 (2026-12-23, CR-0039 item 2): a waiver DENIED by the fixed rule (W02 rule.non_waivable)
 # records the rule as the K5 property `denial_rule` (no longer a controller-internal key) instead of a human approver
 DENIAL_RULE = "non_waivable"
@@ -1017,12 +1018,15 @@ class ApprovalService:
                                 {"acknowledged_assumptions": acks}, at=p, data_patch=patch)
 
     def deny(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval",
-             decision: Mapping[str, Any] | None = None) -> TransitionResult:
+             decision: Mapping[str, Any] | None = None, notes: str = "") -> TransitionResult:
         """A02 (W02 for a waiver), with its attribution (and the signed decision item it answers, verdict DENY) in the
-        same durable write (CP21-01)."""
+        same durable write (CP21-01). ``notes`` (CORE2-06): the approver's own words why, kept with the decision
+        (`decision_notes`, controller-internal like `decision_binding`) for the rework that answers it. They are text for
+        the agent that revises, never an input of a guard."""
         p = self._get(machine, rid)
         tid = "A02" if machine == "approval" else "W02"
-        patch = self._decision(machine, rid, p, tid, approver, {}, decision)
+        said = str(notes or "").strip()[:MAX_DECISION_NOTES]
+        patch = self._decision(machine, rid, p, tid, approver, {"decision_notes": said} if said else {}, decision)
         return self._transition(machine, rid, tid, approver, {"approver": approver.get("id"), "session": True},
                                 at=p, data_patch=patch)
 
