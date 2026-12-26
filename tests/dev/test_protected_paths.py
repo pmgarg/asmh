@@ -68,7 +68,7 @@ def test_the_other_readers_of_changed_files_see_moves_and_quoted_names(repo, mon
     head = RE.git(repo, "rev-parse", "HEAD")
     want = {"asmh/x.py", "governance/x.py", "design/baseline/caf\u00e9.md"}
     assert set(RE._changed_paths(repo, base, head)) == want
-    assert "design/baseline/caf\u00e9.md" in RE._git_files(repo, head)
+    assert "design/baseline/caf\u00e9.md" in RE._git_blobs(repo, head)
     monkeypatch.setattr(check_phase_plan, "ROOT", repo)
     assert dict(check_phase_plan.changed_files("main", "HEAD")) == {
         "asmh/x.py": "D", "governance/x.py": "A", "design/baseline/caf\u00e9.md": "A"}
