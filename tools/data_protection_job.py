@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "run":
             from tests.dev.kvm_real_model_trial import owner_trust     # the register on the protected governance ref
-            out = SM.maintain(a.state_root, a.config, signer=_signer(a.signer), owner_trust_of=owner_trust, checkout=ROOT)
+            out = SM.maintain(a.state_root, a.config, signer=_signer(a.signer), owner_trust_of=partial(owner_trust, patient=True), checkout=ROOT)
             bad = SM.problems(out)
         elif a.cmd == "backups":
             out, bad = SM.backups(a.config, checkout=ROOT), []

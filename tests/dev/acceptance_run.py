@@ -20,11 +20,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 from typing import Any, Mapping
 
 from asmh.core.api import AsmhError, Unavailable
+from tests.dev import protected_ref
 from tests.dev.owner_policy import GOVERNANCE_REF, ROOT
 
 SUITES_PATH, SUITES_FORMAT = "governance/acceptance-suites.json", "asmh-acceptance-suites/1"
@@ -42,34 +42,13 @@ class ProtectedRefUnavailable(Unavailable, AcceptanceRefused):
     conductor waits out (EV2-01): nobody's signature is accepted meanwhile, and nothing already signed is refused."""
 
 
-FETCH_TIMEOUT_S, FETCH_PAUSES_S = 20, (1, 4)              # three attempts, about a minute at most: a turn holds the plane's lock
-
-
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+def protected_file(path: str, root: Path = ROOT, *, patient: bool = True) -> bytes | None:
+    """A file of the protected governance ref as it is now (tests/dev/protected_ref.py); None when the ref does not have it. Raises
+    ProtectedRefUnavailable when the ref cannot be read. `patient` False: a caller that holds the plane's lock (V-SCC-01)."""
     try:
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=FETCH_TIMEOUT_S,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.SubprocessError) as exc:
-        return subprocess.CompletedProcess(args, 255, b"", type(exc).__name__.encode())
-
-
-def protected_file(path: str, root: Path = ROOT) -> bytes | None:
-    """A file of the protected governance ref as it is now (fetched read-only); None when the ref does not have it. Raises
-    ProtectedRefUnavailable when the ref cannot be read: an older copy is never used in its place."""
-    ref = f"refs/remotes/origin/{GOVERNANCE_REF}"
-    for pause in (*FETCH_PAUSES_S, None):
-        if _git(root, "fetch", "--no-tags", "--depth=1", "origin", f"+refs/heads/{GOVERNANCE_REF}:{ref}").returncode == 0:
-            break
-        if pause is None:
-            raise ProtectedRefUnavailable("the protected governance ref could not be fetched")
-        time.sleep(pause)
-    show = _git(root, "show", f"{ref}:{path}")
-    if show.returncode == 0:
-        return show.stdout if show.stdout.strip() else None
-    listed = _git(root, "ls-tree", ref, "--", path)
-    if listed.returncode != 0 or listed.stdout.strip():
-        raise ProtectedRefUnavailable(f"{path} of the protected governance ref could not be read")
-    return None
+        return protected_ref.read(path, root, patient=patient)
+    except protected_ref.RefUnreadable as exc:
+        raise ProtectedRefUnavailable(str(exc)) from None
 
 
 def recorded_suite(reservation: str, raw: bytes | None) -> dict | None:
@@ -117,7 +96,7 @@ def acceptance_for(reservation: str, *, suites: bytes | None = None, signers: An
         raise AcceptanceRefused("the acceptance suite holds no task")
     if signers is None:
         def signers():                                    # read again at every use: a key revoked during the run stops counting
-            raw = protected_file(QA_SIGNERS_PATH)
+            raw = protected_file(QA_SIGNERS_PATH, patient=False)     # inside a turn of the trial
             try:
                 return QaSignerRegister(json.loads(raw)["entries"]) if raw else None
             except (AsmhError, ValueError, KeyError, TypeError) as exc:

@@ -1315,14 +1315,14 @@ def real_time():
     return datetime.now(timezone.utc)
 
 
-def owner_trust():
+def owner_trust(*, patient: bool = False):
     """The reviewer register as it is now on the protected governance ref (ReviewerTrust: the owner's OWNER_APPROVER key signs their
     operations); Unavailable when the ref cannot be read, so an operation of the owner waits instead of being refused."""
     from asmh.core.api import Unavailable
     from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
     from tests.dev.owner_policy import OwnerPolicyRefused, protected_register
     try:
-        return ReviewerTrust(ReviewerRegister(json.loads(protected_register(path="governance/reviewers/register.json"))["entries"]))
+        return ReviewerTrust(ReviewerRegister(json.loads(protected_register(path="governance/reviewers/register.json", patient=patient))["entries"]))
     except OwnerPolicyRefused as e:
         raise Unavailable(str(e)) from None
 
