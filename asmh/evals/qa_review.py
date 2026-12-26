@@ -34,7 +34,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic
 from asmh.verify.api import (CONTROLLER, VERDICT_FORMAT, QaSignerRegister, parse_public_key, project_attestation_body,
-                             sign_attestation, verdict_body, verify_attestation)
+                             replaced_obligations, sign_attestation, verdict_body, verify_attestation)
 
 SUITE_FORMAT, ANSWER_FORMAT = "asmh-e07-acceptance/1", "asmh-qa-manifest-answer/1"
 VERDICT_PACKET_FORMAT = "asmh-qa-verdict-packet/1"
@@ -169,7 +169,7 @@ def build_manifest(packet: Mapping, suite: Mapping, mapping: Mapping[str, Iterab
         oracles.append("JUDGED")
     commands, journey = _packaging(sorted(cli))
     oracles.append("STATE_MODEL")
-    return {"build": {"command": ["sh", "build.sh"], "artifact": "dist/product.tar.gz"}, "install": {"script": "install.sh"},
+    m = {"build": {"command": ["sh", "build.sh"], "artifact": "dist/product.tar.gz"}, "install": {"script": "install.sh"},
             "startup": {"command": ["python", "-I", "server.py"], "env": {"PORT": "8080"}}, "dependencies": [],
             "readiness": {"port": 8080, "ready_path": "/health", "health_path": "/health", "dependencies_path": "/health",
                           "timeout_s": 20},
@@ -177,6 +177,28 @@ def build_manifest(packet: Mapping, suite: Mapping, mapping: Mapping[str, Iterab
             "journeys": [journey], "checks": checks, "resource_budgets": {}, "monitoring": {}, "cleanup": {},
             "environment": {"network": "DENY_EXCEPT_DECLARED"},
             "profile": {"category": "SERVICE", "adapters": ["API"], "oracles": oracles}}
+    changed = replacements(packet, m)
+    return {**m, "replacements": changed} if changed else m
+
+
+def replacements(packet: Mapping, manifest: Mapping) -> list[dict]:
+    """FR-VR-36: the earlier manifests' obligations that ``manifest`` changes or drops, each with the obligations that take over
+    what it still has to show: itself in its new form, and whatever now shows its criteria."""
+    keeps: dict[str, set] = {}
+    versions: dict[str, set] = {}
+    for old, keep in replaced_obligations(packet.get("previous") or [], manifest, packet["mandatory_criteria"], packet["prohibitions"]):
+        keeps.setdefault(old["id"], set()).update(keep)
+        versions.setdefault(old["id"], set()).add(old["version"])
+    new = {o["id"]: o for o in [*manifest["journeys"], *manifest["checks"]] if o.get("mandatory", True)}
+    out = []
+    for i, keep in sorted(keeps.items()):
+        by = [i] if i in new else []
+        by += [n for n, o in new.items() if n != i and (keep - set(new[i]["criteria"] if i in new else ())) & set(o["criteria"])]
+        if not by:
+            raise ValidationError(f"nothing in the new manifest takes over {i} of an earlier one")
+        out.append({"obligation": i, "by": by, "reason": "the requirements or the design changed after the QA manifest "
+                    f"{', '.join(f'v{v}' for v in sorted(versions[i]))} was signed"})
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- on the runner
@@ -350,7 +372,10 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
     body = project_attestation_body(manifest, packet, qa_identity=identity, key_id=key_id, attested_at=_now(), use=use,
                                     acceptance={"format": SUITE_FORMAT, "digest": suite["digest"],
                                                 "checks": [c["id"] for c in checks]})
-    _confirm(body, ask, f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
+    changed = "".join(f"  {r['obligation']} is replaced by {', '.join(r['by'])}: {r['reason']}\n"
+                      for r in manifest.get("replacements") or [])
+    _confirm(body, ask, (f"Changed since your earlier manifest, and replaced by your decision:\n{changed}" if changed else "")
+                        + f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
                         f"source review), {len(cli)} packaging criteria by the build and install journey, "
                         f"{len(packet['prohibitions'])} prohibitions by the source review.")
     return {"format": ANSWER_FORMAT, "manifest": manifest, "signed": dict(sign(body))}

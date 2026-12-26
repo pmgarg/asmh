@@ -265,11 +265,14 @@ class ProductValidation:
         texts, rules = self._view(read)
         interfaces = [thaw(i) for i in req.approved_interfaces]
         cli = set(cli_only_criteria(interfaces))
+        previous = self.registry(project_id).previous_obligations()
         return thaw({"format": QA_PACKET_FORMAT, "project_id": project_id, "requirements_digest": req.digest,
                      "criteria": {c: texts[c] for c in sorted(set(req.mandatory_criteria) | cli) if c in texts},
                      "mandatory_criteria": sorted(req.mandatory_criteria), "cli_only_criteria": sorted(cli),
                      "prohibitions": {p: rules.get(p, "") for p in sorted(req.mandatory_prohibitions)},
-                     "design_state": design_state(interfaces), "interfaces": interfaces})
+                     "design_state": design_state(interfaces), "interfaces": interfaces,
+                     # EV2-02: what the new manifest must keep or list as replaced; absent for a project's first one
+                     **({"previous": previous} if previous else {})})
 
     def register_signed(self, project_id: str, manifest: Mapping, signed: Mapping, *, registrar: Mapping,
                         require_use: str | None = None):

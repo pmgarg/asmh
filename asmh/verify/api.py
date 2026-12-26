@@ -141,8 +141,8 @@ from asmh.verify.qa_signers import (PROJECT_FORMAT, VERDICT_FORMAT, QaSignerRegi
 
 __all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation_body", "parse_public_key",
             "project_attestation_body", "register_entry", "sign_attestation", "template_digests", "verdict_body", "verify_attestation"]
-from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
-__all__ += ["manifest_attestation"]
+from asmh.verify.manifest import manifest_attestation, replaced_obligations  # noqa: E402  (owner point 8: QA use of the active manifest)
+__all__ += ["manifest_attestation", "replaced_obligations"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
 from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
 
