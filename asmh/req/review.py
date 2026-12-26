@@ -258,10 +258,11 @@ def requirement_authors(data: Mapping[str, Any]) -> list[str]:
     return sorted(a for a in out if isinstance(a, str) and a)
 
 
-def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str]
-                ) -> list[dict[str, Any]]:
-    """The reviewed set: (id, version, spec_binding, authors) of each member, sorted by id."""
-    return [{"id": d["id"], "version": d["version"], "spec_binding": binding(d), "authors": requirement_authors(d)}
+def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str],
+                assumptions: Callable[[Mapping[str, Any]], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The reviewed set: (id, version, spec_binding, authors, the assumption records it cites) of each member, by id."""
+    return [{"id": d["id"], "version": d["version"], "spec_binding": binding(d), "authors": requirement_authors(d),
+             "assumptions": assumptions(d)}
             for _, d in sorted(((s, thaw(d)) for s, d in members), key=lambda x: x[1]["id"])]
 
 

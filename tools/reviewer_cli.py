@@ -455,17 +455,38 @@ def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
     return sign_decision(body, cred, confirm)
 
 
+def _requirement_lines(req: dict) -> list[str]:
+    """Every bound field of one requirement of the packet, for a person (CP33-IR03). A field without a line of its own is
+    printed as it is, so nothing the decision signs stays unseen."""
+    def text(v):
+        return v if isinstance(v, str) else json.dumps(v, sort_keys=True, ensure_ascii=False)
+    out = [f"Requirement {req['id']} v{req.get('version')}: {req.get('title')}", f"  {req.get('statement')}",
+           f"  Kind: {req.get('kind')}, priority {req.get('priority')}{', critical' if req.get('critical') else ''}, "
+           f"data class {req.get('data_class')}"]
+    for c in req.get("acceptance_criteria") or ():
+        out.append(f"  Criterion {c.get('id')}: given {c.get('given')}; when {c.get('when')}; then {c.get('then')}")
+        out += [f"    {k}: {text(v)}" for k, v in sorted(c.items()) if k not in ("id", "given", "when", "then")]
+    out += [f"  Must not: {p.get('rule')}" for p in req.get("prohibitions") or ()]
+    if req.get("quality_characteristic") or req.get("target"):
+        out.append(f"  Quality: {req.get('quality_characteristic')}, target {req.get('target')}")
+    out += [f"  Clarified: {c.get('text')} (answer {text(c.get('answer'))}; criterion {c.get('criterion') or 'none'})"
+            for c in req.get("clarifications") or ()]
+    out += [f"  Assumes {a.get('id')}: {a.get('statement')} ({a.get('validation_status', 'UNVALIDATED')})"
+            for a in req.get("assumptions") or ()]
+    out += [f"  Source: {text(s)}" for s in req.get("source_refs") or ()]
+    shown = {"id", "version", "title", "statement", "kind", "priority", "critical", "data_class", "acceptance_criteria", "criteria",
+             "prohibitions", "quality_characteristic", "target", "clarifications", "assumptions", "assumption_ids",
+             "source_refs", "spec_binding", "authors"}
+    return out + [f"  {k.replace('_', ' ').capitalize()}: {text(v)}" for k, v in sorted(req.items()) if k not in shown]
+
+
 def _ask_requirement_item(item: str, packet: dict) -> dict:
     if not sys.stdin.isatty():
         raise PolicyDenied("give --verdict ITEM=VERDICT:EVIDENCE for every item, or run on an interactive terminal")
     rid = item.split(":", 1)[0]
     req = next((r for r in packet.get("requirements") or () if r["id"] == rid), None)
     if req is not None:
-        sys.stderr.write(f"\nRequirement {rid} v{req.get('version')}: {req.get('title')}\n  {req.get('statement')}\n"
-                         f"  Criteria: {json.dumps(req.get('acceptance_criteria'), sort_keys=True)}\n"
-                         + "".join(f"  Must not: {p.get('rule')}\n" for p in req.get("prohibitions") or ())
-                         + (f"  Quality: {req.get('quality_characteristic')}, target {req.get('target')}\n"
-                            if req.get("quality_characteristic") or req.get("target") else ""))
+        sys.stderr.write("\n" + "\n".join(_requirement_lines(req)) + "\n")
     sys.stderr.write(f"Item {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
     sys.stderr.flush()
     verdict = input("> ").strip().upper()

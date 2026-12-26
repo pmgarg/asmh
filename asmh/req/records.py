@@ -261,16 +261,54 @@ def content_problems(data: Mapping[str, Any]) -> list[str]:
 
 # ----------------------------------------------------------------------------------------- SPEC binding and sign-off
 
-def spec_binding(data: Mapping[str, Any]) -> str:
-    """What a SPEC approval binds: the requirement's content and its clarifications (kernel digest_of requirement).
-    Not the projection counter, which the approval's own Q02 changes. Everything a person approves is bound: the title,
-    the prohibitions (their source review, CR-0017) and a quality target too, so a rework of only one of these is new
-    content that is reviewed again (paid run 51946599942: a failed title), never the denied one resubmitted."""
+# Independent review CP33-IR03 (FR-GT-05, FR-RQ-13): EVERY field that says what the requirement means, where it comes from or
+# what it rests on is bound, so changing one of them (the kind, a source, an assumption, a dependency ...) is new content no
+# earlier approval covers. A field is in exactly one of the two tuples below; test_cp33_requirement_binding.py refuses a draft
+# or a derived child that carries a field in neither.
+SPEC_CONTENT = ("id", "version", "data_class", "title", "statement", "kind", "priority", "critical", "acceptance_criteria",
+                "criteria", "prohibitions", "quality_characteristic", "target", "source_refs", "assumption_ids",
+                "parent", "depends_on", "supersedes", "clarifications", "rationale", "derived_from")
+# not what is approved: whose record it is and when (its authors are bound by the review set), the link to the report the cited
+# assumptions were recorded in (the approvals bind the assumption records themselves, cited_assumptions; the link alone would
+# make a denied draft resent unchanged under a new report look revised), what the controller derives from the content (lint,
+# ambiguity flag, reviews, scope) and what follows an approval
+SPEC_NOT_CONTENT = ("project_id", "created_at", "created_by", "elicitation_report", "lint_errors", "blocking_ambiguity",
+                    "needs_spec_approval", "scope_review", "derivation_scope", "review", "review_set", "review_binding", "quality_defects",
+                    "quality_review", "returned_with_set", "spec_submitted_by", "pending_change", "approver", "stale", "state",
+                    "digest")
+
+
+def spec_content(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The requirement content a SPEC approval and the requirement review bind and the review packet shows, without its empty
+    fields. Of ``derived_from`` the parent version and the criterion trace (``adds_behaviour`` is the scope review's)."""
     d = thaw(data)
-    return record_digest({"id": d["id"], "version": d["version"], "c": d.get("criteria", []),
-                          "ac": d.get("acceptance_criteria", []), "s": d["statement"], "p": d.get("priority"),
-                          "cl": d.get("clarifications", []), "t": d.get("title"), "pr": d.get("prohibitions") or [],
-                          "q": d.get("quality_characteristic"), "tg": d.get("target")})
+    out = {k: d[k] for k in SPEC_CONTENT if d.get(k) not in (None, [], {}, "")}
+    if "derived_from" in out:
+        out["derived_from"] = {k: out["derived_from"].get(k) for k in ("parent", "criterion_trace")}
+    return out
+
+
+def spec_binding(data: Mapping[str, Any]) -> str:
+    """What a SPEC approval binds: the digest of the requirement's content (spec_content), so any rework of it is new content
+    that is reviewed again (paid run 51946599942: a failed title), never the denied one resubmitted. Not the projection
+    counter, which the approval's own Q02 changes."""
+    return record_digest(spec_content(data))
+
+
+def cited_assumptions(view: Any, data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The assumption records the requirement cites, as recorded: of the elicitation report it links, else the project's latest
+    report holding that id. The requirement names them by id only, so the approvals bind these records too (CP33-IR03). An id
+    no report holds is shown and bound as such."""
+    d = thaw(data)
+    ids = sorted(set(d.get("assumption_ids") or ()))
+    if not ids:
+        return []
+    from asmh.req import coverage
+    link = view.projection("record:elicitation_report", (d.get("elicitation_report") or {}).get("artifact_id") or "")
+    known = {a["id"]: a for a in coverage.report_entries(coverage.project_reports(view, d.get("project_id", "")))[0]}
+    if link is not None:
+        known.update(report_assumptions([thaw(link.data).get("report") or {}]))
+    return [dict(known.get(i) or {"id": i, "statement": None}) for i in ids]
 
 
 def unvalidated_assumptions(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
@@ -298,7 +336,7 @@ NOT_CURRENT = ("SUPERSEDED", "WITHDRAWN")       # requirement states that bind n
 def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     """Binds provider for subject type `requirement` (WS-B make_effects / ApprovalGuards): a SPEC approval binds the
     requirement version, the digest of its content and clarifications (spec_binding) and the digest of the automated
-    review (FR-RQ-07) attached to exactly that content. Any change to either makes the approval's binds digest stale
+    review (FR-RQ-07) attached to exactly that content, and the assumption records it cites (CP33-IR03). Any change to either makes the approval's binds digest stale
     (409 on grant, approval_current false).
 
     Checkpoint 13 C5: this provider runs inside EVERY Q01 transaction (B's approval.request(SPEC) effect), whatever
@@ -315,6 +353,8 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     if review_binding_problem(d) or content_problems(d):
         return None                     # FR-RQ-02: no priority or no criteria binds nothing, on every Q01 path
     digests = [spec_binding(d), record_digest(d["review"])]
+    if assumed := cited_assumptions(view, d):
+        digests.append(record_digest({"assumptions": assumed}))
     if not d.get("derived_from"):
         # CR-0021 section 10: the request coverage report is bound by its own digest; a report that no longer
         # describes the accepted request, the requirements or the owner resolutions makes the approval not current
@@ -338,7 +378,7 @@ def current_review_set(view: Any, project_id: str) -> tuple[list[dict[str, Any]]
     from asmh.req import review as RV
     members = [(p.state, p.data) for p in view.projections("requirement")
                if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)]
-    entries = RV.set_entries(members, spec_binding)
+    entries = RV.set_entries(members, spec_binding, lambda d: cited_assumptions(view, d))
     m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
     map_digest = thaw(m.data).get("digest") if m is not None else None
     return entries, map_digest, RV.set_digest(entries, map_digest)

@@ -45,6 +45,8 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest
 from asmh.evals.reviewers import (INDEPENDENT_VERIFIER, OWNER_APPROVER, REGISTER_FORMAT, ReviewerRegister,
                                   ReviewerTrust, _provision_ssh, load_credential, provision)
 from asmh.req.api import review_packet, stakeholder_map_packet, verify_review_decision, verify_stakeholder_map
+from asmh.req.records import spec_binding
+from asmh.req.review import set_digest, set_entries
 
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = "owner-test-approver"
@@ -84,11 +86,13 @@ def _map_packet(project: str = "prj-1") -> dict:
 
 
 def _review_packet(project: str = "prj-1", review: str = "rv-1", ask: str = "apr-1") -> dict:
-    rv = {"project_id": project, "set_digest": "sha256:" + "a" * 64, "items": ["R1:correct", "SET:complete"],
-          "set": [{"id": "R1", "version": 1}]}
-    return review_packet(review, rv, {"R1": {"title": "add", "statement": "GET /add returns the sum",
-                                             "kind": "FUNCTIONAL", "priority": "MUST",
-                                             "acceptance_criteria": ["200 {sum}"]}}, "sha256:" + "b" * 64, ask)
+    # real digests: a packet that does not show what it binds is not signed (CP33-IR03)
+    req = {"id": "R1", "version": 1, "title": "add", "statement": "GET /add returns the sum", "kind": "FUNCTIONAL",
+           "priority": "MUST", "acceptance_criteria": ["200 {sum}"]}
+    entries = set_entries([("R1", req)], spec_binding, lambda _r: [])
+    rv = {"project_id": project, "set_digest": set_digest(entries, None), "items": ["R1:correct", "SET:complete"],
+          "set": entries}
+    return review_packet(review, rv, {"R1": req}, "sha256:" + "b" * 64, ask)
 
 
 @pytest.fixture()
