@@ -586,24 +586,35 @@ def candidate_ref(commit: str, tree: str) -> str:
     return f"git:{commit}:{tree}"
 
 
+# The checks a candidate needs, by the exact names GitHub reports (tools/check_repo_controls.py holds the same list for the
+# branch protection; a test compares the two).
+REQUIRED_CHECKS = ("baseline-integrity", "python", "eval-corpus", "formal", "ajv-differential", "contract-validator",
+                   *(f"contract-validator-full ({i})" for i in range(8)))
+
+
 def observation_problems(candidate: Any, observations: Any) -> list[str]:
-    """P0EV-06: why these observations cannot support a PASS of `candidate` (empty: they can). At least one CI check
-    run at the candidate's exact commit succeeded; every CI check run named is of that commit and succeeded (a job
-    skipped on the push run counts as nothing when the same check succeeded in the pull request's run); every runner
-    run named succeeded (it may be of another commit: the signer is shown which)."""
+    """P0EV-06: why these observations cannot support a PASS of `candidate` (empty: they can). Every required check
+    (REQUIRED_CHECKS) succeeded at the candidate's exact commit (V-IA-02: an absent one is named); every CI check run named is
+    of that commit and succeeded or was skipped (V-IA-01: GitHub reports the jobs a pull request's push run skips under their
+    unevaluated names, so no name is looked for: with every required check green a skipped job hides nothing); every runner run
+    named succeeded (it may be of another commit: the signer is shown which)."""
     commit = str(candidate).split(":")[1] if str(candidate).startswith("git:") and str(candidate).count(":") == 2 else None
     obs = [o for o in observations or [] if isinstance(o, Mapping)]
     ci = [o for o in obs if o.get("kind") == "ci_check_run"]
     green = {o.get("name") for o in ci if o.get("head_sha") == commit and o.get("conclusion") == "success"}
-    out = [] if commit and green else ["no successful CI check run at the candidate's commit"]
+    missing = [n for n in REQUIRED_CHECKS if n not in green]
+    out = []
+    if not commit or not green:
+        out.append("no successful CI check run at the candidate's commit")
+    elif missing:
+        out.append(f"required CI checks without a success at the candidate's commit: {', '.join(missing)}")
     if len(obs) != len(observations or []):
         out.append("an observation is not a record")
     for o in ci:
         name = str(o.get("name"))
         if o.get("head_sha") != commit:
             out.append(f"CI check {name} is of commit {str(o.get('head_sha'))[:12]}, not the candidate's")
-        elif o.get("conclusion") != "success" and not (
-                o.get("conclusion") == "skipped" and name.endswith(" [push]") and name.removesuffix(" [push]") in green):
+        elif o.get("conclusion") not in ("success", "skipped"):
             out.append(f"CI check {name}: {o.get('conclusion')}")
     out += [f"runner run {o.get('id')} ({o.get('name')}): {o.get('conclusion')}" for o in obs
             if o.get("kind") == "runner_run" and o.get("conclusion") != "success"]

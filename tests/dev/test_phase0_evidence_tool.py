@@ -43,3 +43,9 @@ def test_decide_exits_0_only_when_the_criteria_are_met(monkeypatch, tmp_path, st
     monkeypatch.setattr(P, "phase_exit_decision", lambda *a: {"status": status})
     assert P.main(["decide", "--exit-report", str(tmp_path / "report"), "--observations", str(tmp_path / "obs"),
                    "--register", "r", "--credential-file", "c", "--evidence-dir", str(tmp_path)]) == code
+
+
+def test_the_required_checks_are_one_list():
+    """V-IA-02: what a PASS needs (asmh.evals.reviewers) is what the branch protection requires."""
+    from asmh.evals.reviewers import REQUIRED_CHECKS
+    assert REQUIRED_CHECKS == P.REQUIRED_CHECKS

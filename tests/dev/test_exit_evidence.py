@@ -7,12 +7,13 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.evals.exit_report import phase_exit_decision
-from asmh.evals.reviewers import (EVALUATION_SERVICE, HELDOUT_TASK_AUTHOR, INDEPENDENT_VERIFIER, LoadedCredential,
+from asmh.evals.reviewers import (REQUIRED_CHECKS, EVALUATION_SERVICE, HELDOUT_TASK_AUTHOR, INDEPENDENT_VERIFIER,
+                                  LoadedCredential,
                                   ReviewerRegister, ReviewerTrust, SignedEvidenceResolver, candidate_ref, key_id_of,
                                   prepare_evidence, sign_evidence)
 
 CAND = candidate_ref("a" * 40, "b" * 40)
-OBS = [{"kind": "ci_check_run", "name": "python", "head_sha": "a" * 40, "conclusion": "success"}]
+OBS = [{"kind": "ci_check_run", "name": n, "head_sha": "a" * 40, "conclusion": "success"} for n in REQUIRED_CHECKS]
 
 
 def cred(identity, role):
@@ -248,7 +249,8 @@ def test_two_records_under_one_ref_are_refused():
     [{"kind": "ci_check_run", "name": "python", "head_sha": "e" * 40, "conclusion": "success"}],
     [{"kind": "ci_check_run", "name": "python", "head_sha": "a" * 40, "conclusion": "skipped"}],
     OBS + [{"kind": "ci_check_run", "name": "formal", "head_sha": "a" * 40, "conclusion": None}],
-    OBS + [{"kind": "ci_check_run", "name": "formal [push]", "head_sha": "a" * 40, "conclusion": "skipped"}],
+    OBS[1:], OBS[:1],                                                                # V-IA-02: a required check is absent
+    OBS[1:] + [{**OBS[0], "conclusion": "skipped"}],                                 # ... or only skipped
     OBS + [{"kind": "runner_run", "name": "kvm", "id": "1", "head_sha": "a" * 40, "conclusion": "failure"}],
     [{"job": "x"}]])
 def test_a_pass_needs_observations_that_succeeded_at_the_candidate(obs):
@@ -264,9 +266,11 @@ def test_a_pass_needs_observations_that_succeeded_at_the_candidate(obs):
     assert phase_exit_decision(rep, CAND, SignedEvidenceResolver(trust, recs))["status"] == "CRITERIA_NOT_MET"
 
 
-def test_the_signer_sees_every_observation_and_a_push_twin_or_other_commits_runner_run_is_no_problem():
+def test_the_signer_sees_every_observation_and_a_skipped_push_job_or_other_commits_runner_run_is_no_problem():
     v, _ = _setup()
-    obs = OBS + [{"kind": "ci_check_run", "name": "python [push]", "head_sha": "a" * 40, "conclusion": "skipped"},
+    # V-IA-01: the names GitHub really gives the jobs a pull request's push run skips (seen at aee41c93)
+    obs = OBS + [{"kind": "ci_check_run", "name": n, "head_sha": "a" * 40, "conclusion": "skipped"}
+                 for n in ("github.event_name == 'push' && 'python [push]' || 'python'", "contract-validator-full")] + [
                  {"kind": "runner_run", "name": "kvm", "id": "77", "head_sha": "e" * 40, "conclusion": "success"}]
     rec = prepare_evidence(ref="ev:x", obligation_id="FR-EV-01", candidate=CAND, outcome="PASS", observations=obs,
                            verifier=v, rationale="r")

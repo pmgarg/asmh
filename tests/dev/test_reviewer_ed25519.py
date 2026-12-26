@@ -9,7 +9,8 @@ import pytest
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.evals.admission import AdmissionVerifier
-from asmh.evals.reviewers import (HELDOUT_TASK_AUTHOR, INDEPENDENT_VERIFIER, RELEVANCE_REVIEWER, SSH_ED25519,
+from asmh.evals.reviewers import (REQUIRED_CHECKS, HELDOUT_TASK_AUTHOR, INDEPENDENT_VERIFIER, RELEVANCE_REVIEWER,
+                                  SSH_ED25519,
                                   SSH_NAMESPACE, ReviewerRegister, ReviewerTrust, SignedEvidenceResolver,
                                   _provision_ssh, _signed_bytes, candidate_ref, confirmation_phrase, load_credential,
                                   parse_ssh_public_key, prepare_evidence, prepare_record, provision, sign_evidence,
@@ -124,8 +125,8 @@ def test_exit_evidence_signed_with_ed25519_resolves_trusted_from_the_register(en
     v = env["c"]["ver"]
     ref = "ev-1"
     rec = prepare_evidence(ref=ref, obligation_id="OB-1", candidate=candidate_ref("a" * 40, "b" * 40), outcome="PASS",
-                           observations=[{"kind": "ci_check_run", "name": "python", "head_sha": "a" * 40,
-                                          "conclusion": "success"}], verifier=v, rationale="r")
+                           observations=[{"kind": "ci_check_run", "name": n, "head_sha": "a" * 40, "conclusion": "success"}
+                                         for n in REQUIRED_CHECKS], verifier=v, rationale="r")
     s = sign_evidence(rec, v, lambda summary: summary.split("Type exactly: ")[1].strip())
     assert SignedEvidenceResolver(env["trust"], [s]).resolve(ref).trusted is True
     tampered = {**s, "outcome": "FAIL"}
