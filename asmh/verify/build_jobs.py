@@ -32,7 +32,7 @@ from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expe
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import VerificationPlan
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, criterion_requirement
-from asmh.verify.test_jobs import _compilation
+from asmh.verify.test_jobs import _compilation, suite_status
 
 SUITE_ID = "protected"
 BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
@@ -294,7 +294,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         criteria += tuple(extra)
         tier2 = [e["id"] for e in expected or () if e.get("requires_controller_observation")]
         if tier2 and hasattr(store, "obligation_status"):
-            st = store.obligation_status(CONTROLLER, purpose=f"level 2 inputs of task {tid}", obligation_ids=tier2)
+            with engine.store.read() as u:      # E2E-04: and every criterion they serve has a test of its own
+                st = suite_status(ReadView(u), pid, comp, store, tier2, purpose=f"level 2 inputs of task {tid}")
             waiting = sorted(o for o in tier2 if st.get(o) != "READY")
             if waiting:
                 # run 26 item 2: an obligation without a usable protected test is the test side's work (order_missing

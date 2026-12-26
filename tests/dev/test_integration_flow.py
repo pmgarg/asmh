@@ -490,7 +490,34 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
                                   for i in interfaces],
                 implementation_order=[{"interfaces": list(interfaces), "layer": "api", "step": 1}])
-    return _with_settings(p, base)
+    return _with_settings(p, _by_operation(p, base) if kind else base)
+
+
+def _by_operation(p, comp):
+    """E2E-04: every criterion needs a test of its own, and a test exercises its obligation's operation, so the trial's
+    design names each operation its criteria name: one interface and one obligation per request path, and the build and
+    install scripts as CLI_COMMAND interfaces with a tier 1 obligation (CR-0018: the product journey's)."""
+    import re
+    with p.store.read() as u:
+        when = {c["id"]: c.get("when", "") for r in u.projections.list("requirement") if r.state == "APPROVED"
+                for c in thaw(r.data).get("acceptance_criteria") or ()}
+    iface, ob = comp["interfaces"][0], comp["test_obligations"][0]
+    by: dict = {}
+    for c in iface["realises"]:
+        m = re.search(r"\bGET (/\w+)", when.get(c, ""))
+        by.setdefault(m.group(1) if m else None, []).append(c)
+    if set(by) == {None}:                       # no criterion names a request: the one interface of the template
+        return comp
+    ifs, obs = [], []
+    for path, crits in sorted(by.items(), key=lambda x: (x[0] != "/add", x[0] or "~")):
+        iid = iface["id"] if path == "/add" else f"IF-{(path or '/scripts')[1:].upper()}"
+        op = f"GET {path}" if path else "install.sh ARTIFACT TARGET"
+        ifs.append(dict(iface, id=iid, realises=crits, semantics=dict(iface["semantics"], operation=op),
+                        signature={"operation": op} if path else {"argv": op}, **({} if path else {"kind": "CLI_COMMAND"})))
+        obs.append(dict(ob, id=f"TO-{iid[3:]}", interfaces=[iid], criteria=crits, tier=2 if path else 1,
+                        contract=dict(ob["contract"], trigger={"kind": "CALL" if path else "CLI", "ref": op})))
+    return dict(comp, interfaces=ifs, test_obligations=obs,
+                implementation_order=[{"interfaces": [i["id"] for i in ifs], "layer": "api", "step": 1}])
 
 
 def _with_settings(p, comp):
@@ -518,7 +545,8 @@ def _with_settings(p, comp):
 
 
 def protected_tests(p, content):
-    """D's protected store admits one test per tier-2 obligation (SR-15, authored without the candidate)."""
+    """D's protected store admits one test per criterion of each tier-2 obligation (SR-15, authored without the
+    candidate; E2E-04: every criterion has a test of its own)."""
     from tests.dev.test_verify_protected_store import BODY, ptest
     s = p.protected_store(p.prj)
     with p.store.read() as u:
@@ -529,14 +557,14 @@ def protected_tests(p, content):
     for o in obligations:
         if o.get("tier") != 2 or have[o["id"]]:
             continue
-        c = o["criteria"][0]
-        req = reqs.get(c.split(".")[0])
-        if req is None:                     # a criterion of no APPROVED requirement: no test (P07 stays closed)
-            continue
-        t = ptest(criterion=c, req=req.entity_id, oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
-        t["requirement"]["version"] = req.data.get("version", 1)
-        s.admit(PROTECTED_CONTROLLER, t, BODY, obligation=o, approved_criteria=p.criteria(),
-                critical=False)
+        for c in o["criteria"]:
+            req = reqs.get(c.split(".")[0])
+            if req is None:                 # a criterion of no APPROVED requirement: no test (P07 stays closed)
+                continue
+            t = ptest(criterion=c, req=req.entity_id, oid=o["id"], interface=o["interfaces"][0], project_id=p.prj)
+            t["requirement"]["version"] = req.data.get("version", 1)
+            s.admit(PROTECTED_CONTROLLER, t, BODY, obligation=o, approved_criteria=p.criteria(),
+                    critical=False)
 
 
 def manual_design(p, content=None, *, interfaces=("IF-APPROVE",), rid=None, version=0, review=True):
@@ -2765,6 +2793,10 @@ def _authored_body(p, criterion: str) -> bytes:
              "    status, payload = _call(%r)" % req.group(2),
              "    _expect(status, payload, %s, %r)" % (status.group(1),
                                                      json.loads(body.group(1)) if body is not None else {})]
+    if body is None and status.group(1) == "200":
+        # a bare "HTTP 200" also holds of the controller's null candidates, which answer 200 to everything (CP19-02
+        # vacuity): the test shows that the answer is this path's own
+        lines += ["    other, _ = _call('/no-such-path')", "    assert other != 200"]
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -2779,9 +2811,10 @@ def _protected_test(p, t):
     # CR-0024 analysis uses): another criterion of the same requirement may name another interface's path
     from asmh.verify.test_analysis import operation_names
     ops = operation_names(o, p.cp._compilation(p.prj))
-    bodies = {x: _authored_body(p, x) for x in o["criteria"]}
-    c = next((x for x in o["criteria"] if bodies[x] is not _GENERIC and any(n in bodies[x].decode() for n in ops)),
-             next((x for x in o["criteria"] if bodies[x] is not _GENERIC), o["criteria"][0]))
+    ordered = list(d["test_order"]["criteria"])         # all of the obligation's, or the one no test exercises yet (E2E-04)
+    bodies = {x: _authored_body(p, x) for x in ordered}
+    c = next((x for x in ordered if bodies[x] is not _GENERIC and any(n in bodies[x].decode() for n in ops)),
+             next((x for x in ordered if bodies[x] is not _GENERIC), ordered[0]))
     BODY = _authored_body(p, c)
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj,
@@ -3935,7 +3968,9 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
     reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
     assert decided == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * n + [("SPEC", "GRANT")] * n
                        + [("REVIEW", "GRANT")] * 2 + [("TEST_REVIEW", "GRANT")] * len(reviews)), decided
-    assert n == 7 and len(reviews) == 2      # one per tier-2 obligation, the PORT-launched one included (CR-0020)
+    # one per criterion a client can observe, the PORT-launched one included (CR-0020); E2E-04: never one test for several
+    # criteria; build and install are the product journey's (CR-0018)
+    assert n == 7 and len(reviews) == 5
     assert all(not any(d.checks.values()) for d in op.log)
     # the spec carries the request's prohibitions, so the manifest is a human QA's (CR-0012 A3: never the operator's)
     # and every prohibition's judged source review is a human reviewer's (CR-0017), none the operator's

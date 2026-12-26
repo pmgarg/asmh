@@ -60,8 +60,7 @@ class EvidencePublisher:
         return {"version": b["version"], "digest": b["digest"]}
 
     def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
-                attempt_id: str | None = None, obligation_criteria: Mapping[str, Iterable[str]] | None = None
-                ) -> list[dict]:
+                attempt_id: str | None = None) -> list[dict]:
         """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force.
         `attempt_id`: the verification attempt this run is (CP18-07): each record's id is then
         attempts.evidence_id_for(attempt_id, obligation). The verification controller always passes it; a record
@@ -73,36 +72,32 @@ class EvidencePublisher:
         env = record_digest(dict(run.executor))
         out = []
         for ob, rs in sorted(per.items()):
-            crits = {r.criterion for r in rs}
-            if len(crits) != 1 or None in crits:
-                raise ValidationError(f"obligation {ob}: results name {sorted(map(str, crits))}, not one criterion")
-            crit = crits.pop()
-            req = criterion_requirement(crit)
-            if req not in requirement_versions:
-                raise ValidationError(f"no current version for requirement {req} (fail closed)")
-            worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+            if any(not r.criterion for r in rs):
+                raise ValidationError(f"obligation {ob}: a result names no criterion")
+            by = {c: [r for r in rs if r.criterion == c] for c in sorted({r.criterion for r in rs})}
+            # E2E-04: one CRITERION record per criterion a test of the obligation exercised, with that criterion's own
+            # result; a criterion it covers in the design but no test here exercised gets none (never the result of a
+            # test of something else). The obligation's own id and key belong to the criterion of its worst result, so
+            # that record says what the obligation's observation says
+            first = max(by, key=lambda c: max(WORST.get(r.outcome, 3) for r in by[c]))
             launch = run_launch(ob, {getattr(r, "launch", None) or DEFAULT_LAUNCH for r in rs})
-            profiles = {r.profile or "static" for r in rs}
-            profile = "candidate_in_process" if "candidate_in_process" in profiles else \
-                "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
-            details = "; ".join(f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
-                                for r in rs)[:2000]
-            gaps = list(run.gaps)
-            eid = evidence_id_for(attempt_id, ob) if attempt_id is not None else new_id("evd")
-            # CR-0022: the obligation's disk observation, bound to this evidence id (attempt) and the candidate
-            dsk = obligation_disk(ob, rs, evidence_id=eid, candidate=run.candidate.commit)
-            # run 32: the obligation's result is evidence for EVERY criterion it covers in the approved design (passed
-            # in ``obligation_criteria``: the controller's job leaves out CLI-only criteria and requirements without a
-            # version), one CRITERION record each; the test's own criterion keeps the obligation's id and key
-            others = sorted(set((obligation_criteria or {}).get(ob) or ()) - {crit})
-            for c in others:
-                if criterion_requirement(c) not in requirement_versions:
-                    raise ValidationError(f"no current version for requirement {criterion_requirement(c)} (fail closed)")
-            for c, cid in [(crit, eid)] + [(c, evidence_id_for(attempt_id, f"{ob}#{c}") if attempt_id is not None
-                                            else new_id("evd")) for c in others]:
-                creq = criterion_requirement(c)
-                rec = self._record(cid, run, creq, int(requirement_versions[creq]), c, suite, env, profile, worst,
-                                   details, gaps, ob)
+            for c in [first, *(c for c in by if c != first)]:
+                req = criterion_requirement(c)
+                if req not in requirement_versions:
+                    raise ValidationError(f"no current version for requirement {req} (fail closed)")
+                key, mine = (ob if c == first else f"{ob}#{c}"), by[c]
+                worst = max(mine, key=lambda r: WORST.get(r.outcome, 3))
+                profiles = {r.profile or "static" for r in mine}
+                profile = "candidate_in_process" if "candidate_in_process" in profiles else \
+                    "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
+                details = "; ".join(f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
+                                    for r in mine)[:2000]
+                eid = evidence_id_for(attempt_id, key) if attempt_id is not None else new_id("evd")
+                # CR-0022: the disk observation, bound to this evidence id (attempt) and the candidate; the obligation's
+                # own record holds that of all its tests, as its observation does
+                dsk = obligation_disk(ob, rs if c == first else mine, evidence_id=eid, candidate=run.candidate.commit)
+                rec = self._record(eid, run, req, int(requirement_versions[req]), c, suite, env, profile, worst, details,
+                                   list(run.gaps), ob)
                 if launch != DEFAULT_LAUNCH:       # CR-0020: binds the exact configuration (absent = default launch)
                     rec["launch_configuration_digest"] = launch
                 if dsk:                            # CR-0022: binds the expectation, both snapshots and the diff
@@ -129,11 +124,11 @@ class EvidencePublisher:
     def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
                 attempt_id: str | None = None, obligation_criteria: Mapping[str, Iterable[str]] | None = None
                 ) -> dict[str, str]:
-        """{key: evidence id}: key = obligation id for the record of its test's own criterion, "<obligation>#<criterion>"
-        for each other criterion it covers (observations read only the obligation keys)."""
+        """{key: evidence id}: key = obligation id for the record of its worst result's criterion, "<obligation>#<criterion>"
+        for each other criterion a test of it exercised (observations read only the obligation keys).
+        ``obligation_criteria``, the criteria each obligation covers in the approved design, signs nothing by itself."""
         ids = {}
-        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id,
-                                obligation_criteria=obligation_criteria):
+        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id):
             ob = rec["obligation_id"]      # signed with the record (K5 obligation_id; CP17-02 ties attempts to it)
             crit = rec["subject"]["requirement"]["criterion_id"]
             key = ob if ob not in ids else f"{ob}#{crit}"

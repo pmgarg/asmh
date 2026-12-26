@@ -86,7 +86,8 @@ def system_scope(compilation: Mapping, criteria: tuple[str, ...]) -> dict:
     * level2: the criteria level 2 runs: the remaining in-scope criteria (a test is filed under one criterion of its
       obligation, so every served criterion of an expected obligation is run);
     * uncovered: in-scope criteria that are neither CLI-only nor covered by any obligation (design incomplete: never PASS);
-    * obligation_criteria: per expected obligation, the in-scope served criteria its evidence is signed for."""
+    * obligation_criteria: per expected obligation, the in-scope served criteria it covers (evidence is signed for those a
+      test of it exercised, E2E-04)."""
     cli = cli_only_criteria(compilation.get("interfaces"))
     cli_obs = {o["id"] for o in compilation.get("test_obligations") or [] if cli_only_obligation(o, cli)}
     served = tuple(c for c in criteria if c not in cli)

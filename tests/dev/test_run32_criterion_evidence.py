@@ -5,14 +5,17 @@ obligation's other criteria (TO-HEALTH: health and port) never got evidence.
 
 Now the verification job passes ``obligation_criteria`` (every criterion each expected obligation covers in the approved
 design, except CLI-only ones (CR-0018: only the product-validation journey verifies those) and those of requirements with
-no APPROVED version) and the publisher signs one CRITERION record per criterion, with the same result and obligation id.
-The test's own criterion keeps the obligation's derived id; each other record is keyed "<obligation>#<criterion>" in the
-attempt, and evidence_attempt_problems accepts exactly those keys."""
+no APPROVED version). Run 32 signed the result of the obligation's one test for each of them; since E2E-04 (review
+2026-07) every one of them has a protected test of its own and the publisher signs one CRITERION record per criterion a
+test exercised, with that criterion's own result. The criterion of the worst result (equal: the first) keeps the
+obligation's derived id; each other record is keyed "<obligation>#<criterion>" in the attempt, and
+evidence_attempt_problems accepts exactly those keys."""
 from __future__ import annotations
 
 import pytest
 
 from asmh.core.api import thaw
+from asmh.core.interfaces.errors import Unavailable
 from asmh.thread.api import evidence_status
 from asmh.verify.attempts import attempts_of, evidence_attempt_problems, evidence_id_for
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -42,6 +45,9 @@ def test_every_criterion_of_a_verified_obligation_gets_its_own_signed_record(b):
     other = f"{rid2}.AC1"
     b.design([("TO-HEALTH", 2, [b.crit, other])])
     admit_under(b, other, "TO-HEALTH", [b.crit, other], requirement={"id": rid2, "version": 1})
+    with pytest.raises(Unavailable, match="protected tests not ready"):     # E2E-04: no test exercises b.crit yet
+        b.jobs()(b.vc.pending(b.p.prj)[0])
+    admit_under(b, b.crit, "TO-HEALTH", [b.crit, other], requirement={"id": b.rid, "version": 1})
     b.result = {"commit": b.sha, "claims": []}
     (req,) = b.vc.pending(b.p.prj)
     assert b.jobs()(req)["obligation_criteria"] == {"TO-HEALTH": [b.crit, other]}
@@ -59,11 +65,11 @@ def test_every_criterion_of_a_verified_obligation_gets_its_own_signed_record(b):
         assert evidence_status(rec, cur, store.revoked_ids()) == "CURRENT"
         assert rec["subject"]["source_commit"] == b.sha
         assert evidence_attempt_problems(rec, att) == []
-    (own,) = [r["id"] for r in records_for(b, other) if r["obligation_id"] == "TO-HEALTH"]
-    assert own == evidence_id_for(aid, "TO-HEALTH")          # the test is filed under `other`: the obligation's own id
-    assert [r["id"] for r in records_for(b, b.crit) if r["obligation_id"] == "TO-HEALTH"] == [
-        evidence_id_for(aid, f"TO-HEALTH#{b.crit}")]
-    assert {"TO-HEALTH", f"TO-HEALTH#{b.crit}"} <= set(att["data"]["evidence_ids"])
+    first, second = sorted((b.crit, other))                  # equal outcomes: the first criterion has the obligation's own id
+    assert [r["id"] for r in records_for(b, first) if r["obligation_id"] == "TO-HEALTH"] == [evidence_id_for(aid, "TO-HEALTH")]
+    assert [r["id"] for r in records_for(b, second) if r["obligation_id"] == "TO-HEALTH"] == [
+        evidence_id_for(aid, f"TO-HEALTH#{second}")]
+    assert {"TO-HEALTH", f"TO-HEALTH#{second}"} <= set(att["data"]["evidence_ids"])
     assert att["problems"] == []
     obs = d["obligation_set"]["observed"]
     assert sorted(o["obligation_id"] for o in obs) == sorted(set(o["obligation_id"] for o in obs))  # one per obligation

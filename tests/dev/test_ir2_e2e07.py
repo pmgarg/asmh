@@ -27,7 +27,7 @@ def test_nothing_is_ordered_or_escalated_once_the_replacement_is_accepted():
     accept(w, w.second)
     for _ in range(3):                                                  # before the fix: a second rework, then the owner
         (a,) = _step(w)
-        assert a["handle"] == w.first and a["action"] == "DENIED" and "answered" in a["reason"]
+        assert a["handle"] == w.first and a["action"] == "DENIED" and "answers the denial" in a["reason"]
     assert len(w.rework_tasks()) == 1 and len(w.reworks()) == 1
     assert [x for x in _projections(w.p, "approval") if x.state == "REQUESTED"
             and x.data.get("kind") in ("ESCALATION", "TEST_REVIEW")] == []

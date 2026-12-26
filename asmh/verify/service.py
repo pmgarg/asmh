@@ -721,9 +721,8 @@ class VerificationPlan:
     min_mutation_score: float | None = None     # may only raise the policy minimum
     configuration: tuple[Mapping, ...] = ()     # CR-0020: the APPROVED design's declared startup settings
     service_port_setting: str | None = None     # run 38: the declared setting that moves service_port (product config)
-    # A's composed trial (cp58): (obligation id, the criteria its evidence is signed for) per expected obligation, the
-    # same ``obligation_criteria`` the publisher signs "<ob>#<crit>" records with; a criterion its obligation's test is
-    # not filed under is judged by that obligation's tests (see _level2)
+    # A's composed trial (cp58): (obligation id, the served criteria it covers) per expected obligation; a criterion of the
+    # plan that no test run here is filed under is judged by that obligation's tests, unsigned (see _level2)
     obligation_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # VER-02: the obligations whose protected tests this run may run and count (levels 2 and 3, the task's candidate and
     # its merge tree): the expected ones and those already verified on code it contains (build_jobs). A test of an
@@ -1140,12 +1139,13 @@ class VerifierService:
                             "separately)")]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
-        """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of
-        the plan with no test of its own that an expected obligation covers (``plan.obligation_criteria``, the criteria
-        its evidence is signed for) is judged by that obligation's tests on this candidate: their worst outcome, as a
-        result named "<obligation>#<criterion>" without an obligation id (the obligation's own results stay filed under
-        one criterion). Its tests are run here if their own criterion is not in the plan. No such obligation, or none
-        of its tests ran: UNVERIFIABLE NOT_RUN as before, never PASS."""
+        """Level 2 per criterion. A protected test is filed under ONE criterion of its obligation; a criterion of the plan
+        with no test run here that an expected obligation covers (``plan.obligation_criteria``) is judged by that
+        obligation's tests on this candidate: their worst outcome, as a result named "<obligation>#<criterion>" without
+        an obligation id, which is never signed (E2E-04: evidence is signed for the criterion a test exercised). Its
+        tests are run here if their own criterion is not in the plan. A PASS counts only while a usable test of the
+        criterion exists (another obligation's, run by that obligation's task); else the criterion, and with it the
+        obligation, is UNVERIFIABLE NOT_RUN. No such obligation, or none of its tests ran: the same, never PASS."""
         out: list[CheckResult] = []
         covers = {ob: tuple(cs) for ob, cs in plan.obligation_criteria}
         done: set[str] = set()
@@ -1176,10 +1176,19 @@ class VerifierService:
                 if not rs:
                     continue
                 worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+                if worst.outcome == "PASS" and not self._has_test(crit, plan):      # the obligation is undecided too
+                    out.append(replace(worst, check=f"{ob}#{crit}", outcome="UNVERIFIABLE", failure_class="NOT_RUN",
+                                       detail="no current protected test for the criterion", criterion=crit))
+                    continue
                 out.append(CheckResult(2, f"{ob}#{crit}", worst.outcome, worst.failure_class,
                                        f"covered by obligation {ob} (protected test(s) {sorted(r.check for r in rs)})",
                                        None, crit))
         return out
+
+    def _has_test(self, crit: str, plan: VerificationPlan) -> bool:
+        why = f"level 2 coverage of task {plan.task_id}"
+        return bool(self.store.criterion_subset(CONTROLLER, crit, purpose=why)
+                    or self.store.blackbox_subset(CONTROLLER, crit, purpose=why))
 
     def _run_blackbox(self, fc, to: Path, prot: Path, plan: VerificationPlan, h: str, body: bytes, rec: Mapping,
                       mutant=None):

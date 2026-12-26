@@ -152,6 +152,19 @@ def dispute_id(project_id: str, obligation_id: str) -> str:
     return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
 
 
+def _failing_criteria(store: Any, f: Mapping) -> list[str]:
+    """The criteria of the obligation's usable tests that failed (E2E-04: one test per criterion); all of them when the
+    failure names none of theirs."""
+    have = sorted({t["criterion"] for t in store.usable_tests(CONTROLLER, f["obligation_id"], purpose=_PURPOSE)})
+    return [c for c in have if c in (f.get("criteria") or ())] or have
+
+
+def _failing_tests(store: Any, f: Mapping) -> list[str]:
+    crits = _failing_criteria(store, f)
+    return sorted(t["body_digest"] for t in store.usable_tests(CONTROLLER, f["obligation_id"], purpose=_PURPOSE)
+                  if t["criterion"] in crits)
+
+
 def _dispute_tests(engine: Any, p: Any, failed: list[dict], obs: Mapping, store: Any,
                    clock: Callable[[], str]) -> tuple[Any, list[str]]:
     """Run 35: a protected test may not be satisfiable in the verification environment (it needed an environment the
@@ -171,7 +184,7 @@ def _dispute_tests(engine: Any, p: Any, failed: list[dict], obs: Mapping, store:
     for f in failed:
         if f["failure_classes"] != ["TEST_FAILED"] or not cand:
             continue
-        tests = sorted(t["body_digest"] for t in store.usable_tests(CONTROLLER, f["obligation_id"], purpose=_PURPOSE))
+        tests = _failing_tests(store, f)
         if tests and not any(h.get("obligation_id") == f["obligation_id"] and h.get("run_id") == run_id for h in hist):
             new.append({"obligation_id": f["obligation_id"], "tests": tests, "candidate": cand, "run_id": run_id,
                         "attempt": int(p.data.get("attempt", 0) or 0)})
@@ -196,7 +209,7 @@ def _dispute_tests(engine: Any, p: Any, failed: list[dict], obs: Mapping, store:
         runs = sorted({h["run_id"] for h in hist if h.get("obligation_id") == oid and h.get("tests") == now})
         reason = {"type": "FAILED_ON_DISTINCT_CANDIDATES", "dispute": rid, "task": p.entity_id, "candidates": cands,
                   "runs": runs, "tests": list(now)}
-        handles = store.dispute(CONTROLLER, oid, reason=reason)
+        handles = store.dispute(CONTROLLER, oid, reason=reason, criteria=_failing_criteria(store, f))
         body = {"id": rid, "obligation_id": oid, "task": p.entity_id, "candidates": cands, "runs": runs,
                 "tests": list(now), "handles": handles, "criteria": list(f["criteria"]), "status": "DISPUTED",
                 "at": clock(), "by": CONTROLLER["id"]}

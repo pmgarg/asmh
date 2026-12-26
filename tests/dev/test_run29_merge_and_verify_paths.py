@@ -93,10 +93,12 @@ def admit_under(b, crit, oid, obligation_criteria):
 
 @needs_grader
 def test_an_obligation_whose_test_is_filed_under_another_criterion_is_still_run(b):
-    """Run 29's TO-HEALTH: the task has AC1; the obligation covers AC1 and AC2; its only test is filed under AC2."""
+    """Run 29's TO-HEALTH: the task has AC1; the obligation covers AC1 and AC2; one test is filed under AC2,
+    which the task does not have (E2E-04: and one under AC1, so the suite is ready)."""
     other = f"{b.rid}.{CRIT2}"
     b.design([("TO-HEALTH", 2, [b.crit, other])])
     admit_under(b, other, "TO-HEALTH", [b.crit, other])
+    admit_under(b, b.crit, "TO-HEALTH", [b.crit, other])
     b.result = {"commit": b.sha, "claims": []}
     (req,) = b.vc.pending(b.p.prj)
     job = b.jobs()(req)

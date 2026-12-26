@@ -2069,11 +2069,17 @@ class ControlPlane:
                                current_versions=self._project_versions, design_of=design_of, clock=self.clock.iso)
 
     def _protected_readiness(self, project_id: str, obligation_ids):
-        """D's obligation_readiness for P07 protected_suite_ready; no store composed = None (the guard refuses)."""
+        """D's suite_status for P07 protected_suite_ready (a usable test per obligation, and per criterion they serve);
+        no store composed = None (the guard refuses)."""
         store = self.protected_store_of(project_id) if self.protected_store_of else None
         if store is None:
             return None
-        return store.obligation_readiness(PROTECTED_CONTROLLER, purpose="P07", obligation_ids=list(obligation_ids))
+        from asmh.verify.api import suite_status
+        with self.store.read() as u:
+            view = ReadView(u)
+            comp, _ = compilation_of(current_design_record(view, project_id))
+            st = suite_status(view, project_id, comp or {}, store, list(obligation_ids), purpose="P07")
+        return {o: s == "READY" for o, s in st.items()}
 
     def _approval_ok(self, ctx: Any, kind: str):
         """B's approval_current(KIND) on the guard's subject (A's predicates: ASK resolves a consultation suspension,

@@ -25,8 +25,8 @@ LATER = TVI.BB_TEST + b"\n\ndef test_later():\n    assert False, 'needs the late
 def file_test(b, criterion, obligation, criteria, body):  # noqa: F811
     rec = TVS.ptest(criterion, body, obligation)
     rec.update(project_id=b.p.prj, requirement={"id": b.rid, "version": 1}, mode="BLACK_BOX")
-    b.store.admit(CONTROLLER, rec, body, critical=False, approved_criteria=criteria,
-                  obligation={"id": obligation, "criteria": criteria, "contract": {"polarity": "POSITIVE"}})
+    return b.store.admit(CONTROLLER, rec, body, critical=False, approved_criteria=criteria,
+                         obligation={"id": obligation, "criteria": criteria, "contract": {"polarity": "POSITIVE"}})
 
 
 def other_task(b, criteria, *, depends_on=(), state="BLOCKED"):  # noqa: F811
