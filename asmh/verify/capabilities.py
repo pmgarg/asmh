@@ -351,6 +351,19 @@ _LOCAL_STORE_RE = re.compile(
     r"(?<![\w-])(?:sqlite3?|in[- ]memory|in[- ]process|embedded|local|on[- ]disk|file[- ]based)\s+(?:[\w-]+\s+)?"
     r"(?:databases?|dbs?|stores?|caches?|queues?|tables?)(?![\w-])|(?<![\w-])(?:databases?|dbs?)\s+files?(?![\w-])")
 
+# the product's own surface denied ("no other endpoints", as an owner's request says it): a prohibition on the candidate, which
+# the test observes by calling it, never another service it needs (paid run 51946599942: every criterion of it was refused)
+_OWN_SURFACE_RE = re.compile(r"(?<![\w-])(?:no|not\s+any|without(?:\s+any)?)\s+other\s+(?:http\s+)?endpoints?(?![\w-])")
+# a client asking one path again until the candidate answers it: the readiness wait every black-box driver does, its end is stated
+_READY_POLL_RE = re.compile(r"(?<![\w-])polls?\s+(?:get\s+)?/[\w./-]*\s+until\s+it\s+(?:answers|responds)(?![\w-])"
+                            r"(?!\s+(?:within|in|under|or|for|every|after|before)(?![\w-]))")
+
+
+def _foreign(text: str) -> str:
+    """`text` (lower-cased) without the phrases that name a store or a surface of the candidate itself."""
+    return _OWN_SURFACE_RE.sub(" own-surface ", _LOCAL_STORE_RE.sub(" local-store ", text))
+
+
 # the names a black-box or in-process test speaks or reads as data: formats, protocols, encodings, units, currencies,
 # time zones, hashes (upper-cased; a trailing plural s is ignored for acronyms)
 BENIGN_NAMES = frozenset((
@@ -645,7 +658,7 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                                           "; state them as the contract.sequence step \"CONCURRENT <n> <VERB> <path> -> <k>x<status> "
                                           "...\" on an HTTP operation of the criterion" if phase >= NATIVE_PHASE else ""))
     if not cap.get("dependency_services"):
-        local = _LOCAL_STORE_RE.sub(" local-store ", text)
+        local = _foreign(text)
         m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local)
         # the design's own names, and the ids of the criteria and requirements a text may cite ("as in AC2")
         ids = [*(obligation.get("criteria") or ()), *(criteria_texts or {})]
@@ -1133,7 +1146,7 @@ def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = F
         return _r("NEED_CONCURRENCY", f"{oid}: {where} needs overlapping or concurrent requests ({m.group(0)!r}), "
                                       f"which the {route} route cannot issue or observe")
     if not cap.get("dependency_services"):
-        local = _LOCAL_STORE_RE.sub(" local-store ", text)
+        local = _foreign(text)
         if m := _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local):
             return _r("NEED_DEPENDENCY", f"{oid}: {where} needs a dependency service ({m.group(0)!r}), which the "
                                          f"{route} route never starts")
@@ -1147,8 +1160,9 @@ def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = F
     if m := _HARDWARE_RE.search(text):
         return _r("NEED_HARDWARE", f"{oid}: {where} needs hardware ({m.group(0)!r}): "
                                    f"{MISSING_FOR_KIND['HARDWARE_INTERFACE']}, which no phase 1 route has")
+    settled = _READY_POLL_RE.sub(" calls it ", text)
     for cls, rx in _UNRESOLVED_RE:
-        if m := rx.search(text):
+        if m := rx.search(settled):
             return _clarify(oid, where, cls, m)
     return None
 
