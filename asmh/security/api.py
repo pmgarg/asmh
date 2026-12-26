@@ -151,6 +151,6 @@ __all__ += ["SECRET_LOCATIONS", "secret_locations"]
 from asmh.security.sandbox_scan import container_pids, scan_container, scan_microvm  # noqa: F401,E402
 
 __all__ += ["scan_container", "container_pids", "scan_microvm"]
-from asmh.security.drive_tree import dump_tree  # noqa: F401,E402
+from asmh.security.drive_tree import dump_tree, listing as drive_listing  # noqa: F401,E402
 
-__all__ += ["dump_tree"]
+__all__ += ["drive_listing", "dump_tree"]
