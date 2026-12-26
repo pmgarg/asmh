@@ -150,8 +150,7 @@ def test_the_real_models_requirements_reach_a_merged_verified_product(evidence, 
         assert rec.outcome == "DONE", json.dumps([rec.outcome, rec.final_state, refused[:6], rec.blockers, rec.errors[-6:], left[:40]],
                                                  default=str, indent=1)
         # one author per criterion a request can show: what the paid run spends most of its money on
-        jobs = [(t.state, [x.get("criteria") for x in F.thaw(t.data).get("obligations") or ()] or F.thaw(t.data).get("acceptance_criteria_refs"),
-                 F.thaw(t.data).get("title")) for t in p.tasks("VERIFICATION_JOB")]
+        jobs = [(t.state, F.thaw(t.data).get("test_order"), F.thaw(t.data).get("reason")) for t in p.tasks("VERIFICATION_JOB")]
         assert len(jobs) == tests, json.dumps(jobs, default=str, indent=1)
     finally:
         store.close()

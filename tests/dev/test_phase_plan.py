@@ -314,7 +314,11 @@ def folder(tmp_path, monkeypatch):
 
 
 def started(*stories):
+    """The ledger with only these stories of phase 2 begun, whatever the real one says of them by now."""
     led = copy.deepcopy(LEDGER)
+    for s, row in led["stories"].items():
+        if s.startswith("S2."):
+            row["status"] = "NOT_STARTED"
     for s in stories:
         led["stories"][s]["status"] = "IN_PROGRESS"
     return led
@@ -348,7 +352,7 @@ def test_the_ledger_never_says_not_started_of_a_story_whose_code_is_there(folder
     (tmp_path / "asmh/x.py").write_text('"""S2.1.1 and S2.99.9; not S1.1.1 or S2.1.12."""')
     assert cpp.named_in_code(2, tmp_path) == {"S2.1.1": "asmh/x.py", "S2.99.9": "asmh/x.py", "S2.1.12": "asmh/x.py"}
     monkeypatch.setattr(cpp, "named_in_code", lambda n: {"S2.1.1": "asmh/x.py"} if n == 2 else {})
-    folder(phase1=PLAN, phase2=phase2_plan())
+    folder(started(), phase1=PLAN, phase2=phase2_plan())
     assert cpp.main([]) == 0 and "LEDGER BEHIND: S2.1.1: NOT_STARTED" in capsys.readouterr().out
     assert cpp.main(["--every-phase"]) == 1 and "FAIL: S2.1.1: NOT_STARTED" in capsys.readouterr().out
     folder(started("S2.1.1"))
