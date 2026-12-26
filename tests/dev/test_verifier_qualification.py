@@ -140,3 +140,27 @@ def test_sandbox_written_files_are_released_and_the_work_tree_removed(tmp_path):
     assert all(p.stat().st_mode & 0o002 for p in made)            # the controller's uid can now remove them
     Q.remove_tree(tmp_path / "work", ex)
     assert not (tmp_path / "work").exists()
+
+
+def test_the_verifier_version_covers_every_code_that_decides_a_verdict(tmp_path, monkeypatch):
+    """VER-08: a change of the core (tree archive), the schemas, the design facts or the evidence code, not only of
+    asmh/verify, is another verifier version, so an old qualification no longer counts."""
+    import shutil
+    from asmh.verify import qualification as Q
+    src = Q.VERIFY_ROOT.parent
+    for d in ("verify", *Q.VERDICT_ROOTS):
+        shutil.copytree(src / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(Q, "VERIFY_ROOT", tmp_path / "verify")
+
+    class Ex:
+        def identity(self):
+            return {"image": "x"}
+    base = Q.verifier_version(Ex())
+    for f in ("verify/service.py", "core/api.py", "thread/evidence.py", "arch/api.py"):
+        old = (tmp_path / f).read_bytes()
+        (tmp_path / f).write_bytes(old + b"\n# changed")
+        assert Q.verifier_version(Ex()) != base, f
+        (tmp_path / f).write_bytes(old)
+    schema = next((tmp_path / "schemas").rglob("*.schema.json"))
+    schema.write_bytes(schema.read_bytes() + b" ")
+    assert Q.verifier_version(Ex()) != base

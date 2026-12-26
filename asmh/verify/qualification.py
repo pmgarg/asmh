@@ -54,12 +54,20 @@ QUALIFICATION_PROJECT = "prj_01J00000000000000000000Q01"     # the report's proj
 QUALIFICATION_TASK = "tsk_01J00000000000000000000Q02"
 
 
+# asmh packages besides asmh/verify whose code or contracts decide a verdict: the commit's tree and digests (core), the
+# K5 shapes a result must have (schemas), design facts (arch), the evidence it is signed as (thread)
+VERDICT_ROOTS = ("arch", "core", "schemas", "thread")
+
+
 def verifier_version(executor: Any) -> str:
-    """Digest of the verifier's code (every asmh/verify source, by relative path) and of the executor's identity."""
+    """Digest of the verifier's code (every asmh/verify source, by relative path), of the code and contracts outside it
+    that also decide a verdict (VERDICT_ROOTS, VER-08) and of the executor's identity (its image digest covers the runner
+    image's files)."""
     h = hashlib.sha256()
-    for p in sorted(VERIFY_ROOT.rglob("*")):
-        if p.is_file() and p.suffix in (".py", ".json", ".sh") and "__pycache__" not in p.parts:
-            h.update(str(p.relative_to(VERIFY_ROOT)).encode() + b"\0" + p.read_bytes() + b"\0")
+    for root in (VERIFY_ROOT, *(VERIFY_ROOT.parent / r for r in VERDICT_ROOTS)):
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and p.suffix in (".py", ".json", ".sh", ".yaml") and "__pycache__" not in p.parts:
+                h.update(str(p.relative_to(VERIFY_ROOT.parent)).encode() + b"\0" + p.read_bytes() + b"\0")
     ident = dict(executor.identity())
     return f"asmh-verifier@sha256:{hashlib.sha256(h.digest() + canonical_json(ident)).hexdigest()}"
 

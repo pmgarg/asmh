@@ -975,7 +975,7 @@ class VerifierService:
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
                                        b.log_tail[-300:], facts={"build_output": build_output(out)}))
-        all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
+        all_tests = [p for p in fc.files if p.endswith(".py") and Path(p).name != "conftest.py" and MU.is_test_file(p)]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
                                 release=release_scope)
         if (1 in levels or release_scope) and build_ok:
