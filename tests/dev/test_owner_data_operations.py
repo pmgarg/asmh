@@ -161,14 +161,14 @@ def test_a_file_in_the_wrong_place_or_time_changes_nothing(channel):
 
 
 def test_a_crash_before_the_file_is_moved_applies_the_operation_once(channel, monkeypatch):
-    from asmh.evals import review_files
+    from asmh.evals import api as evals_api
     c, ops = channel, channel.p.cp.owner_operations
     ops.step(c.ops)
     _sign(c, "LEGAL_HOLD", "place", c.a, "scope=class:SPEC", "reason=case 7")
 
     def crash(*a, **k):
         raise KeyboardInterrupt
-    monkeypatch.setattr(review_files, "move_aside", crash)
+    monkeypatch.setattr(evals_api, "move_aside", crash)
     with pytest.raises(KeyboardInterrupt):
         ops.step(c.ops)
     monkeypatch.undo()
