@@ -58,6 +58,24 @@ MAX_WAIT_S = 4 * 3600.0                  # TBC (owner-tunable): plane-clock seco
 ESCALATION_EXPIRES_S = 7 * 86400         # as escalation.create (approvals.make_effects)
 
 
+MAINTENANCE_WAIT = "maintenance-job:"    # SW2-06: key prefix of the ask-only question about a failing maintenance job
+
+
+def maintenance_questions(view: Any, project_id: str) -> set[str]:
+    """V-RD-03: the approval ids of the project's questions about the plane's own maintenance jobs. They tell the owner
+    something and the project's work goes on, so an open one says nothing about the product. Read from the wait record,
+    and only when the approval IS that wait's own ask and the wait never held the project."""
+    out = set()
+    for p in view.projections(f"record:{WAIT_RECORD}"):
+        d = p.data
+        if d.get("project_id") == project_id and str(d.get("key")).startswith(MAINTENANCE_WAIT) \
+                and p.entity_id == wait_record_id(project_id, str(d.get("key"))) and not WaitBounds._holds(d):
+            apr = WaitBounds._own_ask(view, d, p.entity_id)
+            if apr is not None:
+                out.add(apr.entity_id)
+    return out
+
+
 PARKED_DISPOSITION = "parked_effect_disposition"   # Fcold-02: the owner-decided REQUEUE / DISCARD of a parked row
 
 
@@ -334,6 +352,29 @@ class WaitBounds:
             except Conflict:
                 continue
 
+    def withdraw(self, project_id: str, key: str) -> str | None:
+        """V-RD-03: what an ASK-ONLY wait was escalated for is over by itself (a maintenance job works again): the wait is
+        CLEARED and its question is about nothing any more (``wait_binds`` binds nothing, so A04 ends an open one, and a
+        denial is no longer the owner's pending item). A wait that holds its project is never withdrawn: only the owner
+        releases that. Returns the question's approval id."""
+        rid = wait_record_id(project_id, key)
+        for _ in range(4):
+            with self.engine.store.read() as u:
+                p = ReadView(u).projection(f"record:{WAIT_RECORD}", rid)
+            if p is None or p.data.get("status") != "ESCALATED" or self._holds(p.data):
+                return None
+            data = thaw(p.data)
+            esc = data.pop("escalation")
+            data = {**data, "status": "CLEARED", "attempts": 0, "first_seen": None, "cleared_at": _iso(self.clock()),
+                    "withdrawn": esc}
+            try:
+                self.engine.put_record(WAIT_RECORD, rid, data, project_id=project_id, actor=self.actor,
+                                       idempotency_key=f"wait-withdraw:{p.version + 1}", expected_version=p.version)
+                return esc.get("approval")
+            except Conflict:
+                continue
+        return None
+
     # ------------------------------------------------------------------------------------------------ writing
     def observe(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None,
                 count: bool = True) -> dict:
@@ -476,5 +517,5 @@ class WaitBounds:
                                   requested_by=self.actor, now=now, expires_in_s=ESCALATION_EXPIRES_S)
 
 
-__all__ = ["ESCALATION_EXPIRES_S", "MAX_WAIT_ROUNDS", "MAX_WAIT_S", "PARKED_DISPOSITION", "WAIT_HOLD", "WAIT_RECORD", "WAIT_SUBJECT",
-           "WaitBounds", "integration_incident_wait_key", "parked_disposition_id", "wait_binds", "wait_record_id"]
+__all__ = ["ESCALATION_EXPIRES_S", "MAINTENANCE_WAIT", "MAX_WAIT_ROUNDS", "MAX_WAIT_S", "PARKED_DISPOSITION", "WAIT_HOLD", "WAIT_RECORD", "WAIT_SUBJECT",
+           "WaitBounds", "integration_incident_wait_key", "maintenance_questions", "parked_disposition_id", "wait_binds", "wait_record_id"]

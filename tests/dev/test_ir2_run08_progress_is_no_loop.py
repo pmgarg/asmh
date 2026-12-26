@@ -54,6 +54,37 @@ def test_a_change_made_before_is_no_progress_and_counts_itself():
     assert run(d, a, edit(2), a, edit(3), a, edit(4), a)[-1] == "SUSPEND"
 
 
+def shell(command, plane=False):
+    return "shell", {"argv": ["/bin/sh", "-c", command]} if plane else {"command": command}
+
+
+@pytest.mark.parametrize("plane", [False, True])
+@pytest.mark.parametrize("change", ["sed -i 's/v{n}/v{m}/' a.py", "sed -E --in-place 's/v{n}/v{m}/' a.py", "cat > b.py <<'EOF'\nx = {n}\nEOF",
+                                    "echo {n} >> b.py", "patch -p1 < fix{n}.diff", "git apply fix{n}.diff",
+                                    "python3 -c \"open('a.py', 'w').write('{n}')\""])
+def test_a_new_edit_through_the_shell_is_progress_too(change, plane):
+    d = LoopDetector()
+    for n in range(10):
+        edit_ = shell(change.format(n=n, m=n + 1), plane)
+        assert run(d, edit_, shell("python -m pytest -q 2>&1 | tail -5", plane)) == ["CONTINUE"] * 2, n
+
+
+def test_a_shell_command_given_before_is_no_progress():
+    d = LoopDetector()
+    a, b = shell("sed -i s/1/2/ a.py"), shell("sed -i s/2/1/ a.py")      # there and back again
+    got = run(d, *[c for _ in range(6) for c in (a, TEST, b, TEST)])
+    assert "SUSPEND" in got[:12]
+    d = LoopDetector()
+    assert run(d, a, a, a, a)[-1] == "SUSPEND"
+    d = LoopDetector()                                # a test command that keeps its output in a file is still a test command
+    logged = shell("python -m pytest -q > out.txt; tail out.txt")
+    assert run(d, *[c for n in range(10) for c in (edit(n), logged)]) == ["CONTINUE"] * 20
+    assert run(d, logged, logged, logged)[-1] == "SUSPEND"
+    for quiet in ("python -m pytest -q 2>&1", "python -m pytest -q > /dev/null", "grep -rn 'a -> b' src", "ls -i", "test 3 -gt 2"):
+        d = LoopDetector()                            # these write nothing
+        assert run(d, TEST, TEST, TEST, shell(quiet), TEST)[-1] == "SUSPEND", quiet
+
+
 def test_a_warning_can_be_given_again_after_progress():
     d = LoopDetector()
     assert run(d, TEST, TEST, TEST, edit(0), TEST, TEST, TEST) == ["CONTINUE"] * 2 + ["WARN"] + ["CONTINUE"] * 3 + ["WARN"]

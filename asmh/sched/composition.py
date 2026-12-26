@@ -93,7 +93,7 @@ from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_co
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.turns import LockOrderViolation
-from asmh.sched.waits import (PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, integration_incident_wait_key,
+from asmh.sched.waits import (MAINTENANCE_WAIT, PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, integration_incident_wait_key,
                               parked_disposition_id, wait_binds)
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
@@ -3954,18 +3954,30 @@ class ControlPlane:
     def _maintenance_failing(self, project_id: str, name: str, record: Mapping[str, Any]) -> None:
         """SW2-06: a maintenance job (backup, restore drill, chain check, lease reaper ...) that keeps failing is asked
         about once per streak of failures: an ask-only owner escalation, the project's work goes on."""
-        key = f"maintenance-job:{name}:{int(record['failing_since'])}"
+        key = f"{MAINTENANCE_WAIT}{name}:{int(record['failing_since'])}"
         if self.waits.record(project_id, key) is None:
             self.waits.escalate(project_id, key, f"the maintenance job {name} has failed {record['failures']} times in a "
                                 f"row: {record['last_error']}. GRANT: seen, the work goes on while it is retried",
                                 details={"job": name, "failures": record["failures"]}, hold=False)
+
+    def _maintenance_recovered(self, project_id: str, name: str, record: Mapping[str, Any]) -> None:
+        """V-RD-03: the job works again, so the question about it is withdrawn (A04 at once; the approval_restale job
+        does it when this process ends in between)."""
+        rid = self.waits.withdraw(project_id, f"{MAINTENANCE_WAIT}{name}:{int(record['failing_since'])}")
+        if rid is None:
+            return
+        try:
+            self.approvals.mark_stale(rid)
+        except AsmhError:
+            pass                                            # decided or lapsed already: nothing is open
 
     def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
         project has a gate service), the restore drill (B S1.13.4) when a drill is configured."""
         jobs = MaintenanceJobs(self.engine, project_id, clock=self.clock.ts,
-                               on_failing=lambda name, rec: self._maintenance_failing(project_id, name, rec))
+                               on_failing=lambda name, rec: self._maintenance_failing(project_id, name, rec),
+                               on_recovered=lambda name, rec: self._maintenance_recovered(project_id, name, rec))
         # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
         # (process gone, result refused, a budget refusal with nothing to checkpoint) leaves its task to R14 + T05/T08/
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
@@ -3974,6 +3986,8 @@ class ControlPlane:
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
                       due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("granted_reopens", HEARTBEAT,                                                 # V-RD-01
+                      lambda: len(self.lapsed_questions.reopen_granted(project_id)))
         jobs.register("lapsed_questions", HEARTBEAT, lambda: len(                                    # SW3-01
             [*self.requirements.ensure_resolution_asks(project_id), *self.lapsed_questions.sweep(project_id)]))
         if self.policy_engine is not None:      # checkpoint 27 (FR-POL-05): an unanswered ASK's expiry, independently

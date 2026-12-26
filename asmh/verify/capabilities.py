@@ -287,7 +287,14 @@ _UNIT_DAY = r"(?:days?|nights?|weeks?|months?|years?)"
 _BOUND = (r"(?:within|under|in\s+under|in\s+less\s+than|less\s+than|no\s+later\s+than|no\s+more\s+than|not\s+more\s+"
           r"than|at\s+most|at\s+least|faster\s+than|quicker\s+than|slower\s+than|longer\s+than|shorter\s+than|more\s+"
           r"than|after|before|every|per|older\s+than|newer\s+than|up\s+to|inside(?:\s+of)?|last|past|next|previous)")
+# a period that has to go by (V-RC-02): "a week has passed", "30 days go by", "two months later"
+# ("the trip ends 3 days later" and "the days passed since the start" are data)
+_PASSED = (rf"(?:(?:{_NUMS}|some)\s+(?:[\w-]+\s+)?(?:{_UNIT}|{_UNIT_DAY})\s+later,?(?=\s+(?:the|a|an|it|no|each|every)\s)|"
+           rf"(?:{_NUMS}|the|another|some)\s+(?:[\w-]+\s+)?(?:{_UNIT}|{_UNIT_DAY})\s+(?:(?:has|have|had|must|are|is|were)\s+(?:fully\s+)?)?"
+           r"(?:pass(?:es|ed)?|elapsed?|elapses|go(?:es|ne)?\s+by|went\s+by|over|up)(?![\w-])(?!\s+(?:since|\d|due|the\s+limit)))")
+_PASSED_RE = re.compile(rf"(?<![\w-]){_PASSED}")
 _TIMING_CLASS_RE = re.compile(
+    rf"(?<![\w-]){_PASSED}|"
     rf"(?<![\w-]){_NUMS1}(?:\s+of)?[\s-]*{_UNIT}(?![\w-])|"
     rf"(?<![\w-]){_BOUND}\s+(?:{_NUMS}(?:\s+of)?[\s-]*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])|"
     r"(?<![\w.-])\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s|h|hr|min)(?![\w-])|"
@@ -614,9 +621,9 @@ _PEOPLE = (r"(?:user|person|customer|visitor|admin(?:istrator)?|player|opponent|
            r"driver|clerk|manager|participant)")
 # a device that does something, or that something is done with: no record of a device then, in the whole text
 _OPERATED_RE = re.compile(
-    rf"(?<![\w-]){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?(?:\s+(?:in|of|at|on)\s+(?:the|a|its|this)\s+[\w-]+)?\s+(?:(?:then|also|must|shall|can|will|"
+    rf"(?<![\w-]){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?(?:\s+(?:in|of|at|on)\s+(?:the|a|its|this)\s+[\w-]+)?\s+(?:(?:is|are)\s+[\w-]+\s+and\s+)?(?:(?:then|also|must|shall|can|will|"
     r"should|may|automatically)\s+)*(?:prints?|records?\s+(?:a|an|the|each|every|all|its|what|who|\w+ing)|captures?|takes?|shoots?|films?|"
-    r"opens?|closes?|moves?|turns?|beeps?|sends?|scans?|measures?|starts?|stops?|heats?|cools?|flies|fly|detects?|streams?|sees|reports?|"
+    r"opens?|closes?|moves?|turns?|beeps?|sends?|scans?|measures?|starts?|stops?|heats?|cools?|flies|fly|drives?|lifts?|carries|rolls?|spins?|detects?|streams?|sees|reports?|"
     r"(?:is|are)\s+(?:turned|switched|started|stopped|moved|attached|connected|triggered|told|asked|driven|controlled|opened|closed))(?![\w-])|"
     r"(?<![\w-])(?:printed|recorded|captured|taken|filmed|scanned|measured|detected|sent|streamed|read|reads|prints?|moved)\s+(?:[\w-]+\s+){0,3}?"
     rf"(?:by|on|with|from|to|at)\s+(?:(?:the|a|an|its|each|every)\s+)?(?:[\w-]+\s+)?{_DEVICE}(?![\w-])")
@@ -660,8 +667,8 @@ _DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
      "the vote"),
     (re.compile(rf"(?<![\w-])wait(?:s|ed|ing)?\s+for\s+(?=(?:(?:a|an|another|the|its|one|\d+)\s+)?(?:(?:second|next|other|more|new|first)\s+)?"
                 rf"(?:{_PEOPLE}s?|approval|payment|review|delivery|pickup)(?![\w-]))"), "lacks "),
-    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}\s+(?:[\w:.-]+\s+){{0,8}}?)overlap\w*(?![\w-])(?!\s+(?:[\w-]+\s+){{0,2}}(?:requests?|calls?|clients?|sessions?|submissions?))"), r"\1collide"),
-    (re.compile(rf"(?<![\w-])overlap\w*(?=\s+(?:[\w-]+\s+){{0,3}}?{_PRODUCT_THING}(?![\w-]))"), "colliding"),
+    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}\s+(?:[\w:.-]+\s+){{0,8}}?)overlap\w*(?![\w-])(?!\s+(?:[\w-]+\s+){{0,3}}(?:requests?|calls?|clients?|sessions?|submissions?|together))"), r"\1collide"),
+    (re.compile(rf"(?<![\w-])overlap\w*(?=\s+(?:[\w-]+\s+){{0,3}}?{_PRODUCT_THING}(?![\w-])(?!\s+(?:[\w-]+\s+){{0,3}}together(?![\w-])))"), "colliding"),
     (re.compile(r",\s*if\s+any\s*(?=[,.;)]|$)"), ""),
     # a device the product keeps a record of (a shop's cameras, an office's printers), not one it operates
     (re.compile(rf"(?<![\w-])(?<!attached )(?<!connected )(?<!physical ){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?"
@@ -683,7 +690,15 @@ _STATEMENT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(rf"(?<![\w-])((?:keeps?|kept|stays?|remains?|shows?|shown|holds?|held|visible|hidden)(?:\s+[\w-]+){{0,8}}?\s+)"
                 rf"(?:until|till|as\s+long\s+as)\s+(?:the|a|an|this|that)\s+{_PEOPLE}\s+(?=\w)"), r"\1and then the person "),
     (re.compile(r"(?<![\w-])and/or(?![\w-])"), "or"))
-_DATED_RE = re.compile(r"(?<!\d)\d{4}-(?:\d\d-\d\d|w\d\d|\d\d)(?!\d)", re.I)
+_DATE = r"\d{4}-(?:\d\d-\d\d|w\d\d|\d\d)(?!\d)"
+_DATED_RE = re.compile(rf"(?<!\d){_DATE}", re.I)
+# a date the request itself carries ("/calendar?week=2026-W19", "/days/2026-05-01"), not the day on which it is sent
+_DATE_ASKED_RE = re.compile(rf"/\S*[=/]{_DATE}", re.I)
+# a When that moves the clock, in place of a call: "a week has passed" (also _PASSED), "the date is 2027-02-05", "on 2026-01-16"
+_CLOCK_MOVES_RE = re.compile(r"(?<![\w-])(?:the\s+)?(?:date|day|clock|time|calendar|today)\s+(?:is|becomes|reaches|moves|turns|changes|has)(?![\w-])|"
+                             r"(?<![\w-])(?:days?|weeks?|months?|years?|hours?|minutes?)\s+later(?![\w-])|"
+                             r"(?<![\w-])(?:has|have|had)\s+(?:passed|elapsed|gone\s+by|run|come)(?![\w-])|"
+                             r"(?<![\w-])(?:the\s+)?(?:\w+day|midnight|night|deadline|month|week|year)\s+(?:comes|passes|begins|starts|ends|arrives)(?![\w-])", re.I)
 _CALENDAR_RE = re.compile(rf"(?<![\w-])(?:(?:expir(?:e|es|ed|y)|{_BOUND})\s+)*(?:{_BOUND}\s+)(?:{_NUMS}\s+)?{_UNIT_DAY}(?![\w-])|"
                           r"(?<![\w-])expir(?:e|es|y)\s+on(?![\w-])")
 
@@ -718,11 +733,13 @@ def _as_data(text: str) -> str:
 
 def _statement(text: str, criterion: Mapping) -> str:
     """A requirement's statement, read beside the criterion it belongs to. A calendar rule ("expires after 30 days", "the next
-    week") is data when the criterion states the dates themselves: the test compares dates, it waits for nothing."""
+    week") is data when the test compares dates: the Then states one, or the request carries it. V-RC-02: a date in the Given
+    alone, or a When that lets time pass, is a wait nobody can test from outside, so the rule stays in the text."""
     text = " ".join(text.lower().split())
     for pattern, neutral in _STATEMENT_RULES:
         text = pattern.sub(neutral, text)
-    if _DATED_RE.search(" ".join(str(criterion.get(k) or "") for k in ("given", "when", "then"))):
+    when, then = str(criterion.get("when") or ""), str(criterion.get("then") or "")
+    if (_DATED_RE.search(then) or _DATE_ASKED_RE.search(when)) and not _CLOCK_MOVES_RE.search(when) and not _PASSED_RE.search(when.lower()):
         text = _CALENDAR_RE.sub("by its date", text)
     return text
 

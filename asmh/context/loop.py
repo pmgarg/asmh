@@ -5,13 +5,15 @@ The third identical fingerprint in the window queues a warning that is injected 
 (warnings appended to tool output are ignored by models, P22 App C); the fourth suspends the run with reason
 LOOP_DETECTED. A new change to a file is progress (CR-0075, review finding RUN-08): the identical calls before it that
 change no file (a test command, a view) no longer count, so edit, test, edit, test ... is not a loop. The same change made
-again is no progress, and identical changes are counted like any other call. Also suspended: 3 consecutive malformed model
+again is no progress, and identical changes are counted like any other call. A shell command that writes files (`sed -i`) is
+a change the first time the run gives it; after that it is a command like any other. Also suspended: 3 consecutive malformed model
 responses (MALFORMED_RESPONSES) and a run whose wall clock exceeds its cap (WALL_CLOCK_CAP). The detector is deterministic
 code; no model call decides a loop.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 import time
 from collections import Counter, deque
@@ -25,6 +27,11 @@ WARN_AT = 3
 SUSPEND_AT = 4
 MAX_MALFORMED = 3
 FILE_CHANGES = frozenset({"write", "edit", "write_file", "edit_file"})     # the runtime's names and the registered ones
+_SHELL_WRITE = re.compile(
+    r"\b(?:sed|perl)\s(?:[^|;&\n]*\s)?-(?:\w*i|-in-place)|\b(?:patch|tee|cp|mv|rm|ln|install|touch)\s"
+    r"|\bgit\s+(?:apply|am|checkout|restore|revert|reset|cherry-pick|mv|rm|stash)\b"
+    r"|(?<![\d&>=-])>{1,2}\s*(?!/dev/)[\w./~$\"']"
+    r"|write_text|write_bytes|writeFile|open\([^)]*,\s*(?:mode\s*=\s*)?['\"][wax+]")
 
 
 @dataclass(frozen=True)
@@ -33,6 +40,13 @@ class LoopVerdict:
     reason: str | None = None
     fingerprint: str | None = None
     count: int = 0
+
+
+def shell_write(args: Mapping[str, Any]) -> bool:
+    """The call is a shell command that writes files: as the runtime names it (`command`) or as the control plane sees it (`argv`)."""
+    argv = args.get("argv")
+    command = args.get("command") if argv is None else argv[-1] if isinstance(argv, (list, tuple)) and argv else None
+    return isinstance(command, str) and _SHELL_WRITE.search(command) is not None
 
 
 def fingerprint(tool: str, args: Mapping[str, Any]) -> str:
@@ -52,6 +66,7 @@ class LoopDetector:
         self._pending: list[str] = []
         self._warned: set[str] = set()
         self._changes: set[str] = set()              # the fingerprints seen that change a file
+        self._shell_writes: set[str] = set()         # the shell commands seen that write files
         self.suspended: LoopVerdict | None = None
 
     def _suspend(self, v: LoopVerdict) -> LoopVerdict:
@@ -65,11 +80,14 @@ class LoopDetector:
         if wall.action == "SUSPEND":
             return wall
         fp = fingerprint(tool, args)
-        if tool in FILE_CHANGES:
-            if fp not in self._window:
-                self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
-                self._warned &= self._changes
+        by_tool, by_shell = tool in FILE_CHANGES, tool not in FILE_CHANGES and shell_write(args)
+        if (by_tool and fp not in self._window) or (by_shell and fp not in self._shell_writes):
+            self._window = deque((x for x in self._window if x in self._changes), maxlen=self._window.maxlen)
+            self._warned &= self._changes
+        if by_tool:
             self._changes.add(fp)
+        elif by_shell:
+            self._shell_writes.add(fp)
         self._window.append(fp)
         n = Counter(self._window)[fp]
         if n >= SUSPEND_AT:
