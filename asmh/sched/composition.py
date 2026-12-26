@@ -71,6 +71,7 @@ RECOVERY_ASK_EXPIRY_S = 7 * 86400     # owner decision 7: the owner's ASK of a r
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
+from asmh.sched.lapsed import LapsedQuestions
 from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
@@ -236,17 +237,25 @@ class ApprovalsPort:
     """C's ApprovalPort onto B's ApprovalService. C binds a content digest; B binds a canonical mapping, so the
     mapping is {"artifact_digests": [<C digest>]} and C's binds provider returns the same shape."""
 
+    # How long a request stays open, and its grant counts (SW3-01, CORE2-01): the owner answers DISCOVERY within a week
+    # and every build before the first merge rests on that grant; a request part's resolution holds for as long as its
+    # requirement set is built (every requirement's SPEC binding reads it). Any other request: B's default (24 h).
+    WINDOW_S = {("DISCOVERY", "project"): 7 * 86400, ("ASK", RESOLUTION_SUBJECT): 90 * 86400,
+                ("ASK", "task"): 7 * 86400}
+
     def __init__(self, service: ApprovalService, project_of: Callable[[Mapping], str]):
         self.service, self.project_of = service, project_of
 
     def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=(), authors=()):
+        window = self.WINDOW_S.get((kind, subject["type"]))
         # `authors` (checkpoint 23 B2): the authors of what the approval decides (the requirement set of a
         # REQUIREMENT_REVIEW), so B's separation of duties refuses them as approvers in the committing transaction
         return self.service.request(project_id=self.project_of(subject), kind=kind,
                                     scope={"action": f"approve.{kind}", "target": f"{subject['type']}/{subject['id']}"},
                                     binds={"artifact_digests": [binds_digest]}, subject=(subject["type"], subject["id"]),
                                     requested_by={"id": requested_by, "kind": "agent_role"}, authors=list(authors),
-                                    required_acknowledgements=list(must_acknowledge))
+                                    required_acknowledgements=list(must_acknowledge),
+                                    **({"expires_in_s": window} if window else {}))
 
     def grant(self, approval_id, approver, binds_digest):
         """B's A01 by `approver` (its guards decide: authorised human, separation of duties, binds current)."""
@@ -1000,6 +1009,11 @@ class ControlPlane:
                                                 checkpoint=run_checkpointer(self.engine, self.checkpoints.write,
                                                                             workspace_path_of=self.run_work_tree_of)
                                                 if self.run_work_tree_of is not None else None)
+        # SW3-01, CORE2-01: a question that lapsed without an answer is asked again while the work waits for it
+        self.lapsed_questions = LapsedQuestions(
+            self.engine, self.approvals, self.approval_guards, clock=self.clock.dt, integrates=self.integrates,
+            baseline=lambda pid: latest_verified_baseline(self.engine, pid),
+            resolutions=lambda pid: set(self.requirements.proposed_resolutions(pid)))
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
@@ -3227,18 +3241,26 @@ class ControlPlane:
         ctl = self._integration.get(project_id) if isinstance(project_id, str) else None
         if ctl is None or latest_verified_baseline(self.engine, project_id) is not None:
             return None
-        with self.store.read() as u:
-            granted = sorted(a.entity_id for a in u.projections.list("approval")
-                             if a.data.get("project_id") == project_id and a.data.get("kind") == "DISCOVERY"
-                             and a.state == "GRANTED")
+        granted = self._discovery_grants(project_id)
         if not granted:
             return None
         return self.intake_baseline(ctl, granted[-1])
 
+    def _discovery_grants(self, project_id: str) -> list[str]:
+        """The project's GRANTED DISCOVERY approvals, oldest first (a renewed one is newer than the one it renews)."""
+        with self.store.read() as u:
+            return [a.entity_id for a in sorted(
+                (a for a in u.projections.list("approval") if a.data.get("project_id") == project_id
+                 and a.data.get("kind") == "DISCOVERY" and a.state == "GRANTED"),
+                key=lambda a: (str(a.data.get("created_at")), a.entity_id))]
+
     def intake_approval_current(self, project_id: str) -> Callable[[str, str], bool]:
         """C's warm-start port for baseline 0 (CR-0010 item 3): approval_current(approval_id, commit) holds only if the
         project's sequence-0 baseline, written by the integration controller, names that approval and commit, and the
-        approval is still usable (approval_problems == [])."""
+        owner's approval of exactly that intake is usable (approval_problems == []): that approval itself or, once it
+        ran out, the owner's grant of the SAME question asked again (CORE2-01: a DISCOVERY approval of this project
+        with the same binds digest as the baseline's basis). A revoked approval is never replaced by an older or newer
+        one: revoking is the owner's no."""
         def port(approval_id: str, commit: str) -> bool:
             rec = latest_verified_baseline(self.engine, project_id)
             if (rec is None or rec.get("sequence") != 0 or rec.get("commit") != commit
@@ -3246,11 +3268,18 @@ class ControlPlane:
                     or (rec.get("basis") or {}).get("approval_id") != approval_id):
                 return False
             try:
-                apr = thaw(self.approvals.record(approval_id))
+                named = thaw(self.approvals.record(approval_id))
+                if named.get("state") != "GRANTED":
+                    return False
+                for aid in dict.fromkeys([approval_id, *reversed(self._discovery_grants(project_id))]):
+                    apr = thaw(self.approvals.record(aid))
+                    if apr.get("kind") == "DISCOVERY" and apr.get("project_id") == project_id \
+                            and apr.get("binds_digest") == (rec.get("basis") or {}).get("binds_digest") \
+                            and not self.approval_problems(apr):
+                        return True
             except AsmhError:
                 return False
-            return apr.get("kind") == "DISCOVERY" and apr.get("project_id") == project_id \
-                and not self.approval_problems(apr)
+            return False
         return port
 
     def increment_workspaces(self, *, repo: Any, root: Any) -> IncrementWorkspaces:
@@ -3460,6 +3489,8 @@ class ControlPlane:
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
                       due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("lapsed_questions", HEARTBEAT, lambda: len(                                    # SW3-01
+            [*self.requirements.ensure_resolution_asks(project_id), *self.lapsed_questions.sweep(project_id)]))
         if self.policy_engine is not None:      # checkpoint 27 (FR-POL-05): an unanswered ASK's expiry, independently
             jobs.register("ask_expiry", HEARTBEAT, lambda: len(self.suspend_expired_asks(project_id)))
         jobs.register("parked_effects", 60.0, lambda: self.escalate_parked_effects(project_id))    # checkpoint 23 B7

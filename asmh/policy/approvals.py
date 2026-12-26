@@ -26,6 +26,7 @@ asmh.core.enablement keeps release paths off (risk R31).
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -82,7 +83,8 @@ TEST_REVIEW_QUALIFICATION_SUBJECT = "protected_test_qualification"
 TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
-INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding")
+INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
+                 "renews")
 # FR-DT-01, owner decision 4 (2026-12-23, CR-0039 item 2): a waiver DENIED by the fixed rule (W02 rule.non_waivable)
 # records the rule as the K5 property `denial_rule` (no longer a controller-internal key) instead of a human approver
 DENIAL_RULE = "non_waivable"
@@ -1073,6 +1075,37 @@ class ApprovalService:
         for m, rid in due:
             self._transition(m, rid, "A03" if m == "approval" else "W03", CLOCK, {})
         return [rid for _, rid in due]
+
+    def renew(self, rid: str) -> str:
+        """A new REQUESTED approval that asks exactly the question ``rid`` asked and nobody can decide any more (SW3-01):
+        same kind, scope, subject, binds, role, authors, reviewers and acknowledgements, for as long again as the old
+        request was open. Only a question that ended without a decision in force: EXPIRED or STALE, or GRANTED and past
+        its ``expires_at``. A DENIED or REVOKED one is a person's answer and is never asked again. The caller asks again only
+        what still waits (asmh.sched.lapsed); A01's own guard refuses a grant whose subject changed meanwhile. Asked
+        once per old request: the old request's id gives the new one's, so a repeated or concurrent renewal finds it."""
+        p, now = self._get("approval", rid), self.clock()
+        d = thaw(p.data)
+        lapsed = p.state in ("EXPIRED", "STALE") or (p.state == "GRANTED" and _parse(d["expires_at"]) <= now)
+        if not lapsed:
+            raise Conflict(f"approval {rid} is {p.state}: only a question that lapsed is asked again")
+        new = new_id("apr", ms=int(_parse(d["expires_at"]).timestamp() * 1000),
+                     rand=hashlib.sha256(f"renewed\x00{rid}".encode()).digest()[:10])
+        with self.engine.store.read() as u:
+            if u.projections.get("approval", new) is not None:
+                return new
+        life = _parse(d["expires_at"]) - _parse(d["created_at"])
+        data = {k: d[k] for k in ("record_type", "kind", "scope", "data_class", "binds", "binds_digest", "required_role",
+                                  "created_by", "project_id", "subject")}
+        data |= {k: d.get(k) or [] for k in ("authors", "reviewers", "required_acknowledgements")}
+        data |= {"created_at": _ts(now), "expires_at": _ts(now + life), "renews": rid}
+        _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": new, "version": 1,
+                   "state": "REQUESTED"})
+        try:
+            self.engine.create("approval", new, project_id=d["project_id"], actor=CONTROL_PLANE,
+                               idempotency_key=f"renew:{rid}", data=data)
+        except Conflict:                    # a concurrent renewal of the same request created it
+            self._get("approval", new)
+        return new
 
     def find_grant(self, project_id: str, action: str, target: str, params_digest: str | None,
                    current_binds_digest: str) -> str | None:
