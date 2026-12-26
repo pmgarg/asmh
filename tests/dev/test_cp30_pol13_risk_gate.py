@@ -73,10 +73,24 @@ def _plane(ev, catalogue=None):
     return p, svc, risks
 
 
+def _requirements(risks):
+    from asmh.core.api import ReadView
+    with risks.engine.store.read() as u:
+        return risks.requirements_of(ReadView(u), risks.project_id)
+
+
+def _assess(register, **changes):
+    """A registered human's assessment of the project's risks as the register holds them now (CR-0089)."""
+    return register.assess(**{"scope": "the product and its deployment", "requirements": _requirements(register), "owner": OWNER, "actor": OWNER,
+                           "outcome": "RISKS_IDENTIFIED" if register.entries() else "NO_RISK_IDENTIFIED", "review_date": REVIEW, **changes})
+
+
 def _register(risks, key="R-1", residual="HIGH", owner=OWNER):
-    return risks.register(risk_key=key, title="session tokens leak through logs", source="THREAT_MODEL",
-                          owner=owner, likelihood="MEDIUM", impact="HIGH", treatment="MITIGATE",
-                          controls=["CTL-LOG-REDACT"], residual=residual, review_date=REVIEW, actor=AGENT)
+    e = risks.register(risk_key=key, title="session tokens leak through logs", source="THREAT_MODEL",
+                       owner=owner, likelihood="MEDIUM", impact="HIGH", treatment="MITIGATE",
+                       controls=["CTL-LOG-REDACT"], residual=residual, review_date=REVIEW, actor=AGENT)
+    _assess(risks)
+    return e
 
 
 def _accept(risks, key="R-1", actor=OWNER):
@@ -101,8 +115,12 @@ def test_cp30_pol13_an_unaccepted_high_residual_risk_fails_the_composed_security
     HIGH residual risk, and FAILS (SEC-RSK-1 failing, non-waivable) as soon as an unaccepted HIGH residual risk is
     registered. Before checkpoint 30 the gate had no such item and stayed PASS."""
     p, svc, risks = _plane(gate_evidence_store)
-    ev = _gate(svc)                                                        # empty register: the gate says so
-    assert ev.state == "PASS" and "register is empty" in str(next(o.notes for o in ev.items if o.item == ITEM))
+    ev = _gate(svc)                                                        # a register nobody assessed shows nothing (CR-0089)
+    assert ev.state == "FAIL" and ev.failing_items == [ITEM] or ev.failing_items == (ITEM,), ev.reasons
+    assert "nobody assessed the risks" in str(next(o.notes for o in ev.items if o.item == ITEM))
+    _assess(risks)                                                         # assessed and empty: fine
+    ev = _gate(svc)
+    assert ev.state == "PASS" and "none was identified" in str(next(o.notes for o in ev.items if o.item == ITEM))
     _register(risks)
     ev = _gate(svc)
     assert ev.state == "FAIL" and ITEM in ev.failing_items, ev.reasons  # AT-FR-POL-13: NEGATIVE unaccepted-high-residual-risk-fails-the-composed-gate
@@ -198,6 +216,55 @@ def test_cp30_pol13_neither_evidence_nor_another_project_nor_a_given_catalogue_d
     _register(other)
     _accept(other)
     assert _gate(svc).state == "FAIL"
+
+
+def test_an_assessment_counts_for_what_it_saw_until_its_review_date(gate_evidence_store):
+    """CR-0089 (EV2-04): a risk registered later, other requirements, a passed review date or a record that cannot be read: not assessed."""
+    p, svc, risks = _plane(gate_evidence_store)
+    _assess(risks)
+    assert _gate(svc).state == "PASS"
+    risks.register(risk_key="R-9", title="t", source="OPERATIONS", owner=OWNER, likelihood="LOW", impact="LOW", treatment="ACCEPT",
+                   residual="LOW", review_date=REVIEW, actor=AGENT)
+    assert _gate(svc).state == "FAIL" and "['R-9']" in risks.gate_item()["unassessed"]
+    _assess(risks)
+    assert _gate(svc).state == "PASS"
+    real, risks.requirements_of = risks.requirements_of, lambda view, pid: "sha256:" + "9" * 64
+    assert "requirements changed" in risks.gate_item()["unassessed"]
+    risks.requirements_of = None
+    assert risks.gate_item()["status"] == "FAIL"
+    risks.requirements_of, risks.now = real, lambda: REVIEW
+    assert "past its review date" in risks.gate_item()["unassessed"]
+    risks.now = p.clock.iso
+    rid = _key_id(p.prj, "risk_assessment")
+    for n, broken in enumerate(({}, {"project_id": p.prj}, {"project_id": p.prj, "outcome": "FINE"})):
+        with p.eng.store.read() as u:
+            ver = u.projections.get("record:risk_assessment", rid).version
+        p.eng.put_record("risk_assessment", rid, {**broken, "project_id": p.prj}, project_id=p.prj, actor=OWNER, idempotency_key=f"b{n}",
+                         expected_version=ver)
+        assert _gate(svc).state == "FAIL" and "cannot be read" in risks.gate_item()["unassessed"]
+
+
+def test_an_assessment_needs_a_registered_person_a_scope_and_an_outcome_that_fits(gate_evidence_store):
+    p, svc, risks = _plane(gate_evidence_store)
+    for who in (AGENT, {"id": "asmh-design-controller", "kind": "service"}, {"id": "mallory", "kind": "human"}, {"id": "olivia", "kind": "service"}):
+        for change in ({"actor": who}, {"owner": who}):
+            with pytest.raises(PolicyDenied):
+                _assess(risks, **change)
+    risk = {"risk_key": "R-1", "title": "t", "source": "THREAT_MODEL", "owner": OWNER, "likelihood": "LOW", "impact": "HIGH", "treatment": "ACCEPT",
+            "controls": [], "evidence": [], "residual": "HIGH", "review_date": REVIEW}
+    for change in ({"scope": " "}, {"outcome": "FINE"}, {"outcome": "RISKS_IDENTIFIED"}, {"requirements": "sha256:" + "0" * 64},
+                   {"review_date": "2020-01-01T00:00:00Z"}, {"risks": [risk]}, {"outcome": "RISKS_IDENTIFIED", "risks": [risk, risk]},
+                   {"outcome": "RISKS_IDENTIFIED", "risks": [{**risk, "residual": "none"}]}, {"outcome": "RISKS_IDENTIFIED", "risks": [{"risk_key": "R-1"}]}):
+        with pytest.raises(ValidationError):
+            _assess(risks, **change)
+    assert risks.entries() == [] and _gate(svc).state == "FAIL"            # nothing refused left a trace
+    done = _assess(risks, outcome="RISKS_IDENTIFIED", risks=[risk])
+    assert done["risks"] == ["R-1"] and risks.gate_item()["unaccepted"] == ["R-1"] and _gate(svc).state == "FAIL"
+    assert _assess(risks, outcome="RISKS_IDENTIFIED", risks=[risk])["risks"] == ["R-1"]               # the same again after a crash
+    with pytest.raises(PolicyDenied, match="already registered"):
+        _assess(risks, outcome="RISKS_IDENTIFIED", risks=[{**risk, "residual": "LOW"}])
+    _accept(risks)
+    assert _gate(svc).state == "PASS"
 
 
 # ------------------------------------------------------------------ the gate-item overlay (trust anchor probes)

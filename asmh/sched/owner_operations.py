@@ -44,6 +44,11 @@ REQUIREMENT_CHANGE / ``propose``, target ``{requirement, version, change, reason
 requirement is created and submitted; another person reviews it and the owner approves it like every other requirement, and only
 then does it replace the old one (asmh.req.owner_change). ``withdraw``, target ``{requirement, reason}``, drops one not approved yet.
 
+RISK_ASSESSMENT / ``record``, target ``{assessment, reason}`` (CR-0089, FR-POL-13): the project's risks were assessed: ``assessment`` is
+the JSON of asmh.policy.risk.RiskRegister.assess (scope, requirements, outcome, owner, review_date, risks). ``accept``, target
+``{risk, digest, reason}``: the risk's owner accepts what is left of one risk. ``questions.json`` says what is missing (``risks``); the
+SECURITY gate fails until it is there, and nothing else waits for it.
+
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
 OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
@@ -104,7 +109,9 @@ class OwnerOperations:
             ("INCREMENT_EXCLUSION", "exclude"): self._exclude,
             ("TASK_BUDGET", "raise"): self._raise_budget,
             ("REQUIREMENT_CHANGE", "propose"): self._change_requirement,
-            ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change}
+            ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change,
+            ("RISK_ASSESSMENT", "record"): self._assess_risks,
+            ("RISK_ASSESSMENT", "accept"): self._accept_risk}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -152,7 +159,8 @@ class OwnerOperations:
         tickets = [{k: n[k] for k in ("ticket", "session", "class", "where", "replacement") if k in n} for n in pv.human_needs(project_id)] if pv is not None else []
         raises = getattr(self.cp, "budget_raises", None)
         asks = {"tickets": tickets, "budgets": raises.needs(project_id) if raises is not None else [],
-                "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)]}
+                "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)],
+                "risks": self.cp.risk_register(project_id).needs()}
         asks = {k: v for k, v in asks.items() if v}
         doc = {"project": project_id, "questions": rows, **asks}
         f, text = d / QUESTIONS_FILE, json.dumps(doc, indent=1, sort_keys=True) + "\n"
@@ -258,6 +266,24 @@ class OwnerOperations:
         from asmh.req.api import withdraw_owner_change
         _exactly(target, "requirement", "reason")
         return withdraw_owner_change(self.cp.requirements, project_id, target, self._owner(grant))
+
+    def _assess_risks(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "assessment", "reason")
+        try:
+            a = json.loads(target["assessment"], parse_constant=_no_constant)
+            names = {"scope", "requirements", "outcome", "owner", "review_date", "risks"}
+            if not isinstance(a, dict) or set(a) != names or not isinstance(a["risks"], list) or not all(isinstance(r, dict) for r in a["risks"]):
+                raise ValueError(f"it names exactly {', '.join(sorted(names))}")
+            done = self.cp.risk_register(project_id).assess(actor=self._owner(grant), **a)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
+            raise ValidationError(f"not a risk assessment: {e}") from None
+        return {k: done[k] for k in ("outcome", "owner", "risks", "requirements")}
+
+    def _accept_risk(self, project_id: str, target: dict, grant: dict) -> dict:
+        _exactly(target, "risk", "digest", "reason")
+        done = self.cp.risk_register(project_id).accept_signed(self.cp.approvals, target["risk"], digest=target["digest"],
+                                                               owner=self._owner(grant), reason=target["reason"])
+        return {"risk": target["risk"], "approval": done["acceptance"]["approval_ref"]}
 
     def _owner(self, grant: dict) -> dict[str, str]:
         who = grant["decided_by"]

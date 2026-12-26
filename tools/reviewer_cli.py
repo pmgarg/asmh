@@ -147,6 +147,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py owner-operation --capability TASK_BUDGET --operation raise --project prj_...
         --target task=tsk_... --target digest=sha256:... --target cost_usd=2.5 --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a task stopped by its own budget goes on with a higher one (also tokens=, wall_seconds=; values: the run's list of pending items)
+  reviewer_cli.py owner-operation --capability RISK_ASSESSMENT --operation record --project prj_...
+        --target assessment=@assessment.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        the risks of the project were assessed: {"scope": "what was looked at", "requirements": "sha256:...", "outcome":
+        "NO_RISK_IDENTIFIED" or "RISKS_IDENTIFIED", "owner": {"id": "...", "kind": "human"}, "review_date": "...Z", "risks": [...]}; the
+        run's list of pending items holds the requirements digest. --operation accept --target risk=KEY --target digest=sha256:...
+        --target reason=TEXT accepts what is left of one risk you own
   reviewer_cli.py owner-operation --capability REQUIREMENT_CHANGE --operation propose --project prj_...
         --target requirement=req_... --target version=1 --target change=@change.json --target reason=TEXT --ref REF --credential-file PATH --out FILE
         the next version of an approved requirement; change.json holds only the fields that change ({"statement": "..."}). Another
@@ -679,15 +685,16 @@ def owner_operation_predicate(args, now) -> dict:
     import uuid
     from datetime import timedelta
 
-    from asmh.policy.api import LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, REQUIREMENT_CHANGE
+    from asmh.policy.api import LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL, REQUIREMENT_CHANGE, RISK_ASSESSMENT
     if args.operation not in OWNER_OPERATIONS.get(args.capability, ()):
         raise ValidationError(f"no operation {args.capability} {args.operation}; one of "
                               f"{ {k: list(v) for k, v in OWNER_OPERATIONS.items()} }")
     if not 0 < args.hours <= 24:
         raise ValidationError("--hours is above 0 and at most 24")
     target = dict(t.split("=", 1) for t in args.target if "=" in t)
-    if args.capability == REQUIREMENT_CHANGE and target.get("change", "").startswith("@"):      # the file's content is what is signed
-        target["change"] = json.dumps(json.loads(Path(target["change"][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
+    for capability, name in ((REQUIREMENT_CHANGE, "change"), (RISK_ASSESSMENT, "assessment")):   # the file's content is what is signed
+        if args.capability == capability and target.get(name, "").startswith("@"):
+            target[name] = json.dumps(json.loads(Path(target[name][1:]).read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True)
     if len(target) != len(args.target) or not target:
         raise ValidationError("--target is name=value, each name once")
     bound = {}
