@@ -43,6 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import PolicyDenied, ValidationError
+from asmh.security.connect import connect_checked, resolve as resolve_name
 from asmh.security.egress import EgressPolicy
 
 FORWARD_HEADERS = ("content-type", "anthropic-version")
@@ -1240,8 +1241,7 @@ class PinnedHTTPS:
                  resolve: Callable[[str, int], list[str]] | None = None, context: ssl.SSLContext | None = None,
                  timeout: float = 600.0):
         self.host, self.port, self.policy, self.timeout = host, port, policy, timeout
-        self.resolve = resolve or (lambda h, p: sorted({ai[4][0] for ai in socket.getaddrinfo(h, p,
-                                                                                               type=socket.SOCK_STREAM)}))
+        self.resolve = resolve or resolve_name
         self.context = context or ssl.create_default_context()
 
     def __call__(self, path, headers, body):
@@ -1253,7 +1253,7 @@ class PinnedHTTPS:
             raise PolicyDenied("[AUTHORITY] the provider transport connects only for a call that holds a ticket of a "
                                "reservation's aggregate account (B's paid route); this call holds none")
         conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout, context=self.context)
-        raw = socket.create_connection((addrs[0], self.port), timeout=self.timeout)
+        raw, _ = connect_checked(addrs, self.port, self.timeout)          # to a checked address only, each in turn (P2C-04)
         conn.sock = self.context.wrap_socket(raw, server_hostname=self.host)
         try:
             conn.request("POST", path, body=body, headers=headers)

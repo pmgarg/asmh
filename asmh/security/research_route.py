@@ -9,8 +9,8 @@ Three pieces, each a port the research module (asmh.research, C09) or A's compos
   - the host is on the broker's allow-list (the same domain-or-subdomain rule as the broker) and not on the metadata
     deny floor;
   - every resolved address is public (`EgressPolicy.decide_resolved`, the run egress proxy's own check);
-  - it connects to the address it checked (no second lookup, so DNS rebinding cannot swap it) and verifies the
-    certificate for the host name;
+  - it connects to an address it checked, IPv4 first and every one in turn (asmh.security.connect: no second lookup, so DNS
+    rebinding cannot swap it) and verifies the certificate for the host name;
   - it never follows a redirect: a 3xx comes back as that status with an empty body, which the broker records as
     SOURCE_UNAVAILABLE;
   - it sends no credential, cookie or caller header, asks for an uncompressed body and reads at most `max_bytes + 1`
@@ -40,19 +40,13 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 from asmh.core.api import PolicyDenied, ValidationError, thaw
+from asmh.security.connect import connect_checked, resolve
 from asmh.security.egress import METADATA_NAMES, EgressPolicy, canonical_host
 
 EXPERIMENT_PROFILE = "research_experiment"
 SANDBOX_WRITER = "asmh-sandbox-manager"
 USER_AGENT = "asmh-research-broker"
 MAX_BYTES = 2 * 1024 * 1024
-
-
-def _default_resolve(host: str, port: int) -> list[str]:
-    try:
-        return sorted({ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
-    except socket.gaierror:
-        return []
 
 
 def _default_tls(sock: socket.socket, host: str) -> socket.socket:
@@ -72,10 +66,10 @@ class ResearchEgress:
     """See the module docstring. `resolve`, `connect` and `tls` are the transport (defaults: DNS, TCP, TLS with
     certificate verification); the destination checks are not injectable."""
     allow: Iterable[str]
-    resolve: Callable[[str, int], list[str]] = _default_resolve
-    connect: Callable[[str, int], socket.socket] = lambda a, p: socket.create_connection((a, p), 30)
+    resolve: Callable[[str, int], list[str]] = resolve
+    connect: Callable[[str, int], socket.socket] | None = None
     tls: Callable[[socket.socket, str], socket.socket] = _default_tls
-    timeout_s: float = 30
+    timeout_s: float = 30                          # of the connection over all addresses, and of each read
     max_bytes: int = MAX_BYTES
     trail: list[dict[str, Any]] = field(default_factory=list)
 
@@ -84,7 +78,7 @@ class ResearchEgress:
         if not self.allow:
             raise ValidationError("research egress needs a non-empty allow-list (default deny)")
 
-    def _check(self, url: str) -> tuple[str, str, str]:
+    def _check(self, url: str) -> tuple[str, list[str], str]:
         if not isinstance(url, str):
             raise PolicyDenied("research egress: the URL must be a string")
         u = urllib.parse.urlsplit(url)
@@ -101,17 +95,17 @@ class ResearchEgress:
         if not d.allowed:
             raise PolicyDenied(f"{url}: {d.reason}")
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
-        return host, addrs[0], path
+        return host, list(addrs), path
 
     def __call__(self, url: str) -> tuple[int, str, bytes]:
         entry: dict[str, Any] = {"url": url}
         try:
-            host, addr, path = self._check(url)
+            host, addrs, path = self._check(url)
         except PolicyDenied as e:
             self.trail.append({**entry, "decision": "REFUSED", "reason": str(e)[:300]})
             raise
-        entry.update(host=host, address=addr, decision="ALLOWED")
-        sock = self.connect(addr, 443)
+        entry.update(host=host, decision="ALLOWED")
+        sock, entry["address"] = connect_checked(addrs, 443, self.timeout_s, self.connect)
         try:
             sock.settimeout(self.timeout_s)
             s = self.tls(sock, host)

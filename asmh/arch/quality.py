@@ -29,7 +29,10 @@ CHECK_KINDS = ("METRIC", "TEST", "SCAN")
 
 def finite(v: Any) -> bool:
     """A real, finite number (NaN compares false with everything and an infinite bound is no bound)."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:                                    # an integer no float holds (P2C-03: named, never raised)
+        return False
 
 
 def characteristic(name: Any) -> str | None:

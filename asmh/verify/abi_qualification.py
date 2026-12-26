@@ -70,6 +70,7 @@ if [ -n "${ARTIFACT:-}" ]; then tar -xzf "$ARTIFACT" -C "$PREFIX"; else cp -R "$
 }
 _HPP, _CPP, _BUILD = "include/seed/seed.hpp", "src/seed.cpp", "build.sh"
 _RUN_DECL = "std::vector<double> running(const std::vector<double>& xs);  // running sums\n"
+_G = "g++ -O2 -g "
 _RUN_DEF = FILES[_CPP][FILES[_CPP].index("std::vector<double> running("):FILES[_CPP].index("Pair bounds(")]
 # case -> (kind = expected verdict, the reason the verdict must rest on, [(file, old, new), ...])
 CASES: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {
@@ -95,6 +96,15 @@ CASES: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {
          "  double s = 0;\n  for (std::size_t i = 0; i < xs.size(); ++i) s += xs[i];\n")]),
     "documentation_changed": ("COMPATIBLE", "no ABI change", [(_HPP, "// running sums", "// inclusive prefix sums")]),
 }
+_ADDED = CASES["function_added"][2]
+# P2C-01: the same library built without type information (NO_DEBUG on both sides), as a release build is. abidiff then sees symbols only: a layout
+# change beside an added function reads "additions only", and no such change may be judged compatible. A symbol that is gone is still seen.
+NO_DEBUG = [(_BUILD, _G, "g++ -O2 ")]
+CASES_NO_DEBUG: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {
+    "no_debug_layout_changed_and_function_added": ("UNKNOWN", "no DWARF type information", [*CASES["struct_layout_changed"][2], *_ADDED]),
+    "no_debug_function_added": ("UNKNOWN", "no DWARF type information", _ADDED),
+    "no_debug_function_removed": ("BREAKING", "incompatible ABI change", CASES["function_removed"][2]),
+}
 MANIFEST = {
     "profile": {"category": "LIBRARY", "adapters": ["TEST_HOST"], "oracles": ["NUMERICAL"]},
     "build": {"command": ["sh", "build.sh"], "artifact": "dist/seed.tar.gz"}, "install": {"script": "install.sh"},
@@ -109,7 +119,7 @@ MANIFEST = {
 
 def suite_digest() -> str:
     """Identity of the seeded suite and the toolchain it runs in: a changed suite or image needs a new qualification."""
-    return "sha256:" + hashlib.sha256(json.dumps([FILES, CASES, MANIFEST, CXX_IMAGE], sort_keys=True).encode()).hexdigest()
+    return "sha256:" + hashlib.sha256(json.dumps([FILES, CASES, NO_DEBUG, CASES_NO_DEBUG, MANIFEST, CXX_IMAGE], sort_keys=True).encode()).hexdigest()
 
 
 def tool_identity(analyzer: AbiAnalyzer) -> str:
@@ -135,22 +145,25 @@ def _revision(root: Path, edits) -> FrozenCandidate:
 
 
 def run_qualification(analyzer: AbiAnalyzer, at: str, cases=None) -> dict:
-    cases = CASES if cases is None else cases
+    """Every seeded case, those of CASES on a library with type information and those of CASES_NO_DEBUG on one without."""
     results = []
     with workdirs.held("abi-qual") as d:
-        old = _revision(Path(d) / "old", [])
-        pkg = install_package(old, MANIFEST, engine=analyzer.engine)
-        try:
-            for name, (kind, why, edits) in cases.items():
-                r = analyze_library_change(old, _revision(Path(d) / name, edits), MANIFEST, MANIFEST, interface_id="IF-SEED",
-                                           old_digest="seed", new_digest=name, at=at, analyzer=analyzer, old_package=pkg)
-                reasons = r["report"]["reasons"]
-                sound = any(x.startswith(f"{kind}: ") and why in x for x in reasons)
-                results.append({"case": name, "kind": kind, "expected": kind, "report_ref": r["report_ref"],
-                                "verdict": r["verdict"] if sound or r["verdict"] != kind else "WRONG_REASON", "reasons": reasons})
-        finally:
-            pkg.close()
+        for folder, common, group in (("debug", [], CASES if cases is None else cases), ("plain", NO_DEBUG, CASES_NO_DEBUG if cases is None else {})):
+            if not group:
+                continue
+            old = _revision(Path(d) / folder / "old", common)
+            pkg = install_package(old, MANIFEST, engine=analyzer.engine)
+            try:
+                for name, (kind, why, edits) in group.items():
+                    r = analyze_library_change(old, _revision(Path(d) / folder / name, [*common, *edits]), MANIFEST, MANIFEST, interface_id="IF-SEED",
+                                               old_digest="seed", new_digest=name, at=at, analyzer=analyzer, old_package=pkg)
+                    reasons = r["report"]["reasons"]
+                    sound = any(x.startswith(f"{kind}: ") and why in x for x in reasons)
+                    results.append({"case": name, "kind": kind, "expected": kind, "report_ref": r["report_ref"],
+                                    "verdict": r["verdict"] if sound or r["verdict"] != kind else "WRONG_REASON", "reasons": reasons})
+            finally:
+                pkg.close()
     return {**qualification_record(results, tool_version=tool_identity(analyzer), at=at), "suite": suite_digest()}
 
 
-__all__ = ["CASES", "FILES", "MANIFEST", "run_qualification", "suite_digest", "tool_identity"]
+__all__ = ["CASES", "CASES_NO_DEBUG", "FILES", "MANIFEST", "run_qualification", "suite_digest", "tool_identity"]

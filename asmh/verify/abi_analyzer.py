@@ -14,8 +14,9 @@ installed prefix. :func:`compare` then decides one change old -> new:
   no capabilities, unprivileged, read-only inputs). abidiff's exit status and report are classified conservatively by
   :func:`classify_abidiff`: incompatible change, removed symbols, or a layout/arity change in a changed function or type (size,
   offset, parameter added/removed, vtable) is BREAKING; additions only are COMPATIBLE; any other change (for example a typedef
-  rename of the same size) is UNKNOWN, as is a tool error. "No change" is COMPATIBLE only when BOTH libraries carry DWARF type
-  information; without it abidiff sees symbols only and the verdict is UNKNOWN.
+  rename of the same size) is UNKNOWN, as is a tool error, a timeout or a crash of the tool (P2C-08). Nothing is COMPATIBLE unless
+  BOTH libraries carry DWARF type information for every function they export (P2C-01): without it abidiff compares symbols only, says
+  nothing of a changed type or layout, and the verdict is UNKNOWN; a removed symbol it still sees, and that is BREAKING.
 
 The verdict is BREAKING over UNKNOWN over COMPATIBLE. The record carries what the design's ``record_compat_analysis`` binds
 (interface id, both contract digests, analyzer class, tool, tool version, verdict, report reference) plus the report itself; the
@@ -46,6 +47,9 @@ ABI_IMAGE = os.environ.get("ASMH_ABI_IMAGE", "asmh-abi-analyzer:dev")
 MAX_REPORT = 64 * 1024
 # abidiff exit status bits (libabigail abidiff(1)): 1 error, 2 usage error, 4 ABI change, 8 incompatible ABI change
 ABIDIFF_ERROR, ABIDIFF_USAGE, ABIDIFF_CHANGE, ABIDIFF_INCOMPATIBLE = 1, 2, 4, 8
+TIMED_OUT = 124
+NO_TYPES = ("no DWARF type information on both sides: abidiff compared symbols only, so type and layout changes are not seen (build the "
+            "library with -g and install it unstripped)")
 _SUMMARY = re.compile(r"(\d+) Removed(?: \(\d+ filtered out\))?, (\d+) Changed(?: \(\d+ filtered out\))?, (\d+) Added")
 BREAKING_MARKERS = ("type size changed", "offset changed", "was removed", "was added", "has been removed", "vtable")
 _BREAKING = re.compile("|".join(re.escape(m) for m in BREAKING_MARKERS))
@@ -58,7 +62,9 @@ def _canon(x) -> str:
 
 def classify_abidiff(exit_code: int, report: str, debug_info: bool) -> tuple[str, str]:
     """(verdict, reason) for one abidiff run (see the module docstring)."""
-    if exit_code < 0 or exit_code & (ABIDIFF_ERROR | ABIDIFF_USAGE):
+    if exit_code == TIMED_OUT:
+        return "UNKNOWN", "abidiff did not finish in its time limit"
+    if not 0 <= exit_code < 16 or exit_code & (ABIDIFF_ERROR | ABIDIFF_USAGE):      # 125 to 127 and 128 + a signal are no abidiff status
         return "UNKNOWN", f"abidiff failed (exit {exit_code})"
     if exit_code & ABIDIFF_INCOMPATIBLE:
         return "BREAKING", "abidiff reports an incompatible ABI change"
@@ -71,10 +77,27 @@ def classify_abidiff(exit_code: int, report: str, debug_info: bool) -> tuple[str
             return "BREAKING", "a changed function or type changes layout or arity: " + _BREAKING.search(report).group(0)
         if changed or not sums:
             return "UNKNOWN", "abidiff reports changes it does not classify as incompatible; an architect decides"
-        return "COMPATIBLE", "additions only"
     if not debug_info:
-        return "UNKNOWN", "no DWARF type information: abidiff compared symbols only, so type and layout changes are not seen"
-    return "COMPATIBLE", "no ABI change"
+        return "UNKNOWN", NO_TYPES
+    return "COMPATIBLE", "additions only" if exit_code & ABIDIFF_CHANGE else "no ABI change"
+
+
+def untyped_functions(listing: str) -> list[str]:
+    """The exported functions without type information in what abidw prints of a library: some of its objects were built without -g, or their
+    types are in a file beside it (-gsplit-dwarf). Weak ones are left out (inline and template code, and the constructors the compiler makes,
+    which never have any), as are thunks."""
+    typed = {m.split("@")[0] for m in re.findall(r"elf-symbol-id='([^']*)'", listing)}
+    rows = [dict(re.findall(r"([\w-]+)='([^']*)'", m)) for m in re.findall(r"<elf-symbol ([^>]*)>", listing)]
+    same = {r["name"]: {r["name"], *(x.split("@")[0] for x in r.get("alias", "").split(",") if x)} for r in rows if r.get("name")}
+    for names in list(same.values()):                        # one of several names of a function lists the others, or is listed by them
+        for n in names:
+            same.setdefault(n, {n}).update(names)
+    return sorted(r["name"] for r in rows if r.get("type") == "func-type" and r.get("is-defined") == "yes" and r.get("binding") == "global-binding"
+                  and not r["name"].startswith("_ZT") and not same[r["name"]] & typed)
+
+
+class ToolFailed(Exception):
+    """A tool of the analyzer did not finish: nothing is known of what it was asked."""
 
 
 @dataclass
@@ -133,7 +156,7 @@ class AbiAnalyzer:
                 args += on.mount(src, dest, ro=True)
             return on.docker(*args, image, *cmd, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return subprocess.CompletedProcess(cmd, 124, b"", b"timed out")
+            return subprocess.CompletedProcess(cmd, TIMED_OUT, b"", b"timed out")
         finally:
             on.close()
 
@@ -144,6 +167,8 @@ class AbiAnalyzer:
                   'd=$(readelf -S "$f" 2>/dev/null | grep -c "\\.debug_info" || true); '
                   'printf "%s\\t%s\\t%s\\t%s\\n" "$side" "$f" "$s" "$d"; done; done')
         r = self._run(["sh", "-c", script], {"/old": old, "/new": new})
+        if r.returncode != 0:                                 # a listing cut short would show the rest of the new libraries as removed
+            raise ToolFailed(f"the installed libraries could not be listed (exit {r.returncode})")
         inv: dict[str, list[dict]] = {"old": [], "new": []}
         for line in r.stdout.decode(errors="replace").splitlines():
             parts = line.split("\t")
@@ -151,6 +176,15 @@ class AbiAnalyzer:
                 inv[parts[0]].append({"path": parts[1], "soname": parts[2] or Path(parts[1]).name,
                                       "debug_info": parts[3].strip() not in ("", "0")})
         return inv
+
+    def untyped(self, prefix: Path, lib: str, side: str) -> list[str]:
+        """:func:`untyped_functions` of one library of ``prefix``, which is mounted at ``/<side>``."""
+        script = """{ abidw "$1" || echo FAILED; } | grep -oE "<elf-symbol [^>]*>|elf-symbol-id='[^']*'|^FAILED$" | sort -u"""
+        r = self._run(["sh", "-c", script, "sh", lib], {f"/{side}": prefix})
+        text = r.stdout.decode(errors="replace")
+        if r.returncode != 0 or "FAILED" in text.splitlines():
+            raise ToolFailed(f"the type information of {lib} could not be read (exit {r.returncode})")
+        return untyped_functions(text)
 
     def abidiff(self, old: Path, new: Path, old_lib: str, new_lib: str) -> tuple[int, str]:
         cmd = ["abidiff"]
@@ -175,9 +209,14 @@ def compare(old: InstalledPackage, new: InstalledPackage, *, interface_id: str, 
             reasons.append(("UNKNOWN", "no old declared API: source compatibility unchecked"))
         elif src.get("status") != "PASS":
             reasons.append(("BREAKING", "source API: a consumer of the old declared API does not build against the new package"))
-        inv = an.inventory(old.prefix, new.prefix)
-        if not inv["old"]:
-            reasons.append(("UNKNOWN", "the old package installs no shared library to compare"))
+        try:
+            inv = an.inventory(old.prefix, new.prefix)
+        except ToolFailed as e:
+            inv = {"old": [], "new": []}
+            reasons.append(("UNKNOWN", str(e)))
+        else:
+            if not inv["old"]:
+                reasons.append(("UNKNOWN", "the old package installs no shared library to compare"))
         by_soname = {x["soname"]: x for x in inv["new"]}
         for o in inv["old"]:
             n = by_soname.get(o["soname"])
@@ -187,6 +226,14 @@ def compare(old: InstalledPackage, new: InstalledPackage, *, interface_id: str, 
                 continue
             code, rep = an.abidiff(old.prefix, new.prefix, o["path"], n["path"])
             v, why = classify_abidiff(code, rep, o["debug_info"] and n["debug_info"])
+            if v == "COMPATIBLE":                             # only now it matters whether abidiff saw the types of everything
+                try:
+                    if bare := {side: names for side, pkg, lib in (("old", old, o), ("new", new, n))
+                                if (names := an.untyped(pkg.prefix, lib["path"], side))}:
+                        v, why = "UNKNOWN", "exported functions without type information, so their changes are not seen: " \
+                                            f"{ {k: x[:10] for k, x in bare.items()} }"
+                except ToolFailed as e:
+                    v, why = "UNKNOWN", str(e)
             libs.append({"soname": o["soname"], "exit_code": code, "verdict": v, "reason": why,
                          "debug_info": [o["debug_info"], n["debug_info"]], "report": rep})
             reasons.append((v, f"{o['soname']}: {why}"))

@@ -9,7 +9,9 @@ for the task's current run, on the obligation set the controller recorded for th
    else a level 1 check it observed FAIL (``own_test_failures``: the clean rebuild or one of the candidate's own
    regression-selected tests; LLD C13.4 makes level 1 deterministic for every build task, so a failing builder test is
    a candidate failure even when every protected test passed). Its defect report names the task's own first criterion
-   and the failing own test files (the builder's files, nothing protected).
+   and the failing own test files (the builder's files, nothing protected). A native product whose own suite is UNVERIFIABLE only
+   because its tests skipped themselves (``own_tests_skipped``) goes the same way: the verdict stays, nothing passes, and the
+   report names the skipped tests and why that decides nothing, as no other step could ever decide it (P2C-09).
 2. Candidate failure: the failure is diagnosed by rule labels (DiagnosisBook, persisted on the task, bound to the failure
    key task + attempt + candidate + observed classes) and ``last_failure`` / ``last_failure_class`` are recorded, which
    A's T14-T16 guards read. CR-0026: a protected test that passed on the task's last-good verified candidate is observed
@@ -299,6 +301,8 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         own = own_tests_failed(obs)
         if own:     # level 1 (LLD C13.4): a failing rebuild or own test is a candidate failure, repaired like one
             return _repair(engine, p, obs, [], own, desk=desk, clock=clock)
+        if skipped := [dict(f) for f in obs.get("own_tests_skipped") or [] if isinstance(f, Mapping) and f.get("check") and f.get("detail")]:
+            return _repair(engine, p, obs, [], skipped, desk=desk, clock=clock)
         waiting = awaiting_semantic_review(obs)
         if waiting is not None:
             return _await_review(engine, p, obs, waiting, clock)
@@ -416,7 +420,7 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
             "last_failure_class": rclass if rclass != "UNKNOWN" else "UNKNOWN"},
             expected_version=p.version, project_id=d["project_id"], actor=dict(CONTROLLER),
             note=(f"verification controller: candidate failed {len(failed)} obligation(s), {rclass}" if failed else
-                  f"verification controller: candidate failed {len(own)} of its own level 1 check(s), {rclass}"))
+                  f"verification controller: candidate failed or skipped {len(own)} of its own level 1 check(s), {rclass}"))
         p = _task(engine, task_id)
     if baseline and baseline.get("unrestorable"):
         # checkpoint 27 (CP26-05): the verified regression keeps its diagnosis; repairing it from the regressed work
@@ -459,7 +463,8 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
                     ob = Observation(_requirement_ref(d, crit, obs), crit, rclass)
                 else:
                     # the builder's OWN failing tests (its files, nothing protected): which ones and how they failed
-                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass, exception_message="own test(s) "
+                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass, exception_message=next((
+                        str(f["detail"]) for f in own if f.get("detail")), "") or "own test(s) "
                                      "failed in the clean rebuild: " + ", ".join(
                                          f"{f['check']} {f['outcome']} {f['failure_class']}" for f in own[:5]))
             except ValidationError as e:

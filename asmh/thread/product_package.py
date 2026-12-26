@@ -15,6 +15,9 @@ so the package is never a competing source of truth:
 * `check` finds STALE files (a source digest changed: regenerate), HAND_EDITED files (the body digest no longer
   matches the header: the edit becomes a change proposal, never silently overwritten or accepted), MISSING and
   EXTRA files.
+* README.md is also the name of a product's own file (a brownfield repository, or one a builder wrote): one that is not ours, which the
+  missing header says, is no edit of the package. `own_files` names it, and the package leaves it as it is (P2C-07). (AGENTS.md is
+  not one of them: it speaks to agents, so the owner sees one that is not generated.)
 * Protected tests, held-out tasks, secrets, evaluator configuration and restricted records never enter the package:
   sources with a restricted data class or marked protected / held-out / evaluator-only are dropped before
   rendering, and the rendered package is scanned for every protected id, digest and marker before it is returned
@@ -153,14 +156,23 @@ def generate(s: Sources, protected: ProtectedSet) -> dict[str, str]:
     return dict(sorted(files.items()))
 
 
+OWN = ("README.md",)                                       # paths of the package that are commonly the product's own file
+
+
+def own_files(on_disk: Mapping[str, str]) -> set[str]:
+    """The product's own files at a path of the package: no header of ours, so nothing says it was ever generated."""
+    return {p for p in OWN if p in on_disk and not on_disk[p].startswith("<!-- asmh-generated ")}
+
+
 def scan(files: Mapping[str, str], protected: ProtectedSet) -> list[str]:
     needles = sorted(protected.ids | protected.digests | protected.markers)
     return [f"{p}: {n}" for p, t in files.items() for n in needles if n and n in t]
 
 
-def check(on_disk: Mapping[str, str], s: Sources, protected: ProtectedSet) -> dict[str, list]:
-    """Compare a repository's package with what the current sources generate."""
-    want = generate(s, protected)
+def check(on_disk: Mapping[str, str], s: Sources, protected: ProtectedSet, own: Iterable[str] | None = None) -> dict[str, list]:
+    """Compare a repository's package with what the current sources generate. ``own``: the paths that are the product's (:func:`own_files`)."""
+    own = own_files(on_disk) if own is None else set(own)
+    want = {p: t for p, t in generate(s, protected).items() if p not in own}
     out: dict[str, list] = {"stale": [], "hand_edited": [], "missing": [], "extra": [], "proposals": [], "leaks": []}
     for p, text in sorted(on_disk.items()):
         head, body = _parse(text)

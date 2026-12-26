@@ -182,3 +182,24 @@ def test_seeded_qualification(tmp_path, baseline, analyzer):
     assert q["false_negatives"] == [] and q["covers"] == ["BREAKING", "COMPATIBLE"]
     for r in results:
         assert any(WHY[r["case"]] in x for x in r["reasons"]), (r["case"], r["reasons"])
+
+
+@needs_images
+def test_a_library_partly_or_wholly_without_type_information_is_never_compatible(tmp_path, analyzer):
+    """P2C-01, on real builds: the harness's own seeded suite holds both a library with -g and one without; and one object built without -g beside
+    one built with it has a .debug_info section and hides the same layout change."""
+    from asmh.verify import abi_qualification as Q
+    q = Q.run_qualification(analyzer, AT)
+    got = {c["case"]: c["verdict"] for c in q["cases"]}
+    assert q["qualified"], [(c["case"], c["verdict"], c["reasons"]) for c in q["cases"] if not c["ok"]]
+    assert got["no_debug_layout_changed_and_function_added"] == "UNKNOWN" and got["function_added"] == "COMPATIBLE"
+    line = next(x for x in Q.FILES["build.sh"].splitlines() if x.startswith("g++ "))
+    two = line.replace("-g ", "").replace(" -shared", " -c").replace(" -Wl,-soname,libseed.so.1", "").replace("build/pkg/lib/libseed.so.1", "seed.o") + (
+        "\necho 'int seed_extra(int x) { return x; }' > extra.cpp\ng++ -O2 -g -fPIC -c -o extra.o extra.cpp\n"
+        "g++ -shared -Wl,-soname,libseed.so.1 -o build/pkg/lib/libseed.so.1 seed.o extra.o")
+    old = Q._revision(tmp_path / "old", [("build.sh", line, two)])
+    new = Q._revision(tmp_path / "new", [("build.sh", line, two.replace("(int x) { return x; }", "(int x) { return x; } int seed_more() { return 1; }")),
+                                         *Q.CASES["struct_layout_changed"][2]])
+    r = analyze_library_change(old, new, Q.MANIFEST, Q.MANIFEST, interface_id="IF-SEED", old_digest="a", new_digest="b", at=AT, analyzer=analyzer)
+    lib = r["report"]["libraries"][0]
+    assert lib["debug_info"] == [True, True] and r["verdict"] == "UNKNOWN" and "without type information" in lib["reason"], r["report"]["reasons"]

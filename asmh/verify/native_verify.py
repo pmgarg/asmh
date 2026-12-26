@@ -10,7 +10,8 @@ A product is native when the trusted product configuration (``product_of``, neve
 * level 1: ``test_command`` runs the repository's own suite in the same way and must write a JUnit report to
   ``$ASMH_BUILD_OUT/junit.xml`` (``ctest --output-junit``). The report is the candidate's word, as at level 1 for Python. Anything
   but a complete, all-passed report is no pass: a failed case FAILS, a skipped case, an empty or unreadable report, a report left
-  by the build, or a passing report of a failing command is UNVERIFIABLE. A product without a test command is UNVERIFIABLE;
+  by the build, or a passing report of a failing command is UNVERIFIABLE. A product without a test command is UNVERIFIABLE. A skipped
+  case is the candidate's own, so its names go back to the builder (:func:`own_tests_skipped`, the failure route; P2C-09);
 * level 2: the protected test host tests (:mod:`asmh.verify.testhost_tests`) against the installed library;
 * level 3: the same tests against C++ mutants, each rebuilt and installed. A mutant that does not build tells nothing about the
   suite and is not counted; when none could be evaluated the level is UNVERIFIABLE.
@@ -37,6 +38,7 @@ from asmh.verify.testhost_runtime import TestHostSandbox
 
 NATIVE_IMAGE = os.environ.get("ASMH_CXX_VERIFIER_IMAGE", "asmh-cxx-verifier:dev")   # asmh/verify/images/cxx-verifier/build.sh
 REPORT = "junit.xml"
+SKIPPED = "OWN_TEST_SKIPPED"            # the failure class the route diagnoses (asmh.verify.recovery)
 _ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
@@ -56,6 +58,21 @@ def native_plan(product: Mapping, phase: int) -> dict | None:
         raise ValidationError("native test_archives is a list of distinct source archive admissions, used by a test_command")
     return {"build_command": list(product["build_command"]), "artifact": n["artifact"], "install_script": n["install_script"],
             "test_command": list(test) if test else None, **({"test_archives": list(arch)} if arch else {})}
+
+
+def skipped_reason(skipped: list, cases: int) -> str:
+    """Why level 1 is not decided, in words its builder can act on."""
+    names = ", ".join(" ".join(str(n).split())[:60] for n in skipped[:5]) + (f" and {len(skipped) - 5} more" if len(skipped) > 5 else "")
+    return (f"level 1 (the repository's own tests) is UNVERIFIABLE: {len(skipped)} of {cases} tests were skipped: {names}. A skipped test shows "
+            "nothing, so the suite is no pass although nothing failed. The tests run without network, devices or special hardware: make each of "
+            "them run there, or leave one that cannot out of the tests this command registers")[:560]
+
+
+def own_tests_skipped(results: Any) -> list[dict]:
+    """The own suite of a native product that is UNVERIFIABLE only because the candidate's tests skipped themselves, for the failure route:
+    the verdict stays, and the builder, who alone can change it, is told which and why."""
+    return [{"level": 1, "check": r.check, "outcome": r.outcome, "failure_class": SKIPPED, "detail": r.detail} for r in results
+            if r.level == 1 and r.outcome == "UNVERIFIABLE" and r.failure_class == "NOT_RUN" and (r.facts or {}).get("skipped")]
 
 
 @dataclass(frozen=True)
@@ -174,9 +191,10 @@ class NativeSession:
             return "FAIL", "TEST_FAILED", f"{len(facts['failed'])} of {len(cases)} failed: {facts['failed'][:10]}"[:500], facts
         if r.returncode != 0:
             return "UNVERIFIABLE", "RESULT_MISMATCH", f"the test command ended with {r.returncode} but reports no failure: {tail}", facts
-        if not cases or facts["skipped"]:
-            return "UNVERIFIABLE", "NOT_RUN", f"{len(facts['skipped'])} of {len(cases)} tests did not run: " \
-                                              f"{facts['skipped'][:10]}"[:500], facts
+        if not cases:
+            return "UNVERIFIABLE", "NOT_RUN", f"{REPORT} holds no test: nothing ran", facts
+        if facts["skipped"]:
+            return "UNVERIFIABLE", "NOT_RUN", skipped_reason(facts["skipped"], len(cases)), facts
         return "PASS", None, f"{len(cases)} passed", facts
 
     def _test_archives(self) -> str | None:
