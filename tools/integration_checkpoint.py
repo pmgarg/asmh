@@ -121,7 +121,7 @@ def _union(cwd: Path, path: str) -> None:
 
 
 def resolve(cwd: Path, their_ws: str | None) -> list[str]:
-    conflicted = [p for p in git("diff", "--name-only", "--diff-filter=U", cwd=cwd).split() if p]
+    conflicted = [p for p in git("diff", "--name-only", "--diff-filter=U", "-z", cwd=cwd).split("\0") if p]
     plan = json.loads((cwd / PLAN).read_text())
     problems: list[str] = []
     for path in conflicted:
