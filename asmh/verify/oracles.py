@@ -174,29 +174,45 @@ def _temporal(obs, spec):
 
 
 def _performance(obs, spec):
-    """VER-05: how fast the product answers, not how fast it fails: one action it did not answer, or answered with a server
-    error, is a FAIL; an unmeasured request, or answers that are all refusals, is no measurement. Nothing is dropped."""
-    def said(o):
-        a = o.get("observation") if isinstance(o.get("observation"), dict) else {}
-        r = a.get("response") if isinstance(a.get("response"), dict) else a
-        return a.get("status"), r["code"] if isinstance(r.get("code"), int) else 0
-    failed = [(i, s or c) for i, (s, c) in enumerate(map(said, obs)) if s in ("DOWN", "FAIL", "TIMEOUT") or c >= 500]
+    """VER-05: how fast the product answers, not how fast it fails or refuses. An action it did not answer, or answered with a server
+    error, is a FAIL. Unverifiable: a request without an answer code or a measured time, a request refused every time, and fewer
+    than min_samples accepted answers. The bound holds for the accepted answers and for all of them: nothing is dropped."""
+    requests = [(o.get("action") or {}, o.get("observation") if isinstance(o.get("observation"), dict) else {}, o.get("latency_ms"))
+                for o in obs if (o.get("action") or {}).get("op") != "restart"]
+
+    def code(a):
+        c = next((r["code"] for r in (a.get("response"), a) if isinstance(r, dict) and r.get("code") is not None), None)
+        return c if isinstance(c, int) and not isinstance(c, bool) else None
+
+    def answered(action, a):
+        """True: accepted; False: refused; None: the observation does not say."""
+        c, ended = code(a), a.get("exit_code", a.get("exit"))
+        if a.get("status") not in (None, "PASS") or (c is None and (action.get("op") == "api" or a.get("status") is None)):
+            return None
+        return (c is None or 100 <= c < 400) and ended in (None, 0)
+    failed = [(i, a.get("status") or code(a)) for i, a in enumerate(o.get("observation") or {} for o in obs)
+              if a.get("status") in ("DOWN", "FAIL", "TIMEOUT") or (code(a) or 0) >= 500]
     if failed:
         return "FAIL", f"{len(failed)} of {len(obs)} actions not answered or answered with a server error: {failed[:3]}"
-    lost = [i for i, o in enumerate(obs) if said(o)[0] == "UNKNOWN" or (o.get("action") or {}).get("op") == "api"
-            and not isinstance(o.get("latency_ms"), (int, float))]
-    if lost:
-        raise Unverifiable(f"no latency measured for action(s) {lost[:5]}")
-    if obs and all(said(o)[1] >= 400 for o in obs if (o.get("action") or {}).get("op") != "restart"):
-        raise Unverifiable("the product refused every request: nothing was measured")
-    lat = [o.get("latency_ms") for o in obs if isinstance(o.get("latency_ms"), (int, float))]
     n = int(spec.get("min_samples", 20))
     q, bound = _num(spec.get("quantile", 0.95), "quantile"), _num(spec.get("max_ms"), "max_ms")
-    if len(lat) < n:
-        raise Unverifiable(f"{len(lat)} latency samples < {n}")
-    lat = sorted(lat)
-    k = min(len(lat) - 1, max(0, math.ceil(q * len(lat)) - 1))
-    return ("PASS", "") if lat[k] <= bound else ("FAIL", f"p{int(q * 100)} {lat[k]} ms > {bound} ms")
+    seen = [ms for _, _, ms in requests if isinstance(ms, (int, float))]
+    if len(seen) < n:
+        raise Unverifiable(f"{len(seen)} latency samples < {n}")
+    timed = [isinstance(ms, (int, float)) and not isinstance(ms, bool) and math.isfinite(ms) and ms >= 0 for _, _, ms in requests]
+    said = [answered(action, a) for action, a, _ in requests]
+    lost = [i for i, (t, v) in enumerate(zip(timed, said)) if not t or v is None]
+    if lost:
+        raise Unverifiable(f"no answer code or no latency measured for request(s) {lost[:5]}")
+    names = [tuple(str(action.get(k)) for k in ("op", "name", "method", "path", "page", "control")) for action, _, _ in requests]
+    never = sorted(set(names) - {n for n, v in zip(names, said) if v})
+    if never:
+        raise Unverifiable(f"the product refused every {' '.join(x for x in never[0] if x != 'None')}: that request was not measured")
+    every, accepted = sorted(ms for _, _, ms in requests), sorted(ms for (_, _, ms), v in zip(requests, said) if v)
+    if len(accepted) < max(n, 1):
+        raise Unverifiable(f"{len(accepted)} latency samples of accepted requests < {n}")
+    worst = max(lat[min(len(lat) - 1, max(0, math.ceil(q * len(lat)) - 1))] for lat in (every, accepted))
+    return ("PASS", "") if worst <= bound else ("FAIL", f"p{int(q * 100)} {worst} ms > {bound} ms")
 
 
 def _visual(obs, spec):
@@ -384,12 +400,14 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
     env_limits = env.get("limits") or {}
     for c in manifest.get("checks") or []:
         observations, pub, nonpublic = [], PUBLIC_OPS.get(c.get("channel"), ()), []
+        lim = dict(env_limits, **(c.get("limits") or {})) if isinstance(c.get("limits") or {}, dict) else env_limits
+        timed = {"timed": True} if lim or (c.get("oracle") or {}).get("type") == "PERFORMANCE" else {}
         for a in c.get("actions") or []:
             a = dict(a) if isinstance(a, dict) else {"op": "invalid"}
             if a.get("op") not in pub:
                 nonpublic.append(a.get("op"))
                 continue
-            o = act(a)
+            o = act({**a, **timed})
             observations.append({"action": a, "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
                                  "unauthenticated": bool(a.get("unauthenticated"))})
         wb = []
@@ -405,7 +423,6 @@ def run_checks(act: Callable[[dict], dict], manifest: Mapping, judge=None) -> li
             awaiting = awaiting_review_of(res) if v == "UNVERIFIABLE" else None
         else:
             v, why = evaluate(c.get("oracle"), observations)
-        lim = dict(env_limits, **(c.get("limits") or {})) if isinstance(c.get("limits") or {}, dict) else env_limits
         if v in ("PASS", "FAIL") and lim and observations:
             rv, rcls, rwhy = resource_verdict(lim, observations)
             if rv == "FAIL":
