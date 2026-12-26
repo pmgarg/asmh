@@ -1,5 +1,6 @@
 """Internal review of phases 0 to 2: decisions that must stay reachable, on the composed plane. SW3-01 and CORE2-01 (a
-question nobody answered in time is asked again while the work waits for it)."""
+question nobody answered in time is asked again while the work waits for it) and SW3-02 (the owner's answer moves a
+suspended task)."""
 from __future__ import annotations
 
 import subprocess
@@ -9,6 +10,7 @@ import pytest
 import tests.dev.test_integration_flow as F
 import tests.dev.test_request_coverage as Q
 from asmh.core.api import Conflict, InMemoryStateStore, PreconditionFailed, new_id, thaw
+from asmh.context.loop import RunLoopMonitor
 from asmh.evals.conductor import Conductor
 from asmh.sched.integration.controller import BaselineSources, IntegrationController, MergeChecks
 from asmh.sched.integration.githost import GitHost
@@ -193,3 +195,60 @@ def test_core2_01_a_revoked_discovery_is_not_replaced_by_a_renewed_one(evidence,
     assert len(asks(p, "DISCOVERY")) == 1
     with pytest.raises(PreconditionFailed):
         checkout("ws-1")
+
+
+# ------------------------------------------------------------------------------------------------------------- SW3-02
+def suspended(p):
+    """A build task the run loop monitor stopped: LOOP_DETECTED (T07 with its escalation)."""
+    task = next(t for t in p.tasks("IMPLEMENTATION") if t.state not in ("SUCCEEDED", "INVALIDATED"))
+    if task.state == "READY":
+        p.tick()
+    F.run_task(p, task.entity_id)
+    run = p.proj("task", task.entity_id).data["current_run_id"]
+    m = RunLoopMonitor(p.eng, checkpoint=lambda r: p.cp.checkpoints.write(run_id=r, context_bundle_digest="sha256:" + "c" * 64))
+    for _ in range(4):
+        m.observe(run_id=run, task_id=task.entity_id, project_id=p.prj, tool="read", params={"path": "a"})
+    assert (p.state("task", task.entity_id), p.proj("task", task.entity_id).data["suspension_reason"]) == ("SUSPENDED", "LOOP_DETECTED")
+    return task.entity_id, [a for a in asks(p, "ESCALATION", "task") if a.state == "REQUESTED"][-1].entity_id
+
+
+@pytest.fixture
+def build(tmp_path):
+    (tmp_path / "w").mkdir()
+    ws = F._workspace(tmp_path / "w")
+    p = F.Platform(InMemoryStateStore(), workspace_of=lambda r: ws)
+    F.to_implementation(p)
+    p.tick()
+    return p
+
+
+def test_sw3_02_the_owners_grant_of_a_suspended_tasks_escalation_resumes_it(build):
+    p = build
+    task, apr = suspended(p)
+    assert "ESCALATION" in later(p, hours=1) and p.state("task", task) == "SUSPENDED"      # nothing moves unasked
+    p.grant(apr)
+    later(p, minutes=2)
+    assert p.state("task", task) == "READY"
+
+
+def test_sw3_02_a_denial_is_the_owners_pending_item_and_an_answer_to_another_stop_resumes_nothing(build):
+    p = build
+    task, apr = suspended(p)
+    t = p.proj("task", task)
+    p.grant(apr)
+    p.eng.record_data("task", task, {"last_failure": {"note": "another stop"}}, expected_version=t.version,
+                      project_id=p.prj, actor=SVC, note="the facts the grant answered changed")
+    p.cp.triggers.advance(p.prj)
+    assert p.state("task", task) == "SUSPENDED"
+    p.eng.record_data("task", task, {"last_failure": t.data.get("last_failure")}, expected_version=p.proj("task", task).version,
+                      project_id=p.prj, actor=SVC, note="back")
+    later(p, minutes=2)
+    assert p.state("task", task) == "READY"
+    p.tick()
+    task, apr = suspended(p)                                 # a second stop of the same task asks a new question
+    p.approvals.deny(apr, OWNER)
+    later(p, days=8)
+    pending = Conductor(p.cp, p.prj, human=None, clock=p.clock.dt).pending_human()
+    assert p.state("task", task) == "SUSPENDED"
+    assert [(x["kind"], x["task"], x["reason"]) for x in pending if x.get("dependency") == "owner-denied stop"] == [
+        ("OWNER_DENIED_STOP", task, "LOOP_DETECTED")]

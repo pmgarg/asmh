@@ -102,6 +102,26 @@ class LapsedQuestions:
                     out.append(max(mine, key=lambda a: (str(a.data["created_at"]), a.entity_id)).entity_id)
         return out
 
+    def refused_stops(self, project_id: str) -> list[dict[str, Any]]:
+        """The stopped tasks and intents whose current escalation the owner DENIED (SW3-02): a durable no. Nothing resumes,
+        reopens or asks again by itself, so each is the owner's pending item, never a silent stop."""
+        with self.engine.store.read() as u:
+            view, out = ReadView(u), []
+            for a in view.projections("approval"):
+                s = a.data.get("subject") or {}
+                where = WAITING_STATES.get(("ESCALATION", s.get("type")))
+                if a.state != "DENIED" or a.data.get("kind") != "ESCALATION" or where is None \
+                        or a.data.get("project_id") != project_id:
+                    continue
+                p = view.projection(s["type"], s["id"])
+                if p is None or p.state not in where or self.guards.current_digest(view, (s["type"], s["id"])) != \
+                        a.data.get("binds_digest"):
+                    continue
+                out.append({"kind": "OWNER_DENIED_STOP", s["type"]: s["id"], "state": p.state, "escalation": a.entity_id,
+                            "reason": p.data.get("suspension_reason") or p.data.get("last_failure_class"),
+                            "action": "the owner resumes, reopens or cancels it, or changes the requirement"})
+        return sorted(out, key=lambda x: x["escalation"])
+
     def sweep(self, project_id: str) -> list[str]:
         """Ask every due question again; returns the new requests' ids."""
         out = [self.approvals.renew(rid) for rid in self.due(project_id)]

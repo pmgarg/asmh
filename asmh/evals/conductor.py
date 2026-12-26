@@ -746,6 +746,9 @@ class Conductor:
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        stops = getattr(self.cp, "lapsed_questions", None)
+        if callable(getattr(stops, "refused_stops", None)):
+            out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
