@@ -984,6 +984,24 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
     return written
 
 
+def keep_first_carry(state_dir: Path, *, reservation: str, project_id: str, carry_bytes: bytes) -> dict:
+    """The trial's project and first carried state, kept while its first process still RUNS (CORE-02): a process lost before any
+    orderly end leaves a trial that can be attributed and resumed, not only a store. A record that already carries a state is
+    left alone (the last orderly end's stays the trial's). The status stays RUNNING: a loss is still ABRUPT_PROCESS_LOSS."""
+    state_dir = Path(state_dir)
+    rec = read_record(state_dir)
+    if rec["reservation"] != reservation or rec["status"] != RUNNING:
+        raise TrialStateError(f"only the RUNNING trial of {reservation!r} keeps its first carried state")
+    if rec["carry"]:
+        return rec
+    if not project_id or rec["project_id"] not in (None, "", project_id):
+        raise TrialStateError(f"the trial's project is {rec['project_id']!r}, not {project_id!r}")
+    name = f"carry-{rec['generation']}-first.pickle"          # never the name finalize writes: each record names whole bytes
+    atomic_write(state_dir / name, carry_bytes)
+    return _write_record(state_dir, {**rec, "project_id": project_id,
+                                     "carry": {"file": name, "sha256": sha256_bytes(carry_bytes), "project_id": project_id}})
+
+
 def resumable(record: Mapping[str, Any]) -> bool:
     return record.get("status") in (SUSPENDED, STOPPED) and bool(record.get("carry"))
 

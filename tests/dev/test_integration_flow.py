@@ -3859,12 +3859,17 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                 agents[0].launch_all(p.prj)
         rec = p.conductor.run()
         p.cp.anchor_due(force=True)                        # F-core-01: the orderly end's head signed (0: no anchor)
-    except Exception as exc:          # run 39: the caller's report reads the plane of a trial that crashed mid-loop
+    except BaseException as exc:      # run 39: the caller's report reads the plane of a trial that crashed mid-loop, or
+        # was stopped by a signal (CORE-02: KeyboardInterrupt and SystemExit are no Exception)
         exc.trial_plane = (p, op)
         raise
     finally:
-        if runtime:
-            runtime.close()
+        try:
+            if getattr(p, "before_close", None) is not None:
+                p.before_close()
+        finally:
+            if runtime:
+                runtime.close()
     return p, rec, op, agents[0]
 
 

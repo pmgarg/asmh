@@ -40,6 +40,8 @@ import time
 from pathlib import Path
 
 import pickle
+import signal
+import threading
 
 from asmh.core.api import SqliteStateStore, thaw
 from asmh.evals import trial_resume as TR
@@ -967,26 +969,64 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     process = {"ledger_run": ledger_run, **dict(process or {}), "dispatch_budget_usd": budget}
     lock = TR.lock_state(state)
     try:
-        g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,
-                             anchor_witness=anchor_witness)
-        _run_generation(g, report, ledger_run=ledger_run, reservation=reservation, state=state,
-                        report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
-                        monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
-                        rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review,
-                        data_protection_required=data_protection_required, acceptance=acceptance)
+        with OrderlyStop() as stop:
+            g = _open_generation(state, ledger_run=ledger_run, budget=budget, environment=environment, process=process,
+                                 anchor_witness=anchor_witness)
+            _run_generation(g, report, ledger_run=ledger_run, reservation=reservation, state=state,
+                            report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
+                            monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
+                            rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review,
+                            data_protection_required=data_protection_required, acceptance=acceptance,
+                            witnessed=anchor_witness is not None, stop=stop)
     finally:
         lock.release()
+    if report.get("resume_blocked"):
+        # CORE-01: never a green job over a trial that looks resumable and is not
+        raise TR.TrialStateError("this generation did not finish and cannot be resumed: " + report["resume_blocked"])
     return report
+
+
+class OrderlyStop:
+    """CORE-02 (a): SIGINT and SIGTERM (Ctrl-C, a cancelled job) end the generation in order. The first one is raised as a
+    KeyboardInterrupt in the main thread, so the finally of _run_generation keeps what a resume needs; one that comes while a
+    generation is already ending (`ending`) is noted and changes nothing. Outside the main thread no handler is set."""
+
+    def __init__(self) -> None:
+        self.ending, self.signals, self._old = False, [], {}
+
+    def _handle(self, signum, _frame) -> None:
+        self.signals.append(signal.Signals(signum).name)
+        if self.ending:
+            print(f"{self.signals[-1]}: the generation is already ending in order", flush=True)
+            return
+        self.ending = True
+        raise KeyboardInterrupt(f"stopped by {self.signals[-1]}")
+
+    def __enter__(self) -> "OrderlyStop":
+        if threading.current_thread() is threading.main_thread():
+            self._old = {s: signal.signal(s, self._handle) for s in (signal.SIGINT, signal.SIGTERM)}
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        for s, h in self._old.items():
+            signal.signal(s, h)
 
 
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
                     policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts,
-                    requirement_review, data_protection_required: bool = False, acceptance: dict | None = None) -> None:
-    """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order."""
+                    requirement_review, data_protection_required: bool = False, acceptance: dict | None = None,
+                    witnessed: bool = False, stop: OrderlyStop | None = None) -> None:
+    """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order. What a resume
+    needs is kept first (the log anchor's inventory entry, then the identity record with the carried state); the diagnostics
+    come after it and cannot cost the trial its resume (CORE-01). `witnessed`: a resume of this trial is checked against the
+    owner's archive checkpoint (CR-0070), so a generation without its entry is reported as not resumable."""
+    stop = stop or OrderlyStop()
+    anchor = TR.log_anchor_of(state, reservation)
     meta, res, carry, variant = g["meta"], g["res"], g["carry"], g["variant"]
     trial_budget, allowance, store = g["trial_budget"], g["allowance"], g["store"]
     resume = res is not None
     gateways: list = []
+    composed: list = []         # the plane once composed: also for an error raised while its sandboxes are closed
     evidence = port = p = op = agents = channel = qa = None
     served: list = []                   # the plane's API server, when the deployment configures one
     try:
@@ -1044,6 +1084,13 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
 
         def before_first_call(new_plane):
             """Independent review CP33-IR02: the generation's first provider call comes only after everything that can refuse it."""
+            # CORE-02 (a): the project and what a resume carries are kept as soon as they exist, not only at an orderly end; the
+            # anchor's entry is written before the runtime's sandboxes are closed, which can outlast a cancelled job's grace
+            first = carry_of(new_plane, None)
+            if first is not None:
+                TR.keep_first_carry(state, reservation=reservation, project_id=new_plane.prj, carry_bytes=pickle.dumps(first))
+            composed.append(new_plane)
+            new_plane.before_close = lambda: _anchor_entry(report, new_plane.store, anchor)
             serve_api(new_plane.cp, report, served)
             report["pre_call_checks"] = pre_call_checks(new_plane, report, agent_side,
                                                         required=paid(agent_side) or data_protection_required,
@@ -1061,11 +1108,11 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                      persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
                                      data_protection=protect, before_first_call=before_first_call,
-                                     log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
+                                     log_anchor=anchor, requirement_review=channel,
                                      **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
-        p, op = getattr(exc, "trial_plane", (None, None))      # the plane up to the crash: tasks, diagnostics
+        p, op = getattr(exc, "trial_plane", None) or (next(iter(composed), None), None)  # the plane up to the crash: tasks, diagnostics
         agents = None
         raise
     else:
@@ -1076,11 +1123,23 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                       actions=[f"r{a['round']} {a['actor']}: {str(a['action'])[:600]}" for a in rec.actions
                                if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")][-200:])
     finally:
+        stop.ending = True
         try:
             _spend_report(report, gateways)
+        except Exception as exc:              # unknown spend counts as the whole allowance, never as nothing
+            report.update(spend_report_error=f"{type(exc).__name__}: {str(exc)[:300]}", charged_upper_usd=allowance)
+        try:
+            kept_store = p.store if p is not None else store
+            if kept_store is not None:
+                _anchor_entry(report, kept_store, anchor)
+                if p is not None and getattr(kept_store, "content_cipher", None) is None:
+                    _content_archive(report, p, anchor, settle_s=0.0 if stop.signals else 120.0)
+        finally:
+            _end_generation(report, state=state, reservation=reservation, store=store, p=p, agents=agents,
+                            carry_of=carry_of, port=port, anchor=anchor if witnessed else None)
             if p is not None:
                 try:
-                    _plane_report(report, p, op, log_anchor=TR.log_anchor_of(state, reservation))
+                    _plane_report(report, p, op, settle_s=0.0 if stop.signals else 120.0)
                 except Exception as exc:      # the report never hides the run's own outcome, spend or kept state
                     report["plane_report_error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
                 if qa is not None:
@@ -1095,9 +1154,6 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                                state)
                 except Exception as exc:  # noqa: BLE001 - reported, never hides the run's outcome
                     report.setdefault("requirement_review", {})["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
-        finally:
-            _end_generation(report, state=state, reservation=reservation, store=store, p=p, agents=agents,
-                            carry_of=carry_of, port=port)
             for srv in served:
                 srv.shutdown()
                 srv.server_close()                              # its port is free for the next generation
@@ -1244,9 +1300,9 @@ def _spend_report(report: dict, gateways: list) -> None:
                          for r in recs])
 
 
-def _plane_report(report: dict, p, op, log_anchor=None) -> None:
+def _plane_report(report: dict, p, op, *, settle_s: float = 120.0) -> None:
     """What the plane of this generation shows: tasks, runs, diagnostics, provenance, isolation, evidence classes and
-    usage, and the private run archive."""
+    usage. The run's archive or anchor entry is written before it (_anchor_entry, _content_archive; CORE-01)."""
     sr = getattr(p, "source_reviewer", None)
     if sr is not None:
         report.setdefault("source_review", {}).update(decided=sr.decided, refused=sr.refused, waiting=sr.waiting())
@@ -1254,7 +1310,7 @@ def _plane_report(report: dict, p, op, log_anchor=None) -> None:
         tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                  for t in u.projections.list("task") if t.data.get("project_id") == p.prj}
         runs = [r for r in u.projections.list("execution_run") if r.data.get("project_id") == p.prj]
-    _settle_isolation(p)
+    _settle_isolation(p, settle_s)
     report["diagnostics"] = _diagnostics(p, op)
     from asmh.evals.api import trial_state
     st = trial_state(p.cp, p.prj)
@@ -1270,41 +1326,93 @@ def _plane_report(report: dict, p, op, log_anchor=None) -> None:
     report["accounting"] = _accounting(p, report, [r.entity_id for r in runs])
     report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
                                  if report["model_provenance"].get(r.entity_id) == "UNRECORDED"}
-    # owner 2026-12-17 07:31 UTC: keep what the real agents produced, privately on the runner, so every check
-    # can be replayed over it at no model cost before credit is spent (asmh.evals.run_archive; never uploaded)
+
+
+ANCHOR_ENTRY_WAITS_S = (0.5, 2.0, None)      # a busy or briefly full archive volume is tried again, twice
+
+
+def _archive_root() -> Path:
+    return Path(os.environ.get("ASMH_RUN_ARCHIVE") or Path.home() / "asmh-run-archive")
+
+
+def _anchor_unrecorded(anchor) -> str | None:
+    """Why the trial's log anchor as it stands now is not in the runner's archive inventory (a resume would be refused:
+    CR-0070), or None when the store's newest entry there is exactly this anchor. Read from the inventory, never from what a
+    step reported."""
+    from asmh.evals import run_archive as RA
     try:
-        from asmh.evals.run_archive import write_archive
-        from asmh.verify.api import CONTROLLER
-        root = Path(os.environ.get("ASMH_RUN_ARCHIVE") or Path.home() / "asmh-run-archive")
-        of = getattr(p.cp, "protected_store_of", None)
-        ev_of = getattr(p.cp, "evidence_store_of", None)
-        from asmh.evals.run_archive import log_anchor_summary
-        # CR-0070: the archive's inventory entry fixes this store's anchor generation under the owner's checkpoint
-        anchor = log_anchor_summary(log_anchor) if log_anchor is not None else None
-        report["log_anchor"] = anchor
-        if getattr(p.store, "content_cipher", None) is not None and anchor is not None:
-            # CR-0072: under per-project encryption the run's content is never archived (Fcold-05); only its log
-            # anchor goes into the inventory, so the owner's checkpoint still witnesses it for a resume (CR-0070)
-            from asmh.evals.run_archive import write_log_anchor_entry
-            seq = write_log_anchor_entry(root, os.environ.get("GITHUB_RUN_ID", "local"), anchor)
+        local = RA.log_anchor_summary(anchor)
+        newest = RA.recorded_log_anchor(anchor.store_id)
+    except Exception as exc:  # noqa: BLE001 - what cannot be read is not recorded
+        return f"the log anchor or the archive inventory cannot be read ({type(exc).__name__}: {str(exc)[:200]})"
+    if local is None:
+        return "the trial store's log anchor is absent or does not verify"
+    if newest != local:
+        return (f"the archive inventory holds no entry of this trial's log anchor generation {local['generation']} "
+                f"(newest: {newest and newest['generation']})")
+    return None
+
+
+def _anchor_entry(report: dict, store, anchor) -> None:
+    """The archive inventory's entry of the trial's log anchor for a store under per-project encryption (CR-0072: its content is
+    never archived, Fcold-05; the owner's checkpoint still witnesses the anchor for a resume, CR-0070). Its own step before the
+    record and every diagnostic, tried again on a failure, and written once: an anchor already recorded gets no second entry
+    (CORE-01). An unencrypted store's entry comes with its content (_content_archive)."""
+    from asmh.evals import run_archive as RA
+    report["log_anchor"] = RA.log_anchor_summary(anchor)
+    if getattr(store, "content_cipher", None) is None:
+        return
+    for wait_s in ANCHOR_ENTRY_WAITS_S:
+        try:
+            if _anchor_unrecorded(anchor) is None:
+                report.setdefault("run_archive", "ANCHOR ONLY (CR-0072): the inventory already holds this anchor")
+                return
+            seq = RA.write_log_anchor_entry(_archive_root(), os.environ.get("GITHUB_RUN_ID", "local"), report["log_anchor"])
             report["run_archive"] = (f"ANCHOR ONLY (CR-0072): inventory entry {seq}; the run's content is under "
                                      "per-project encryption and is not archived")
-        else:
-            arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
-                                 of(p.prj) if of is not None else None, CONTROLLER,
-                                 evidence_store=ev_of(p.prj) if ev_of is not None else None, log_anchor=anchor)
+            return
+        except Exception as exc:  # noqa: BLE001 - reported; _end_generation says what it means for a resume
+            report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
+            if wait_s is None or report["log_anchor"] is None:
+                return
+            time.sleep(wait_s)
+
+
+def _content_archive(report: dict, p, anchor, *, settle_s: float) -> None:
+    """owner 2026-12-17 07:31 UTC: keep what the real agents produced, privately on the runner, so every check can be replayed
+    over it at no model cost before credit is spent (asmh.evals.run_archive; never uploaded). CR-0070: its inventory entry
+    fixes the store's anchor generation under the owner's checkpoint. Tried again on a failure."""
+    from asmh.evals import run_archive as RA
+    from asmh.verify.api import CONTROLLER
+    try:
+        _settle_isolation(p, settle_s)
+    except Exception as exc:  # noqa: BLE001 - an archive with an unsettled record is better than none
+        report["isolation_settle_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+    of, ev_of = getattr(p.cp, "protected_store_of", None), getattr(p.cp, "evidence_store_of", None)
+    for wait_s in ANCHOR_ENTRY_WAITS_S:
+        try:
+            arch = RA.write_archive(_archive_root(), os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
+                                    of(p.prj) if of is not None else None, CONTROLLER,
+                                    evidence_store=ev_of(p.prj) if ev_of is not None else None, log_anchor=report["log_anchor"])
             report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
                 else arch.name
-    except Exception as exc:          # the archive never hides the run's own outcome or spend
-        report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
+            return
+        except Exception as exc:  # noqa: BLE001 - the archive never hides the run's own outcome or spend
+            report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
+            if wait_s is None or not isinstance(exc, OSError):      # a refusal stays a refusal
+                return
+            time.sleep(wait_s)
 
 
-def _end_generation(report: dict, *, state: Path, reservation: str, store, p, agents, carry_of, port) -> None:
+def _end_generation(report: dict, *, state: Path, reservation: str, store, p, agents, carry_of, port,
+                    anchor=None) -> None:
     """CP19-01: what a later job needs to resume this trial (kept on the runner). CP20-05: the orderly end of this
     process, durably: its spend (upper bound, in-flight reservations included) joins the cumulative spend (never less
     than the trial store's project account), the carried state is written before the record that names it, and the
     status tells a human wait (SUSPENDED_AWAITING_HUMAN) from an orderly stop and a final outcome. A process that
-    never gets here leaves the record RUNNING, which the next resume reports as ABRUPT_PROCESS_LOSS."""
+    never gets here leaves the record RUNNING, which the next resume reports as ABRUPT_PROCESS_LOSS. `anchor` (a trial whose
+    resume is checked against the owner's archive checkpoint): a log anchor missing in the archive inventory is said here, in
+    `resumable` and `resume_blocked`, never left for the resume to find (CORE-01)."""
     try:
         project = getattr(p, "prj", None)
         carry = carry_of(p, agents) if p is not None else None
@@ -1326,5 +1434,9 @@ def _end_generation(report: dict, *, state: Path, reservation: str, store, p, ag
                 f.chmod(0o600)
         report.update(resumable=TR.resumable(fin), trial_status=fin["status"],
                       charged_usd_cumulative=fin["charged_usd"], generation=fin["generation"])
+        missing = _anchor_unrecorded(anchor) if anchor is not None and report["resumable"] else None
+        if missing:
+            report.update(resumable=False, resume_blocked=f"{missing}; {report.get('run_archive', 'no entry was attempted')}")
+            print(f"NOT RESUMABLE: {report['resume_blocked']}", flush=True)
     except Exception as exc:         # the kept state never hides the run's own outcome or spend
         report["resumable"] = f"NOT KEPT: {type(exc).__name__}: {str(exc)[:300]}"
