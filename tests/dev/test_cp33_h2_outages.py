@@ -203,6 +203,16 @@ def test_sw2_04_the_merge_decision_waits_out_the_outage_and_the_claim_recheck_re
     assert "cannot be taken again now" in w.ctl.recheck({"merge_request": mr})[0]
 
 
+def test_v_rd_04_a_merge_tree_with_a_link_out_of_it_is_a_finding_and_no_failed_check(tmp_path):
+    from tests.dev import test_integration_controller as TIC
+    w = TIC.World(tmp_path)
+    (w.repo.wc / "data").symlink_to("/etc/passwd")
+    tree = w.repo.host.tree_of(w.repo.commit("work", {"calc/x.py": "X = 1\n"}))
+    w.ctl.checks = dataclasses.replace(w.ctl.checks, dependencies=lambda task, tree: [])
+    (problem,), errored = w.ctl._dependency_problems(w.ctl.checks, new_id("tsk"), tree)
+    assert not errored and "keep every link inside the repository" in problem
+
+
 def test_sw2_04_an_outage_ends_the_trial_as_an_infrastructure_failure_only_when_it_lasts():
     rec, waits, calls = _drive(Outage("the index is down"), 10 ** 9)
     assert rec.outcome == "INFRASTRUCTURE_FAILURE" and calls[-1] > 400

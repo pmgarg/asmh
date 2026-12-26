@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
+from asmh.core.api import AsmhError, Conflict, Outage, PolicyDenied, TreeRefused, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
 from asmh.security.api import FOREIGN_MANIFESTS, foreign_manifest
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
@@ -354,6 +354,8 @@ class IntegrationController:
             return list(c.dependencies(task_id, d / "tree")), False
         except Outage:              # SW2-04: the package index is down: no decision on this request is taken now
             raise
+        except TreeRefused as e:    # V-RD-04: what the tree holds, so a finding about the candidate and no failed check
+            return [f"the merge tree is refused: {e}"], False
         except (AsmhError, OSError) as e:
             return [f"the dependency check of the merge tree failed ({type(e).__name__}: {e}) (fail closed)"], True
         finally:
