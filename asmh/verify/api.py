@@ -144,9 +144,9 @@ __all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation
 from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
 __all__ += ["manifest_attestation"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
-from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
+from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store, unsealed_content  # noqa: E402
 
-__all__ += ["PersistentProtectedTestStore", "persistent_protected_store"]
+__all__ += ["PersistentProtectedTestStore", "persistent_protected_store", "unsealed_content"]
 # verifier qualification bound to verifier version and suite (S1.9.9, review D5; batch 30)
 from asmh.verify.qualification import qualification_problems, run_suite, suite_digest, verifier_version  # noqa: E402
 

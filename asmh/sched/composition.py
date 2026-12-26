@@ -1248,6 +1248,8 @@ class ControlPlane:
             boundary[f"store {name}"] = path
         if archive_root is not None:
             boundary["run archive"] = archive_root
+        if self.protected_root is not None:                 # SEC-03: the protected tests are project content too
+            boundary["protected tests"] = self.protected_root
         roots = {"evidence": evidence_root, "artifacts": artifacts_root, "logs": logs_dir,
                  "temp": temp_dir if temp_dir is not None else tempfile.gettempdir()}
         cipher.roots = dict(roots)                          # Fpolicy-06: evidence stores bound to the evidence root
@@ -1556,6 +1558,9 @@ class ControlPlane:
         with self.store.transaction() as u:
             out["projections_dropped"] = u.projections.drop_project(project_id) if hasattr(
                 u.projections, "drop_project") else 0
+            if hasattr(u.idempotency, "drop_project"):      # SEC-03: its answers are not replayed, its effects not performed
+                out["answers_dropped"] = u.idempotency.drop_project(project_id)
+                out["effects_dropped"] = u.outbox.drop_project(project_id)
         proof_id = "evd_" + intent.split("_", 1)[1]
         proof = dp.store.project_shred_proof(
             proof_id, project_id, rec["reason"],
@@ -1741,6 +1746,10 @@ class ControlPlane:
                 g = plain.pop(0)
                 rows = [r for r in rows if not (r[0] == g.envelope["subject"]["type"] and r[1] == g.subject_id
                                                 and r[2] == g.seq and r[3] == genesis)]
+            with self.store.read() as u:                # SEC-03: answers, effect arguments and their errors
+                clear = {"stored answers": u.idempotency.unsealed(), "outbox items": u.outbox.unsealed()}
+            out += [f"state store: {n} {what} hold content that is not sealed per project (written before they were "
+                    f"sealed; a new store is required)" for what, n in clear.items() if n]
             events, projections = len(plain), len(rows)
             if events or projections:
                 out.append(f"state store: {events} events and {projections} projections hold content that is not "
@@ -1764,6 +1773,16 @@ class ControlPlane:
             bad = sum(1 for (e,) in rows if not _sealed_envelope_text(e))     # structural (Fpolicy-06)
             if bad:
                 out.append(f"evidence store {os.fspath(f)}: {bad} rows are not sealed per project")
+        if self.protected_root is not None and Path(self.protected_root).is_dir():      # SEC-03
+            from asmh.verify.api import unsealed_content
+            for f in sorted(Path(self.protected_root).glob("*.protected-tests.sqlite")):
+                try:
+                    n = unsealed_content(f)
+                except sqlite3.Error as e:
+                    out.append(f"protected test store {os.fspath(f)}: cannot be checked ({e.__class__.__name__})")
+                    continue
+                if n:
+                    out.append(f"protected test store {os.fspath(f)}: {n} values are not sealed per project")
         for role in ("artifacts", "logs"):
             root = dp.roots.get(role)
             if root is not None:
@@ -3860,14 +3879,19 @@ class ControlPlane:
         """One loaded store per project and process (D's store refuses a second writer on the same file), shared by
         every thread of the process (the conductor's workers, a Pi run's control channel, the API) and so serialized:
         one call at a time (SerializedStore)."""
+        dp = self._data_protection
+        cipher = None if dp is None else dp.cipher
         with self._persistent_lock:
+            if cipher is not None and not cipher.readable(project_id):      # SEC-03: a revoked or shredded project's tests
+                self._persistent_stores.pop(project_id, None)               # are not served from memory either
+                raise PolicyDenied(f"the protected tests of {project_id} are withheld: its key is {cipher.status(project_id)}")
             if project_id not in self._persistent_stores:
                 # N4-06: the operator check is decided before each call, never inside it (OperatorDecision)
                 operator = OperatorDecision(project_id, self.operator_allowed)
                 self._persistent_stores[project_id] = SerializedStore(persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
                     operator_allowed=operator, sandbox_roots=self.sandbox_roots,
-                    seal_key=self.protected_seal_key), operator=operator)
+                    seal_key=self.protected_seal_key, cipher=cipher), operator=operator)
             return self._persistent_stores[project_id]
 
     def checkpoint_live_runs(self, project_id: str) -> list[dict]:

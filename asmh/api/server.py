@@ -109,7 +109,7 @@ class IdempotencyCache:
             raise Conflict("Idempotency-Key reused with a different request body")
         return hit[1]
 
-    def store(self, scope: tuple[str, str, str], digest: str, resp: Response) -> None:
+    def store(self, scope: tuple[str, str, str], digest: str, resp: Response, *, project_id: str | None = None) -> None:
         if resp.status < 500:                       # a fail-closed 503 may be retried once the component is up
             with self._lock:
                 self._seen.setdefault(scope, (digest, resp))
@@ -119,7 +119,11 @@ class StoreIdempotencyCache(IdempotencyCache):
     """K4 idempotency in the state store's idempotency repository (cp22 F-runtime-06; S1.14.1, FR-IN-03), scoped by
     (principal, operation and path, key): the first answer survives a control-plane restart, so a retried
     POST /v1/projects after a restart is replayed instead of creating a second project. First answer wins: a
-    concurrent writer of the same scope keeps its answer."""
+    concurrent writer of the same scope keeps its answer.
+
+    SEC-03 (NFR-PR-04): on a plane with per-project encryption an answer is sealed under the project it is about, so it
+    is not replayed once that project's key is revoked or shredded. An answer about no project (a refused request that
+    created nothing) has no key to be sealed under: it is kept in this process's memory only."""
 
     SCOPE = "k4"
 
@@ -135,14 +139,18 @@ class StoreIdempotencyCache(IdempotencyCache):
         with self._store.read() as u:
             hit = u.idempotency.get(s, key)
         if hit is None:
-            return None
+            return super().lookup(scope, digest)
         if hit.request_digest != digest:
             raise Conflict("Idempotency-Key reused with a different request body")
         r = thaw(hit.response)
         return Response(int(r["status"]), r.get("body"), dict(r.get("headers") or {}))
 
-    def store(self, scope: tuple[str, str, str], digest: str, resp: Response) -> None:
+    def store(self, scope: tuple[str, str, str], digest: str, resp: Response, *, project_id: str | None = None) -> None:
         if resp.status >= 500:                      # a fail-closed 503 may be retried once the component is up
+            return
+        cipher = getattr(self._store, "content_cipher", None)
+        if cipher is not None and (not project_id or not cipher.readable(project_id)):
+            super().store(scope, digest, resp)
             return
         s, key = self._scope(scope)
         body = json.loads(json.dumps(thaw(resp.body), default=str))
@@ -150,13 +158,19 @@ class StoreIdempotencyCache(IdempotencyCache):
             with self._store.transaction() as u:
                 if u.idempotency.get(s, key) is None:
                     u.idempotency.put(s, key, digest, {"status": resp.status, "body": body,
-                                                       "headers": dict(resp.headers)})
+                                                       "headers": dict(resp.headers)}, project_id=project_id)
         except Conflict:                            # another writer stored the first answer: it stays
             pass
 
 
 def _digest(body: Any) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _created_project(resp: Response) -> str | None:
+    """The project a POST /v1/projects created: its answer is that project's content."""
+    pid = resp.body.get("project_id") if isinstance(resp.body, Mapping) and resp.status == 201 else None
+    return pid if isinstance(pid, str) else None
 
 
 def _view(p) -> dict[str, Any]:
@@ -265,7 +279,7 @@ class ApiApp:
                     resp = handler(req)
                 except AsmhError as e:
                     resp = Response(e.status, e.problem())
-                self.idem.store(scope, digest, resp)
+                self.idem.store(scope, digest, resp, project_id=req.project_id or _created_project(resp))
                 return resp
         finally:
             with self._key_guard:
