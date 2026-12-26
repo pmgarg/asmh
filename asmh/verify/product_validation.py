@@ -167,7 +167,7 @@ class ProductValidationService:
             runner, kw = self.phase2.runner_for(manifest, judge=judge, extend=extend, engine=self.runs_on), {}
         if runner is not None:
             obs, v, *rest = runner(snapshot, manifest, packaged, **kw)
-            return (obs, v if extend is None else self.phase2.verdict(obs, v), *rest)
+            return (obs, v if extend is None else self._phase2_verdict(obs, v), *rest)
         kw = {"image": self.image} if self.image else {}
         if self.dependencies is not None:
             kw["dependencies"] = self.dependencies
@@ -179,7 +179,7 @@ class ProductValidationService:
             if extend is not None:
                 extend(obs, sb.act, manifest)
             v = J.derive_product_verdict(obs, manifest)
-            v = v if extend is None else self.phase2.verdict(obs, v)
+            v = v if extend is None else self._phase2_verdict(obs, v)
             sep = sb.separation()
             problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
             if problems:
@@ -188,8 +188,19 @@ class ProductValidationService:
             return obs, v, sep, sb.artifact, list(sb.log)
 
     def _extend(self, obs: dict, act: Callable[[dict], dict], manifest: Mapping) -> None:
-        self.phase2.extend(self.project_id, [t.record["regression_test"] for t in self.tickets.values() if t.status == "OPEN"],
-                           obs, act, manifest)
+        try:
+            self.phase2.extend(self.project_id, [t.record["regression_test"] for t in self.tickets.values() if t.status == "OPEN"],
+                               obs, act, manifest)
+        except ValidationError as e:          # its input was refused: a session that says why, never an exception of the caller's turn
+            obs["phase2_refused"] = str(e)[:500]
+
+    def _phase2_verdict(self, obs: Mapping, v: Mapping) -> dict:
+        """The phase 2 verdict of a session (Phase2Product.verdict). A refused job input makes it UNVERIFIABLE with that reason."""
+        v = self.phase2.verdict(obs, v)
+        if why := obs.get("phase2_refused"):
+            v = {**v, "verdict": "UNVERIFIABLE" if v["verdict"] == "PASS" else v["verdict"], "only_replays_missing": False,
+                 "reasons": [*v["reasons"], f"phase 2 validation: NOT_RUN ({why})"]}
+        return v
 
     def _refuse_stage(self, stage: str) -> None:
         if stage not in STAGES:

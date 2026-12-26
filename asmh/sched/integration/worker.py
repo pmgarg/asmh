@@ -38,7 +38,9 @@ project one step per round and returns one action per request:
 * AUTHORISED: the MERGE intent is executed by A's side-effect executor; once it is CONFIRMED or RECONCILED, ``reconcile``
   -> MERGED (baseline recorded by the controller) or MISMATCH (incident); an ABORTED or MISMATCH intent is reported;
 * anything else (task not SUCCEEDED, no verification job input yet, intent still in flight): WAITING with the reason;
-  MERGED, MISMATCH and REFUSED requests are settled and produce nothing. Repeating a round changes nothing.
+  MERGED, MISMATCH and REFUSED requests are settled and produce nothing. Repeating a round changes nothing;
+* an unexpected error of one request never keeps the later ones from being driven: a refusal is that request's WAITING reason
+  (counted), and an infrastructure failure or a fault of the plane is raised once every request had its turn.
 """
 from __future__ import annotations
 
@@ -318,7 +320,7 @@ class IntegrationWorker:
             # project's one integration worker runs its merge-tree verifications inside work(), so none is live here)
             from asmh.verify.api import recover_attempts
             recover_attempts(ctl.engine, project_id, kind="merge_request", clock=self.clock)
-        out = []
+        out, failed = [], None
         for mr_id, mr in sorted(ctl.project_requests().items()):
             a = {"merge_request": mr_id, "task": mr.task}
             key = f"merge:{mr_id}"
@@ -342,7 +344,15 @@ class IntegrationWorker:
                 # read: this request's decision is not taken this round (fail closed); the other requests and the
                 # control plane go on
                 a.update(action="WAITING", reason=f"Unavailable: {e.detail}")
+            except AsmhError as e:
+                # a refusal nobody expected here: this request made no progress, for a named reason, and is counted like any wait
+                a.update(action="WAITING", reason=f"{type(e).__name__}: {e}"[:500])
+            except Exception as e:  # noqa: BLE001 - infrastructure or a fault of the plane: raised below, after the other requests
+                failed = failed or e
+                continue
             out.append(self._bounded(project_id, key, a))
+        if failed is not None:
+            raise failed
         return out
 
     @staticmethod

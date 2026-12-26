@@ -6,7 +6,8 @@ The verification controller creates this job like the semantic judge; it is a VE
 * **Inputs** (:func:`job_inputs`, :func:`input_problems`): only the declared interaction surfaces (pages, page views, API
   operations with their kind, entity, required fields and HTTP binding) and an ``act(action) -> observation`` adapter. Journeys,
   checks, expected values, examples, seeded-defect lists, protected tests, source code and the coding agent's context are refused
-  by name anywhere in the input, so they can never reach a policy or a model prompt.
+  by name anywhere in the input, so they can never reach a policy or a model prompt. A page is named by the product, so a page
+  name is never read as such a field; what a page holds is closed instead: control ids, and for a page view an entity name.
 * **Recording** (:class:`Recorder`): only the controller calls the product adapter. Every action and observation is appended to a
   hash-chained trajectory with the stage that asked for it; the job receives copies, never the adapter.
 * **Exploration** (:class:`ExplorationJob`): stage ``sweep`` is the deterministic systematic exploration of phase 1
@@ -50,6 +51,7 @@ FORBIDDEN_KEYS = frozenset({"journeys", "journey", "checks", "check", "expected"
                             "example", "seeded", "seeded_defects", "defects", "defect", "faults", "fault", "protected",
                             "protected_tests", "tests", "test", "source", "sources", "code", "context", "agent_context",
                             "trajectory", "transcript", "criteria", "state", "store"})
+NAMED_BY_PRODUCT = ("pages", "page_views")        # their keys are page names, not input fields
 API_KEYS = frozenset({"name", "kind", "entity", "required", "http"})
 HTTP_KEYS = frozenset({"method", "path", "list_field", "id_field", "record_field"})
 CONFIRMABLE = ("CRASH", "SERVER_ERROR", "CONTROL_NO_EFFECT", "INTERFACE_MISMATCH", "NOT_PERSISTED", "STATE_LOST_ON_RESTART",
@@ -82,7 +84,7 @@ def input_problems(surfaces: Any) -> list[str]:
         elif isinstance(v, (list, tuple)):
             for i, x in enumerate(v):
                 walk(x, f"{path}[{i}]")
-    walk(surfaces, "surfaces")
+    walk({k: v for k, v in surfaces.items() if k not in NAMED_BY_PRODUCT}, "surfaces")
     for i, o in enumerate(surfaces.get("api") or []):
         if not isinstance(o, Mapping) or not isinstance(o.get("name"), str):
             out.append(f"surfaces.api[{i}]: operation without a name")
@@ -90,12 +92,20 @@ def input_problems(surfaces: Any) -> list[str]:
         extra = set(o) - API_KEYS
         if extra:
             out.append(f"surfaces.api[{i}]: undeclared keys {sorted(extra)}")
+        if not _names(o.get("required") or []):
+            out.append(f"surfaces.api[{i}].required must be a list of field names")
         if isinstance(o.get("http"), Mapping) and set(o["http"]) - HTTP_KEYS:
             out.append(f"surfaces.api[{i}].http: undeclared keys {sorted(set(o['http']) - HTTP_KEYS)}")
-    pages = surfaces.get("pages") or {}
-    if not isinstance(pages, Mapping):
+    pages, views = surfaces.get("pages") or {}, surfaces.get("page_views") or {}
+    if not isinstance(pages, Mapping) or not _names(pages) or not all(_names(c) and not isinstance(c, Mapping) for c in pages.values()):
         out.append("surfaces.pages must map a page to its control ids")
+    if not isinstance(views, Mapping) or not _names(views) or not _names(list(views.values())):
+        out.append("surfaces.page_views must map a page to the entity it shows")
     return out
+
+
+def _names(v) -> bool:
+    return isinstance(v, (list, tuple, Mapping)) and all(isinstance(x, str) for x in v)
 
 
 def job_inputs(manifest: Mapping) -> dict:
