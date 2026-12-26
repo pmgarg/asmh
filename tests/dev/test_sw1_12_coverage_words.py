@@ -119,3 +119,87 @@ def test_a_technology_is_carried_by_the_requirements_statement_or_a_criterion():
 def test_words_with_a_slash_are_no_value_and_paths_are():
     assert statement_values("Editors have read/write access and/or a yes/no flag, speed in km/h") == []
     assert statement_values("It writes dist/product and src/a.py in the folder red/blue") == ["dist/product", "src/a.py", "red/blue"]
+
+
+# V-PB-03 (verifier, Dec 2026): the Given/When must state the condition, not its opposite
+OPPOSITE = [
+    ('The service returns 404 if the note is missing.', 'the note 9 is not missing', 'GET /notes/9', 'HTTP 404'),
+    ('If the note does not exist, the service returns 404.', 'the note 9 does exist', 'GET /notes/9', 'HTTP 404'),
+    ('If the note does not exist, the service returns 404.', 'note 9 exists', 'GET /notes/9', 'HTTP 404'),
+    ('If the note does not exist, the service returns 404.', 'there is an existing note 9', 'GET /notes/9', 'HTTP 404'),
+    ('Requests without a token get 401.', 'the service runs', 'GET /notes with a token', 'HTTP 401'),
+    ('Requests without a token get 401.', 'the service runs', 'GET /notes with a valid token', 'HTTP 401'),
+    ('When the cart is empty, POST /orders answers 409.', 'the cart is not empty', 'POST /orders', 'HTTP 409'),
+    ('If the user is not an admin, DELETE /notes/<id> answers 403.', 'the user is an admin', 'DELETE /notes/<id>', 'HTTP 403'),
+    ('If the user is not an admin, DELETE /notes/<id> answers 403.', 'the user is an admin and signed in', 'DELETE /notes/<id>', 'HTTP 403'),
+    ('DELETE /users/<id> answers 403 unless the user is an admin.', 'the user is an admin', 'DELETE /users/<id>', 'HTTP 403'),
+    ('If the stock is below 10 units, GET /stock shows "Low stock".', 'the stock is 11, above 10 units', 'GET /stock', '"Low stock" is shown'),
+    ('The email is sent after 5 minutes.', 'the service runs', 'signup', 'the email is sent before 5 minutes'),
+    ('Orders over 100 EUR ship for 0 EUR.', 'a cart under 100 EUR', 'GET /cart', 'shipping is 0 EUR'),
+    ('The server listens on 8080 when $PORT is not set.', '$PORT is set', 'start', 'it listens on 8080'),
+    ('When the user is signed in, the page shows the name.', 'ann is not signed in', 'GET /', 'HTTP 200 and the name is shown'),
+    ('If no title is given, the service answers 422.', 'the service runs', 'POST /notes with a title', 'HTTP 422'),
+    ('If no title is given, the service answers 422.', 'the service runs', 'POST /notes, the title is given', 'HTTP 422'),
+    ('If the name is already taken, the service answers 409.', 'the name Ann is not taken', 'POST /users with Ann', 'HTTP 409'),
+    ('If a payment fails, the order stays open.', 'the payment does not fail', 'GET /orders/1', 'HTTP 200 and the order is open'),
+    ('If the file is larger than 5 MB, the service answers 413.', 'the service runs', 'POST /files with a file smaller than 5 MB', 'HTTP 413'),
+    ('If a booking does not overlap another one, it is accepted.', 'room 1 is booked 10 to 11', 'a booking that overlaps it is sent', 'HTTP 201 and it is accepted'),
+]
+SAME_CONDITION = [
+    ('The service returns 404 if the note is missing.', 'the note 9 is missing', 'GET /notes/9', 'HTTP 404'),
+    ('If the note does not exist, the service returns 404.', 'the note 9 does not exist', 'GET /notes/9', 'HTTP 404'),
+    ('If the note does not exist, the service returns 404.', 'no note 9 exists', 'GET /notes/9', 'HTTP 404'),
+    ('Requests without a token get 401.', 'the service runs', 'GET /notes without a token', 'HTTP 401'),
+    ('Requests without a token get 401.', 'the service runs', 'GET /notes with no token', 'HTTP 401'),
+    ('When the cart is empty, POST /orders answers 409.', 'the cart is empty', 'POST /orders', 'HTTP 409'),
+    ('If the user is not an admin, DELETE /notes/<id> answers 403.', 'the user is not an admin', 'DELETE /notes/<id>', 'HTTP 403'),
+    ('If the user is not an admin, DELETE /notes/<id> answers 403.', 'ann is an admin and bob is not an admin', 'bob sends DELETE /notes/<id>', 'HTTP 403'),
+    ('DELETE /users/<id> answers 403 unless the user is an admin.', 'the user is not an admin', 'DELETE /users/<id>', 'HTTP 403'),
+    ('If the stock is below 10 units, GET /stock shows "Low stock".', 'the stock is 9, below 10 units', 'GET /stock', '"Low stock" is shown'),
+    ('The email is sent after 5 minutes.', 'the service runs', 'signup', 'the email is sent after 5 minutes'),
+    ('Orders over 100 EUR ship for 0 EUR.', 'a cart over 100 EUR', 'GET /cart', 'shipping is 0 EUR'),
+    ('The server listens on 8080 when $PORT is not set.', '$PORT is not set', 'start', 'it listens on 8080'),
+    ('When the user is signed in, the page shows the name.', 'ann is signed in', 'GET /', 'HTTP 200 and the name is shown'),
+    ('If no title is given, the service answers 422.', 'the service runs', 'POST /notes with no title', 'HTTP 422'),
+    ('If no title is given, the service answers 422.', 'the service runs', 'POST /notes without a title', 'HTTP 422'),
+    ('If the name is already taken, the service answers 409.', 'the name Ann is already taken', 'POST /users with Ann', 'HTTP 409'),
+    ('If a payment fails, the order stays open.', 'a payment fails', 'GET /orders/1', 'HTTP 200 and the order is open'),
+    ('If the file is larger than 5 MB, the service answers 413.', 'the service runs', 'POST /files with a file larger than 5 MB', 'HTTP 413'),
+    ('If a booking does not overlap another one, it is accepted.', 'room 1 is booked 10 to 11', 'a booking that does not overlap it is sent', 'HTTP 201 and it is accepted'),
+    ('If the note does not exist, the service returns 404.', 'the store is empty and no note exists', 'GET /notes/9', 'HTTP 404'),
+    ('If the note does not exist, the service returns 404.', 'note 1 exists and note 9 does not exist', 'GET /notes/9', 'HTTP 404'),
+    ('Requests without a token get 401.', 'a user with a token exists', 'GET /notes without a token', 'HTTP 401'),
+    ('Requests without a token get 401.', 'the service runs', 'GET /notes and no token is sent', 'HTTP 401'),
+    ('When the cart is empty, POST /orders answers 409.', 'an empty cart', 'POST /orders', 'HTTP 409'),
+    ('When the cart is empty, POST /orders answers 409.', 'the cart is empty and the user is not an admin', 'POST /orders', 'HTTP 409'),
+    ('If the user is not an admin, DELETE /notes/<id> answers 403.', 'the user bob without admin rights', 'DELETE /notes/<id>', 'HTTP 403'),
+    ('DELETE /users/<id> answers 403 unless the user is an admin.', 'ann, who is no admin', 'DELETE /users/<id>', 'HTTP 403'),
+    ('If the stock is below 10 units, GET /stock shows "Low stock".', 'the stock is 9 units, less than 10 units', 'GET /stock', '"Low stock" is shown'),
+    ('The server listens on 8080 when $PORT is not set.', '$PORT is unset', 'start', 'it listens on 8080'),
+    ('The server listens on 8080 when $PORT is not set.', 'the environment has no $PORT', 'start', 'it listens on 8080'),
+    ('When the user is signed in, the page shows the name.', 'the user ann is signed in and has no notes', 'GET /', 'HTTP 200 and the name is shown'),
+    ('If no title is given, the service answers 422.', 'the service runs', 'POST /notes with an empty title', 'HTTP 422'),
+    ('If no title is given, the service answers 422.', 'the service runs', 'POST /notes, the title is missing', 'HTTP 422'),
+    ('If the title is missing, the service answers 422.', 'the service runs', 'POST /notes without a title', 'HTTP 422'),
+    ('If the title is missing, the service answers 422.', 'the service runs', 'POST /notes with a body but no title', 'HTTP 422'),
+    ('If the name is already taken, the service answers 409.', 'a user with the name Ann exists', 'POST /users with the name Ann again', 'HTTP 409'),
+    ('If the file is larger than 5 MB, the service answers 413.', 'the service runs', 'POST /files with a file of 6 MB, larger than 5 MB', 'HTTP 413'),
+    ('If the file is not a CSV file, the service answers 415.', 'the service runs', 'POST /files with a PDF file, not a CSV file', 'HTTP 415'),
+    ('If the booking is cancelled, it is not listed.', 'booking 1 is cancelled', 'GET /bookings', 'HTTP 200 and booking 1 is not listed'),
+    ('If the password is wrong, the login is refused with 401.', 'user ann exists', 'POST /login with a wrong password', 'HTTP 401'),
+    ('If the note exists, GET /notes/<id> answers 200.', 'note 1 exists and note 2 does not exist', 'GET /notes/<id> for note 1', 'HTTP 200'),
+    ('The invoice is sent after 3 days.', 'the service runs', 'an order is made', 'the invoice is sent after 3 days and not before'),
+    ('Reminders are sent 2 days before the event.', 'the service runs', 'an event on 2026-05-03', 'the reminder is sent 2 days before the event'),
+    ('If the email is not confirmed, login answers 403.', 'ann has not confirmed the email', 'POST /login', 'HTTP 403'),
+    ('If the list has no items, the page shows "Nothing here".', 'no items exist', 'GET /', 'the text "Nothing here" is shown'),
+]
+
+
+@pytest.mark.parametrize("req, given, when, then", OPPOSITE)
+def test_the_opposite_condition_does_not_cover_the_request(req, given, when, then):
+    assert _kinds(req, given, when, then)
+
+
+@pytest.mark.parametrize("req, given, when, then", SAME_CONDITION)
+def test_the_condition_in_other_words_covers_it(req, given, when, then):
+    assert _kinds(req, given, when, then) == []

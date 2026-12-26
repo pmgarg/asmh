@@ -592,6 +592,88 @@ def _limit_carried(c: Mapping[str, Any], value: str, allowed: str) -> bool | Non
     return True if True in seen else False if False in seen else None
 
 
+# V-PB-03: a Given/When that says the opposite of the request's condition ("the note does exist" for "does not exist", "with a
+# token" for "without a token", "above 10" for "below 10") does not state it, whatever words they share
+# (split only where another statement begins: "the title, body or id is missing" is one)
+_CLAUSES = re.compile(r"[.;:]\s+|(?:,\s+(?:(?:and|but)\s+)?|\s+(?:and|but|while|then)\s+)"
+                      r"(?=(?:(?!(?:and|or)\b)[\w$-]+\s+){1,3}(?:is|are|was|were|has|have|does|do|exists?|sends?)\b)", re.IGNORECASE)
+_DENIES = re.compile(r"(?<![\w-])(?:no|not|never|none|without|cannot|[a-z]+n['’]t|unless|except)(?![\w-])", re.IGNORECASE)
+_NO_WORD = frozenset({"any", "more", "longer", "yet", "than", "less", "valid", "another", "other", "already", "unless", "except", "while", "until"})
+_BARE = frozenset({"given", "set", "sent", "provided", "present", "included", "supplied", "specified", "defined", "passed"})
+_UP = (r"(?:over|above|beyond|after|(?:more|greater|longer|larger|higher|older|later|bigger|heavier)\s+than|exceed\w*|at\s+least|"
+       r"no\s+(?:less|fewer|earlier)\s+than)")
+_DOWN = (r"(?:under|below|before|within|(?:less|fewer|shorter|smaller|lower|younger|earlier|lighter)\s+than|at\s+most|up\s+to|"
+         r"no\s+(?:more|later|longer)\s+than)")
+_SIDE_BEFORE = re.compile(rf"(?<![\w-])(?:(?P<up>{_UP})|(?P<down>{_DOWN}))\s+(?:the\s+|a\s+|an\s+)?\W?$", re.IGNORECASE)
+
+
+class _Said(NamedTuple):
+    """One clause of a condition: is it denied, what the denial (or a word such as "missing") is about, and its words."""
+    denied: bool
+    about: set[str]
+    words: set[str]
+    bare: set[str]
+    gone: bool                                              # said by "missing", "deleted", not by a "not"
+    there: bool                                             # says that something is there ("exists", "is not missing")
+
+
+_GONE = re.compile(r"(?<![\w-])(?:missing|absent|lack(?:s|ing)?|omit(?:s|ted)|unset|delet(?:es|ed)|removed|blank)(?![\w-])", re.IGNORECASE)
+_THERE = re.compile(r"(?<![\w-])(?:exist(?:s|ing)?|present|given|set|available|provided|filled)(?![\w-])", re.IGNORECASE)
+
+
+def _said(text: str) -> list[_Said]:
+    out = []
+    for clause in _CLAUSES.split(re.sub(r"(?<!\S)[`\"']?/\S*", " ", _mask(text))):       # a path names a place, it says nothing
+        stems = lambda ws: {_stem(w) for w in ws if w not in _FUNCTION and w not in _NO_WORD and len(w) > 1}      # noqa: E731
+        words = [w.lower() for w in _words(clause)]
+        nots, gone = list(_DENIES.finditer(clause)), _GONE.search(clause)
+        denied = (len(nots) + bool(gone)) % 2 == 1
+        about = stems(w.lower() for w in _words(clause[nots[0].end():])) if nots else stems(words) if gone else set()
+        if gone:
+            about -= {_stem(gone.group(0).lower())}
+        out.append(_Said(denied, about, stems(words), {w for w in words if w in _BARE}, bool(gone) and not nots,
+                         not denied and bool(_THERE.search(clause) or gone and nots)))
+    return out
+
+
+def _opposite_words(wanted: str, stated: str) -> bool:
+    """`stated` affirms what `wanted` denies, or denies what it affirms, and nowhere says the same as it."""
+    worse = same = False
+    for w in _said(wanted):
+        for x in _said(stated):
+            bare = bool(w.bare & x.bare and (w.words & x.words or "$" in wanted and "$" in stated))
+            if w.denied:
+                if x.denied:
+                    same |= bool(w.about & x.words) or bare
+                else:
+                    # "an empty title" is no title given
+                    empty = "empty" in x.words - w.words
+                    worse |= bool(w.about) and w.about <= x.words and (not w.gone or x.there) and not empty or bare
+            elif x.denied:
+                worse |= bool(x.about) and x.about <= w.words or bare
+            else:                                           # the same thing affirmed: by more than its subject, or all of it
+                same |= bool(w.words) and (w.words <= x.words or len(w.words & x.words) > 1) or bare
+    return worse and not same
+
+
+def _sides(text: str, value: str) -> set[str]:
+    t = _digits(text)
+    return {"up" if m["up"] else "down" for a, _ in _number_spans(text, value) if (m := _SIDE_BEFORE.search(t[:a]))}
+
+
+def _opposite_side(wanted: str, stated: str, values: Iterable[str]) -> bool:
+    """A number of the condition stated on its other side only ("above 10 units" for "below 10 units")."""
+    return any((a := _sides(wanted, v)) and (b := _sides(stated, v)) and not a & b for v in values)
+
+
+def _turned(part: Mapping[str, Any]):
+    """Whether a carrier's Given/When states the opposite of the part's condition. A default ("the port defaults to 8080") has no
+    condition clause whose opposite could be stated."""
+    conds = [c for c in _reading(str(part["text"])).conditions if not re.match(r"\W*otherwise\b", c, re.IGNORECASE)]
+    cond = " ".join(conds)
+    return lambda c: bool(conds) and (_opposite_words(cond, c["given_when"]) or _opposite_side(cond, c["gw"], statement_values(cond)))
+
+
 def _condition_check(part: Mapping[str, Any]):
     """For a conditional part: (does a criterion put the condition in its Given/When?, what the finding asks for). The
     condition is the clause the marker opens ("if the note is missing", "or $PORT when set"), not the result beside it:
@@ -608,17 +690,19 @@ def _condition_check(part: Mapping[str, Any]):
     # a trailing condition runs to the end of the text: a value after a comma in it may be the result's ("... if the
     # user is new, within 5 minutes"), so only its first clause must have its values in the Given/When
     vals = [v for c in conds or [cond] for v in statement_values(re.split(r",\s", c)[0])]
+    turned = _turned(part)
+    not_it = ", and not the opposite of the condition"
     marker = re.compile(r"^\W*\w+")
     words = {w for c in conds or [cond] for w in _content_words(marker.sub("", c))}        # not the marker word itself
     words -= {_stem(w) for w in _FUNCTION}
     words = words or {_stem(w.lower()) for c in conds for w in _words(marker.sub("", c)) if w.lower() not in _FUNCTION}
     if vals:
-        return (lambda c: all(_carries(c["gw"], v) for v in vals)), f"it must state {', '.join(vals)}"
+        return (lambda c: all(_carries(c["gw"], v) for v in vals) and not turned(c)), f"it must state {', '.join(vals)}{not_it}"
     if words:
-        return (lambda c: bool(words & _all_words(c["gw"]))), \
-            f"it must use the request's words for it (one of: {', '.join(sorted(words))})"
+        return (lambda c: bool(words & _all_words(c["gw"])) and not turned(c)), \
+            f"it must use the request's words for it (one of: {', '.join(sorted(words))}){not_it}"
     default = not conds or _NEGATION.search(cond)
-    return (lambda c: all(_carries(c["gw"], v) for v in part["values"]) or bool(default and _DEFAULT.search(c["gw"]))), \
+    return (lambda c: (all(_carries(c["gw"], v) for v in part["values"]) or bool(default and _DEFAULT.search(c["gw"]))) and not turned(c)), \
         "it must state the value there" + (", or that nothing was set" if default else "")
 
 
@@ -627,7 +711,8 @@ def _modifier_check(part: Mapping[str, Any]):
     want = [words for m in _reading(str(part["text"])).modifiers if (words := _content_words(re.sub(r"^\W*\w+", "", m)))]
     if not want:
         return (lambda c: True), ""
-    return (lambda c: all(w & _all_words(c["gw"]) for w in want)), \
+    mods = _reading(str(part["text"])).modifiers
+    return (lambda c: all(w & _all_words(c["gw"]) for w in want) and not any(_opposite_words(m, c["given_when"]) for m in mods)), \
         "it must use the request's words for it (" + "; ".join(f"one of: {', '.join(sorted(w))}" for w in want) + ")"
 
 
@@ -740,17 +825,18 @@ def _carriers(req: Mapping[str, Any]) -> list[dict[str, Any]]:
         if isinstance(c, Mapping):
             gw = f"{c.get('given', '')} {c.get('when', '')}"
             then = str(c.get("then", ""))
-            out.append({"statement": says, "ref": str(c.get("id") or req.get("id")), "kind": "criterion", "gw": gw, "then": then,
+            out.append({"statement": says, "ref": str(c.get("id") or req.get("id")), "kind": "criterion", "gw": gw,
+                        "given_when": f"{c.get('given') or ''}. {c.get('when') or ''}", "then": then,
                         "text": f"{gw} {then}", "clauses": _clauses(then), "negative": any(n for _t, n in _clauses(then)),
                         "key": (_norm(gw).lower(), _norm(then).lower())})
     for p in req.get("prohibitions") or []:
         rule = p.get("rule", "") if isinstance(p, Mapping) else str(p)
         ref = p.get("id") if isinstance(p, Mapping) else None
-        out.append({"statement": says, "ref": str(ref or req.get("id")), "kind": "prohibition", "gw": "", "then": rule, "text": rule,
+        out.append({"statement": says, "ref": str(ref or req.get("id")), "kind": "prohibition", "gw": "", "given_when": "", "then": rule, "text": rule,
                     "clauses": [(rule, True)], "negative": True, "key": None})
     if req.get("target"):
         t = str(req.get("target"))
-        out.append({"statement": says, "ref": f"{req.get('id')}.target", "kind": "target", "gw": "", "then": t, "text": t,
+        out.append({"statement": says, "ref": f"{req.get('id')}.target", "kind": "target", "gw": "", "given_when": "", "then": t, "text": t,
                     "clauses": [(t, _negative(t))], "negative": _negative(t), "key": None})
     return out
 
@@ -856,7 +942,8 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
         for v in p["values"]:
             holders = [c for c in carriers if _carries(c["text"], v)]
             right = [c for c in holders if _polarity_right(p, c, v, limits)]
-            placed = [c for c in right if c["kind"] != "criterion" or cond_ok(c) and mods_ok(c)]
+            placed = [c for c in right if c["kind"] != "criterion" or cond_ok(c) and mods_ok(c)
+                      and (v in limits or not _opposite_side(text, c["text"], [v]))]
             if placed:
                 continue
             if _TECHNOLOGY.fullmatch(v) and any(_carries(c["statement"], v) and _negative(c["statement"]) == p["negative"] for c in carriers):
@@ -908,6 +995,9 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
                         c["kind"] != "criterion" or c["negative"] or cond_ok(c) and mods_ok(c) for c in about):
                     find("MISSING", pid, f"{pid} is carried but not under its condition: the condition must be in the Given/When "
                          f"of a citing criterion" + "".join(f"; {x}" for x in (cond_ask, mods_ask) if x) + f": \"{text}\"")
+                elif p["conditional"] and about and all(c["kind"] == "criterion" and _turned(p)(c) for c in about):
+                    find("MISSING", pid, f"{pid} is carried only under the opposite of its condition ({', '.join(c['ref'] for c in about)}): "
+                         f"\"{text}\"")
         if p["conditional"] and _OTHERWISE.search(_mask(text)):
             row["undecided"] = ("\"otherwise\" is the opposite of the condition before it: read whether the citing criteria's "
                                 "Given/When say that; the check does not")
