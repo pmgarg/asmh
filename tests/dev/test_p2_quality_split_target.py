@@ -146,7 +146,7 @@ def test_a_target_split_over_two_tasks_is_measured_whole_at_the_merge_that_compl
     assert integrate(f)["action"] == "AUTHORISED"
     row, signed = f.row()
     assert (row["verdict"], signed) == ("PASS", "PASS"), row
-    assert "TO-ADD" in row["measurement_ref"] and "TO-SECOND" in row["measurement_ref"] and "of 4 answers" in row["why"]
+    assert "TO-ADD" in row["measurement_ref"] and "TO-SECOND" in row["measurement_ref"] and "of 6 answers" in row["why"]      # two of each test: AC1 of both requirements and AC2 (E2E-04)
     f.merge()
     # ---- a later merge of any other task measures the whole target on its tree too
     job = {**f.plane.build_job({"subject": {"id": f.tasks[0]}}), "expected": []}

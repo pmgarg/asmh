@@ -34,7 +34,7 @@ OWNER = F.OWNER["id"]
 NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-catalog", "CLAIM_CHECK": "claim-check", "QA_MANIFEST": "qa-manifest",
          "OWNER_DENIED_ESCALATION": "approval-review",       # as DENIED_ESCALATION, a question of Statements.questions
          "REQUIREMENT_REVIEW_REVOKED": "ENDS", "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE": "ENDS", "VERIFIER_CAPABILITY_GAP_UNDECIDED": "ENDS",
-         "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS",
+         "RESEARCH_SOURCE_DENIED": "ENDS", "OWNER_DENIED_STOP": "ENDS", "OWNER_DENIED_QUESTION": "ENDS",
          "REFUSED_CONSTRAINT": "ENDS", "INTENT_MISMATCH": "API",
          "OWNER_QUESTION": "owner-question", "DEFECT_TICKET": "defect-ticket",
          "QA_SIGNER_REGISTER": "NETWORK"}                # nobody's work: the run goes on when the register can be read again
