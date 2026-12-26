@@ -47,7 +47,8 @@ DAY_S = 86400.0
 RPO_TARGET_S = 5.0            # how long a committed event may exist only on the data volume (shipping takes a fraction of 1 s)
 
 
-def _copy(src: Path, dest: Path) -> None:
+def copy_database(src: str | os.PathLike, dest: str | os.PathLike) -> None:
+    """A consistent copy of a database that others may be writing."""
     s = sqlite3.connect(os.fspath(src))
     d = sqlite3.connect(os.fspath(dest))
     with d:
@@ -128,7 +129,7 @@ def _backup_tree(root: Path, target: Path) -> dict[str, dict[str, Any]]:
         dest.parent.mkdir(parents=True, exist_ok=True)
         db = _is_sqlite(src)
         if db:
-            _copy(src, dest)
+            copy_database(src, dest)
         else:
             shutil.copy2(src, dest)                      # with its time: the retention check reads it
         files[rel] = {"sha256": _sha256(dest), **({"counts": _counts(dest)} if db else {})}
@@ -150,7 +151,7 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
         manifest["notes"] = dict(notes)
     for name, src in sorted(stores.items(), key=lambda kv: (kv[0] != "state", kv[0])):       # the state first (module doc)
         target = out / f"{name}.db"
-        _copy(Path(src), target)
+        copy_database(Path(src), target)
         manifest["stores"][name] = {"file": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
                                     "counts": _counts(target)}
     manifest["trees"] = {name: _backup_tree(Path(root), out / "trees" / name) for name, root in sorted(dict(trees or {}).items())}

@@ -307,6 +307,28 @@ OWNER_OPERATIONS: Mapping[str, tuple[str, ...]] = {EVIDENCE_REVOCATION: ("revoke
                                                    INCREMENT_EXCLUSION: ("exclude",), **PLANE_OPERATIONS}
 
 
+# SEC-09: a fact the owner attests about the deployment, checked whenever it is composed; no operation a running plane performs
+KEY_RECOVERY = "KEY_RECOVERY"
+ATTESTATIONS: Mapping[str, tuple[str, ...]] = {KEY_RECOVERY: ("attest",)}
+
+
+def verify_attestation(envelope: Mapping[str, Any], trust: Any, *, capability: str, project: str, now: datetime) -> dict[str, Any]:
+    """The target of an owner attestation of ATTESTATIONS for exactly `project`, signed with an owner key of the register given.
+    It states what the owner saw at `granted_at`, so it does not end with the short window of an operation; it ends when
+    the register no longer holds the key, and when what it names is no longer what the deployment uses (the caller checks)."""
+    auth, predicate = _verified_operation(envelope, trust)
+    if auth.capability != capability or predicate.get("operation") not in ATTESTATIONS[capability]:
+        raise PolicyDenied(f"the owner's record is for {auth.capability} {predicate.get('operation')!r}, not {capability}")
+    if auth.projects != {project}:
+        raise PolicyDenied(f"the owner's attestation covers {sorted(auth.projects)}, not exactly {project}")
+    if auth.granted_at > now:
+        raise PolicyDenied("the owner's attestation is dated in the future")
+    target = predicate.get("target")
+    if not isinstance(target, Mapping):
+        raise PolicyDenied("the owner's attestation names no target")
+    return {**target, "granted_at": auth.granted_at.timestamp(), "decided_by": auth.decided_by}
+
+
 def owner_operation_authorizer(trust: Any, *, clock: Callable[[], datetime] | None = None
                                ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
     """The verifier of one owner operation of OWNER_OPERATIONS. It accepts only an OWNER AUTHORIZATION (the owner's

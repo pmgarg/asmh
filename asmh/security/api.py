@@ -25,11 +25,12 @@ from asmh.security.roles import plan_vm, role_matrix  # noqa: F401,E402
 __all__ += ["EngineRunLeases", "api_token_verifier", "ProjectScoped", "WorkloadIdentityIssuer", "require_project",
             "redact_text", "CredentialGrant",
             "SecretBroker", "EgressProxy", "plan_vm", "role_matrix"]
+from asmh.security.telemetry import MARK as REDACTION_MARK  # noqa: F401,E402
 from asmh.security.telemetry import DEFAULT as TELEMETRY_REDACTOR  # noqa: F401,E402
 from asmh.security.telemetry import Redactor, RedactingSink, canary_hits  # noqa: F401,E402
 from asmh.security.telemetry import redact as telemetry_redact  # noqa: F401,E402
 
-__all__ += ["TELEMETRY_REDACTOR", "Redactor", "RedactingSink", "canary_hits", "telemetry_redact"]
+__all__ += ["REDACTION_MARK", "TELEMETRY_REDACTOR", "Redactor", "RedactingSink", "canary_hits", "telemetry_redact"]
 from asmh.security.admission import Admission, OrgContext, admit, admit_closure, verified_policy  # noqa: F401,E402
 
 __all__ += ["Admission", "OrgContext", "admit", "admit_closure", "verified_policy"]
@@ -155,3 +156,9 @@ __all__ += ["scan_container", "container_pids", "scan_microvm"]
 from asmh.security.drive_tree import dump_tree, listing as drive_listing  # noqa: F401,E402
 
 __all__ += ["drive_listing", "dump_tree"]
+# SEC-09: the owner's recovery copy of the wrapping keys
+from asmh.security.key_recovery import key_fingerprint, open_recovery_copy, seal_recovery_copy  # noqa: F401,E402
+
+from asmh.security.restore import copy_database  # noqa: F401,E402
+
+__all__ += ["copy_database", "key_fingerprint", "open_recovery_copy", "seal_recovery_copy"]

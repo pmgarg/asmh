@@ -8,6 +8,41 @@ What is kept, on the backup volume of the data-protection file (`backups_root`):
 
 The keys are not there. They are at the KMS custodian (`kms_custody_root`), encrypted with the custodian key.
 
+## The recovery copy of the keys
+
+Two keys on the custody volume open everything: `kms-wrapping.key` (the project keys in the KMS file) and `kms-custodian.key` (the
+KMS copies). If that volume is lost without a copy of them, all content is lost. A paid or qualified trial is refused until you
+have made a copy, tried it, and signed that you did. Do this once, and again after one of the keys changes.
+
+1. Have one trial without provider calls run on the deployment, so that there is a backup to restore.
+2. On the runner, in the checkout, with `ASMH_DATA_PROTECTION_CONFIG` set:
+   `.venv/bin/python tools/data_protection_job.py recovery-copy --to /mnt/c/Users/YOU/asmh-recovery.json`. It asks for a new
+   passphrase of at least 16 characters. The file must not be on the two volumes.
+3. Try it: `.venv/bin/python tools/data_protection_job.py recovery-demo --copy /mnt/c/Users/YOU/asmh-recovery.json`. This restores
+   the newest backup with the keys from the copy alone, deletes the result again, and writes `key-recovery.json` beside the
+   data-protection file.
+4. Move the copy away from this machine, for example to a USB stick in a safe place. Keep the passphrase in your password manager,
+   not with the copy. Delete the file on the runner.
+5. On your own machine, with `key-recovery.json` copied there, sign it (the command is in one line):
+   `python tools/reviewer_cli.py owner-operation --capability KEY_RECOVERY --operation attest --project OPERATIONS_PROJECT
+   --status key-recovery.json --target kept="USB stick, safe at home" --ref REF --credential-file PATH --out key-recovery.signed.json`
+6. Put `key-recovery.signed.json` beside the data-protection file on the runner.
+
+The copy holds the two wrapping keys only, no project key. A project that was shredded, and content that was deleted at the end of
+its period, stay gone.
+
+### The custody volume is lost
+
+1. Stop the runner service. Set the custody volume up again: move the broken container file away and run
+   `sudo tools/setup_data_protection.sh setup --user RUNNER`. It makes the volume and stops, because the keys are missing.
+2. `.venv/bin/python tools/data_protection_job.py recover-keys --copy FILE` writes the two keys. A key that is there is never replaced.
+3. Run `setup` again, then `tools/setup_data_protection.sh verify`.
+4. Start the runner service and run `.venv/bin/python tools/data_protection_job.py run`. The KMS copies on the lost volume are
+   gone; this makes new ones from the KMS file on the data volume.
+
+If both volumes are lost (they are files on the same disk), the backups are lost too, and the recovery copy alone brings nothing
+back. A copy of the backups and of the KMS copies on another machine is not part of this setup.
+
 ## The standing job
 
 > **Do not install the timer yet.** The internal verifier has confirmed that the job is safe beside trials (V-SA-02 to V-SA-05) and
