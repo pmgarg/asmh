@@ -40,6 +40,10 @@ TASK_BUDGET / ``raise``, target ``{task, digest, reason}`` and the new ``cost_us
 its own budget stopped goes on with a higher one, within what the project's budget has left (asmh.sched.budget_raise).
 ``questions.json`` lists such tasks too (``budgets``).
 
+REQUIREMENT_CHANGE / ``propose``, target ``{requirement, version, change, reason}`` (CR-0083): the next version of an approved
+requirement is created and submitted; another person reviews it and the owner approves it like every other requirement, and only
+then does it replace the old one (asmh.req.owner_change). ``withdraw``, target ``{requirement, reason}``, drops one not approved yet.
+
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
 OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
@@ -98,7 +102,9 @@ class OwnerOperations:
             ("WAIT_ESCALATION", "reopen"): self._reopen_wait,
             ("REQUIREMENT_REVIEW_CONTROL", "reopen"): self._reopen_review,
             ("INCREMENT_EXCLUSION", "exclude"): self._exclude,
-            ("TASK_BUDGET", "raise"): self._raise_budget}
+            ("TASK_BUDGET", "raise"): self._raise_budget,
+            ("REQUIREMENT_CHANGE", "propose"): self._change_requirement,
+            ("REQUIREMENT_CHANGE", "withdraw"): self._withdraw_change}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -236,6 +242,27 @@ class OwnerOperations:
 
     def _raise_budget(self, project_id: str, target: dict, grant: dict) -> dict:
         return self.cp.budget_raises.apply(project_id, target, {"id": grant["decided_by"], "kind": "human"})
+
+    def _change_requirement(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.req.api import propose_owner_change
+        _exactly(target, "requirement", "version", "change", "reason")
+        owner = self._owner(grant)
+        others = [p for p in self.cp.directory.principals if p != owner["id"] and "owner" in self.cp.directory.human_roles(p)]
+        if not others:
+            raise ValidationError("you would be the author of the new version, and its review needs another person with the owner role: "
+                                  "none is in this plane's directory")
+        return propose_owner_change(self.cp.requirements, project_id, target, owner, authorization=grant["authorization"])
+
+    def _withdraw_change(self, project_id: str, target: dict, grant: dict) -> dict:
+        from asmh.req.api import withdraw_owner_change
+        _exactly(target, "requirement", "reason")
+        return withdraw_owner_change(self.cp.requirements, project_id, target, self._owner(grant))
+
+    def _owner(self, grant: dict) -> dict[str, str]:
+        who = grant["decided_by"]
+        if "owner" not in self.cp.directory.human_roles(who):
+            raise PolicyDenied(f"{who} is no human owner of this plane's directory")
+        return {"id": who, "kind": "human"}
 
     def _reopen_wait(self, project_id: str, target: dict, grant: dict) -> dict:
         _exactly(target, "wait", "escalation", "reason")

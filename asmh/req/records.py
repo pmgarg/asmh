@@ -529,13 +529,15 @@ def spec_submit_problems(data: Mapping[str, Any], state: str, review: Mapping[st
 # ----------------------------------------------------------------------------------------- versions and clarifications
 
 def new_version(old: Mapping[str, Any], old_state: str, *, new_id: str, task: Mapping[str, Any],
-                body: Mapping[str, Any], reports: Iterable[Mapping[str, Any]] = (), created_at: str) -> dict[str, Any]:
+                body: Mapping[str, Any], reports: Iterable[Mapping[str, Any]] = (), created_at: str,
+                elicitation_report: Mapping[str, Any] | None = None, elicitation_ref: Mapping[str, str] | None = None) -> dict[str, Any]:
     """A changed requirement is a new DRAFT entity superseding an APPROVED one; it needs Q01 and a SPEC approval,
     and only once it is APPROVED may the old version take Q04 (kernel propose_requirement_version)."""
     if old_state != "APPROVED":
         raise ValidationError(f"{old['id']} is {old_state}; only an APPROVED version can be superseded")
     return requirement_draft(req_id=new_id, project_id=old["project_id"], task=task, body=body, reports=reports,
                              created_at=created_at, version=int(old["version"]) + 1, supersedes=old["id"],
+                             elicitation_report=elicitation_report, elicitation_ref=elicitation_ref,
                              data_class=old.get("data_class", "SPEC"))
 
 

@@ -38,6 +38,8 @@ def compose_resolution_reader(current) -> None:
     import asmh.req.coverage as _c
     _c.RESOLUTION_CURRENT = current
 from asmh.req.service import ApprovalPort, DECISION_ACK_RECORD, DecisionAlreadyApplied, JobPort, RequirementsService, ReviewEscalated, ReviewRevoked, MAX_REVIEW_REASKS
+from asmh.req.owner_change import (pending as pending_owner_changes, propose as propose_owner_change,  # noqa: F401
+                                   withdraw as withdraw_owner_change)
 from asmh.req.signed_review import (qualified_problems as qualified_review_problems, build_packet as review_packet,
                                     decision_body as review_decision_body, sign_decision as sign_review_decision,
                                     verify_decision as verify_review_decision, map_packet as stakeholder_map_packet,

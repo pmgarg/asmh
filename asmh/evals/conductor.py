@@ -801,6 +801,8 @@ class Conductor:
             out["refused constraint"] = req.constraint_needs                # SW3-05
         if callable(getattr(req, "open_questions", None)):
             out["question to the owner"] = req.open_questions               # RUN-05
+            from asmh.req.api import pending_owner_changes
+            out["refused requirement change"] = lambda pid: pending_owner_changes(req, pid)       # CR-0083
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
