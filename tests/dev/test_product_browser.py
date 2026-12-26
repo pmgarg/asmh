@@ -80,7 +80,7 @@ def test_an_unhardened_or_bridged_browser_adapter_breaks_separation():
 
 @needs_grader
 def test_a_missing_browser_image_is_unavailable_not_a_pass(tmp_path):
-    with pytest.raises(ExecutorUnavailable, match="browser adapter image"):
+    with pytest.raises(ExecutorUnavailable, match="browser adapter image|image asmh-no-such-browser:none is not one"):
         with ProductSandbox(None, real_manifest(), SERVICES, browser_image="asmh-no-such-browser:none"):
             pass
 
