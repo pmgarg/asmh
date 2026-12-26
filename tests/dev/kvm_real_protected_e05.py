@@ -85,6 +85,7 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     K._governance_register()        # no governance reviewer register, no trial (refused before the trial opens)
     owner_trust, owner_bundle, activation = owner_signed_policy()
     K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
+    K.require_product_vm(artefacts, rootfs)
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         # no `real_model`: no provider route, gateway or key is composed; the scripted double answers on Pi

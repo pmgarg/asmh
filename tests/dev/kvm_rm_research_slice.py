@@ -68,6 +68,7 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     K._governance_register()
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
     K.require_protected_runner()
+    K.require_product_vm(artefacts, rootfs)
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = S.drive(
         ledger_run=run, budget=budget, state=K.run_state(run), provenance="PROVIDER", research=S.settings(),
@@ -86,5 +87,6 @@ def test_the_research_to_code_slice(producer, verifier, monkeypatch, pi_image): 
     print(json.dumps(out, indent=1, default=str))
     if os.environ.get("ASMH_KVM_REPORT"):
         Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({**out, "report": rep}, indent=1, default=str))
+    assert K.microvm_problems(rep) == [], K.microvm_problems(rep)          # CP33-IR01: one by one, the finished product included
     if archive is not None:                                         # an unfinished slice is a pause; a finished one says what it lacks
         assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]

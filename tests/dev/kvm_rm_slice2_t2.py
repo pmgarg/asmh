@@ -53,6 +53,7 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     owner_trust, owner_bundle, activation = owner_signed_policy()          # never the synthetic development keys; refused before spending
     K.require_protected_runner()
     build_images()
+    K.require_product_vm(artefacts, rootfs)
     P.source()
     vms = str(workdirs.make("vms", short=True))                      # short: the VMs' sockets must fit an AF_UNIX path
     archive, rep = P.drive(
@@ -71,5 +72,6 @@ def test_the_paired_simdjson_extension_task(producer, verifier, monkeypatch, pi_
     print(json.dumps(out, indent=1, default=str))
     if os.environ.get("ASMH_KVM_REPORT"):
         Path(os.environ["ASMH_KVM_REPORT"]).write_text(json.dumps({**out, "report": rep}, indent=1, default=str))
+    assert K.microvm_problems(rep) == [], K.microvm_problems(rep)          # CP33-IR01: one by one, the finished product included
     if archive is not None:
         assert rep["baseline"]["result"] != "INFRASTRUCTURE_FAILURE", rep["baseline"]["error"]
