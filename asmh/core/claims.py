@@ -216,6 +216,20 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/waits.py::reask_lapsed": (
         "NON_AUTHORITY", "checkpoint 23 F-core-03: trigger only: an escalation whose ask is REQUESTED, GRANTED or DENIED "
                          "is not re-asked by the sweep; nothing is authorised by it"),
+    "asmh/sched/lapsed.py::due": (
+        "NON_AUTHORITY", "SW3-01 trigger only: a question that lapsed (EXPIRED, STALE, or GRANTED past expires_at) is asked "
+                         "again as a new REQUESTED approval; the sweep grants nothing"),
+    "asmh/policy/approvals.py::renew": (
+        "NON_AUTHORITY", "SW3-01: creates a REQUESTED approval with the question of a lapsed one; it grants nothing"),
+    "asmh/sched/composition.py::_discovery_grants": (
+        "NON_AUTHORITY", "candidate selection only: the callers judge each one (intake_baseline_due offers the newest to "
+                         "record_intake_baseline; intake_approval_current: binds digest of baseline 0's basis and approval_problems empty)"),
+    "asmh/sched/composition.py::intake_approval_current": (
+        "AUTHORITY", "its port, below"),
+    "asmh/sched/composition.py::port": (
+        "AUTHORITY", "CR-0010 item 3 warm start: baseline 0 names this approval, still GRANTED (never REVOKED), and that "
+                     "approval, or the owner's grant of the same question asked again (same project, kind and binds "
+                     "digest as the baseline's basis), has no approval_problems"),
     "asmh/sched/composition.py::_dispose_parked": (
         "AUTHORITY", "checkpoint 23 Fcold-02: a PARKED outbox row is requeued (GRANTED) or discarded (DENIED) only by "
                      "WaitBounds.owner_decision (this row's own escalation, binds = its digest, hold released), "
@@ -250,10 +264,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/composition.py::approval_problems": (
         "AUTHORITY", "A's CR-0010 intake check (composed B currency): the stored record, GRANTED, unexpired, "
         "binds_digest == the subject's CURRENT binds digest, no revoked bound evidence"),
-    "asmh/sched/composition.py::intake_baseline_due": (
-        "NON_AUTHORITY", "candidate selection only (checkpoint 29): the newest GRANTED DISCOVERY approval of a project "
-        "with a composed integration controller and no verified baseline is offered to D's record_intake_baseline, "
-        "which decides (human or composed CR-0012 delegate, current report binds, A/B currency); nothing else reads it"),
+    "asmh/sched/integration/worker.py::_stopped": (
+        "AUTHORITY", "SW3-04: a stopped merge request moves on only by WaitBounds.owner_decision (this request's own "
+                     "escalation, binds = its digest, hold released), each decision used once (dispose)"),
     "asmh/sched/integration/controller.py::record_intake_baseline": (
         "AUTHORITY", "D's CR-0010 baseline 0: GRANTED DISCOVERY of this project by a human (or, checkpoint 29, by the "
         "CR-0012 operator only as the delegate the plane passes where operator_allowed holds), binds hold the CURRENT "

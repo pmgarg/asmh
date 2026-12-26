@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError
+from asmh.core.api import AsmhError, Outage, ValidationError
 
 DEPS_FILE = "asmh.deps.json"
 DEPS_FORMAT = "asmh-deps/1"
@@ -164,7 +164,9 @@ def install_declared(candidate_root: Path, files: Mapping[str, str], install: In
     for n, aid in enumerate(ids):
         try:
             reports.append(install(aid, target / str(n), subject=dict(subject), purpose="product"))
-        except (AsmhError, OSError) as e:
+        except (Outage, OSError):
+            raise           # SW2-04: the package index or this machine failed, not the product: waited out, never a FAIL
+        except AsmhError as e:
             raise ValidationError(f"admission {aid} was not installed: {type(e).__name__}: {e}"[:600]) from None
     return InstalledDependencies(target, tuple(ids), tuple(reports))
 

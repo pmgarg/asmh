@@ -1122,7 +1122,8 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                       # run 19 stalled with the build task VERIFYING and only the last round's reports kept: every
                       # report of the workers and triggers, in order (what verification said when it ran)
                       actions=[f"r{a['round']} {a['actor']}: {str(a['action'])[:600]}" for a in rec.actions
-                               if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")][-200:])
+                               if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")
+                               or (a["actor"] == "jobs" and " FAILED" in str(a["action"]))][-200:])     # SW2-06
     finally:
         stop.ending = True
         try:

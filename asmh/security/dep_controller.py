@@ -29,6 +29,7 @@ One path, from a requested lockfile to installed files, with no fact, hash or de
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import urllib.parse
@@ -39,7 +40,7 @@ from email.parser import Parser
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Outage, PolicyDenied, ValidationError, record_digest, thaw
 from asmh.security.admission import NA, OrgContext, admit_closure
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
@@ -104,12 +105,29 @@ class PypiRegistry:
         self.base = source.api
 
     def _json(self, path: str, accept: str = "application/json") -> dict[str, Any] | None:
-        status, body, _ = self.fetcher.get(self.base + path, api=True, accept=accept)
+        status, body, _ = self._get(self.base + path, api=True, accept=accept)
         if status == 404:
             return None
         if status != 200:
             raise PolicyDenied(f"registry {self.registry} answered {status} for {path} (facts unknown)")
-        return json.loads(body)
+        try:
+            doc = json.loads(body)
+        except ValueError as e:
+            raise Outage(f"registry {self.registry}: the answer for {path} is not JSON ({e})") from None
+        if not isinstance(doc, dict):
+            raise Outage(f"registry {self.registry}: the answer for {path} is not the registry's document")
+        return doc
+
+    def _get(self, url: str, *, api: bool, accept: str = "*/*") -> tuple[int, bytes, str]:
+        """The fetcher's answer; SW2-04: a registry that does not answer usably now (no connection, a cut answer, 5xx, a
+        rate limit) is an Outage. It is no fact about the dependency and no decision on it."""
+        try:
+            status, body, final = self.fetcher.get(url, api=api, accept=accept)
+        except (OSError, http.client.HTTPException) as e:
+            raise Outage(f"registry {self.registry} did not answer for {url}: {type(e).__name__}: {e}"[:500]) from e
+        if status in (408, 425, 429) or status >= 500:
+            raise Outage(f"registry {self.registry} answered {status} for {url}")
+        return status, body, final
 
     def _provenance(self, q: str, version: str, filename: str, sha_hex: str, pinned: str | None) -> dict[str, Any]:
         if self.source.provenance != "pep740":
@@ -172,7 +190,7 @@ class PypiRegistry:
             lic = None                                        # a licence text, not an expression: unknown
         wheelhouse.mkdir(parents=True, exist_ok=True)
         dest = wheelhouse / Path(w["filename"]).name
-        status, body, _final = self.fetcher.get(str(w.get("url") or ""), api=False)
+        status, body, _final = self._get(str(w.get("url") or ""), api=False)
         if status != 200:
             raise PolicyDenied(f"{name} {version}: download answered {status}")
         got = hashlib.sha256(body).hexdigest()
