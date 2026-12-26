@@ -121,6 +121,11 @@ def read_blobs(repo: Path | str, oids: Iterable[str], *, timeout: float = 120) -
     return contents
 
 
+class TreeRefused(ValidationError):
+    """V-RD-04: the commit's own tree holds something nobody may write out or record (a link that leaves it, two names that
+    read alike). It is what the author committed, so a repair can remove it: never a fault or a wait of the reader."""
+
+
 def shown_path(path: str) -> str:
     """V-RD-04: a file name as text every record, digest and message can hold. Git and Linux allow names that are not
     UTF-8 (Python shows their bytes as lone surrogates, which no record can store): such a byte is written ``\\xNN``, as
@@ -166,7 +171,7 @@ def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[b
 
 def extract_tree(data: bytes, dest: Path, *, outside: bool = True) -> None:
     """Write the files of a :func:`tree_archive` into ``dest`` with the tar ``data`` filter. A link that is absolute or leaves the tree is
-    refused (ValidationError: what the commit's author wrote, never a crash of the reader); ``outside=False`` leaves such links out instead,
+    refused (TreeRefused: what the commit's author wrote, never a crash of the reader); ``outside=False`` leaves such links out instead,
     for a reader that names what it did not get."""
     def keep(m: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
         try:
@@ -176,7 +181,7 @@ def extract_tree(data: bytes, dest: Path, *, outside: bool = True) -> None:
             return tarfile.data_filter(m, path)
         except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError) as e:
             if outside:
-                raise ValidationError(f"the tree has a symbolic link that leaves it ({e}): keep every link inside the repository, or replace it "
+                raise TreeRefused(f"the tree has a symbolic link that leaves it ({e}): keep every link inside the repository, or replace it "
                                       "by the file") from None
             return None
     with tarfile.open(fileobj=io.BytesIO(data)) as t:
@@ -215,4 +220,4 @@ def tar_tree_id(data: bytes, like: str) -> tuple[str, list[str]]:
     return tree_id_of(entries, like), [p.decode("utf-8", "surrogateescape") for p, _m, _o in entries]
 
 
-__all__ = ["GITLINK_PAX", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]
+__all__ = ["GITLINK_PAX", "TreeRefused", "extract_tree", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]
