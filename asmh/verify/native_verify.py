@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError
+from asmh.verify import bounded
 from asmh.verify import native_coverage as NC
 from asmh.verify import testhost_tests as TT
 from asmh.verify.capabilities import NATIVE_PHASE
@@ -181,7 +182,10 @@ class NativeSession:
         tail = (r.stdout + r.stderr).decode(errors="replace")[-300:]
         if r.returncode == 124:
             return "FAIL", "TIMEOUT", "time limit reached", {}
-        cases = parse_junit(rep.read_text(errors="replace")) if rep.is_file() and not rep.is_symlink() else None
+        if isinstance(r, bounded.Flooded):
+            return "FAIL", "TIMEOUT", bounded.FLOODED, {}      # its own fault, as a time limit is (VM-04)
+        report = bounded.read_text(rep)
+        cases = None if report is None else parse_junit(report)
         if cases is None:
             return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", f"no readable {REPORT}: {tail}", {}
         by = {s: sorted(c[1] for c in cases if c[2] == s) for s in ("PASS", "FAIL", "ERROR", "SKIPPED")}

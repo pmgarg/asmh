@@ -38,6 +38,7 @@ from pathlib import Path
 from asmh.core.api import workdirs
 from asmh.core.api import ValidationError, record_digest
 from asmh.evals.corpus import TaskPackage, apply_solution, materialise_start, spec_coverage
+from asmh.verify.api import bounded
 
 FLAKE_RUNS = 5
 HIDDEN_DIR = "_asmh_hidden_tests"
@@ -147,10 +148,10 @@ def _run_pytest(task: TaskPackage, ws: Path, out: Path, targets: list[str], *, i
                "PYTHONPATH": os.pathsep.join(str(ws / p) for p in paths), "PYTHONHASHSEED": "0",
                "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8", "TZ": "UTC"}
     try:
-        r = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, timeout=task.run["timeout_s"] + 60)
+        r = bounded.run(cmd, cwd=ws, env=env, timeout=task.run["timeout_s"] + 60)
         if hidden is not None and r.returncode == TAMPERED_EXIT:
             raise GraderTampered("the candidate changed pytest while its hidden tests ran")
-        return r.returncode != 137          # 137: killed by the in-container timeout
+        return r.returncode != 137 and not isinstance(r, bounded.Flooded)          # 137: killed by the in-container timeout
     except subprocess.TimeoutExpired:
         return False
 
@@ -284,8 +285,8 @@ def run_build_check(workspace: Path, task: TaskPackage) -> bool:
                "    except (SyntaxError, ValueError) as e: ok = False; print('BUILD', f, e)\n"
                "sys.exit(0 if ok else 1)"]
         try:
-            r = subprocess.run(cmd, capture_output=True, timeout=task.run["timeout_s"] + 60,
-                               env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
+            r = bounded.run(cmd, timeout=task.run["timeout_s"] + 60,
+                            env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())})
             return r.returncode == 0
         except subprocess.TimeoutExpired:
             return False
