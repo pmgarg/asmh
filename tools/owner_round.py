@@ -4,9 +4,10 @@ nothing, and the plane verifies every signed answer against the governance regis
   owner_round.py collect --state DIR --reviews DIR --runner NAME --out BUNDLE.json [--wait-minutes N]
         on the runner, no key: wait until the trial needs a person, export what is pending and write it as ONE file.
         Prints a check code. DIR: the trial's state directory and its review directory (.../run-<GitHub run id>)
-  owner_round.py sign --bundle BUNDLE.json --credential-file PATH --out ANSWERS.json
+  owner_round.py sign --bundle BUNDLE.json --credential-file PATH --out ANSWERS.json [--qa-key PATH --suite ZIP]
         on the owner's own machine: asks for the check code the RUNNER printed, then shows each item; the person decides
-        and types the confirmation phrase for each one. An item left out stays open
+        and types the confirmation phrase for each one. An item left out stays open. The QA person's manifest and verdict
+        (asmh.evals.qa_review) are signed with their separate QA key; the manifest also needs the independent acceptance suite
   owner_round.py deliver --bundle BUNDLE.json --answers ANSWERS.json --reviews DIR --state DIR --runner NAME --register PATH
         on the runner, no key: put each signed answer where the waiting trial reads it
 
@@ -35,6 +36,7 @@ from asmh.evals.review_files import write_json_atomic  # noqa: E402
 
 BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
 OWNER_KINDS = ("stakeholder-map", "requirement-review")
+QA_KINDS = ("qa-manifest", "qa-verdict")
 SETTLE_S = 10.0
 
 
@@ -82,8 +84,21 @@ def _research(state: Path) -> dict[str, dict]:
     return out
 
 
+def _qa(state: Path) -> dict[str, dict]:
+    """What the QA person still signs (asmh.evals.qa_review): the runtime manifest while the run waits for it, and after the run the
+    verdict on its evidence packet."""
+    from asmh.evals.qa_review import DECISION_FILE, PACKET_FILE, QA_DIR, VERDICT_FILE, VERDICT_PACKET_FILE
+    out = {}
+    for d in sorted((state / "requirement-review").glob(f"prj_*/{QA_DIR}")):
+        for kind, packet, answer in (("qa-manifest", PACKET_FILE, DECISION_FILE), ("qa-verdict", VERDICT_PACKET_FILE, VERDICT_FILE)):
+            if (d / packet).is_file() and not (d / answer).exists():
+                out[f"{kind}/{d.parent.name}"] = {"kind": kind, "dir": d, "packet": d / packet, "answer": d / answer}
+    return out
+
+
 def pending(state: Path, reviews: Path) -> dict[str, dict]:
     out = {k: {"kind": s["step"], "step": s} for k, s in _steps(state).items()}
+    out.update(_qa(state))
     out.update(_research(state))
     for d in sorted((reviews / "approvals").glob("*")) if reviews.is_dir() else ():
         if _open(d):
@@ -125,13 +140,14 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
         if p["kind"] in OWNER_KINDS:
             item.update(_export(p["kind"], p["step"]["packet"], runner))
         else:
-            item["packet"] = _read(p["dir"] / "packet.json")
+            item["packet"] = _read(p.get("packet") or p["dir"] / "packet.json")
             if p["kind"] == "source-review":
                 item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
             if p.get("job"):
                 item["job"] = p["job"]
             refused = p["dir"] / "refused.txt"           # one per folder: research decisions of one project share it
-            if refused.is_file() and ("answer" not in p or p["answer"].name in refused.read_text(encoding="utf-8", errors="replace")):
+            if refused.is_file() and p["kind"] != "qa-verdict" and ("answer" not in p or p["kind"] == "qa-manifest" or p["answer"].name in
+                                                                    refused.read_text(encoding="utf-8", errors="replace")):
                 item["refused_before"] = refused.read_text(encoding="utf-8", errors="replace")[:2000]
         items.append(item)
     write_json_atomic(out, {"format": BUNDLE, "runner": runner, "items": items})
@@ -220,10 +236,23 @@ def _unpack(tar: Path, to: Path) -> None:
                 dest.write_bytes(t.extractfile(m).read())
 
 
-def _sign_one(item: dict, cred: str, work: Path, ask, confirm) -> dict | None:
+def _sign_qa(item: dict, qa: dict, ask) -> dict:
+    """The QA person's own answers (asmh.evals.qa_review), signed with their QA key and never with the owner's approval key."""
+    from asmh.evals import qa_review as Q
+    if not qa.get("key") or (item["kind"] == "qa-manifest" and not qa.get("suite")):
+        raise ValidationError("this item needs --qa-key" + (" and --suite" if item["kind"] == "qa-manifest" else ""))
+    key = Path(qa["key"]).expanduser()
+    who = {"identity": qa["identity"], "key_id": Q.key_id_of(key), "use": qa["use"], "ask": ask, "sign": lambda b: Q.signed_with(b, key)}
+    return Q.answer(item["packet"], Q.load_suite(Path(qa["suite"]).expanduser()), **who) if item["kind"] == "qa-manifest" \
+        else Q.decide(item["packet"], **who)
+
+
+def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None = None) -> dict | None:
     out, kind = work / "signed.json", item["kind"]
     if item.get("refused_before"):
         print(f"Your earlier answer was refused: {item['refused_before']}", file=sys.stderr)
+    if kind in QA_KINDS:
+        return _sign_qa(item, qa or {}, ask)
     if kind in OWNER_KINDS:
         (work / "request.json").write_text(json.dumps(item["request"]), encoding="utf-8")
         argv = ["sign-offline", "--request", str(work / "request.json"), "--expect-digest", item["request_digest"]]
@@ -250,7 +279,7 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm) -> dict | None:
     return _read(out)
 
 
-def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confirm) -> dict:
+def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confirm, qa: dict | None = None) -> dict:
     raw = bundle.read_bytes()
     b = json.loads(raw)
     if b.get("format") != BUNDLE:
@@ -264,7 +293,7 @@ def sign(bundle: Path, cred: str, out: Path, *, ask=_ask, confirm=CLI._tty_confi
             work = Path(t) / str(n)
             work.mkdir()
             try:
-                got = _sign_one(item, cred, work, ask, confirm)
+                got = _sign_one(item, cred, work, ask, confirm, qa)
             except (AsmhError, KeyError, ValueError, EOFError) as exc:
                 print(f"not signed: {type(exc).__name__}: {exc}", file=sys.stderr)
                 got = None
@@ -319,6 +348,10 @@ def main(argv=None) -> int:
         p.add_argument("--out", required=True)
     c.add_argument("--wait-minutes", type=float, default=0.0)
     s.add_argument("--credential-file", required=True)
+    s.add_argument("--qa-key")
+    s.add_argument("--suite")
+    s.add_argument("--qa-identity", default="prateek-qa")
+    s.add_argument("--qa-use", default="QUALIFIED")
     d.add_argument("--answers", required=True)
     d.add_argument("--register", required=True)
     a = ap.parse_args(argv)
@@ -328,8 +361,11 @@ def main(argv=None) -> int:
             print(f"{len(got['items'])} thing(s) to sign: {', '.join(got['items'])}\nFile: {a.out}\nCHECK CODE: {got['code']}")
             return 0
         if a.cmd == "sign":
-            got = sign(Path(a.bundle), a.credential_file, Path(a.out))
+            got = sign(Path(a.bundle), a.credential_file, Path(a.out),
+                       qa={"key": a.qa_key, "suite": a.suite, "identity": a.qa_identity, "use": a.qa_use})
             print(f"signed: {len(got['signed'])}, left open: {got['left_open'] or 'none'}\nSend back this file: {a.out}")
+            if any(k.startswith("qa-manifest/") for k in got["signed"]):
+                print("It holds the private acceptance checks: copy it straight to the runner. Never upload it to a chat or to GitHub.")
             return 0 if not got["left_open"] else 2
         got = deliver(Path(a.bundle), Path(a.answers), Path(a.state), Path(a.reviews), a.runner, Path(a.register))
         print(f"delivered: {len(got['delivered'])}" + "".join(f"\nNOT delivered {k}: {v}" for k, v in got["not_delivered"].items()))
