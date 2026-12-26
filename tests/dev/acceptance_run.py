@@ -11,12 +11,15 @@ come from. Used by the E07 trial (kvm_real_e07_body.py) and the free protected r
   :func:`public_summary`, built from named fields that hold ids, digests, states and numbers and from nothing else."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -229,6 +232,34 @@ def public_summary(report: Mapping) -> dict:
     return out
 
 
+def _end_with_parent() -> None:
+    """In the child, before it starts: SIGTERM, its orderly end, when this process dies without a word (prctl PR_SET_PDEATHSIG)."""
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+
+
+def _run_as_own(argv: list[str], **kw: Any) -> int:
+    """Run `argv` to its end and pass on what a cancelled job sends to this process (the runner signals only the step's own process;
+    subprocess.run would kill the trial a quarter of a second after a Ctrl-C). The trial then ends its generation in order (CORE-02)."""
+    child: list = []
+    early: list = []
+
+    def forward(signum, _frame):
+        early.append(signum)
+        if child:
+            child[0].send_signal(signum)
+    old = {s: signal.signal(s, forward) for s in (signal.SIGINT, signal.SIGTERM)} \
+        if threading.current_thread() is threading.main_thread() else {}
+    try:
+        if not early:
+            child.append(subprocess.Popen(argv, preexec_fn=_end_with_parent, **kw))
+            for signum in list(early):                         # it came while the trial was being started
+                child[0].send_signal(signum)
+        return child[0].wait() if child else 128 + early[0]
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
 def run_private(outer: Path, body: str, *, publish_report: bool = False) -> dict:
     """Run the test file ``body`` as this process was started (the same launcher, flags and wheels, only the file changed), with its
     output and full report in a folder of the owner's, and write the summary where the workflow reads its report. Returns
@@ -246,19 +277,19 @@ def run_private(outer: Path, body: str, *, publish_report: bool = False) -> dict
     private, public = folder / "report.json", os.environ.get("ASMH_KVM_REPORT")
     private.unlink(missing_ok=True)
     with open(os.open(folder / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as log:
-        done = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                              env={**os.environ, PRIVATE_ENV: "1", "ASMH_KVM_REPORT": str(private)})
+        code = _run_as_own(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                           env={**os.environ, PRIVATE_ENV: "1", "ASMH_KVM_REPORT": str(private)})
     try:
         private.chmod(0o600)
         report = json.loads(private.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         report = {"outcome": "NO_REPORT"}
-    summary = {**public_summary(report), "exit": done.returncode, "folder": f"runs/{folder.name}"}
+    summary = {**public_summary(report), "exit": code, "folder": f"runs/{folder.name}"}
     if publish_report:
         summary["full_report"] = report
     if public:
         Path(public).write_text(json.dumps(summary, indent=1, sort_keys=True), encoding="utf-8")
-    return {"exit": done.returncode, "summary": summary}
+    return {"exit": code, "summary": summary}
 
 
 def require_private() -> None:

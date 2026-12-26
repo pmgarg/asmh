@@ -25,7 +25,8 @@ Environment (set by the parent test):
 - ASMH_DRILL_FAULT (internal review CORE-01/02; the trial then counts as witnessed by the owner's archive checkpoint, and
   carries what the paid Pi trial carries): `diag` = a diagnostics reader fails; `archive` = every archive write fails;
   `archive-once` = the first one fails; `sigint`/`sigterm` = the signal arrives in the third conductor round, and again while
-  the generation ends; `kill` = the process dies in that round (os._exit, as SIGKILL); `none` = no fault.
+  the generation ends; `kill` = the process dies in that round (os._exit, as SIGKILL); `cancel` = the parent
+  signals this process as a cancelled job does, and the end stays an error (tests/dev/test_ir_cancellation.py); `none` = no fault.
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
 import json
 import os
@@ -215,7 +216,7 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
                                requirement_review=requirement_review,
                                anchor_witness=(lambda state, reservation: []) if FAULT else None)
     except (Exception, KeyboardInterrupt) as exc:
-        if not (FAIL_BEFORE_MODEL or FAULT):
+        if FAULT == "cancel" or not (FAIL_BEFORE_MODEL or FAULT):
             raise
         err = f"{type(exc).__name__}: {exc}"
         report = json.loads(report_path.read_text())

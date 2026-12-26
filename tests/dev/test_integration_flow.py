@@ -3304,8 +3304,8 @@ class PiRuntime:
                             thaw(a.data.get("ack") or {}).get("errors")))
             return out
 
-    def close(self):
-        self.trial.close()
+    def close(self, *, stopped=False):
+        self.trial.close(stopped=stopped)
         if self.agent is not None:
             self.agent.close()
 
@@ -3870,6 +3870,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                **p.authority, **dict(conductor_opts or {})})
     if p.world is not None:
         p.world.append((p, agents[0]))
+    stopped = False
     try:
         if resume:                                         # C02.7 on start of the new process
             # checkpoint 23 F-core-02: through ControlPlane.start (the signed log anchor first, once per plane),
@@ -3887,6 +3888,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     except BaseException as exc:      # run 39: the caller's report reads the plane of a trial that crashed mid-loop, or
         # was stopped by a signal (CORE-02: KeyboardInterrupt and SystemExit are no Exception)
         exc.trial_plane = (p, op)
+        stopped = not isinstance(exc, Exception)
         raise
     finally:
         try:
@@ -3894,7 +3896,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                 p.before_close()
         finally:
             if runtime:
-                runtime.close()
+                runtime.close(stopped=stopped)
     return p, rec, op, agents[0]
 
 
