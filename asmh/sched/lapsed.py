@@ -31,6 +31,7 @@ REVOKED approval of the same content is a person's answer: nothing is asked. A q
 in force) for the same content is enough: nothing is asked twice."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
@@ -41,7 +42,10 @@ LAPSED = ("EXPIRED", "STALE")
 FINISHED = ("RETIRING", "RETIRED")
 WAITING_STATES = {("SPEC", "requirement"): ("PROPOSED",), ("ESCALATION", "task"): ("FAILED_TERMINAL", "SUSPENDED"),
                   ("ESCALATION", "side_effect_intent"): ("MISMATCH",)}
-QUESTIONS = frozenset({("DISCOVERY", "project"), ("ASK", "request_resolution"), *WAITING_STATES})
+ANSWERED_NO = frozenset({("DISCOVERY", "project"), ("ASK", "request_resolution")})      # V-RD-02
+QUESTIONS = frozenset({*ANSWERED_NO, *WAITING_STATES})
+
+log = logging.getLogger("asmh.sched.lapsed")
 
 
 def _at(ts: Any) -> datetime:
@@ -103,10 +107,12 @@ class LapsedQuestions:
         return out
 
     def refused_stops(self, project_id: str) -> list[dict[str, Any]]:
-        """The stopped tasks and intents whose current escalation the owner DENIED (SW3-02): a durable no. Nothing resumes,
-        reopens or asks again by itself, so each is the owner's pending item, never a silent stop."""
+        """The stopped tasks and intents whose current escalation the owner DENIED (SW3-02), and the DISCOVERY and
+        request part questions the owner answered with a no while the project still waits for a yes (V-RD-02): a durable
+        no. Nothing resumes, reopens or asks again by itself, so each is the owner's pending item, never a silent stop."""
         with self.engine.store.read() as u:
-            view, out = ReadView(u), []
+            view = ReadView(u)
+            out = self._refused_questions(view, project_id)
             for a in view.projections("approval"):
                 s = a.data.get("subject") or {}
                 where = WAITING_STATES.get(("ESCALATION", s.get("type")))
@@ -122,10 +128,45 @@ class LapsedQuestions:
                             "action": "the owner resumes, reopens or cancels it, or changes the requirement"})
         return sorted(out, key=lambda x: x["escalation"])
 
+    def _refused_questions(self, view: Any, project_id: str) -> list[dict[str, Any]]:
+        """V-RD-02: DENIED answers about the CURRENT content (``ANSWERED_NO``) that nothing open or in force replaced and
+        that something still waits for. Not SPEC: its no sends the draft back to the agent (Q03)."""
+        project, now = view.projection("project", project_id), self.clock()
+        if project is None or project.state in FINISHED:
+            return []
+        rows: dict[tuple[str, str, str], list] = {}
+        for a in view.projections("approval"):
+            s = a.data.get("subject") or {}
+            if a.data.get("project_id") == project_id and (a.data.get("kind"), s.get("type")) in ANSWERED_NO:
+                rows.setdefault((a.data["kind"], s["type"], str(s["id"])), []).append(a)
+        out = []
+        for (kind, stype, sid), asked in sorted(rows.items()):
+            current = self.guards.current_digest(view, (stype, sid))
+            same = [a for a in asked if current is not None and a.data.get("binds_digest") == current]
+            live = any(a.state == "REQUESTED" or a.state == "GRANTED" and _at(a.data["expires_at"]) > now for a in same)
+            no = max((a for a in same if a.state == "DENIED"), key=lambda a: (str(a.data["created_at"]), a.entity_id),
+                     default=None)
+            if no is None or live or not self._waits(view, project, kind, stype, sid):
+                continue
+            out.append({"kind": "OWNER_DENIED_QUESTION", "question": kind, stype: sid, "state": project.state,
+                        "escalation": no.entity_id, "reason": str(no.data.get("decision_notes") or "") or None,
+                        "action": "the owner changes the request or cancels the project; new content is asked about again"})
+        return out
+
     def sweep(self, project_id: str) -> list[str]:
-        """Ask every due question again; returns the new requests' ids."""
-        out = [self.approvals.renew(rid) for rid in self.due(project_id)]
+        """Ask every due question again; returns the new requests' ids. A question that cannot be asked now never keeps
+        the others from being asked: they are asked first, then the first failure is raised (the job is retried, and
+        reported when it keeps failing: SW2-06)."""
+        out, failed = [], None
+        for rid in self.due(project_id):
+            try:
+                out.append(self.approvals.renew(rid))
+            except Exception as exc:  # noqa: BLE001 - raised below, once every other question was asked
+                log.warning("project %s: approval %s could not be asked again: %s", project_id, rid, exc)
+                failed = failed or exc
         self._name_spec_requests(project_id)
+        if failed is not None:
+            raise failed
         return out
 
     def reopen_granted(self, project_id: str) -> list[str]:
