@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sqlite3
 import threading
 import time
@@ -731,6 +732,18 @@ def _row_projection(row) -> Projection:
     return Projection(row[0], row[1], row[2], row[3], freeze(json.loads(row[4])), row[5])
 
 
+_ANY_ID = re.compile(r"\b[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}\b")
+
+
+def _sealed_text(text: Any) -> dict[str, Any] | None:
+    """The sealed value a stored text column holds, or None (plaintext)."""
+    try:
+        v = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return v["sealed"] if isinstance(v, dict) and set(v) == {"sealed"} and _is_sealed_value(v["sealed"]) else None
+
+
 def _row_outbox(row) -> OutboxItem:
     ord_, event_id, effect, args, digest, attempts, next_at, state, err = row
     return OutboxItem(event_id, effect, freeze(json.loads(args)), digest, attempts, next_at, state, err, ord_)
@@ -743,6 +756,7 @@ class _SqliteUoW:
     def __init__(self, store: "SqliteStateStore", writable: bool, conn: sqlite3.Connection | None = None):
         self._s, self._writable, self._open = store, writable, True
         self._conn = conn                  # a read's own snapshot connection (SqliteStateStore.read); None: the main one
+        self._project: str | None = None   # SEC-03: the project of this unit's first event (its answer belongs to it)
         self.events, self.projections, self.outbox, self.idempotency = (_SqlEvents(self), _SqlProjections(self),
                                                                         _SqlOutbox(self), _SqlIdem(self))
 
@@ -772,6 +786,7 @@ class _SqlEvents:
                  _event_row(ev), write=True)
         except sqlite3.IntegrityError as exc:
             raise Conflict(f"event rejected by the store: {exc}") from None
+        u._project = u._project or draft.project_id
         return ev
 
     def find(self, subject_id, idempotency_key) -> Event | None:
@@ -954,8 +969,45 @@ class _SqlProjections:
 
 
 class _SqlOutbox:
+    """SEC-03: under per-project encryption an item's arguments and last error are sealed under the project of its event, bound to the
+    item; the items of a project whose content is withheld (key revoked or shredded) are not served."""
     def __init__(self, u: _SqliteUoW):
         self._u = u
+
+    @staticmethod
+    def _aad(event_id: str, effect: str, field: str) -> dict[str, Any]:
+        return {"store": "outbox", "event_id": event_id, "effect": effect, "field": field}
+
+    def _project(self, event_id: str) -> str:
+        row = self._u._x("SELECT project_id FROM events WHERE id=?", (event_id,)).fetchone()
+        if row is None:
+            raise ValidationError(f"outbox item of unknown event {event_id}: no project to seal it under (fail closed)")
+        return row[0]
+
+    def _seal(self, event_id: str, effect: str, field: str, value: Any) -> str:
+        cipher = self._u._s.content_cipher
+        if cipher is None:
+            return _text(value) if field == "args" else value
+        return _text({"sealed": cipher.seal_json(self._project(event_id), self._aad(event_id, effect, field), thaw(value))})
+
+    def _item(self, row) -> OutboxItem:
+        cipher = self._u._s.content_cipher
+        if cipher is None:
+            return _row_outbox(row)
+        out = {}
+        for field, text in (("args", row[3]), ("last_error", row[8])):
+            if text is None:
+                out[field] = None
+                continue
+            sealed = _sealed_text(text)
+            if sealed is None:
+                raise PolicyDenied(f"outbox item {row[1]}/{row[2]}: its {field} is not sealed per project: downgrade refused")
+            out[field] = cipher.open_json(self._project(row[1]), self._aad(row[1], row[2], field), sealed)
+        return _row_outbox((*row[:3], _text(out["args"]), *row[4:8], out["last_error"]))
+
+    def _withheld(self, row) -> bool:
+        cipher = self._u._s.content_cipher
+        return cipher is not None and not cipher.readable(self._project(row[1]))
 
     def add(self, event_id, effect, args=None, *, next_at=None) -> OutboxItem:
         self._u._x("SELECT 1", write=True)
@@ -964,23 +1016,28 @@ class _SqlOutbox:
         if cur is not None:
             return _same_outbox(cur, digest)
         self._u._x("INSERT INTO outbox(event_id, effect, args, args_digest, attempts, next_at, state) "
-                   "VALUES (?,?,?,?,0,?,?)", (event_id, effect, _text(a), digest,
+                   "VALUES (?,?,?,?,0,?,?)", (event_id, effect, self._seal(event_id, effect, "args", a), digest,
                                               _now_epoch(self._u._s) if next_at is None else float(next_at),
                                               OUTBOX_PENDING), write=True)
         return self.get(event_id, effect)
 
     def get(self, event_id, effect) -> OutboxItem | None:
         row = self._u._x(_OUTBOX_SELECT + " WHERE event_id=? AND effect=?", (event_id, effect)).fetchone()
-        return _row_outbox(row) if row else None
+        return self._item(row) if row else None
 
     def due(self, now, limit=100) -> list[OutboxItem]:
-        rows = self._u._x(_OUTBOX_SELECT + " WHERE state=? AND next_at<=? ORDER BY next_at, ord LIMIT ?",
-                          (OUTBOX_PENDING, float(now), int(limit))).fetchall()
-        return [_row_outbox(r) for r in rows]
+        out: list[OutboxItem] = []
+        for row in self._u._x(_OUTBOX_SELECT + " WHERE state=? AND next_at<=? ORDER BY next_at, ord", (OUTBOX_PENDING, float(now))):
+            if len(out) >= int(limit):
+                break
+            if not self._withheld(row):
+                out.append(self._item(row))
+        return out
 
     def _store(self, item: OutboxItem) -> OutboxItem:
+        err = item.last_error if item.last_error is None else self._seal(item.event_id, item.effect, "last_error", item.last_error)
         self._u._x("UPDATE outbox SET attempts=?, next_at=?, state=?, last_error=? WHERE event_id=? AND effect=?",
-                   (item.attempts, item.next_at, item.state, item.last_error, item.event_id, item.effect), write=True)
+                   (item.attempts, item.next_at, item.state, err, item.event_id, item.effect), write=True)
         return item
 
     def _cur(self, event_id, effect) -> OutboxItem:
@@ -1002,26 +1059,75 @@ class _SqlOutbox:
         sql, params = _OUTBOX_SELECT, ()
         if state is not None:
             sql, params = sql + " WHERE state=?", (state,)
-        return [_row_outbox(r) for r in self._u._x(sql + " ORDER BY ord", params).fetchall()]
+        return [self._item(r) for r in self._u._x(sql + " ORDER BY ord", params).fetchall() if not self._withheld(r)]
+
+    def drop_project(self, project_id: str) -> int:
+        """After the project's crypto-shred: its effects can never be performed (their arguments are unreadable)."""
+        return self._u._x("DELETE FROM outbox WHERE event_id IN (SELECT id FROM events WHERE project_id=?)", (project_id,), write=True).rowcount
+
+    def unsealed_count(self) -> int:
+        return sum(1 for args, err in self._u._x("SELECT args, last_error FROM outbox").fetchall()
+                   if _sealed_text(args) is None or (err is not None and _sealed_text(err) is None))
 
 
 class _SqlIdem:
+    """SEC-03: under per-project encryption an answer is sealed under the project it belongs to, bound to its scope, key and request. After
+    the project's key is revoked or shredded the used key stays known and its answer is refused (never replayed, never computed again)."""
     def __init__(self, u: _SqliteUoW):
         self._u = u
+
+    @staticmethod
+    def _aad(scope: str, key: str, request_digest: str) -> dict[str, Any]:
+        return {"store": "idempotency", "scope": scope, "key": key, "request_digest": request_digest}
+
+    def _project(self, scope: str, response: Any) -> str:
+        """The project an answer belongs to: of this unit's first event; else of what the scope names (an API path, a run); else of
+        what the answer names (a created project); an answer of no project is the operations project's (always sealed)."""
+        body = response.get("body") if isinstance(response, dict) else None
+        named = [scope, *(str(d.get(k) or "") for d in (response, body) if isinstance(d, dict) for k in ("project_id", "id")),
+                 *(str(e) for e in (response.get("events") or [] if isinstance(response, dict) else []))]
+        if self._u._project:
+            return self._u._project
+        for i in (i for text in named for i in _ANY_ID.findall(text)):
+            row = self._u._x("SELECT project_id FROM events WHERE project_id=? OR subject_id=? OR id=? LIMIT 1", (i, i, i)).fetchone()
+            if row is not None:
+                return row[0]
+        pid = getattr(self._u._s.content_cipher, "operations_project", None)
+        if not pid:
+            raise ValidationError(f"an answer of {scope!r} names no project to seal it under (per-project encryption, fail closed)")
+        return pid
+
+    def _insert(self, scope: str, key: str, request_digest: str, response: Any) -> None:
+        cipher, text = self._u._s.content_cipher, _text(response)
+        if cipher is not None:
+            text = _text({"sealed": cipher.seal_json(self._project(scope, thaw(response)), self._aad(scope, key, request_digest),
+                                                     thaw(response))})
+        self._u._x("INSERT INTO idempotency(scope, key, request_digest, response) VALUES (?,?,?,?)",
+                   (scope, key, request_digest, text), write=True)
 
     def get(self, scope, key) -> IdempotencyRecord | None:
         row = self._u._x("SELECT scope, key, request_digest, response FROM idempotency WHERE scope=? AND key=?",
                          (scope, key)).fetchone()
-        return IdempotencyRecord(row[0], row[1], row[2], freeze(json.loads(row[3]))) if row else None
+        if row is None:
+            return None
+        cipher, response = self._u._s.content_cipher, None
+        if cipher is not None:
+            sealed = _sealed_text(row[3])
+            if sealed is None:
+                raise PolicyDenied(f"the stored answer of {scope!r} is not sealed per project: downgrade refused")
+            response = cipher.open_json(sealed["project"], self._aad(*row[:3]), sealed)
+        return IdempotencyRecord(row[0], row[1], row[2], freeze(json.loads(row[3]) if cipher is None else response))
 
     def put(self, scope, key, request_digest, response) -> IdempotencyRecord:
         self._u._x("SELECT 1", write=True)
         cur = self.get(scope, key)
         rec = _idem_record(scope, key, request_digest, response, cur)
         if cur is None:
-            self._u._x("INSERT INTO idempotency(scope, key, request_digest, response) VALUES (?,?,?,?)",
-                       (scope, key, request_digest, _text(rec.response)), write=True)
+            self._insert(scope, key, request_digest, rec.response)
         return rec
+
+    def unsealed_count(self) -> int:
+        return sum(1 for (r,) in self._u._x("SELECT response FROM idempotency").fetchall() if _sealed_text(r) is None)
 
 
 class _WalCheckpointer:
@@ -1160,6 +1266,40 @@ class SqliteStateStore(StateStore):
             last = self._exec("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
         cur = self.__dict__.get("_cipher_floor")
         self.__dict__["_cipher_floor"] = last + 1 if cur is None else min(cur, last + 1)
+
+    def seal_answers(self) -> int:
+        """SEC-03: the stored answers and outbox arguments an earlier version wrote in clear on a store with per-project encryption are
+        sealed in place, once: from the first sealed answer on, a plaintext one is a downgrade (refused on read and reported). The old bytes
+        are overwritten in the file. Rows of a revoked project stay for its reinstatement; a shredded project's are deleted."""
+        cipher = self.content_cipher
+        if cipher is None or self.read_only:
+            return 0
+        n = 0
+        with self._lock:
+            if any(_sealed_text(r[0]) for r in self._exec("SELECT response FROM idempotency UNION ALL SELECT args FROM outbox")):
+                return 0
+            before = self._exec("PRAGMA secure_delete").fetchone()[0]
+            self._exec("PRAGMA secure_delete=ON")
+            with self.transaction() as u:
+                for scope, key, digest, text in self._exec("SELECT scope, key, request_digest, response FROM idempotency").fetchall():
+                    status = cipher.status(u.idempotency._project(scope, json.loads(text)))
+                    if status != "REVOKED":
+                        self._exec("DELETE FROM idempotency WHERE scope=? AND key=?", (scope, key))
+                    if status not in ("REVOKED", "SHREDDED"):
+                        u.idempotency._insert(scope, key, digest, json.loads(text))
+                        n += 1
+                for event_id, effect, args, err in self._exec("SELECT event_id, effect, args, last_error FROM outbox").fetchall():
+                    status = cipher.status(u.outbox._project(event_id))
+                    if status == "SHREDDED":
+                        self._exec("DELETE FROM outbox WHERE event_id=? AND effect=?", (event_id, effect))
+                    elif status != "REVOKED":
+                        self._exec("UPDATE outbox SET args=?, last_error=? WHERE event_id=? AND effect=?",
+                                   (u.outbox._seal(event_id, effect, "args", json.loads(args)),
+                                    None if err is None else u.outbox._seal(event_id, effect, "last_error", err), event_id, effect))
+                        n += 1
+            self._exec("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._exec(f"PRAGMA secure_delete={int(before)}")
+        return n
 
     def protected_from(self) -> int | None:
         """The lower of: the first SEALED event in the log (only a holder of a project content key writes one, so a

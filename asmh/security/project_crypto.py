@@ -13,8 +13,8 @@ AES-256-GCM with a fresh 96-bit nonce; its associated data binds
   replayed into a later version of the same record does not authenticate.
 
 Who stores what in clear: ids, digests, versions, sequence numbers, timestamps, data classes and project ids (the
-metadata the stores index and the hash chain links). Requirement text, prompts, artifact bodies, evidence payloads and
-projection data are sealed.
+metadata the stores index and the hash chain links). Requirement text, prompts, artifact bodies, evidence payloads,
+projection data, stored answers (idempotency) and outbox arguments are sealed.
 
 Key status is the KMS's: REVOKED (reads and writes refused until reinstated), SHREDDED (the project's KEK and every
 data key it wraps are destroyed in the KMS, its snapshots and its custodian backups: every copy of the ciphertext,
@@ -72,6 +72,8 @@ class ProjectCipher:
         # checkpoint 23 fix wave 2 (Fpolicy-08): the plane's sensitive-class gate, (data class) -> None or raises;
         # every store built with this cipher (artifact, evidence, sealed log) applies it
         self.sensitive_gate: Any = None
+        # SEC-03: the plane's operations project; a stored answer that belongs to no project is sealed under its key
+        self.operations_project: str | None = None
 
     def note_kid(self, project: str, kid: str) -> None:
         if isinstance(project, str) and isinstance(kid, str) and kid:

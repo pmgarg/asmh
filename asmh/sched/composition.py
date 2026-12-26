@@ -1227,6 +1227,7 @@ class ControlPlane:
         store.shred_status = self._recorded_shred_status
         from asmh.core.api import SqliteStateStore
         if isinstance(self.store, SqliteStateStore):
+            cipher.operations_project = operations_project  # SEC-03: stored answers and outbox arguments are sealed too
             self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
         boundary = {"state store": getattr(self.store, "path", None), "data root (KMS, protected store)": root,
                     "evidence": evidence_root, "artifacts": artifacts_root,
@@ -1274,6 +1275,11 @@ class ControlPlane:
         for project, kids in self._sealed_kids().items():  # Fpolicy-05: the key ids the sealed content names
             if kids:
                 cipher.note_kid(project, kids[-1])
+        if isinstance(self.store, SqliteStateStore):
+            sealed = self.store.seal_answers()              # after the recorded key statuses are pinned
+            if sealed:
+                logging.getLogger("asmh.lifecycle").warning("%d stored answers and effect arguments written in clear by an earlier "
+                                                            "version were sealed per project (SEC-03)", sealed)
         return self._data_protection
 
     # ---------------------------------------------- cp23 B1: project key revocation and crypto-shredding
@@ -1470,6 +1476,8 @@ class ControlPlane:
         with self.store.transaction() as u:
             out["projections_dropped"] = u.projections.drop_project(project_id) if hasattr(
                 u.projections, "drop_project") else 0
+            if hasattr(u.outbox, "drop_project"):
+                u.outbox.drop_project(project_id)
         proof_id = "evd_" + intent.split("_", 1)[1]
         proof = dp.store.project_shred_proof(
             proof_id, project_id, rec["reason"],
@@ -1645,6 +1653,9 @@ class ControlPlane:
             with self.store.read() as u:
                 plain = [ev for ev in u.events.since(0) if not ev.sealed]
                 rows = u.projections.unsealed()
+                answers, effects = u.idempotency.unsealed_count(), u.outbox.unsealed_count()       # SEC-03
+            if answers or effects:
+                out.append(f"state store: {answers} stored answers (idempotency) and {effects} outbox items are not sealed per project")
             # checkpoint 23 fix wave 2 (P2-POLICY-CORE-05): the F-core-01 genesis carries only the store's identity
             # (no project content): when it is the FIRST event and exactly that shape (and its row is exactly its
             # data), it is the one plaintext record allowed on a store protected after its first start
