@@ -33,7 +33,7 @@ def test_the_rounds_of_every_driver_outlast_its_wall_time(name, monkeypatch):
     ({"wall_limit_s": 9000.0, "human_wait_s": 5400.0}, True, False), ({"wall_limit_s": 9000.0, "human_wait_s": 5400.0, "poll_s": 10.0}, True, True)])
 def test_options_whose_rounds_run_out_first_are_refused_before_the_trial_opens(opts, provider, ok, tmp_path, monkeypatch):
     opened = []
-    monkeypatch.setattr(K.TR, "lock_state", lambda d: opened.append(d) or (_ for _ in ()).throw(RuntimeError("opened")))
+    monkeypatch.setattr(K.TR, "lock_state", lambda d, **_kw: opened.append(d) or (_ for _ in ()).throw(RuntimeError("opened")))
     with pytest.raises(RuntimeError if ok else ValueError, match="opened" if ok else "refused before the trial opens: 1500 rounds"):
         K.drive_trial(ledger_run="r", budget=1.0, state=tmp_path / "s", report_path=tmp_path / "r.json", producer=None, verifier=None,
                       policy_bundle=None, monkeypatch=None, environment=None, plane=None, carry_of=None, provider=provider, conductor_opts=opts)

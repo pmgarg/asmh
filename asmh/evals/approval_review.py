@@ -55,7 +55,7 @@ STATEMENTS = {"REGRESSION_SCENARIO": {"ACCEPT": ("reason", "criterion", "obligat
               "ENVIRONMENT_REGISTRY": {"STATE": ("environments",)}, "DENIED_ESCALATION": {"REOPEN": ("reason",)}}
 # needs whose only answer is a change of the project itself (the requirement change path), never a decision about a packet
 SCOPE_CHANGES = frozenset({"VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "VERIFIER_CAPABILITY_GAP_UNDECIDED", "RESEARCH_SOURCE_DENIED",
-                           "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP",       # the last: "DENY leaves it stopped" was the answer
+                           "REQUIREMENT_REVIEW_REVOKED", "OWNER_DENIED_STOP", "OWNER_DENIED_QUESTION",      # the last two: the owner's no was the answer
                            "REFUSED_CONSTRAINT"})                                    # SW3-05: no agent writes requirements any more
 STATED_BY_API = frozenset({"INTENT_MISMATCH"})                  # SW3-11: the owner states it through K4 or the CLI, in their own session
 EFFECTS = {("ESCALATION", "task"): "APPROVE lets the stopped task go on, as you: a failed one is reopened with a new attempt "
