@@ -65,10 +65,22 @@ class OutboxDispatcher:
         d = min(self.max_delay, self.base_delay * (2 ** max(0, attempts - 1)))
         return d * self._rng.uniform(0.5, 1.0)
 
+    def _owned(self, item: OutboxItem) -> bool:
+        return item.effect.split("(", 1)[0].strip() in self._handlers
+
     def dispatch_once(self, limit: int = 100) -> DispatchReport:
         now = self._clock()
         with self.store.read() as u:
-            due = u.outbox.due(now, limit)
+            # `limit` counts rows this process owns: rows of another owner stay due at the head of the queue, and once `limit`
+            # of them had gathered no later row was ever dispatched (a trial with 34 test jobs stopped, all its work queued)
+            seen = limit
+            while True:
+                rows = u.outbox.due(now, seen)
+                due = [r for r in rows if self._owned(r)][:limit]
+                if len(due) >= limit or len(rows) < seen:
+                    break
+                seen *= 4
+            due += [r for r in rows if not self._owned(r)]
         done = failed = parked = unowned = 0
         for item in due:
             effect = item.effect.split("(", 1)[0].strip()
