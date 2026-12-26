@@ -213,6 +213,29 @@ def test_one_thread_owns_all_phase1_code(fake_git, path, blob, ok):
     assert (errs == []) is ok, errs
 
 
+@pytest.mark.parametrize("branch", ["claude/anything", "phase0/fix", "topic"])
+@pytest.mark.parametrize("path,blob,ok", [
+    (".github/workflows/ci.yml", "g1", True),             # exactly the governance branch's file
+    (".github/workflows/ci.yml", "x", False),
+    (".github/workflows/ci.yml", None, False),            # deleted here, kept there
+    ("tools/requirement_verdict.py", "x", False),         # on no governance branch
+    ("asmh/sched/composition.py", "x", True)])
+def test_a_branch_in_no_lane_changes_protected_paths_only_as_on_a_governance_branch(fake_git, branch, path, blob, ok):
+    """SW4-06: a claude/* branch had no check at all of the protected paths of the plan."""
+    if blob:
+        fake_git[path] = blob
+    errs = cpp.check_changes(PLAN, branch, [(path, "M")], "B", "HEAD", target="main")
+    assert (errs == []) is ok, errs
+    assert cpp.check_changes(PLAN, branch, [(path, "M")], "B", "HEAD", target="governance/phase1-controls") == []
+
+
+def test_a_protected_change_without_a_governance_ref_to_compare_with_is_refused(monkeypatch):
+    monkeypatch.setattr(cpp, "_origin_refs", lambda prefixes: [])
+    monkeypatch.setattr(cpp, "_trees", lambda refs: {"HEAD": {}})
+    for path in (".github/workflows/ci.yml", "acceptance/new.py"):
+        assert cpp.check_changes(PLAN, "claude/x", [(path, "D")], "B", "HEAD", target="main")
+
+
 def test_integration_without_branch_tips_fails_closed(monkeypatch):
     monkeypatch.setattr(cpp, "_origin_refs", lambda prefixes: [])
     errs = cpp.check_changes(PLAN, INTEG, [("asmh/adapters/sdk.py", "M")], None, "HEAD")

@@ -287,6 +287,8 @@ class ProductValidationService:
         regs = J.regressions(obs, earlier, comps)
         if self.phase2 is not None:
             regs = self.phase2.regressions(regs, obs)
+        replaced = self._replaced_obligations(obs, earlier, ma)
+        regs.update({rt: state for rt, (state, _why) in replaced.items()})
         # CR-0068: a test a person withdrew is asked of no build any more; nor one of a rule the design does not state
         gone = self._withdrawn() | self._void(m)
         replayable = lambda c: c not in ("PACKAGING_DIFFERENCE", "REGRESSION_AFTER_INTEGRATION") or \
@@ -314,6 +316,12 @@ class ProductValidationService:
                     fx = tk.record.setdefault("verified_fixed_in", [])
                     if subject not in fx:
                         fx.append(subject)
+                if tk.status == "OPEN" and regs.get(t["regression_test"]) == "NOT_RECURRED" and stage == tk.record["stage"] \
+                        and t["regression_test"] in replaced:
+                    why = replaced[t["regression_test"]][1]
+                    tk.status = "CLOSED"
+                    tk.record.update(closed_by=sid, closed_by_human=dict(why["by"]),
+                                     close_reason=f"OBLIGATION_REPLACED: {why['reason']}")
         ex = obs.get("exploration") or {}
         evidence = encode({"session": sid, "subject": subject, "artifact": artifact, "observations": log, "logs": obs.get("logs", []),
                     "journeys": obs.get("journeys"), "checks": obs.get("checks"), "exploration": ex, "comparisons": extra,
@@ -344,7 +352,8 @@ class ProductValidationService:
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
         s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending(), attempt_id)
         self._save_session(s)
-        for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", []))}:
+        for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", [])
+                                or self.tickets[t["id"]].record.get("closed_by") == sid)}:
             self._save_ticket(self.tickets[tid])
         self.sessions.append(s)
         if self.phase2 is not None:          # FR-VR-38: each defect has its executable scenario from the session that found it
@@ -353,6 +362,32 @@ class ProductValidationService:
 
     def _withdrawn(self) -> frozenset[str]:
         return frozenset() if self.phase2 is None else frozenset(self.phase2.withdrawn(self.project_id))
+
+    def _replaced_obligations(self, obs: Mapping, earlier: Iterable[Mapping], ma: Any) -> dict[str, tuple[str, dict]]:
+        """VER-04 (FR-VR-36, K08, K09): {regression test: (replay state, the decision)} of each ticket whose journey or check
+        QA replaced since the ticket last occurred (the ACTIVE manifest lists the replacement with its human QA or owner
+        decision and reason, and no longer has that definition). No manifest runs the replaced obligation any more, so its
+        listed replacements replay the defect: RECURRED when one FAILs, NOT_RECURRED when every one ran and PASSED, else
+        NOT_CHECKED. A PASS session of the ticket's stage in which they PASSED then closes it by that decision."""
+        obligations = lambda m: {o.get("id"): o for k in ("journeys", "checks") for o in m.get(k) or []}  # noqa: E731
+        decision = ma.manifest.get("replacement_decision") or {}
+        by = {r.get("obligation"): list(r.get("by") or ()) for r in ma.manifest.get("replacements") or [] if isinstance(r, Mapping)}
+        now, versions = obligations(ma.manifest), {v.version: v for v in self.registry.versions()}
+        ran = {x.get("id"): x.get("verdict") for k in ("journeys", "checks") for x in obs.get(k) or []}
+        bound = {s.id: s.record["binding"]["manifest"]["version"] for s in self.sessions}
+        out = {}
+        for t in earlier:
+            where = t.get("where")
+            if t.get("class") not in ("JOURNEY_FAILED", "CHECK_FAILED") or where not in (decision.get("replaced") or ()):
+                continue
+            seen = versions.get(max((bound.get(o.get("session"), 0) for o in t.get("occurrences") or ()), default=0))
+            old = obligations(seen.manifest).get(where) if seen is not None else None
+            if old is None or seen.version >= ma.version or digest(old) == digest(now.get(where)):
+                continue
+            got = [ran.get(b) for b in by.get(where) or [None]]
+            out[t["regression_test"]] = ("RECURRED" if "FAIL" in got else "NOT_RECURRED" if set(got) == {"PASS"}
+                                         else "NOT_CHECKED", decision)
+        return out
 
     def _tickets(self, sid: str, subject: str, stage: str, defects: list[dict]) -> list[str]:
         out, gone = [], self._withdrawn()

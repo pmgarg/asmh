@@ -225,7 +225,9 @@ def configuration_problems(comp: Mapping[str, Any], *, phase: int = RUNTIME_PHAS
     return out
 
 
-_SETTING_REFS = (re.compile(r"\$\{?([A-Z][A-Z0-9_]{0,63})\b"),
+# "$EUR 5" is an amount of money (SW1-08): a currency's code before a number names no setting
+_SETTING_REFS = (re.compile(r"\$\{?(?!(?:EUR|USD|GBP|CHF|JPY|CNY|INR|AUD|CAD|NZD|SEK|NOK|DKK|PLN|CZK|HUF|BRL|AED|SGD|HKD|MXN|ZAR|US|A|C|NZ|HK|S)"
+                            r"\s?\d)([A-Z][A-Z0-9_]{0,63})\b"),
                  re.compile(r"\b([A-Z][A-Z0-9_]{1,63})`?\s+environment\s+variable", re.I),
                  re.compile(r"environment\s+variable\s+`?([A-Z][A-Z0-9_]{1,63})\b", re.I))
 
@@ -266,13 +268,17 @@ def setting_reference_problems(view, project_id: str, comp: Mapping[str, Any]) -
     """CR-0020 (run 36): a design that leaves a setting the APPROVED criterion text names undeclared gets a default-launch
     test that cannot observe it (run 36's PORT test passed on the default launch). Every setting a criterion's text
     names must be a `configuration` entry that lists the criterion."""
+    from asmh.verify.api import reserved_launch_name
     texts = approved_criterion_texts(view, project_id)
     decl = {e.get("name"): set(e.get("criteria") or ()) for e in comp.get("configuration") or ()
             if isinstance(e, Mapping)}
     out = []
     for cid, names in sorted(criterion_setting_refs(texts).items()):
         for n in sorted(names):
-            if cid not in decl.get(n, set()):
+            if why := reserved_launch_name(n):                     # declaring it would be refused: say what does help
+                out.append(f"criterion {cid} names startup setting {n}, which no test can launch the product with ({why}): the "
+                           "requirement needs another setting name, or a criterion that does not depend on it")
+            elif cid not in decl.get(n, set()):
                 out.append(f"criterion {cid} names startup setting {n}: declare it in the design's configuration "
                            f"with criteria including {cid}, and give the criterion a tier 2 obligation whose "
                            f"launch_settings names {n}")
@@ -778,6 +784,19 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
                                                                             criteria_texts=criteria_texts,
                                                                             phase=phase, timing=timing).items())
             if route is None and why and not verify_api.design_defect(why)]
+
+
+def contract_slips(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
+    """E2E-05: the obligations a route could verify if their contract were written the way the route performs it (a build
+    script's obligation triggered by CALL instead of CLI, a trigger ref naming none of its interfaces, no assertion): the
+    design author's to correct, by the reason's CODE (CONTRACT_SLIP). design_compilation.submit refuses them in run, so that
+    such a slip never reaches the owner as a verifier capability gap whose only answers change the requirements."""
+    if not compilation:
+        return []
+    from asmh.verify import api as verify_api
+    return [f"{why} (correct this obligation's contract in the design and submit it again)"
+            for _, (route, why) in sorted(verify_api.design_routes(compilation, criteria_texts=criteria_texts).items())
+            if route is None and why and verify_api.route_reason_kind(why) == "CONTRACT_SLIP"]
 
 
 def stage_wait_key(kind: str) -> str:
@@ -1411,7 +1430,7 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "MAX_GAP_ASKS", "capability_gap_wait_key", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
-           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "criterion_setting_refs", "cli_only_criteria",
+           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "contract_slips", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",

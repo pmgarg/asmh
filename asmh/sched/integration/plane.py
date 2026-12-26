@@ -159,6 +159,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         prod = product_of(pid)
         return int(prod["service_port"]) if isinstance(prod, Mapping) and prod.get("service_port") is not None else 8080
     cp.register_vacuity(project_id, executor, _vacuity_port)
+    cp.evidence_producers[project_id] = evidence_producer    # SW4-02: signs an owner's evidence revocation
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with

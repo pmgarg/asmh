@@ -189,11 +189,11 @@ jobs:
           bash tools/build_pi_image.sh
       - name: Product microVM (the finished product is built, installed, started and used in it; a container is refused)
         run: |
-          free -m; nproc; df -h "$RUNNER_TEMP" /srv/asmh/data | cat
           bash asmh/verify/images/product-vm/build.sh "$RUNNER_TEMP/rootfs"
-          bash asmh/verify/images/browser/build.sh
-          bash asmh/verify/images/abi/build.sh
-          bash asmh/verify/images/cxx-verifier/build.sh
+          # the images a product session of this commit may use (abi and cxx-verifier exist from phase 2 on)
+          for image in browser abi cxx-verifier; do
+            if [ -f "asmh/verify/images/$image/build.sh" ]; then bash "asmh/verify/images/$image/build.sh"; fi
+          done
       - name: Scale preflight, strict (USD 0; real Pi runtime, scripted model; any size finding stops the paid run)
         # cold review P1-7: tools/scale_preflight.py as the paid run's gate, for the dispatch's own model and this
         # generation's allowance (N2-14; --strict also refuses to run without them). Prints sizes, counts and reasons

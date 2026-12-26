@@ -1,0 +1,136 @@
+"""V-IA-04, V-IA-05, V-IA-06: git's listings read as they are: moved files, names outside ASCII, modes, old governance copies."""
+from __future__ import annotations
+
+import os
+import subprocess
+
+import pytest
+
+from asmh.core.api import ValidationError
+from asmh.core.checkpoints import dir_digest, tree_digest
+from asmh.sched.integration.githost import GitHost
+from tools import check_phase_plan as cpp
+from tools import requirement_execution as RE
+
+CI = ".github/workflows/ci.yml"
+
+
+class Repo:
+    def __init__(self, path):
+        self.path = path
+        self("init", "-q", "-b", "main")
+
+    def __call__(self, *args):
+        env = {**os.environ, **{f"GIT_{w}_{k}": "t@example.org" for w in ("AUTHOR", "COMMITTER") for k in ("NAME", "EMAIL")}}
+        return subprocess.run(["git", "-C", str(self.path), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+    def commit(self, files, message="c"):
+        for name, text in files.items():
+            f = self.path / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text)
+        self("add", "-A")
+        self("commit", "-q", "--allow-empty", "-m", message)
+        return self("rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    (tmp_path / "r").mkdir()
+    return Repo(tmp_path / "r")
+
+
+@pytest.mark.parametrize("name", ["plain.txt", "café.txt", "a b.txt", "tab\there.txt", 'quote".txt', "ünï/код.txt", b"bad\xff.txt"])
+def test_the_digest_of_a_commit_is_that_of_its_files_whatever_their_names(repo, name):
+    name = os.fsdecode(name)
+    c = repo.commit({name: "x", "z.txt": "z"})
+    assert tree_digest(repo.path, c) == dir_digest(repo.path)
+    (repo.path / name).write_text("y")
+    assert tree_digest(repo.path, c) != dir_digest(repo.path)
+
+
+def test_a_conflict_names_the_file_as_it_is_called(repo, tmp_path):
+    base = repo.commit({"café.txt": "a\n"})
+    ours = repo.commit({"café.txt": "b\n"})
+    repo("checkout", "-q", "-b", "x", base)
+    theirs = repo.commit({"café.txt": "c\n"})
+    got = GitHost(repo.path).merge_tree(ours, theirs)
+    assert got.tree is None and got.conflicts == ("café.txt",)
+    assert GitHost(repo.path).merge_tree(base, theirs).tree == repo("rev-parse", f"{theirs}^{{tree}}")
+
+
+def test_a_link_to_a_folder_is_part_of_the_digest(repo):
+    """V-IC-03: git lists the link, the digest of the files on disk left it out, so such a checkpoint could not be restored."""
+    (repo.path / "real").mkdir()
+    (repo.path / "link").symlink_to("real")
+    c = repo.commit({"real/a.txt": "a"})
+    assert tree_digest(repo.path, c) == dir_digest(repo.path)
+
+
+def test_a_name_that_is_not_utf8_is_recorded_as_its_escape(repo):
+    """V-IC-04: it raised UnicodeDecodeError through the merge worker. A record can hold the escape (phase 2: such a name
+    in a repository that already exists stops nothing)."""
+    base = repo.commit({"a.txt": "a"})
+    c = repo.commit({os.fsdecode(b"bad\xff.txt"): "x"})
+    host = GitHost(repo.path)
+    for ask in (lambda: host.changed_paths(base, c), lambda: host.tree_paths(repo("rev-parse", f"{c}^{{tree}}"))):
+        assert "bad\\xff.txt" in ask()
+    assert host.file_reader(c)("a.txt") == b"a" and host.file_reader(c)("none") is None
+
+
+def test_a_product_file_moved_into_an_output_folder_is_a_change(repo):
+    repo.commit({"asmh/x.py": "x = 1\n" * 20, "asmh/é.py": "y"})
+    assert RE.provenance(repo.path)["asmh.dirty"] == "false"
+    out = next(p for p in RE.OUTPUT_PATHS if p.endswith("/"))
+    (repo.path / out).mkdir(parents=True)
+    repo("mv", "asmh/x.py", out + "x.py")
+    assert set(RE.dirty_paths(repo.path)) == {"asmh/x.py", out + "x.py"}
+    assert RE.provenance(repo.path)["asmh.dirty"] == "true"
+    repo("reset", "-q", "--hard")
+    (repo.path / "asmh/é.py").write_text("changed")
+    assert RE.dirty_paths(repo.path) == ["asmh/é.py"]
+    assert RE.dirty_paths(repo.path.parent) == ["<not a git work tree>"]
+
+
+@pytest.fixture
+def governed(repo, monkeypatch):
+    """The governance line with an old and a new ci.yml, a stale governance branch and one made on top of the line."""
+    def ref(name, commit):
+        repo("update-ref", f"refs/remotes/origin/{name}", commit)
+    ref("governance/cr-old", repo.commit({CI: "old\n"}))
+    ref("main", "HEAD")
+    line = repo.commit({CI: "new\n"})
+    ref("governance/phase1-controls", line)
+    ref("governance/cr-next", repo.commit({CI: "next\n"}))
+    repo("checkout", "-q", "-b", "claude/x", line)
+    monkeypatch.setattr(cpp, "ROOT", repo.path)
+    return repo
+
+
+def _errors(repo):
+    plan = {"phase": 1, "protected_paths": [".github/"], "stories": {}, "workstreams": {}}
+    return cpp.check_changes(plan, "claude/x", cpp.changed_files("origin/main", "HEAD"), "origin/main", "HEAD", target="main")
+
+
+@pytest.mark.parametrize("text, ok", [("new\n", True), ("next\n", True), ("mine\n", False), ("older\n", False)])
+def test_a_protected_file_is_the_current_governance_copy(governed, text, ok):
+    if text == "older\n":                              # a version only a stale governance branch ever had
+        governed("checkout", "-q", "origin/governance/cr-old")
+        governed("update-ref", "refs/remotes/origin/governance/cr-old", governed.commit({CI: text}))
+        governed("checkout", "-q", "claude/x")
+    governed.commit({CI: text, "asmh/y.py": "y"})
+    assert (_errors(governed) == []) is ok, _errors(governed)
+
+
+def test_a_mode_change_of_a_protected_file_is_a_change(governed):
+    assert _errors(governed) == []
+    os.chmod(governed.path / CI, 0o755)
+    governed("commit", "-q", "-am", "mode")
+    assert "differs from the governance line" in _errors(governed)[0]
+
+
+def test_without_the_governance_line_nothing_counts_as_current(governed):
+    governed.commit({CI: "next\n"})
+    assert _errors(governed) == []
+    governed("update-ref", "-d", "refs/remotes/origin/governance/phase1-controls")
+    assert _errors(governed)

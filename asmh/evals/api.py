@@ -19,7 +19,7 @@ from asmh.evals.requirement_review import RequirementReviewChannel, SignedRequir
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
                               compare_paired, holm, paired_lower_bound_t, qualified_verdict, sign_flip_p, verdict)
 
-__all__ = ["ReplayGateError", "require_paid_composition", "RequirementReviewChannel", "SignedRequirementReview", "owner_steps", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
+__all__ = ["move_aside", "refuse_aside", "write_text_atomic", "ReplayGateError", "require_paid_composition", "RequirementReviewChannel", "SignedRequirementReview", "owner_steps", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
            "total_tasks", "FR_EV_10", "Capability", "CapabilityRegistry", "EvidenceRecord", "EvidenceResolver",
            "ExpectedObligations", "check_exit_report", "expected_obligations", "metric_catalogue",
            "phase_exit_decision", "template", "ACCEPTANCE_MIN_TASKS", "qualified_verdict", "ComparisonSpec", "EvalConfiguration", "TrialExecutor", "TrialResult",
@@ -30,7 +30,7 @@ __all__ = ["ReplayGateError", "require_paid_composition", "RequirementReviewChan
            "HUMAN_COST_PARTS", "QA_PREPARATION_METHOD", "TrialRegister", "Preregistration", "ResolvedBatch",
            "execution_body", "isolation_problems", "preregistration_body", "register_head_body", "resolve_batch", "trial_state",
            "verify_preregistration"]
-from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic  # noqa: E402  (signed owner decisions)
+from asmh.evals.review_files import move_aside, refuse_aside, write_json_atomic, write_text_atomic  # noqa: E402  (signed owner decisions)
 __all__ += ["move_aside", "refuse_aside", "write_json_atomic"]
 from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust  # noqa: E402  (whose signature counts)
 __all__ += ["OWNER_APPROVER", "ReviewerRegister", "ReviewerTrust"]

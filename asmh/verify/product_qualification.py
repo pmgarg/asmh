@@ -123,11 +123,13 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                                   environment_digest_of() if environment_digest_of is not None else None,
                                   product_suite_of(project_id) if product_suite_of is not None else None)
             revoked = estore.revoked_ids()
-            # cold review P2-10: every covered criterion needs its own current PASS record (one record per criterion,
-            # run 32), not one good key per obligation; a record must name the obligation it is filed under
+            # cold review P2-10: every covered criterion needs its own current PASS record, not one good key per
+            # obligation; a record must name the obligation it is filed under. E2E-04: a record exists only for a
+            # criterion a test exercised, so a criterion two obligations cover may have its record under either
             want = [(o["id"], o["id"], set(o["criteria"]), lambda k, oid=o["id"]: k.partition("#")[0] == oid)
                     for o in obligations]
             want += [(f"cli:{c}", None, {c}, lambda k, c=c: k.partition("#")[2] == c) for c in cli]
+            shown: set[str] = set()
             for name, oid, need, match in want:
                 keys = sorted(k for k in (rec.get("evidence") or {}) if match(k))
                 good, covered = [], set()
@@ -155,10 +157,12 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                         covered.add(crit)
                 if not good:
                     problems.append(f"{name}: no current authenticated PASS evidence for the product candidate")
-                elif need - covered:
-                    problems.append(f"{name}: no current authenticated PASS evidence for covered criteria "
-                                    f"{sorted(need - covered)}")
+                shown |= covered
                 evidence[name] = sorted(good)
+            for name, _oid, need, _match in want:
+                if evidence[name] and need - shown:
+                    problems.append(f"{name}: no current authenticated PASS evidence for covered criteria "
+                                    f"{sorted(need - shown)}")
 
         body = {"format": FORMAT, "project_id": project_id, "candidate": candidate, "tree": tree,
                 "candidate_digest": rec.get("candidate_digest") if rec else None,

@@ -18,13 +18,13 @@ and the policy decision and version.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ValidationError, new_id, record_digest, submit_intent, thaw
 from asmh.schemas import k5
+from asmh.security.api import FOREIGN_MANIFESTS, foreign_manifest
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import IntegrationVerification, Reason, Reconciliation, integration_status, reconcile
@@ -39,20 +39,13 @@ REQUIRED_CHECKS = ("task", "obligations", "evidence", "trajectory_open", "undecl
 
 DEPS_FILE = "asmh.deps.json"           # B's product dependency declaration (asmh-deps/1)
 # review CP16-04: any of these in a merge tree declares product dependencies that need admission (the fallback when no
-# dependency controller is composed refuses them all; B's controller decides otherwise). Covers B's FOREIGN_MANIFESTS.
-DEPENDENCY_MANIFESTS = (DEPS_FILE, "requirements", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Pipfile.lock",
-                        "poetry.lock", "uv.lock", "pdm.lock", "environment.yml", "environment.yaml", "conda-lock.yml",
-                        "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
-                        "bun.lockb", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
-                        "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts",
-                        "packages.config", "mix.exs", "pubspec.yaml", "Podfile", "vcpkg.json", "conanfile.txt",
-                        "conanfile.py", "deno.json", "deno.lock")
-_MANIFEST_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
+# dependency controller is composed refuses them all; B's controller decides otherwise). One list, B's (SEC-12: this
+# module kept its own copy of the names and the pattern).
+DEPENDENCY_MANIFESTS = (DEPS_FILE, "pyproject.toml", *sorted(FOREIGN_MANIFESTS))
 
 
-def is_dependency_manifest(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return name in DEPENDENCY_MANIFESTS or bool(_MANIFEST_RE.search(name))
+def is_dependency_manifest(path: str, read: Callable[[str], bytes | None] | None = None) -> bool:
+    return path.rsplit("/", 1)[-1] in (DEPS_FILE, "pyproject.toml") or foreign_manifest(path, read)
 
 
 @dataclass
@@ -346,7 +339,8 @@ class IntegrationController:
     # ------------------------------------------------------------------ the decision (authorise and I01)
     def _declarations(self, tree: str) -> list[str]:
         """Dependency declarations (asmh.deps.json, package manifests) anywhere in the exact merge tree."""
-        return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p)]
+        read = self.host.file_reader(tree)
+        return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p, read)]
 
     def _dependency_problems(self, c: MergeChecks, task_id: str, tree: str) -> tuple[list, bool]:
         """The composed dependency check on a fresh export of the exact merge tree: (problems, whether the check itself

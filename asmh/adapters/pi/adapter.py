@@ -214,6 +214,8 @@ class PiAdapter(ContainerAdapter):
         self.usage_errors: dict[str, list[str]] = {}
         # run 20: (start request) -> the run's pinned K5 model profile; Pi's maxTokens/contextWindow come from it
         self.model_profile_of = model_profile_of
+        # RUN-04: (start request) -> the parameters of the route the run is pinned to ({"effort": ...}); none: no effort
+        self.route_params_of: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None
 
     def _declaration(self) -> dict[str, Any]:
         d = super()._declaration()
@@ -320,7 +322,8 @@ class PiAdapter(ContainerAdapter):
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
-               "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes)}
+               "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes),
+               **self.model_reasoning(request)}
         if self.profile(request) == EXPERIMENT_PROFILE:        # S2.6.1: works and commits in its scratch workspace
             cfg.update(workspace=WORKDIR, workspace_mode="rw", outputs=True)
         (run_dir / "config.json").write_text(json.dumps(cfg))
@@ -354,6 +357,19 @@ class PiAdapter(ContainerAdapter):
             # near its context window, so it is told the window the gateway can carry (recorded with both inputs)
             out.update(context_window=gateway_bytes // GATEWAY_BYTES_PER_TOKEN, gateway_max_request_bytes=gateway_bytes)
         return out
+
+    def model_reasoning(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        """RUN-04: how the run's calls ask for reasoning, from the pinned model profile and the pinned route. A model that
+        reasons by effort level gets adaptive thinking (its thinking then stays in the conversation from one tool step to the
+        next) and the route's `effort`, when it names one; an effort the profile does not list refuses the start."""
+        prof = (self.model_profile_of(request) if self.model_profile_of is not None else None) or {}
+        effort = ((self.route_params_of(request) if self.route_params_of is not None else None) or {}).get("effort")
+        reasoning = prof.get("reasoning") or {}
+        by_effort = reasoning.get("supported") is True and reasoning.get("control") == "EFFORT_LEVEL"
+        if effort is not None and not (by_effort and effort in (reasoning.get("levels") or ())):
+            raise LaunchRefused(f"MODEL_EFFORT_UNSUPPORTED: the route names effort {effort!r}, which the pinned model profile "
+                                "does not list")
+        return {"adaptive_thinking": True, **({"effort": effort} if effort else {})} if by_effort else {}
 
     def _observed(self, rid: str, gw: Any) -> Callable[[str, Mapping[str, str], bytes], Any]:
         """The gateway's handle, telling `on_model_calls` the gateway records (B's RoutedGateway `gateway.records`)

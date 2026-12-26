@@ -89,7 +89,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py claim-check --packet PACKET.json --job JOB_ID --verdict PASS|FAIL --rationale TEXT --out d.json --credential-file PATH
         OWNER_APPROVER only (SR-12): the person's decision on a claim check, over the claims, quotes and verdicts shown
   reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
-        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT]
+        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT] [--withdraw REQ_ID ...]
         Checkpoint 23 fix wave Fruntime-01 (C06.7, FR-RQ-13): the person's REQUIREMENT_REVIEW of a project's submitted
         requirement set (the packet the controller writes to <review dir>/<project>/<review id>/packet.json). Each
         requirement is shown; give PASS, FAIL or UNVERIFIABLE AND the evidence for every item (each requirement x the
@@ -97,7 +97,9 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         given; type the confirmation phrase; the decision is signed with your own INDEPENDENT_VERIFIER or
         OWNER_APPROVER key. Write it as decision.json next to the packet: the controller verifies it against the
         reviewer register and records it as a HUMAN review by you (never a stand-in). FAIL/UNVERIFIABLE send the
-        defective requirements back for revision
+        defective requirements back for revision. --withdraw REQ_ID (OWNER_APPROVER only) takes a requirement out of the
+        set for good instead (an invented feature, a duplicate): give it a FAIL on one of its own items, such as
+        REQ_ID:necessary, and judge the SET items as the set will be without it
   reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
         Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
         NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
@@ -145,6 +147,23 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         same. Add the record to the "checkpoints" list of governance/archive-chain-checkpoints.json on
         governance/phase1-controls: the paid gate fails closed without a current one
 
+  reviewer_cli.py owner-operation --capability EVIDENCE_REVOCATION --operation revoke --project prj_...
+        --target evidence_id=evd_... --target reason=VERIFIER_DEFECT --ref REF [--hours 24] --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability USAGE_RESOLUTION --operation accept --project prj_...
+        --target usage_record=art_... --target digest=sha256:... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability CONSULTATION --operation answer --project prj_...
+        --target consultation=evd_... --target digest=sha256:... --target choice=OPTION --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
+        --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...
+        --status status.txt --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        SW4-02, SEC-04: ON THE OWNER'S OWN MACHINE, OWNER_APPROVER SSH-ED25519 only. One operation on a running plane: shows
+        exactly what is authorized, asks for the confirmation phrase and writes the signed file. Put it into the plane's
+        directory <owner-operations>/<project>/ (a legal hold or key operation: <owner-operations>/<operations project>/, whose
+        status.txt you pass with --status: it names the plane and the key status the signature is bound to). The plane applies
+        it at its next maintenance round and moves it aside as applied, or as refused with the reason in refused.txt. Valid
+        for at most 24 h, for this project and target only, once. A shredded project cannot be recovered by anybody.
+
   reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
         [--defective-test] --credential-file PATH --out FILE
         Checkpoint 22 FEVALS-05 (owner decision 2026-12-18): the owner's signed invalidation of ONE blocking replay case
@@ -184,7 +203,7 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         no runner state, no register, no key): well formed, packet digest, scope, expiry, and the digest the runner
         printed. Prints what it asks for; non-zero exit when it does not verify
   reviewer_cli.py sign-offline --request REQUEST.json --expect-digest sha256:... --credential-file PATH
-        --out DECISION.json [--verdict ...] [--notes TEXT]
+        --out DECISION.json [--verdict ...] [--notes TEXT] [--withdraw REQ_ID ...]
         ON THE OWNER'S OWN MACHINE: verify-request, then the usual stakeholder-map / requirement-review signing of the
         request's packet (shown, verdicts, confirmation phrase), sealed to exactly this request with the same key
         (SSH-ED25519 only: the runner verifies with the register alone). Transfer ONLY DECISION.json back
@@ -540,8 +559,9 @@ def _ask_requirement_item(item: str, packet: dict) -> dict:
 
 
 def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
-                       ask=_ask_requirement_item) -> dict:
-    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review)."""
+                       ask=_ask_requirement_item, withdraw=()) -> dict:
+    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review). `withdraw`: requirements the owner
+    takes out for good (RUN-09); each needs a FAIL verdict on one of its own items, the SET items are judged without it."""
     from asmh.req.api import review_decision_body, sign_review_decision
     given = {}
     for v in verdicts:
@@ -555,7 +575,7 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
         raise ValidationError(f"verdicts for items not in the review: {extra}")
     items = {i: given[i] if i in given else ask(i, packet) for i in packet.get("items") or ()}
     body = review_decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id,
-                                notes=notes)
+                                notes=notes, withdraw=withdraw)
     return sign_review_decision(body, cred, confirm)
 
 
@@ -693,6 +713,60 @@ def classifier_labels(cred, packet: dict, labels: dict, *, confirm) -> dict:
                            "owner's")
     body = CA.labels_body(packet, labels, identity=cred.identity, key_id=cred.key_id, labelled_at=_now())
     return _owner_sign(cred, CA.LABELS_FORMAT, body, CA.labels_summary(body), CA.labels_phrase(body), confirm)
+
+
+def _plane_status(args) -> tuple[str, dict]:
+    """The plane and the project's entry of the status file the plane wrote for the owner."""
+    if not args.status:
+        raise ValidationError(f"{args.capability} needs --status: the status.txt of the plane's operations project")
+    try:
+        doc = json.loads(Path(args.status).read_text(encoding="utf-8"))
+        return str(doc["plane"]), dict(doc["projects"][args.project])
+    except KeyError:
+        raise ValidationError(f"the status file names no project {args.project}") from None
+    except (OSError, ValueError, TypeError):
+        raise ValidationError("the status file is not the one the plane wrote (or it states why it has none)") from None
+
+
+def owner_operation_predicate(args, now) -> dict:
+    """The exact operation the owner authorizes: capability, operation, project, target and, for the plane's operations, what
+    its status file says they are bound to."""
+    import uuid
+    from datetime import timedelta
+
+    from asmh.policy.api import LEGAL_HOLD, OWNER_OPERATIONS, PLANE_OPERATIONS, PROJECT_KEY_CONTROL
+    if args.operation not in OWNER_OPERATIONS.get(args.capability, ()):
+        raise ValidationError(f"no operation {args.capability} {args.operation}; one of "
+                              f"{ {k: list(v) for k, v in OWNER_OPERATIONS.items()} }")
+    if not 0 < args.hours <= 24:
+        raise ValidationError("--hours is above 0 and at most 24")
+    target = dict(t.split("=", 1) for t in args.target if "=" in t)
+    if len(target) != len(args.target) or not target:
+        raise ValidationError("--target is name=value, each name once")
+    bound = {}
+    if args.capability in PLANE_OPERATIONS:
+        plane, entry = _plane_status(args)
+        want = {"reason", "scope"} if args.capability == LEGAL_HOLD else {"reason"}
+        if set(target) != want or not all(v.strip() for v in target.values()):
+            raise ValidationError(f"{args.capability} names the targets {sorted(want)}")
+        if args.capability == PROJECT_KEY_CONTROL:
+            bound = {"plane": plane, "prior": entry["prior"]}
+        else:
+            target["plane"] = plane
+
+    def iso(d) -> str:
+        return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"capability": args.capability, "operation": args.operation, "projects": [args.project], "target": target, **bound,
+            "decision_ref": args.ref, "nonce": uuid.uuid4().hex,
+            "granted_at": iso(now), "expires_at": iso(now + timedelta(hours=args.hours))}
+
+
+def owner_operation(cred, args, *, confirm) -> dict:
+    """The owner's signed operation for a running plane (asmh.sched.owner_operations). OWNER_APPROVER SSH-ED25519 only."""
+    from datetime import datetime, timezone
+
+    from asmh.policy.api import sign_owner_operation
+    return sign_owner_operation(owner_operation_predicate(args, datetime.now(timezone.utc)), cred, confirm)
 
 
 def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
@@ -851,6 +925,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="take this requirement out for good")
     p = sub.add_parser("stakeholder-map")
     p.add_argument("--credential-file")
     p.add_argument("--packet", required=True)
@@ -889,6 +964,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--report", "--run", "--handle", "--reason", "--ref", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--defective-test", action="store_true")
+    p = sub.add_parser("owner-operation")
+    p.add_argument("--credential-file")
+    for a in ("--project", "--capability", "--operation", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--target", action="append", default=[], required=True)
+    p.add_argument("--status")
+    p.add_argument("--hours", type=float, default=24)
     p = sub.add_parser("archive-op")
     p.add_argument("--credential-file")
     for a in ("--request", "--reason", "--ref", "--out"):
@@ -927,6 +1009,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
         p.add_argument(a, required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p.add_argument("--withdraw", action="append", default=[], metavar="REQ_ID", help="as for requirement-review")
     p = sub.add_parser("data-admission-packet")
     for a in ("--project", "--dataset-description", "--out"):
         p.add_argument(a, required=True)
@@ -1012,7 +1095,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             cred = load_credential(_cred_path(args))
             packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
             if args.cmd == "requirement-review":
-                signed = requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm)
+                signed = requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm,
+                                            withdraw=args.withdraw)
             elif args.cmd == "stakeholder-map":
                 signed = stakeholder_map(cred, packet, confirm=confirm)
             elif args.cmd == "research-catalog":
@@ -1058,6 +1142,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                          ReviewerTrust(ReviewerRegister.load(Path(args.register))), expect=expect)
             print(json.dumps({"verified": True, "project_id": body["project_id"], "provenance": body["provenance"],
                               "attested_by": body["attested_by"], "attested_at": body["attested_at"]}, indent=1))
+        elif args.cmd == "owner-operation":
+            _write_new(args.out, owner_operation(load_credential(_cred_path(args)), args, confirm=confirm))
+            print(f"signed owner operation written to {args.out}: put it into the plane's owner-operations directory")
         elif args.cmd == "export-request":
             from asmh.evals import owner_decision as OD
             req = OD.build_request(args.kind, _read_json(args.packet), runner=args.runner,
@@ -1084,7 +1171,8 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             if req["kind"] == OD.DATA_ADMISSION:          # CR-0029: the owner's signed data-admission statement
                 inner = data_admission(cred, req["packet"], confirm=ask)
             elif req["kind"] == OD.REQUIREMENT_REVIEW:
-                inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask)
+                inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask,
+                                           withdraw=args.withdraw)
             else:
                 inner = stakeholder_map(cred, req["packet"], confirm=ask)
             _write_new(args.out, OD.seal(req, inner, cred))

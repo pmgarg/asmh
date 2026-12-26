@@ -108,11 +108,13 @@ def test_the_entry_holds_the_anchor_summary_and_no_content(run, owner):
 
 
 def test_the_paid_driver_writes_the_anchor_entry_exactly_for_an_encrypted_store():
-    """tests/dev/kvm_real_model_trial.py _plane_report: an encrypted store with an anchor -> write_log_anchor_entry;
-    otherwise write_archive (which still refuses an encrypted store)."""
+    """tests/dev/kvm_real_model_trial.py: _anchor_entry writes an encrypted store's entry and nothing else; the content archive
+    (write_archive, which still refuses an encrypted store) is called for an unencrypted store only."""
     tree = ast.parse((ROOT / "tests/dev/kvm_real_model_trial.py").read_text("utf-8"))
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_plane_report")
-    branch = next(n for n in ast.walk(fn) if isinstance(n, ast.If) and "content_cipher" in ast.unparse(n.test))
-    assert "anchor is not None" in ast.unparse(branch.test)
-    assert "write_log_anchor_entry(" in ast.unparse(branch.body) and "write_archive(" not in ast.unparse(branch.body)
-    assert "write_archive(" in ast.unparse(branch.orelse)
+    fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    entry, run_ = ast.unparse(fns["_anchor_entry"]), fns["_run_generation"]
+    assert "write_log_anchor_entry(" in entry and "write_archive(" not in entry
+    branch = [n for n in ast.walk(run_) if isinstance(n, ast.If) and "_content_archive(" in ast.unparse(n.body)][-1]   # innermost
+    assert "content_cipher" in ast.unparse(branch.test) and "is None" in ast.unparse(branch.test)
+    assert "write_archive(" in ast.unparse(fns["_content_archive"])
+    assert sum("write_archive(" in ast.unparse(f) for f in fns.values()) == 1

@@ -17,6 +17,7 @@ from asmh.adapters import middleware
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.pi.model_channel import unix_transport
+from asmh.context.api import LoopDetector
 from asmh.security.gateway import GatewayConfig, Price
 from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, ScriptedTransport
 from asmh.adapters.sdk import start_idempotency_key
@@ -357,7 +358,7 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
     from asmh.api.telemetry import Collector, completeness, overhead, root_span_id
     script = [{"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
               {"tools": [{"name": "shell", "input": {"command": "echo sk-ant-" + "A" * 30}}]},
-              {"text": "done", "stop": "max_tokens"}]
+              {"text": "do", "stop": "max_tokens"}, {"text": "done"}]       # RUN-02: a cut answer is asked to go on
     # checkpoint 25 CP24-02: the scripted model names the request's model (as a provider does), the route's one
     col = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25) if m == "claude-haiku-5-5" else None)
     env = Env(tmp_path, script, sink=TracingSink(col))
@@ -369,11 +370,11 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
         spans = col.trace(task)
         assert completeness(col.spans, tasks=[task], runs={run: task}) == [], (spans, logs, env.sink.calls)
         names = [s.name for s in spans]
-        assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 3
+        assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 4
         assert names.count("asmh.tool") == 2 and names.count("asmh.policy") == 2
         model = [s for s in spans if s.name == "gen_ai.client"]
         # run 20: the stop reason and the per-call output limit are on every model span (a truncation is visible)
-        assert [s.attributes["asmh.stop_reason"] for s in model] == ["tool_use", "tool_use", "max_tokens"]
+        assert [s.attributes["asmh.stop_reason"] for s in model] == ["tool_use", "tool_use", "max_tokens", "end_turn"]
         assert {s.attributes["asmh.max_tokens"] for s in model} == {4096}       # the run profile's limit
         assert env.model.requests[0]["max_tokens"] == 4096 and "stopped at max_tokens" in logs
         assert [(s.attributes["gen_ai.usage.input_tokens"], s.attributes["gen_ai.usage.output_tokens"],
@@ -662,9 +663,13 @@ def test_any_runtime_crash_submits_a_failed_result_instead_of_waiting_for_the_le
                                       ({"status": 413, "error": "http_413"}, "POLICY"),
                                       ({"status": 403, "error": "gateway_refused"}, "POLICY"),
                                       ({"status": 200, "error": "request_too_large"}, "POLICY"),
-                                      ({"status": 429, "error": "http_429"}, "BUDGET_EXHAUSTED"),
+                                      ({"status": 429, "error": "budget_exhausted"}, "BUDGET_EXHAUSTED"),
+                                      ({"status": 429, "error": "rate_limit_error"}, "INFRASTRUCTURE"),
+                                      ({"status": 529, "error": "http_529"}, "INFRASTRUCTURE"),
+                                      ({"status": 401, "error": "authentication_error"}, "ENVIRONMENT"),
+                                      ({"status": 400, "error": "invalid_request_error"}, "UNKNOWN"),
                                       ({"status": 502, "error": "http_502"}, "INFRASTRUCTURE"),
-                                      ({"status": 200, "error": "overloaded_error"}, "UNKNOWN")])
+                                      ({"status": 200, "error": "overloaded_error"}, "INFRASTRUCTURE")])
 def test_a_run_whose_last_model_call_failed_is_never_completed(call, cls):
     """cp21 scale preflight (A): Pi 0.73 exits 0 with no output after a failed context-overflow recovery (a 413 from
     the model channel), so the runtime judges the last model call it observed, not only Pi's exit code."""
@@ -682,6 +687,8 @@ def test_the_model_tap_keeps_the_last_call_and_a_later_success_clears_a_failure(
     from asmh.adapters.pi.runtime import Runtime
     rt = Runtime.__new__(Runtime)
     rt.cfg, rt._spans, rt._lock, rt.run_span = {"model_id": "m"}, [], __import__("threading").Lock(), "0" * 16
+    rt.loop, rt.suspended, rt.pi, rt.lost_answers = LoopDetector(), None, None, 0
+    rt._answered, rt._answers = {}, __import__("threading").Condition()
     rt.span = lambda *a, **k: None
     rt.model_call({"start": 0, "end": 1, "status": 413, "error": "http_413"})
     assert rt.failed_last_call()["class"] == "POLICY"

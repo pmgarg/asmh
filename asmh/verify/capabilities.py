@@ -164,8 +164,14 @@ UNRESOLVED = "names no interface of the design"        # the reason TEXT of a de
 # design" stays a capability gap.
 
 DESIGN_DEFECT, CAPABILITY_GAP = "DESIGN_DEFECT", "CAPABILITY_GAP"
+# E2E-05: a contract the design agent wrote in a form the obligation's route does not take, although the route can observe what
+# it is about: the wrong trigger kind for the route, a trigger ref that names none of the obligation's interfaces, no assertion.
+# The design submit refuses it (design_stage.contract_slips), so the agent corrects it in the same run; it stays "no route"
+# at every other gate, and a design recorded with one is still escalated (capability_gaps reads everything but DESIGN_DEFECT)
+CONTRACT_SLIP = "CONTRACT_SLIP"
 ROUTE_UNRESOLVED = "ROUTE_UNRESOLVED"       # an interface the obligation names is not in the design (SR-01's to refuse)
-# every code a routing reason carries -> what it is. Only ROUTE_UNRESOLVED is a design defect the design checks refuse;
+# every code a routing reason carries -> what it is. Only ROUTE_UNRESOLVED is a design defect the design checks refuse; a
+# CONTRACT_SLIP is refused at the design submit;
 # every other code, a code not named here and a reason without a code are capability gaps (fail closed: escalated to
 # the owner, a test for the obligation refused, never admitted)
 ROUTE_REASON_KINDS: Mapping[str, str] = {
@@ -174,20 +180,21 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         "NEED_CRITERION_TEXT", "NEED_TRIGGER", "NEED_JOURNEY", "NEED_OPERATOR", "NEED_EVENTS", "NEED_OBSERVATION",
         "NEED_SIDE_EFFECT", "NEED_DISK_VIEW", "NEED_RESTART", "NEED_LEVEL", "NEED_TIMING", "NEED_CONCURRENCY",
         "NEED_DEPENDENCY", "NEED_LANGUAGE", "NEED_CONTROLLER_OBSERVATION", "NEED_NETWORK_INTERFACE", "NEED_INTERFACE",
-        "NEED_TRIGGER_KIND", "NEED_TRIGGER_TARGET",
+        "NEED_TRIGGER_TARGET",
         # CP22-05 (checkpoint 23): an obligation mapping no current approved criterion, a criterion of another
         # requirement version than the design was compiled from, no assertion, a hardware need written in text, and
         # text whose meaning for a need class is unresolved (clarification needed: never routed as covered)
-        "NEED_CRITERION_MAPPING", "NEED_CRITERION_CURRENT", "NEED_ASSERTION", "NEED_HARDWARE",
+        "NEED_CRITERION_MAPPING", "NEED_CRITERION_CURRENT", "NEED_HARDWARE",
         "NEED_CLARIFICATION",
         # checkpoint 23 full review Fverify-01: a NON_FUNCTIONAL requirement (or any requirement with an ISO/IEC 25010
         # quality characteristic or a measurable target) needs a measurable-acceptance harness no phase 1 route has
         "NEED_NFR_ACCEPTANCE")},
+    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION")},
 }
 
 
 def route_reason_kind(reason: Any) -> str:
-    """DESIGN_DEFECT or CAPABILITY_GAP, by the reason's CODE (ROUTE_REASON_KINDS), never by its wording; a reason
+    """DESIGN_DEFECT, CONTRACT_SLIP or CAPABILITY_GAP, by the reason's CODE (ROUTE_REASON_KINDS), never by its wording; a reason
     without a code (a plain string) is a CAPABILITY_GAP."""
     return ROUTE_REASON_KINDS.get(getattr(reason, "code", None) or "", CAPABILITY_GAP)
 
@@ -258,6 +265,7 @@ _TIMING_RE = re.compile(r"(?<![\w-])(?:within|under|in (?:less|no more) than|at 
 #               UpperCamelCase or acronym name after in/to/from/via/using/...; a Capitalised name after "stored in",
 #               "sent to", "fetched from" ...). Format, protocol, unit, currency, hash and Python names the tests speak
 #               (JSON, HTTP, UUID, EUR, Celsius, SHA256, ValueError ...) are benign.
+# SW1-06 (Dec 2026) added other wordings of a restart, of another program and well-known services by name.
 # The remaining limit, stated plainly: this is still a heuristic over free text. A need written with none of these
 # shapes (a lower-case unknown product in a non-infrastructure position, "immediately" as a latency bound, simultaneity
 # phrased as an ordinary sequence) is not recognised; the CR-0024 analysis, TEST_REVIEW and the owner's review of the
@@ -282,6 +290,8 @@ _TIMING_CLASS_RE = re.compile(
     rf"(?<![\w-]){_NUMS1}(?:\s+of)?[\s-]*{_UNIT}(?![\w-])|"
     rf"(?<![\w-]){_BOUND}\s+(?:{_NUMS}(?:\s+of)?[\s-]*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])|"
     r"(?<![\w.-])\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s|h|hr|min)(?![\w-])|"
+    r"(?<![\w-])in\s+(?:a|an|the)\s+(?:blink|flash|snap|heartbeat|jiffy|split\s+second|instant)(?![\w-])|"
+    r"(?<![\w-])before\s+(?:a\s+person|the\s+user|anyone|anybody|people|users?|they|he|she)\s+(?:can\s+|even\s+)?notic\w*|"
     r"(?<![\w-])(?:latenc(?:y|ies)|response[- ]times?|time[- ]?outs?|times?\s+out|timed\s+out|p\d{2}(?:\.\d+)?|"
     r"percentiles?|throughput|rps|qps|real[- ]?time|quickly|promptly|instantly|without\s+(?:any\s+|noticeable\s+)?"
     r"delay|debounc\w*|throttl\w*|rate[- ]limit\w*|expir(?:e|es|ed|ing|y|ation)|ttl|cron|periodic(?:ally)?|"
@@ -350,7 +360,42 @@ _DEPENDENCY_CLASS_RE = re.compile(
     # an identity provider: signing in with something other than the user's own credentials
     r"(?<![\w-])(?:sign|log)(?:s|ged|ing)?[- ]?(?:in|on|up)\s+(?:with|using|via|through)\s+(?!(?:(?:a|an|the|their|"
     r"his|her|its|my|your|valid|correct|wrong|invalid|same|new|old)\s+)*(?:password|passphrase|passcode|username|"
-    r"user\s*name|e-?mail|credentials?|tokens?|keys?|pin|otp|code|account|secret)(?![\w-]))[a-z]")
+    r"user\s*name|name|nickname|(?:user|member|customer)\s+(?:id|number)|e-?mail|credentials?|tokens?|keys?|pin|otp|code|account|secret)(?![\w-]))[a-z]")
+
+# another program or a company's own service, whatever its name (SW1-06): "handed to the warehouse program", "taken from the
+# European Central Bank site", "tells the billing program", "the login uses the company directory", "a program on port 9001"
+_ANOTHER = r"(?:the|a|an|another|our|their|his|her)\s+(?!(?:same|new|running|web|http|own|whole)\s+(?:service|server|api|program|app\w*|site|system))"
+_PROGRAMS = r"(?:programs?|sites?|websites?|servers?|services?|systems?|applications?|apps?|apis?|portals?|boards?)"
+_OTHER_PROGRAM_RE = re.compile(
+    rf"(?<![\w-])(?:tells?|told|asks?|asked|calls?|called|informs?|informed|contacts?|contacted|quer(?:y|ies|ied)|uses?|using)\s+{_ANOTHER}"
+    rf"(?:[\w'-]+\s+){{1,3}}{_PROGRAMS}(?![\w-])|"
+    rf"(?<![\w-])(?:handed|passed|given|taken|fetched|read|copied|loaded|pulled|downloaded|looked\s+up|imported|transferred|sent|"
+    rf"forwarded|written|saved|reported|hands|passes|gives|takes|fetches|reads|copies|loads|pulls|downloads|looks\s+up|imports|transfers|"
+    rf"forwards|writes|saves|reports|creates|opens|files)\s+(?:[\w'-]+\s+){{0,5}}?(?:to|from|at|in|by|on|with)\s+{_ANOTHER}"
+    rf"(?:[\w'-]+\s+){{1,4}}{_PROGRAMS}(?![\w-])|"
+    r"(?<![\w-])(?!(?:the|this|a|its|http|web|own|candidate|and|or|when|while|if|that|running|new|our)\s)[a-z][\w-]*\s+(?:program|service|server|"
+    r"process|system|application|app)\s+(?:on|at|listening\s+on)\s+port\s+\d+|"
+    r"(?<![\w-])(?:company|corporate|staff|employee|active)\s+directory(?![\w-])")
+
+
+def _other_program(text: str, own: frozenset[str] = frozenset()) -> re.Match | None:
+    """The first other program `text` (lower-cased, own surface set aside) names. One whose name is the design's own
+    vocabulary (`own`: "calls the readings api" beside the interface Readings API) is the candidate itself."""
+    for m in _OTHER_PROGRAM_RE.finditer(text):
+        name = [w for w in re.findall(r"[a-z0-9][\w-]*", re.split(r"(?:^|\s)(?:the|a|an|another|our|their|his|her)\s+", m.group(0))[-1])
+                if not re.fullmatch(_PROGRAMS, w)]
+        if not name or not all(w in own for w in name):
+            return m
+    return None
+
+
+# products people keep their work in, named as such: a capitalised word that is one of these is that product
+_SERVICE_NAMES = frozenset((
+    "Jira Trello Asana Notion Confluence Zendesk Freshdesk Salesforce Hubspot HubSpot Pipedrive Shopify Magento Airtable Zapier Slack Discord "
+    "Telegram Whatsapp WhatsApp Signal Zoom Outlook Gmail Google Dropbox OneDrive Sharepoint SharePoint Box Github GitHub Gitlab GitLab Bitbucket "
+    "Nominatim Openstreetmap OpenStreetMap Mapbox Paypal PayPal Klarna Adyen Mollie Braintree Xero Datev Lexoffice Quickbooks QuickBooks "
+    "Mailchimp Intercom Calendly Eventbrite Datadog Sentry Splunk Grafana Pagerduty PagerDuty Okta Keycloak Entra Azure Facebook Instagram "
+    "Linkedin LinkedIn Twitter Youtube YouTube Spotify Amazon Ebay eBay Wikipedia Openai OpenAI Anthropic").split())
 
 # a store inside the candidate's own process or working directory (an SQLite file, an in-memory cache) is not a
 # dependency service: such phrases are set aside before the dependency classes are read
@@ -364,6 +409,9 @@ _LOCAL_STORE_RE = re.compile(
 # denial starts it or a comma-separated item, or follows a serving verb; no word before it makes the candidate call, use or
 # depend on something), and what follows must end the sentence or list plain paths ("than GET /add and GET /health"): "calls
 # no other endpoints", "no other endpoints except /billing on port 9001 of a different process" stay the need they state.
+# The verifier of that fix found the reading still wider than the candidate's own surface: the words before the denial are now
+# read by what they must BE (nothing, a denial of something else, or a serving clause), never by a list of outbound verbs, and
+# after the path list the sentence ends; what a further clause of it says must be about the candidate's own answers too.
 _SERVED = r"(?:serv\w*|expos\w*|offer\w*|provid\w*|defin\w*|implement\w*|publish\w*|ha(?:s|ve|d|ving)|includ\w*|add(?:s|ed)?)"
 _OWN_SURFACE_RE = re.compile(
     r"(?<![\w-])(?:(?P<plain>no|not\s+any)|without(?:\s+any)?|(?:not|never)\s+(?:serve|expose|offer|provide|define|"
@@ -371,8 +419,16 @@ _OWN_SURFACE_RE = re.compile(
 _OUTBOUND_RE = re.compile(
     r"(?<![\w-])(?:call(?:s|ed|ing)?|us(?:e|es|ed|ing)|queries|quer(?:y|ied|ying)|rel(?:y|ies|ied|ying)|(?:reach|contact|send|"
     r"forward|connect|depend|fetch|consult|talk|invok|consum|poll|redirect|prox|relay|delegat|push|pull|subscrib)\w*)(?![\w-])")
-_BEFORE_SURFACE_RE = re.compile(
-    rf"(?:^|[,:(\[\"'`–—-]|(?<![\w-])(?:{_SERVED}|there\s+(?:is|are|be|exist)|and|but|with))\s*$")
+_OWN_SUBJECT = (r"(?:(?:the|this|a|an|its|our)\s+)?(?:[\w.`]+\s+){0,1}?(?:service|server|api|product|candidate|program|application|"
+                r"app|system|it|`?server\.py`?)")
+# what may stand before the denial in its own sentence: other clauses that deny something or say what the candidate serves
+_SERVING_RE = re.compile(
+    rf"(?:{_OWN_SUBJECT}\s+|there\s+)?(?:(?:shall|must|will|may|should|does|do)\s+(?:not\s+|never\s+)?)?(?:only\s+)?"
+    rf"(?:{_SERVED}|is|are|be|exists?)(?![\w-])(?P<what>.*)", re.S)
+_DENIAL_RE = re.compile(r"(?:no|not\s+any|without(?:\s+any)?)\s+[\w-]+(?:\s+[\w-]+){0,2}\s*")
+_REACHES_OUT_RE = re.compile(
+    r"(?<![\w-])(?:port\s+\d+|(?:another|other|different|separate|external|remote|outside|third[- ]party)\s+(?:\w+\s+)?(?:process|"
+    r"program|service|server|system|machine|host)(?:es|s)?|which|whose|it\s+(?:reaches|calls|asks|reads|gets|uses))(?![\w-])")
 _PATHS = (r"(?:(?:get|head|post|put|patch|delete|options)\s+)?/[\w{}/.-]*(?<!\.)"
           r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)(?:(?:get|head|post|put|patch|delete|options)\s+)?"
           r"/[\w{}/.-]*(?<!\.))*")
@@ -385,13 +441,13 @@ _AFTER_SURFACE_RE = re.compile(
     rf"(?:$|[.;:)\]\"'`]|(?:,|[–—-]+)(?!\s*{_EXCEPT}(?![\w-]))|(?:and|or)\s+(?:no|not|nothing)(?![\w-]))")
 # a client asking the candidate's health path again until it answers: the wait for readiness every black-box test does before it
 # starts. The controller's driver does it, bounded (asmh.verify.service.DRIVER_READY_S: a candidate not ready by then FAILs).
-# Only that is set aside: the actor is the test's client, the path is a health path, the end is its first answer and nothing
-# qualifies it. A poll by the product, or of anything else, is behaviour the text leaves open (CP33-IR05).
+# Only that is set aside: the actor is the test's client, the path is a health path, the end is its first answer and the clause
+# ends there. A poll by the product, or of anything else, is behaviour the text leaves open (CP33-IR05).
 _READY_POLL_RE = re.compile(
     r"(?:(?<=^)|(?<=[.;:,]\s)|(?<=\ba\s)|(?<=\bthe\s)|(?<=\band\s))"
     r"(?:(?:http|test)\s+)?(?:client|caller|tester|(?:test\s+)?(?:harness|driver))\s+polls?\s+(?:get\s+)?"
-    r"/(?:health|healthz|healthcheck|ready|readyz|live|livez|ping)\s+until\s+it\s+(?:answers|responds)(?![\w-])"
-    r"(?!\s+(?:with|within|in|under|or|for|every|after|before|at|again)(?![\w-]))")
+    r"/(?:health|healthz|healthcheck|ready|readyz|live|livez|ping)\s+until\s+it\s+(?:answers|responds)"
+    r"(?=\s*(?:$|[.;:,)]))")
 
 # infrastructure the owner rules out ("There is no login, database, outside service, or web page", the wording of the independent
 # reviewer's rehearsal task, CP33-IR04): the opposite of a need. Only a WHOLE clause that denies the candidate a plain list of such
@@ -418,12 +474,30 @@ def _without_denied(text: str) -> str:
     return "".join(x if n % 2 or not _DENIED_RE.match(x.strip()) else " ruled-out " for n, x in enumerate(_CLAUSE_RE.split(text)))
 
 
+def _serves(before: str) -> bool:
+    """Whether the words before a denial, in its own sentence, only say what the candidate itself serves or lacks. A
+    dash or a colon starts a new statement ("the calculator: no other endpoints")."""
+    before = re.split(r"[:(\[\"'`–—]|\s-\s", before)[-1]
+    parts = [x.strip() for x in re.split(r"\s*,\s*(?:and\s+|but\s+)?|\s+(?:and|but|with)\s*$", before) if x.strip()]
+    for n, part in enumerate(parts):
+        part = re.sub(r"^(?:and|but|with)(?:\s+|$)", "", part)
+        if not part or _DENIAL_RE.fullmatch(part) or n and re.fullmatch(_PATHS, part) or \
+                re.fullmatch(rf"{_OWN_SUBJECT}(?:\s+(?:shall|must|will|may|should|does|do))?", part):
+            continue
+        m = _SERVING_RE.fullmatch(part)
+        if m is None or _OUTBOUND_RE.search(m["what"]) or _REACHES_OUT_RE.search(m["what"]):
+            return False
+    return True
+
+
 def _own_surface(text: str) -> str:
     """`text` (one text of its own, lower-cased) with each denial of further served endpoints replaced by a neutral word."""
     def neutral(m: re.Match) -> str:
         before = re.split(r"[.;]\s", text[:m.start()])[-1]
-        ok = (not _OUTBOUND_RE.search(before) and _AFTER_SURFACE_RE.match(text, m.end())
-              and (not m.group("plain") or _BEFORE_SURFACE_RE.search(before)))
+        after = _AFTER_SURFACE_RE.match(text, m.end())
+        rest = re.split(r"[.;](?:\s|\Z)", text[after.end():])[0] if after and text[after.end() - 1:after.end()] not in (".", ";") \
+            else ""
+        ok = (after and not _OUTBOUND_RE.search(before + " " + rest) and not _REACHES_OUT_RE.search(rest) and _serves(before))
         return "own-surface" if ok else m.group(0)
     return _OWN_SURFACE_RE.sub(neutral, text)
 
@@ -433,10 +507,138 @@ def _foreign(text: str) -> str:
     return _own_surface(_LOCAL_STORE_RE.sub(" local-store ", text))
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# SW1-06: a word of a need class is a need when it says what the candidate must DO or what the test must observe, and data when
+# it is a value or a thing of the product's own domain: a sum "is 105 minutes", a "camera" costs 900 EUR, "the queue of the
+# ticket desk", "vote once per poll", bookings that "must not overlap". Each rule below names one such place by the words around
+# it and replaces only that phrase by a neutral word; the same word anywhere else in the text is read as before, and a phrase no
+# rule describes stays a need (a false refusal is still preferred to a false PASS).
+# ---------------------------------------------------------------------------------------------------------------------
+# a duration that IS a value: the predicate or object of a statement, not how long something takes ("in 3 s", "after 5 minutes")
+_DURATION = rf"{_NUMS1}[\s-]*(?:{_UNIT}|ns|µs|us|ms|s|h|hr|min)(?![\w-])"
+_DURATION_RE = re.compile(rf"(?<![\w.-]){_DURATION}")
+_VALUE_BEFORE_RE = re.compile(
+    r"(?:(?<![\w-])(?:is|are|was|were|equals?|shows?|reads?|returns?|contains?|lists?|gives?|adds?|with|plus|minus|of|says?|has|have|"
+    r"sum|total|result|answer|duration|length|into|convert\w*|turn(?:s|ed)?|"
+    r"(?:films?|movies?|songs?|videos?|recordings?|courses?|lessons?|class|classes|events?|meetings?|trips?|tours?|flights?|matches|match|shifts?|"
+    r"appointments?|bookings?|talks?|episodes?|tracks?)(?:\s+[\w-]+){0,2}\s+(?:runs?|lasts?))|=|:)\s*(?:(?:exactly|a|an|the|total|value|of)\s+)*$")
+_MEASURES_RE = re.compile(      # words that make the duration of a clause something that passes, in the same clause
+    r"(?<![\w-])(?:response\s+times?|respon(?:ds?|ded)|latenc\w+|delay\w*|takes?|took|elapsed|time[- ]?outs?|times?\s+out|wait\w*|sleep\w*|"
+    r"expir\w*|valid|cached?|ttl|deadline|arriv\w*|paus\w*|intervals?|refresh\w*|retr\w*|every|each\s+time|within|budget|limit\w*|"
+    r"maximum|minimum|at\s+(?:most|least)|bound\w*|window|polls?|polling|idle|inactiv\w*|quick\w*|fast\w*|slow\w*)(?![\w-])")
+_PASSES_AFTER_RE = re.compile(r"\s*(?:later|ago|after|before|earlier|old|apart|elapsed|long|or\s+(?:less|faster|more)|at\s+(?:most|least)|"
+                              r"time[- ]?outs?|delay|window|limit|interval|deadline|pause|wait|expiry|period)(?![\w-])")
+# "the step reads wait for 40 minutes": what a text of the product says is its content
+_SAYS_RE = re.compile(
+    r"(?<![\w-])((?:recipe|step|text|note|page|message|instruction|label|title|sign|description|heading|comment|entry|post|"
+    r"answer|field|body|quote|hint|tooltip|caption)s?\s+(?:(?:\d+|[a-z]\d*)\s+)?(?:says?|reads?|tells?|states?)\s+)[^.;]+")
+_QUOTED_RE = re.compile(r"((?<![\w-])(?:says?|reads?|shows?|titled|named|called|text|message|title|heading|label|contains?)\s+)"
+                        r"(?:\"(?![^\"]*://)[^\"]*\"|“(?![^”]*://)[^”]*”|'(?![^']*://)[^']*'(?![a-z]))")
+_REQUEST_LINE_RE = re.compile(r"(?<![\w-])((?:get|head|post|put|patch|delete|options)\s+)/[^\s,;]*")
+_PRODUCT_THING = (r"(?:bookings?|appointments?|events?|meetings?|reservations?|shifts?|intervals?|ranges?|periods?|dates?|slots?|leaves?|"
+                  r"holidays?|courses?|lessons?|classes|stays?|rentals?|trips?|rectangles?|shapes?|areas?|zones?|sessions?\s+of\s+a\s+course)")
+_DEVICE = (r"(?:cameras?|webcams?|microphones?|printers?|motors?|thermostats?|thermometers?|robots?|drones?|keypads?|"
+           r"touch\s*screens?|dongles?|hardware)")
+_PEOPLE = (r"(?:user|person|customer|visitor|admin(?:istrator)?|player|opponent|owner|member|editor|author|reader|guest|patient|student|teacher|"
+           r"driver|clerk|manager|participant)")
+_DATA_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    (_SAYS_RE, r"\1its text"), (_QUOTED_RE, r"\1its text"), (_REQUEST_LINE_RE, r"\1/path"),
+    # one word as the value of a field: "the label is fresh", "marked as pending"
+    (re.compile(r"(?<![\w-])((?:label|status|state|flag|tag|badge|category|type|field\s+\w+|column\s+\w+)\s+(?:is|reads|shows|equals|=)\s+|"
+                r"marked\s+(?:as\s+)?)(?:fresh|stale|pending|running|delayed|expired|scheduled|overlapping|queued|cached|remote|"
+                r"instant|fast|slow|urgent|racing|normal|sent|paged)(?![\w-])"), r"\1value"),
+    (re.compile(r"(?<![\w-])fresh\s+(?!data|cop|cach|value|result|response|content|information|reading|list|state|start|install|token|"
+                r"session|database|instance|process|every|each|and\b|or\b)(?=[a-z])"), "new "),
+    # a delay or a race as a thing with a value or a result
+    (re.compile(r"(?<![\w-])delays?\s+(?:is|are|of|=)\s+(?=(?:\d+|each|every|the|all|a|an)(?![\w-]))(?!\d+(?:\.\d+)?\s*(?:ms|s|h|min|\w*sec|"
+                r"minute|hour))(?!(?:the|each|every|all|an?)\s+(?:\w+\s+)?(?:respon|request|answer|call|repl|service|server|api|\d))"),
+     "lateness is "),
+    (re.compile(r"(?<![\w-])(?:the|a|an|each|every|this|per|of|in)\s+races?(?=\s*(?:$|[.,;:]|(?:is|are|has|have|was|were|with|and|in|starts?|"
+                r"ends?|results?|dates?|names?|number|list|calendar|entr(?:y|ies)|track|\d+)(?![\w-])))"), "the contest"),
+    (re.compile(r"(?<![\w-])(?:fastest|slowest|fast|slow)\s+(?=(?:runner|swimmer|driver|rider|car|lap|player|train|track|lane|food|route|team|"
+                r"time\s+of\s+(?:each|every|the|a)\s+(?:runner|race|lap|player))s?(?![\w-]))"), "best "),
+    # a price, a wage or a speed per unit of time
+    (re.compile(rf"(?<![\w-])((?:eur|usd|gbp|chf|euros?|dollars?|km|kilomet\w+|miles?|metres?|meters?|prices?|cost|fee|wage|salary|rent)"
+                rf"(?:\s+(?:is|of)\s+[\d.,]+(?:\s+\w+)?)?\s+)per\s+(?:{_UNIT}|{_UNIT_DAY})(?![\w-])"), r"\1each"),
+    (re.compile(r"(?<![\w-])(?:hourly|nightly)\s+(?=(?:rates?|wages?|prices?|fees?|costs?|forecasts?|pay)(?![\w-]))"), "own "),
+    # a queue of people or things, and a place in it
+    (re.compile(r"(?<![\w-])(?:(?:ticket|waiting|checkout|play|print|patient|customer|visitor|support|song|service\s+desk)\s+queues?|"
+                r"queues?\s+(?:of|at|for)\s+(?:(?:the|a|an|its|all|waiting)\s+)?(?:tickets?|desks?|people|persons|customers?|patients?|"
+                r"visitors?|players?|songs?|cars?|tills?|counters?|shops?|offices?|doctors?|rides?)(?:\s+desks?)?)(?![\w-])"), "waiting-line"),
+    (re.compile(r"(?<![\w-])((?:next|first|last|second|third|place|position|number\s+\d+|\d+(?:st|nd|rd|th))\s+)in\s+(?:the|a|its|their)"
+                r"\s+queue(?![\w-])"), r"\1in the waiting-line"),
+    # a poll people vote in, a person who is waited for, things of a calendar that overlap, an optional value
+    (re.compile(r"(?<![\w-])(?:(?:per|a|an|the|each|every|this|that|in|open|closed|new|which|one|same)\s+)polls?"
+                r"(?!\s+(?:of|on|every|interval|until|for|the|get|its|/|again|to\s+the)(?![\w-]))(?![\w-])|(?<![\w-])poll\s+(?:\d+|#\d+)(?![\w-])"),
+     "the vote"),
+    (re.compile(rf"(?<![\w-])wait(?:s|ed|ing)?\s+for\s+(?=(?:(?:a|an|another|the|its|one|\d+)\s+)?(?:(?:second|next|other|more|new|first)\s+)?"
+                rf"(?:{_PEOPLE}s?|approval|payment|review|delivery|pickup)(?![\w-]))"), "lacks "),
+    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}\s+(?:[\w:.-]+\s+){{0,8}}?)overlap\w*(?!\s+(?:\w+\s+)?(?:requests?|calls?))"), r"\1collide"),
+    (re.compile(rf"(?<![\w-])overlap\w*(?=\s+(?:[\w-]+\s+){{0,3}}?{_PRODUCT_THING}(?![\w-]))"), "colliding"),
+    (re.compile(r",\s*if\s+any\s*(?=[,.;)]|$)"), ""),
+    # a device the product keeps a record of (a shop's cameras, an office's printers), not one it operates
+    (re.compile(rf"(?<![\w-])(?<!attached )(?<!connected )(?<!physical ){_DEVICE}(?:\s+(?=[a-z-]*\d)[\w-]+)?"
+                r"(?=\s+(?:lists?|catalog\w*|inventor\w+|names?|ids?|records?|entry|entries|tables?|pages?|models?|brands?|prices?|costs?)(?![\w-])|"
+                r"\s+(?:in|of)\s+(?:the|a|its|this)\s+(?:shop|store|catalog\w*|list|inventory|office|warehouse|cart|order)(?![\w-])|"
+                r"\s+(?:has|have)\s+(?:a|an|the|no|its|one|\d+)\s+(?:prices?|names?|rooms?|owners?|ids?|numbers?|labels?|photos?|descriptions?)"
+                r"(?![\w-])|\s+(?:is|are|was|were)\s+(?:in\s+(?:room|stock|the\s+(?:list|cart|shop))|listed|named|booked|reserved|available|"
+                r"added|shown|deleted|assigned|sold|rented|out\s+of\s+stock)(?![\w-]))"), "article"),
+    (re.compile(rf"(?<![\w-])(?<!attached )(?<!connected )(?<!physical ){_DEVICE}\s+(?=[a-z-]*\d)[\w-]+"
+                r"(?!\s+(?:prints?|records?|captures?|takes?|shoots?|films?|opens?|moves?|turns?|beeps?|sends?|scans?|measures?|starts?|stops?|"
+                r"heats?|flies|is\s+(?:turned|switched|started|stopped|moved|attached|connected)))(?![\w])"), "article"),
+    # a course or an event of the product's calendar that recurs (not a job of the candidate)
+    (re.compile(rf"(?<![\w-])({_PRODUCT_THING}(?:\s+[\w-]+){{0,2}}\s+)(?:takes?\s+place|is\s+held|are\s+held|meets?)\s+(?:every|each|once\s+an?)\s+"
+                r"[\w-]+"), r"\1is listed"),
+    (re.compile(rf"(?<![\w-])((?:lists?|adds?|books?|reserves?|deletes?|registers?|sells?|rents?|buys?|orders?|searches)\s+(?:(?:the|a|an|all|"
+                rf"each|every|new|one|\d+)\s+)*){_DEVICE}(?=\s*(?:$|[.,;]|and\s|by\s|with\s+(?:a|its|the)\s+(?:price|name|room)))"), r"\1article"),
+)
+# in the STATEMENT of a requirement, beside a criterion that already fixes the case: who ends a state, and an "and/or" the
+# criterion's own Then decides
+_STATEMENT_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(rf"(?<![\w-])(?:until|till|as\s+long\s+as|while|whenever)\s+(?:the|a|an|this|that)\s+{_PEOPLE}\s+(?=\w)"), "and then the person "),
+    (re.compile(r"(?<![\w-])and/or(?![\w-])"), "or"))
+_DATED_RE = re.compile(r"(?<!\d)\d{4}-(?:\d\d-\d\d|w\d\d|\d\d)(?!\d)", re.I)
+_CALENDAR_RE = re.compile(rf"(?<![\w-])(?:(?:expir(?:e|es|ed|y)|{_BOUND})\s+)*(?:{_BOUND}\s+)(?:{_NUMS}\s+)?{_UNIT_DAY}(?![\w-])|"
+                          r"(?<![\w-])expir(?:e|es|y)\s+on(?![\w-])")
+
+
+def _durations_as_data(text: str) -> str:
+    """`text` (lower-cased) with each duration that is a value of the product replaced: "the sum is 105 minutes"."""
+    out, last, value = [], 0, False
+    for m in _DURATION_RE.finditer(text):
+        clause = max(text.rfind(x, 0, m.start()) for x in (". ", "; ")) + 1
+        end = re.compile(r"[.;](?:\s|$)").search(text, m.end())
+        before = text[clause:m.start()]
+        joined = value and re.fullmatch(r"\s*(?:,|and|or|to|from|plus|minus|\+|-)\s*", text[last:m.start()]) is not None
+        value = (joined or _VALUE_BEFORE_RE.search(before) is not None) and not _PASSES_AFTER_RE.match(text, m.end()) \
+            and not _MEASURES_RE.search(text[clause:end.start() if end else len(text)])
+        out += [text[last:m.start()], "value" if value else m.group(0)]
+        last = m.end()
+    return "".join(out) + text[last:]
+
+
+def _as_data(text: str) -> str:
+    """`text` (one text of its own, lower-cased) with the phrases that are the product's own data replaced (see above)."""
+    for pattern, neutral in _DATA_RULES:
+        text = pattern.sub(neutral, text)
+    return _durations_as_data(text)
+
+
+def _statement(text: str, criterion: Mapping) -> str:
+    """A requirement's statement, read beside the criterion it belongs to. A calendar rule ("expires after 30 days", "the next
+    week") is data when the criterion states the dates themselves: the test compares dates, it waits for nothing."""
+    text = " ".join(text.lower().split())
+    for pattern, neutral in _STATEMENT_RULES:
+        text = pattern.sub(neutral, text)
+    if _DATED_RE.search(" ".join(str(criterion.get(k) or "") for k in ("given", "when", "then"))):
+        text = _CALENDAR_RE.sub("by its date", text)
+    return text
+
+
 def _settled(text: str) -> str:
     """One text, lower-cased, its own-surface denials and readiness polls set aside: read before texts are joined, so that
     neither the start nor the end of another text decides what this one says."""
-    return _READY_POLL_RE.sub("client calls it", _own_surface(_without_denied(" ".join(text.lower().split()))))
+    return _as_data(_READY_POLL_RE.sub("client calls it", _own_surface(_without_denied(" ".join(text.lower().split())))))
 
 
 # the names a black-box or in-process test speaks or reads as data: formats, protocols, encodings, units, currencies,
@@ -475,7 +677,8 @@ _TITLED = re.compile(r"[A-Z][a-z]{2,}")
 def _strings(value: Any) -> list[str]:
     """Every string in a value (keys and leaves, nested), case kept: one segment each."""
     if isinstance(value, Mapping):
-        return [s for k, v in value.items() for s in (str(k), *_strings(v))]
+        return [s for k, v in value.items() for s in ((str(k), *_strings(v)) if isinstance(v, (Mapping, list, tuple, set, frozenset))
+                                                      else (str(k) if v is None else f"{k} {v}",))]
     if isinstance(value, (list, tuple, set, frozenset)):
         return [s for v in value for s in _strings(v)]
     return [str(value)] if value is not None else []
@@ -523,7 +726,13 @@ def _nfr(t: Any) -> str | None:
     return f"requirement {req.get('id')} v{req.get('version')} with a {' and a '.join(extra)}" if extra else None
 
 
-def _need_segments(obligation: Mapping, criteria_texts: Mapping | None) -> list[str]:
+def _joined(texts: Any) -> str:
+    """Several texts as one, each a sentence of its own, so that no phrase is read across the end of one text and the start of
+    the next ("HTTP 201" + "The user can register" is not 201 users; SW1-02)."""
+    return " ".join(x if x[-1] in ".;:!?" else x + " ." for x in (t.strip() for t in texts if t) if x)
+
+
+def _need_segments(obligation: Mapping, criteria_texts: Mapping | None, statement: Any = None) -> list[str]:
     """C1-04: the texts _need_text reads, one segment per string and case kept (a segment starts a sentence)."""
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
     steps = ("preconditions", "fixtures", "sequence", "expected", "cleanup")
@@ -531,7 +740,8 @@ def _need_segments(obligation: Mapping, criteria_texts: Mapping | None) -> list[
     for c in obligation.get("criteria") or () if criteria_texts else ():
         t = criteria_texts.get(c)
         if isinstance(t, Mapping):
-            segs += [str(t.get(k) or "") for k in ("given", "when", "then", "text")] + _requirement_strings(t)
+            segs += [str(t.get(k) or "") for k in ("given", "when", "then", "text")]
+            segs += [statement(x, t) if statement else x for x in _requirement_strings(t)]
         elif t is not None:
             segs.append(str(t))
     return [" ".join(s.split()) for s in segs if s and s.strip()]
@@ -584,6 +794,8 @@ def _product_dependency(segments: list[str], vocabulary: frozenset[str]) -> str 
         for n, (tok, start, end) in enumerate(toks):
             if _benign_name(tok, vocabulary) or seg[max(0, start - 2):start].endswith(("$", "${", "%")):
                 continue                        # a format, unit or design name, or a launch setting ($PORT, ${PORT})
+            if tok in _SERVICE_NAMES:
+                return tok
             camel = _CAMEL.fullmatch(tok) is not None
             bare = tok[:-1] if len(tok) > 2 and tok.endswith("s") and tok[:-1].isupper() else tok
             acronym = not camel and _ACRONYM.fullmatch(bare) is not None
@@ -725,7 +937,7 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                                  "whose timing is not calibrated")
     together, obligation = overlap_stated(route, obligation, phase), _prose(obligation, phase)
     segments = _need_segments(obligation, criteria_texts)
-    text = " ".join(_settled(x) for x in segments)
+    text = _joined(_settled(x) for x in _need_segments(obligation, criteria_texts, statement=_statement))
     if not together and not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
                                                         or _OVERLAP_RE.search(text)):      # CP22-05: overlap phrased as an order
         return _r("NEED_CONCURRENCY", f"{oid}: concurrent requests ({m.group(0)!r} in its steps, effects or criterion "
@@ -734,7 +946,7 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                                           "...\" on an HTTP operation of the criterion" if phase >= NATIVE_PHASE else ""))
     if not cap.get("dependency_services"):
         local = _foreign(text)
-        m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local)
+        m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local) or _other_program(local, design_vocabulary(compilation))
         # the design's own names, and the ids of the criteria and requirements a text may cite ("as in AC2")
         ids = [*(obligation.get("criteria") or ()), *(criteria_texts or {})]
         vocabulary = design_vocabulary(compilation) | {t.lower() for i in ids for t in _TOKEN.findall(str(i))}
@@ -941,11 +1153,11 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
     mine, foreign = _trigger_targets(ref, obligation, compilation)
     if not mine:
         if foreign:
-            return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger ref {ref!r} names interface(s) "
+            return _r("NEED_TRIGGER_REF", f"{oid}: trigger ref {ref!r} names interface(s) "
                                              f"{sorted(str(i.get('id')) for i in foreign)}, which the obligation does "
                                              "not list; an obligation lists every interface it exercises")
-        # C1-08: the ref is design-authored text inside the reason; the CODE says this is a capability gap
-        return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger ref {ref!r} names no interface of the obligation (by id, "
+        # C1-08: the ref is design-authored text inside the reason; the CODE says this is not an unresolved interface
+        return _r("NEED_TRIGGER_REF", f"{oid}: trigger ref {ref!r} names no interface of the obligation (by id, "
                                          f"name, operation or HTTP path); name the interface the {kind} trigger acts "
                                          f"on, one of {[str(i.get('id')) for i in ifs]}")
     bad = [(i, why) for i in mine if (why := _can_trigger(route, i, compilation))]
@@ -957,9 +1169,24 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
 
 RESTART_NEEDS = ("restart", "reboot", "after a crash", "relaunch", "re-launch", "power cycle", "power-cycle",
                  "after the service stops", "after the process stops", "after the process exits", "cold start")
+_PROGRAM = (r"(?:(?:the|a|this|its)\s+)?(?:server|service|program|app|application|process|system|candidate|container|"
+            r"host|computer|api|`?server\.py`?)")
 # cold review N2-13: whole words only ("restarts", "rebooted" match; "prerestart" or a substring of another word does not)
 _RESTART_RE = re.compile(r"\b(?:restart(?:s|ed|ing)?|reboot(?:s|ed|ing)?|re-?launch(?:es|ed|ing)?|power[- ]cycl\w*|"
-                         r"cold start\w*|after a crash|after the (?:service|process) (?:stops|exits|is stopped))\b")
+                         r"cold start\w*|after a crash|after the (?:service|process) (?:stops|exits|is stopped))\b"
+                         # the same need in other words (SW1-06): the program goes away and is there again, or a cause that
+                         # only a new start of it shows
+                         rf"|\b{_PROGRAM}\s+(?:(?:is|was|has been|gets?|got)\s+)?(?:stop(?:s|ped)?|shut(?:s)?\s+down|clos(?:es|ed)|kill(?:s|ed)|"
+                         r"terminat(?:es|ed)|end(?:s|ed)|quits?|exit(?:s|ed)|crash(?:es|ed)|goes\s+down|went\s+down|fail(?:s|ed))\b"
+                         r"(?:\s+\w+){0,3}?[\s,]+(?:and|then)\s+(?:(?:is|was|gets?|then|later|it|it\s+is)\s+)*"
+                         r"(?:start\w*|run(?:s)?|open\w*|re-?open\w*|launch\w*|comes?|came|brought|boot\w*|up|back)\b"
+                         rf"|\b(?:when|if|after|once|although|even\s+if)\s+{_PROGRAM}\s+(?:is|was|gets?|has\s+been)\s+(?:killed|terminated|"
+                         r"redeployed|started\s+again|stopped)\b"
+                         rf"|\b{_PROGRAM}\s+(?:is|was|gets?)\s+(?:redeployed|started\s+again)\b|\bcomes?\s+back\s+up\b|\bcomes?\s+up\s+again\b"
+                         r"|\b(?:power|current)\s+(?:fails|failed|failures?|cuts?|outages?|loss|is\s+lost|goes\s+(?:out|off))\b"
+                         r"|\b(?:survives?|surviving|after|across|between|through|despite)\s+(?:(?:a|an|the|each|every|any|new|next|later)\s+)*"
+                         r"(?:re-?deploy\w*|deployments?|upgrades?\s+of\s+the\s+\w+|(?:program|process|server|service)\s+(?:starts?|stops?|crash\w*))\b"
+                         r"|\bredeploy\w*\b")
 
 
 def _all_text(value: Any) -> str:
@@ -1218,7 +1445,8 @@ def _clarify(oid: Any, where: str, cls: str, m: re.Match) -> Reason:
                                     "measurably (bounded escalation as a verifier capability gap)")
 
 
-def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = False, together: bool = False) -> Reason | None:
+def _text_need(route: str, oid: Any, where: str, text: str, own: frozenset[str] = frozenset(), calibrated: bool = False,
+               together: bool = False) -> Reason | None:
     """The first unsupported or unresolved need in one field's text (lower-cased, whitespace collapsed)."""
     cap = CAPABILITIES[route]
     if not text:
@@ -1229,7 +1457,7 @@ def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = F
                                       f"which the {route} route cannot issue or observe")
     if not cap.get("dependency_services"):
         local = _foreign(text)
-        if m := _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local):
+        if m := _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local) or _other_program(local, own):
             return _r("NEED_DEPENDENCY", f"{oid}: {where} needs a dependency service ({m.group(0)!r}), which the "
                                          f"{route} route never starts")
     if not cap.get("events") and (m := _EVENT_RE.search(text)):
@@ -1250,11 +1478,11 @@ def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = F
 
 
 def _norm_text(parts: Any) -> str:
-    return " ".join(_settled(s) for s in _strings(parts) if s and s.strip())
+    return _joined(_settled(s) for s in _strings(parts))
 
 
-def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calibrated: bool = False, together: bool = False
-                 ) -> list[tuple[str, Reason | None]]:
+def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, own: frozenset[str] = frozenset(),
+                 calibrated: bool = False, together: bool = False) -> list[tuple[str, Reason | None]]:
     """(need class, problem) per field: every text an obligation or its criteria can state a need in, each on its
     own, including the data fields (inputs, trigger payload, assertions) earlier rounds treated as needless data."""
     oid = obligation.get("id")
@@ -1266,7 +1494,7 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calib
         t = criteria_texts.get(c) if isinstance(c, str) else None
         if isinstance(t, Mapping):
             crit_text += [str(t.get(k) or "") for k in ("given", "when", "then", "text")]
-            req_text += _requirement_strings(t)
+            req_text += [_statement(x, t) for x in _requirement_strings(t)]
             if why := _nfr(t):
                 nfr.append(f"{c} ({why})")
             elif isinstance(r := t.get("requirement"), Mapping) and unseen(route, r.get("measured")):      # S2.2.3: this route never observes it
@@ -1285,7 +1513,7 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calib
         ("assertion", "its assertions", _data_text([[a.get("subject"), a.get("expected")] for a in assertions])),
         ("cleanup", "its cleanup", _norm_text(contract.get("cleanup"))),
     ]
-    out = [(cls, _text_need(route, oid, where, text, calibrated, together)) for cls, where, text in fields]
+    out = [(cls, _text_need(route, oid, where, text, own, calibrated, together)) for cls, where, text in fields]
     # Fverify-01 (FR-VR-29): an NFR's acceptance is a measurable bound (latency, load, availability, ...); no phase 1
     # route measures one, so it is never routed as covered: a capability gap (P07 escalates it to the owner)
     out.append(("criteria", _r("NEED_NFR_ACCEPTANCE", f"{oid}: it verifies {'; '.join(nfr)}, whose measurable "
@@ -1356,13 +1584,14 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
                 lim))
     cov = coverage_problem(route, obligation, compilation)
     out.append(({"NEED_CONTROLLER_OBSERVATION": "observation", "NEED_TRIGGER_KIND": "trigger",
-                 "NEED_TRIGGER_TARGET": "trigger"}.get(getattr(cov, "code", ""), "interface"), cov))
+                 "NEED_TRIGGER_REF": "trigger", "NEED_TRIGGER_TARGET": "trigger"}.get(getattr(cov, "code", ""), "interface"), cov))
     # CP22-05: the mapping is complete and current, there is something to assert, and every field's own text
     out.append(("criteria", criteria_mapping_problem(obligation, compilation, criteria_texts)))
     asserted = [a for a in contract.get("assertions") or () if isinstance(a, Mapping) and a.get("operator")]
     out.append(("assertion", None if asserted else _r("NEED_ASSERTION", f"{oid}: it states no assertion, so nothing "
                                                        "shows what the route must observe")))
-    out += _field_needs(route, _prose(obligation, phase), criteria_texts, calibrated, overlap_stated(route, obligation, phase))
+    out += _field_needs(route, _prose(obligation, phase), criteria_texts, design_vocabulary(compilation), calibrated,
+                        overlap_stated(route, obligation, phase))
     return out
 
 

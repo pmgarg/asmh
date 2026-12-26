@@ -21,7 +21,6 @@ import re
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import ValidationError, record_digest, thaw
-from asmh.req.coverage import UNITS
 
 REFUSED_RECORD = "refused_constraint"
 SOURCE_ID = "refused-constraint"
@@ -31,47 +30,73 @@ BLOCKING_FINDINGS = ("MISSING", "CHANGED_VALUE", "REVERSED")
 
 
 # ------------------------------------------------------------------------------------------------ facets
-_ERROR = re.compile(r"\b(?:error|fails?|failure|crash(?:es)?|exception)\b", re.IGNORECASE)
-_REFUSAL = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|forbidden|not allowed|unauthori[sz]ed|blocked)\b", re.IGNORECASE)
+# SW1-01: what a Then must SHOW, not which words it holds. A status is a number at a status's place ("HTTP 400", "the status is
+# 404", "answers 409"), never any number of 3 digits ("the total is 450"). A refusal is a word of refusing or an error said
+# to happen; "the field error is null", "no error" and "the count of failed logins" say something else.
+_STATUS = re.compile(r"(?:^|(?<![\w$.,-])(?:https?(?:/\d(?:\.\d)?)?|status(?:[- ]codes?)?|codes?|answers?|responses?|respon(?:ds?|ded)|replies|"
+                     r"reply|returns?|returned|gets?|receives?|errors?|with|refused|rejected|denied|fails?|a|an|or|and|either)"
+                     r"(?:\s+(?:is|are|of|with|status|code|a|an|by|as|either|error|be|must|http|[=:]))*\s*[=:]?\s*)"
+                     r"(?<![\w.])(?P<n>[2-5](?:\d\d|xx))(?![\w%]|[.,]\d)"
+                     r"(?=\s*(?:$|[.,;:()\[\]/|\"'`-]|(?:and|or|if|when|with|for|because|but|error|status|response|answer|ok|created|accepted|"
+                     r"no content|not found|bad request|unauthori[sz]ed|forbidden|conflict|gone|method not allowed|unprocessable|too many|"
+                     r"internal server error|payload too large|content too large|unsupported|in|on|to|as|is|while|since|until|then|instead|"
+                     r"rather|without|naming|saying|that|whose|which|the)\b))", re.IGNORECASE)
+_REFUSAL = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|forbidden|(?:not|never) (?:be )?(?:allowed|permitted|accepted|possible)|"
+                      r"unauthori[sz]ed|(?:is|are|be|gets?|was|were) blocked|turned (?:down|away))\b", re.IGNORECASE)
+_FAILS = re.compile(r"\b(?:(?:an?|the|with|as) (?:[\w'-]+ ){0,3}?(?:error|failure|exception)|error (?:message|text|code|status|answer|response|page|"
+                    r"object|body)|errors?(?= (?:is|are) (?:shown|returned|raised|reported|given|sent|displayed|printed))|fails|must fail|"
+                    r"(?:will|does|to) fail|raises?|crash(?:es)?|non-?zero|(?:is|are) (?:invalid|an error))\b", re.IGNORECASE)
+# where such a word says that nothing is refused, or names a thing of the product
+_NOT_REFUSED = re.compile(
+    r"\b(?:no|not|never|without|none of|neither|nor|zero|0|\w+n['’]t)\s+(?:(?:an?|any|the|be|is|are|of|longer|more|more than|get|gets|\d+)\s+)*(?:[\w-]+\s+)??"
+    r"(?:errors?|exceptions?|failures?|refus\w*|reject\w*|den(?:y|ies|ied)|blocked|fail(?:s|ed)?|crash\w*|forbidden|unauthori[sz]ed)\b"
+    r"|\b(?:the\s+)?(?:field|column|value|key|property|attribute|flag|count(?:er)?|number|total|list|share|rate|sum)\s+(?:(?:of|named|called)\s+)?"
+    r"(?:the\s+)?[`\"']?(?:errors?|exceptions?|failures?|failed|refus\w*|reject\w*|denied|blocked|crash\w*)\b[`\"']?"
+    r"|\b(?:errors?|failures?|exceptions?|rejections?|refusals?|crashes)\s+(?:(?:is|are|=|:)\s+)?(?:null|none|empty|absent|missing|zero|0|false|"
+    r"rates?|counts?|logs?|lists?|columns?|numbers?|totals?|reports?|pages?\s+count)\b"
+    r"|\b(?:refused|rejected|denied|blocked|failed)\s+(?=(?:orders?|logins?|requests?\s+(?:is|are|count|list)|payments?|users?|jobs?|entries|entry|"
+    r"rows?|items?|attempts?|applications?|count|list|column)\b)", re.IGNORECASE)
 _LIMIT = re.compile(r"\b(?:at most|at least|no more than|no fewer than|maximum|minimum|max|min|limit(?:ed|s)?|"
                     r"exceed\w*|up to|within|under|below|above|over)\b|[<>]=?|≤|≥", re.IGNORECASE)
 
 
-# An HTTP status is a number of its own: 2.500, 1,500, 500.25, $500, "500 ms" and 4040 hold no status...
-_STATUS = re.compile(r"(?<![\w.,$€£+-])[45]\d\d(?!\w|[.,]\d|\s*(?:%|\b(?:" + "|".join(
-    sorted(map(re.escape, set(UNITS) - {"%"}), key=len, reverse=True)) + r")\b))", re.IGNORECASE)
-_STATUS_XX = re.compile(r"\b[45]xx\b", re.IGNORECASE)
-# ...and it is one only where the criterion speaks of an answer (its words, a method or a URL path). "prints 500" is an output.
-_ANSWER = re.compile(r"\b(?:https?|status|code|respon[ds]\w*|repl(?:y|ies|ied)|answer\w*|return\w*|endpoint|request\w*|api|bad request|"
-                     r"not found|conflict|unprocessable|too many requests|server error|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
-                     r"|(?<![\w.])/[\w{]", re.IGNORECASE)
-_REFUSAL_STATUS = frozenset(("400", "401", "403", "404", "405", "409", "422", "429"))
+def named_statuses(then: Any) -> list[str]:
+    """The HTTP statuses a Then names, in its order ("400", "4xx")."""
+    from asmh.req import coverage as C
+    text = " ".join(str(then or "").split())
+    quoted = [m.span() for m in C._QUOTE.finditer(text)]                   # the text of an answer, not its status
+    out = []
+    for m in _STATUS.finditer(text):
+        if not any(a < m.start("n") < b and not re.fullmatch(r"\W*[2-5]\d\d\W*", text[a:b]) for a, b in quoted):
+            out.append(m["n"].lower())
+    # "409 or 422", "400/422", "400, 404": the list a status starts
+    for m in re.finditer(r"(?<![\w.])[2-5]\d\d(?:\s*(?:,|/|or|and|,\s*or)\s*[2-5]\d\d)+(?![\w%])", text):
+        ns = re.findall(r"\d{3}", m[0])
+        if ns[0] in out:
+            out += [n for n in ns if n not in out]
+    return list(dict.fromkeys(out))
 
 
-# "the status is 200, not 401 or 403": the named answer is the 200; the others are examples of what it is not
-_NOT_STATUS = re.compile(r"[,;(]?\s*(?:and\s+|but\s+)?(?:not|never)\s+(?:an?\s+)?(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d)"
-                         r"(?:\s*(?:,\s*(?:or\s+|nor\s+)?|/|or\s+|nor\s+)(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d))*\)?", re.IGNORECASE)
-_NAMED_STATUS = re.compile(r"(?<![\w.,-])[123]\d\d(?!\w|[.,]\d)")
-
-
-def _observed(text: str, then: str) -> str:
-    """The Then without the statuses it only excludes, when it names the one to observe; "not 200" alone stays as written."""
-    rest = _NOT_STATUS.sub(" ", then)
-    return rest if rest != then and _ANSWER.search(text) and _NAMED_STATUS.search(rest) else then
-
-
-def _statuses(text: str, then: str) -> set[str]:
-    """The 4xx and 5xx HTTP statuses the Then names. A Then that is only the number counts too: nothing says it is anything else."""
-    if not _ANSWER.search(text) and not re.fullmatch(r"\W*[45]\d\d\W*", then):
-        return set()
-    return set(_STATUS.findall(then)) | {m.lower() for m in _STATUS_XX.findall(then)}
+def refused_outcome(then: Any) -> list[str]:
+    """[ERROR|REFUSAL] of what a Then must show: a named 4xx/5xx status, or a refusal or error said in words. A Then that also
+    names a success status shows a success ("HTTP 200 and the total is 450"); what it says beside that is a value the `values`
+    check demands."""
+    from asmh.req import coverage as C
+    names = named_statuses(then)
+    if any(n[0] in "23" for n in names):
+        return []
+    said = _NOT_REFUSED.sub(" ", C._QUOTE.sub(" ", " ".join(str(then or "").split())))
+    refusal = bool(_REFUSAL.search(said)) or any(n in ("400", "401", "403", "404", "405", "409", "422", "429") for n in names)
+    error = bool(names) or bool(_FAILS.search(said))
+    return [n for n, on in (("ERROR", error), ("REFUSAL", refusal)) if on]
 
 
 def criterion_facets(criterion: Any) -> dict[str, Any]:
     """The explicit values and polarity of a criterion (a Given/When/Then mapping, or its text), with the CR-0021
     extractor: {values: [...], then_values: [...], negative, conditional, polarity: [ERROR|REFUSAL|LIMIT|NEGATED]}.
     `polarity` is from the Then (what must be observed); `values` from the whole criterion. A test of a criterion
-    whose polarity is non-empty needs a negative case: it sends the refused/limit input and asserts the outcome."""
+    whose polarity holds ERROR or REFUSAL needs a negative case: it sends the refused input and asserts the refusal.
+    LIMIT ("at most 20 notes", "over 100 EUR") alone is a bound on a value, which the test compares like any other."""
     from asmh.req import coverage as C
     if isinstance(criterion, Mapping):
         gw = f"{criterion.get('given', '')} {criterion.get('when', '')}"
@@ -80,10 +105,7 @@ def criterion_facets(criterion: Any) -> dict[str, Any]:
     else:
         text = then = str(criterion or "")
         gw = ""
-    then = _observed(text, then)
-    status = _statuses(text, then)
-    pol = [n for n, found in (("ERROR", _ERROR.search(then) or status), ("REFUSAL", _REFUSAL.search(then) or status & _REFUSAL_STATUS),
-                              ("LIMIT", _LIMIT.search(then))) if found]
+    pol = refused_outcome(then) + (["LIMIT"] if _LIMIT.search(then) else [])
     if C._negative(then):
         pol.append("NEGATED")
     return {"values": C.statement_values(text), "then_values": C.statement_values(then),
@@ -231,5 +253,5 @@ def _get(view: Any, entity_type: str, entity_id: str) -> Any:
 
 
 __all__ = ["BLOCKING_FINDINGS", "LOCATOR_KIND", "REFUSED_RECORD", "SOURCE_ID", "STATES", "cited_constraints",
-           "criterion_facets", "escalation_update", "escalations", "open_findings", "refused_constraints",
+           "criterion_facets", "named_statuses", "refused_outcome", "escalation_update", "escalations", "open_findings", "refused_constraints",
            "refused_record", "rewrite_check", "rewrites_of", "rewritten", "semantic_findings"]

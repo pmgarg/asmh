@@ -43,7 +43,7 @@ jobs:
         id: tool
         run: |
           if [ -f tools/role_sandbox.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
-          else echo "tools/role_sandbox.py is not on this commit, nothing to run"; fi
+          else echo "tools/role_sandbox.py is not on this commit: failed, nothing was run (P0EV-11)"; exit 1; fi
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         if: steps.tool.outputs.present == 'true'
       - run: uv sync --frozen

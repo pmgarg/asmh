@@ -46,7 +46,7 @@ jobs:
         id: tool
         run: |
           if [ -f tests/dev/kvm_eval_trial.py ] && [ -f asmh/security/agent_vm.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
-          else echo "tests/dev/kvm_eval_trial.py or asmh/security/agent_vm.py is not on this commit, nothing to run"; fi
+          else echo "tests/dev/kvm_eval_trial.py or asmh/security/agent_vm.py is not on this commit: failed, nothing was run (P0EV-11)"; exit 1; fi
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         if: steps.tool.outputs.present == 'true'
       - run: uv sync --frozen
@@ -70,7 +70,9 @@ jobs:
         run: |
           bash tools/build_runner_image.sh
           bash tools/build_pi_image.sh
+          # independent review CP33-IR01: the finished product is built, installed, started and used in a microVM of its own
           bash asmh/verify/images/product-vm/build.sh "$RUNNER_TEMP/rootfs"
+          bash asmh/verify/images/browser/build.sh
       - name: Composed trial, agent runs and verification in microVMs (no model spend)
         if: steps.tool.outputs.present == 'true'
         env:
@@ -78,9 +80,9 @@ jobs:
         run: |
           export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
           export ASMH_PRODUCT_VM_ROOTFS="$RUNNER_TEMP/rootfs/product-vm-rootfs.ext4"
-          export ASMH_KVM_REPORT="$RUNNER_TEMP/kvm-results/kvm-eval-trial.json"
+          export ASMH_KVM_REPORT="$RUNNER_TEMP/kvm-results/kvm-eval-trial.json" ASMH_PRODUCT_VM_REPORT="$RUNNER_TEMP/kvm-results/product-vm.json"
           uv run --frozen python -m pytest -q -p no:cacheprovider --junitxml="$RUNNER_TEMP/kvm-results/kvm-eval-trial.xml" \
-            -p tests.dev.scenario_hits tests/dev/kvm_eval_trial.py
+            -p tests.dev.scenario_hits tests/dev/kvm_product_vm.py tests/dev/kvm_eval_trial.py
           grep -q '"KVM_EVAL_TRIAL_MICROVM_OK"' "$ASMH_KVM_REPORT"
       - name: Trial report
         if: always() && steps.tool.outputs.present == 'true'

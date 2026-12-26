@@ -52,7 +52,7 @@ from asmh.evals import reviewers as R
 from asmh.evals.protocol import (protocol_review_body, slice_qualification_body, verify_protocol_review,
                                  verify_slice_qualification)
 
-_DIR = _Path(_tempfile.mkdtemp(prefix="asmh-test-owner-"))
+_DIR = _Path(_tempfile.mkdtemp(prefix="test-owner-"))
 _CREDS = {}
 
 

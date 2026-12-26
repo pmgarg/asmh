@@ -794,6 +794,7 @@ class VerificationPlan:
     pythonpath: tuple[str, ...] = (".",)
     timeout_s: int = 300
     security_relevant: bool = False
+    security_reason: str = ""                   # why it is, or is not (VER-06, build_jobs.security_trigger); recorded
     claims: tuple[Mapping, ...] = ()            # builder's claims: {"text", "criterion"}
     service_command: tuple[str, ...] = ()       # the candidate's test interface for BLACK_BOX protected tests
     service_port: int = 8080
@@ -801,10 +802,13 @@ class VerificationPlan:
     min_mutation_score: float | None = None     # may only raise the policy minimum
     configuration: tuple[Mapping, ...] = ()     # CR-0020: the APPROVED design's declared startup settings
     service_port_setting: str | None = None     # run 38: the declared setting that moves service_port (product config)
-    # A's composed trial (cp58): (obligation id, the criteria its evidence is signed for) per expected obligation, the
-    # same ``obligation_criteria`` the publisher signs "<ob>#<crit>" records with; a criterion its obligation's test is
-    # not filed under is judged by that obligation's tests (see _level2)
+    # A's composed trial (cp58): (obligation id, the served criteria it covers) per expected obligation; a criterion of the
+    # plan that no test run here is filed under is judged by that obligation's tests, unsigned (see _level2)
     obligation_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # VER-02: the obligations whose protected tests this run may run and count (levels 2 and 3, the task's candidate and
+    # its merge tree): the expected ones and those already verified on code it contains (build_jobs). A test of an
+    # obligation left to a later task, filed under a criterion of this one, is not run. None: every test of the criteria
+    obligations: tuple[str, ...] | None = None
     # checkpoint 19 section 11 (S1.9.6): the project the task belongs to, which the level 4 human semantic review is
     # bound to (None: level 4 cannot be reviewed and stays UNVERIFIABLE HUMAN_REVIEW)
     project_id: str | None = None
@@ -883,6 +887,8 @@ class VerificationRun:
     gaps: tuple[str, ...]
     executor: Mapping
     outcome: str                   # PASS | FAIL | UNVERIFIABLE (run-level summary; gates use the obligations)
+    security_relevant: bool = False
+    security_reason: str = ""
 
     def observations(self, evidence_ids: Mapping[str, str]) -> list[dict]:
         """K5 obligation-set observations, one per obligation (worst result) of this run's candidate. `evidence_ids`:
@@ -1007,6 +1013,19 @@ class _ReadOnlyJobs:
         return self._job("blackbox", workspace, *a, **kw)
 
 
+def drop_protected_copies(under: Path) -> int:
+    """V-SA-06 (NFR-PR-04): the clear copies of protected tests that a verification mounts are deleted when it ends; the tests stay
+    in the sealed protected store only. `under`: one verification's folder, or the work folder of verifications that have all ended
+    (a process that was killed left them). Returns how many folders were deleted."""
+    found = [p for d in (Path(under), *Path(under).glob("run-*")) for p in d.glob("prot-*") if p.is_dir() and not p.is_symlink()]
+    for p in found:
+        for x in (p, *p.iterdir()):
+            if not x.is_symlink():
+                x.chmod(0o700)
+        shutil.rmtree(p)
+    return len(found)
+
+
 def build_output(out: Path) -> dict[str, str]:
     """The digests of what a build wrote into its output folder (trust-zones candidate_build: "output is the build log
     and artifact digests, collected by the controller"); at most BUILD_OUTPUT_MAX entries plus a count."""
@@ -1076,6 +1095,17 @@ class VerifierService:
         if plan.native is not None:
             ident = {**ident, **self.native.identity()}           # the toolchain that built and ran this candidate
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
+        try:
+            return self._verify_in(base, ident, repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
+                                   verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
+                                   protected_handles=protected_handles, release_scope=release_scope)
+        finally:
+            drop_protected_copies(base)
+
+    def _verify_in(self, base: Path, ident: Mapping, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
+                   candidate_run: str | None, verifying_run: str, impact_report: Mapping | None,
+                   test_components: Mapping[str, str] | None, protected_handles: Iterable[str],
+                   release_scope: bool) -> VerificationRun:
         fc = freeze(repo, commit, base / "candidate")
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
@@ -1106,7 +1136,7 @@ class VerifierService:
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
                                        b.log_tail[-300:], facts={"build_output": build_output(out)}))
-        all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
+        all_tests = [p for p in fc.files if p.endswith(".py") and Path(p).name != "conftest.py" and MU.is_test_file(p)]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
                                 release=release_scope)
         if plan.native is not None and (1 in levels or release_scope) and build_ok:
@@ -1144,7 +1174,8 @@ class VerifierService:
             raise ValidationError(problems[0])
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
-        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+        return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome, plan.security_relevant,
+                               plan.security_reason)
 
     def _level4(self, fc: FrozenCandidate, plan: VerificationPlan) -> CheckResult:
         """C13.4 level 4. A calibrated semantic judge is a phase 4 capability; its fallback is HUMAN_REVIEW: the
@@ -1175,6 +1206,11 @@ class VerifierService:
             self.executor.trees[str(ws)] = got
         return ws
 
+    def _in_plan(self, h: str, plan: VerificationPlan) -> bool:
+        """VER-02: the protected test is of an obligation this run is about (``plan.obligations``; None: any)."""
+        return plan.obligations is None or self.store.record_of(
+            CONTROLLER, h, purpose=f"test selection of task {plan.task_id}").get("obligation_id") in plan.obligations
+
     def _level3(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         """Level 3: mutation testing of the tier 2 (protected) suite. Every in-process run holds ONE criterion's protected
         files (LLD C13.3/C13.5) in a fresh copy of the snapshot, with a fresh protected directory, fresh canaries and its
@@ -1192,7 +1228,7 @@ class VerifierService:
         suites = []
         for crit in plan.criteria:
             files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
-            files = {h: b for h, b in sorted(files.items()) if not handles or h in handles}
+            files = {h: b for h, b in sorted(files.items()) if (not handles or h in handles) and self._in_plan(h, plan)}
             if files:
                 suites.append((crit, files))
         # checkpoint 19 (S1.9.6): tier 2 obligations are verified black-box (controller-observed), so their protected
@@ -1202,7 +1238,7 @@ class VerifierService:
             for crit in plan.criteria:
                 bb = self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
                 for h, body in sorted(bb.items()):
-                    if not handles or h in handles:
+                    if (not handles or h in handles) and self._in_plan(h, plan):
                         blackbox.append((crit, h, body, self.store.record_of(
                             CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")))
         if not suites and not blackbox:
@@ -1314,12 +1350,13 @@ class VerifierService:
                             f"built C++ mutants; {unbuilt} did not build; {len(tests)} test host tests)", facts=_mutation_facts(r, scope))]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
-        """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of
-        the plan with no test of its own that an expected obligation covers (``plan.obligation_criteria``, the criteria
-        its evidence is signed for) is judged by that obligation's tests on this candidate: their worst outcome, as a
-        result named "<obligation>#<criterion>" without an obligation id (the obligation's own results stay filed under
-        one criterion). Its tests are run here if their own criterion is not in the plan. No such obligation, or none
-        of its tests ran: UNVERIFIABLE NOT_RUN as before, never PASS."""
+        """Level 2 per criterion. A protected test is filed under ONE criterion of its obligation; a criterion of the plan
+        with no test run here that an expected obligation covers (``plan.obligation_criteria``) is judged by that
+        obligation's tests on this candidate: their worst outcome, as a result named "<obligation>#<criterion>" without
+        an obligation id, which is never signed (E2E-04: evidence is signed for the criterion a test exercised). Its
+        tests are run here if their own criterion is not in the plan. A PASS counts only while a usable test of the
+        criterion exists (another obligation's, run by that obligation's task); else the criterion, and with it the
+        obligation, is UNVERIFIABLE NOT_RUN. No such obligation, or none of its tests ran: the same, never PASS."""
         out: list[CheckResult] = []
         covers = {ob: tuple(cs) for ob, cs in plan.obligation_criteria}
         done: set[str] = set()
@@ -1350,10 +1387,19 @@ class VerifierService:
                 if not rs:
                     continue
                 worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+                if worst.outcome == "PASS" and not self._has_test(crit, plan):      # the obligation is undecided too
+                    out.append(replace(worst, check=f"{ob}#{crit}", outcome="UNVERIFIABLE", failure_class="NOT_RUN",
+                                       detail="no current protected test for the criterion", criterion=crit))
+                    continue
                 out.append(CheckResult(2, f"{ob}#{crit}", worst.outcome, worst.failure_class,
                                        f"covered by obligation {ob} (protected test(s) {sorted(r.check for r in rs)})",
                                        None, crit))
         return out
+
+    def _has_test(self, crit: str, plan: VerificationPlan) -> bool:
+        why = f"level 2 coverage of task {plan.task_id}"
+        return bool(self.store.criterion_subset(CONTROLLER, crit, purpose=why)
+                    or self.store.blackbox_subset(CONTROLLER, crit, purpose=why))
 
     def _run_blackbox(self, fc, to: Path, prot: Path, plan: VerificationPlan, h: str, body: bytes, rec: Mapping,
                       mutant=None):
@@ -1440,7 +1486,7 @@ class VerifierService:
         files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
         files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
                                                 f"{plan.task_id}"))
-        files = {h: b for h, b in files.items() if not handles or h in handles}
+        files = {h: b for h, b in files.items() if (not handles or h in handles) and self._in_plan(h, plan)}
         for h, body in sorted(files.items()):
             rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
             if only is not None and rec.get("obligation_id") != only:

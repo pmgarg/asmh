@@ -33,25 +33,31 @@ from tests.dev.test_integration_flow import SVC, Clock, Platform
 from tests.dev.k5_fixtures import k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
-HUMAN = {"id": "olivia", "kind": "human"}
+
+
+def compose_plane(roots, state, custodian_key, identity_keys, tmp):
+    """(platform, project, data protection, lifecycle signer, tmp): one composed plane over ``roots`` (the arguments of
+    ControlPlane.compose_data_protection), its state store at ``state``. The protected host's drill composes it on the owner's volumes."""
+    from asmh.policy.api import data_protection_authorizer
+    from tests.dev.test_approvals import owner_trust
+    from tests.dev.test_evidence import TRUST
+    p = Platform(SqliteStateStore(state), Clock())
+    pid = new_id("prj")
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
+    dp = p.cp.compose_data_protection(**roots, signer=signer, operations_project=pid, kms_custodian_key=custodian_key,
+                                      retention_days={(pid, "PROMPT_TRACE"): 1}, kms_backup_window_s=86400.0,
+                                      owner_authorizer=data_protection_authorizer(owner_trust))
+    p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
+    return p, pid, dp, signer, tmp
 
 
 @pytest.fixture
 def plane(tmp_path, identity_keys):
-    from tests.dev.test_evidence import TRUST
-    p = Platform(SqliteStateStore(tmp_path / "state.db"), Clock())
-    pid = new_id("prj")
-    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
-    dp = p.cp.compose_data_protection(
-        data_root=tmp_path / "data", signer=signer, operations_project=pid, backups_root=tmp_path / "backups",
-        drills_root=tmp_path / "drills", kms_custody_root=tmp_path / "custodian" / "kms",
-        kms_custodian_key=CUSTODIAN_KEY, evidence_root=tmp_path / "evidence", artifacts_root=tmp_path / "artifacts",
-        temp_dir=tmp_path / "tmp", logs_dir=tmp_path / "logs", retention_days={(pid, "PROMPT_TRACE"): 1},
-        kms_backup_window_s=86400.0)
-    p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
-    return p, pid, dp, signer, tmp_path
+    roots = {"data_root": "data", "backups_root": "backups", "drills_root": "drills", "kms_custody_root": "custodian/kms",
+             "evidence_root": "evidence", "artifacts_root": "artifacts", "temp_dir": "tmp", "logs_dir": "logs"}
+    return compose_plane({k: tmp_path / v for k, v in roots.items()}, tmp_path / "state.db", CUSTODIAN_KEY, identity_keys, tmp_path)
 
 
 def _proofs(p):
@@ -69,7 +75,9 @@ def test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane(plane)
     trace = dp.store.write(pid, "PROMPT_TRACE", trace_body)
     held = dp.store.write(pid, "PROMPT_TRACE", held_body)
     keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
-    dp.store.place_hold(pid, held, by=HUMAN, reason="incident 7")
+    from types import SimpleNamespace
+    from tests.dev.test_cp23_fix_data import hold
+    hold(SimpleNamespace(p=p, dp=dp), "place", pid, held, reason="incident 7")
     jobs = p.cp.maintenance(pid)
     out = jobs.run_due()
     assert out["data_lifecycle"] == "RAN" and out["backup"] == "RAN" and out["kms_backup"] == "RAN", out
@@ -135,9 +143,9 @@ def test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_
     from asmh.api.http import make_server, serve_in_thread
     from asmh.security.privacy import probe_tls, tls13_server_context
     p, pid, dp, _, tmp = plane
-    other = new_id("prj")
+    other, other_owner = new_id("prj"), "omar of the other project"       # long: four letters turn up in sealed (base64) text by chance
     p.eng.create("project", other, project_id=other, actor=SVC, idempotency_key="c2",
-                 data=k5_project(**{"project_id": other, "request_accepted": True, "owner": "omar", "risk_class": "LOW",
+                 data=k5_project(**{"project_id": other, "request_accepted": True, "owner": other_owner, "risk_class": "LOW",
                        "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     marker = f"REQ-TEXT managers approve {pid}"
     p.eng.put_record("note", new_id("art"), {"project_id": pid, "text": marker}, project_id=pid, actor=SVC,
@@ -176,7 +184,7 @@ def test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_
     # storage scan: sealed at rest under per-project KMS keys
     raw = b"".join(open(f"{p.store.path}{s}", "rb").read() for s in ("", "-wal")
                    if __import__("os").path.exists(f"{p.store.path}{s}"))
-    assert marker.encode() not in raw and b"omar" not in raw
+    assert marker.encode() not in raw and other_owner.encode() not in raw
     assert all(ev.sealed for ev in p.store.iter_events())
     k1, k2 = dp.kms.project_content_key(pid, create=False), dp.kms.project_content_key(other, create=False)
     assert k1[1] != k2[1] and k1[0] != k2[0] and dp.kms.project_keys_distinct()

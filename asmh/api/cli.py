@@ -18,8 +18,10 @@ import json
 import os
 import re
 import secrets
+import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Sequence
 
@@ -114,6 +116,32 @@ def build_request(group: str, verb: str, ids: Sequence[str], body: Any, query: S
     return method, path, body, headers
 
 
+def _tls(url: str) -> ssl.SSLContext | None:
+    """TLS 1.3 with the certificate checked (ASMH_CA: the deployment's own CA). A token goes nowhere in clear but to this machine."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
+        if parts.hostname in ("127.0.0.1", "::1", "localhost"):
+            return None
+        raise SystemExit("the API is reached over https only")
+    ctx = ssl.create_default_context(cafile=os.environ.get("ASMH_CA") or None)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    return ctx
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_a: Any, **_kw: Any) -> None:
+        return None                                  # the 3xx answer is the result: the API sends none
+
+
+def _open(req: urllib.request.Request, url: str):
+    """V-SB-04: the token goes to the server of --url only. No redirect is followed, and a plain-http address (a server on this
+    machine) is never asked through a proxy; an https address passes one only inside its own TLS connection."""
+    handlers = [_NoRedirect, urllib.request.HTTPSHandler(context=_tls(url))]
+    if not url.lower().startswith("https://"):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(req, timeout=60)
+
+
 def call(url: str, token: str | None, method: str, path: str, body: Any, headers: dict[str, str]) -> tuple[int, Any]:
     h = dict(headers)
     if token:
@@ -121,7 +149,7 @@ def call(url: str, token: str | None, method: str, path: str, body: Any, headers
     data = None if method == "GET" else json.dumps(body).encode()
     req = urllib.request.Request(url.rstrip("/") + path, data=data, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with _open(req, url) as r:
             raw = r.read()
             return r.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
@@ -162,7 +190,11 @@ def main(argv: Sequence[str] | None = None, out=sys.stdout) -> int:
     except SystemExit as e:
         print(f"asmh: {e}", file=sys.stderr)
         return 2
-    status, resp = call(a.url, a.token, method, path, body, headers)
+    try:
+        status, resp = call(a.url, a.token, method, path, body, headers)
+    except (SystemExit, urllib.error.URLError) as e:
+        print(f"asmh: {e}", file=sys.stderr)
+        return 2
     json.dump(resp, out, indent=2, sort_keys=True)
     out.write("\n")
     return 0 if 200 <= status < 300 else 1

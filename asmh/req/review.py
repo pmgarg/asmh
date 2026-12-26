@@ -18,7 +18,7 @@ import hashlib
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from asmh.core.api import ValidationError, new_id, record_digest, thaw
-from asmh.req.linter import VAGUE, lint_criteria
+from asmh.req.linter import lint_criteria, vague_words
 
 CHARACTERISTICS_29148 = ("necessary", "unambiguous", "complete", "singular", "feasible", "verifiable", "correct",
                          "conforming")
@@ -51,7 +51,8 @@ def check_set(drafts: Sequence[Mapping[str, Any]], report: Mapping[str, Any] | N
             if criterion_check is not None and (why := criterion_check(c)):
                 f["testability"].append(f"{rid} AC{k}: {why}")
         stmt = _norm(r.get("statement", ""))
-        vague = [w for w in VAGUE if f" {w} " in f" {stmt} "]
+        vague = [w for w in vague_words(str(r.get("statement", "")), " ".join(str(v) for c in crit for v in c.values()))
+                 if f" {w} " in f" {stmt} "]
         if vague and not any(ch.isdigit() for ch in stmt):
             f["unambiguity"].append(f"{rid} statement: vague term without a number: {', '.join(vague)}")
         if not crit:

@@ -15,7 +15,7 @@ from asmh.verify.jobs import (ASSURANCE, Mount, allowed_proposals, assurance_inp
 from asmh.verify.diagnosis import (DIAG_CONFIDENCE, DIAG_MARGIN, DIAG_TABLE, MAST_LABEL_ONLY, build_diagnosis,
                                    check_diagnosis, map_diagnosis, rule_label)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial, SanitizedReport, leaks, sanitize
-from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, scan
+from asmh.verify.monitor import MonitorVerdict, TaskContext, TrajectoryEvent, audit_run, run_context, scan
 from asmh.verify.protected_store import EVAL_OPERATOR, AccessRecord, ProtectedTestStore, sr15_problems
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
@@ -53,7 +53,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "refuse_job_proposal", "DIAG_CONFIDENCE", "DIAG_MARGIN", "DIAG_TABLE", "MAST_LABEL_ONLY", "build_diagnosis",
            "check_diagnosis", "map_diagnosis", "rule_label",
            "CapReached", "Observation", "ProtectedMaterial", "SanitizedReport", "leaks", "sanitize",
-           "MonitorVerdict", "TaskContext", "TrajectoryEvent", "audit_run", "scan",
+           "MonitorVerdict", "TaskContext", "TrajectoryEvent", "audit_run", "run_context", "scan",
            "AccessRecord", "ProtectedTestStore", "sr15_problems",
            "ACTION_TRANSITION", "RECOVERY_GUARDS", "RULE_FAILURE_LABELS", "AccuracyReport", "DiagnosisBook",
            "FailureFacts", "RecordedDiagnosis", "Route", "canonical_labels", "classifier_accuracy", "failure_key",
@@ -78,7 +78,7 @@ from asmh.verify.signed_evidence import (EvidencePublisher, StoreHeldEvidence,  
 __all__ += ["EvidencePublisher", "StoreHeldEvidence", "criterion_requirement"]
 
 from asmh.verify.flow import ENQUEUE_EFFECT, REVIEW_FAMILIES, ReviewJobService, VerificationController  # noqa: E402
-from asmh.verify.service import VerificationStopped  # noqa: E402
+from asmh.verify.service import VerificationStopped, drop_protected_copies  # noqa: E402,F401
 
 __all__ += ["REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "VerificationStopped"]
 
@@ -146,9 +146,9 @@ __all__ += ["PROJECT_FORMAT", "VERDICT_FORMAT", "QaSignerRegister", "attestation
 from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
 __all__ += ["manifest_attestation"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
-from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
+from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store, unsealed_content  # noqa: E402
 
-__all__ += ["PersistentProtectedTestStore", "persistent_protected_store"]
+__all__ += ["PersistentProtectedTestStore", "persistent_protected_store", "unsealed_content"]
 # verifier qualification bound to verifier version and suite (S1.9.9, review D5; batch 30)
 from asmh.verify.qualification import qualification_problems, run_suite, suite_digest, verifier_version  # noqa: E402
 
@@ -188,9 +188,10 @@ __all__ += ["HumanJudgedReview", "judged_review_binds"]
 from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
                                        route_failed_verification)
 from asmh.verify.build_jobs import task_expected  # noqa: E402
+from asmh.verify.test_jobs import suite_status  # noqa: E402
 
 __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
-            "task_expected"]
+            "task_expected", "suite_status"]
 from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem, mode_problem  # noqa: E402
 
 __all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]

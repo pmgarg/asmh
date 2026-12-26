@@ -18,7 +18,8 @@ Reconciliation is exact per call (`settlement_problems`): each record against it
 record, an open or recovered reservation, an uncertain (MAXIMUM-basis) or overrun charge, an aggregate settlement not
 recorded, a superseded protocol, a draft.3 record (migrated as settlement.basis UNRECORDED, never qualified) or a call
 the producer could not record (`record:usage_gap`) is reported (`ok` False) and blocks paid-run authorization
-(`paid_accounting_problems`, checked by ControlPlane.model_gateway_for) until resolved by the owner. Every reader
+(`paid_accounting_problems`, checked by ControlPlane.model_gateway_for) until resolved by the owner (CR-0074: a signed
+USAGE_RESOLUTION for an uncertain charge; the first LOST_ANSWERS lost answers do not block). Every reader
 also checks CR-0028 rule 2 (checkpoint 27 cold review 2): the record's pinned `settlement.pricing.profile_ref` resolves
 in the plane's model-profile store (C05.2, the `profiles=` argument; ControlPlane.model_profiles) to the profile whose
 digest is `profile_digest` and whose pricing of the tokens is `estimated_cost_usd`; a record whose profile cannot be
@@ -55,6 +56,15 @@ EXACT_USD = 1e-9
 UNRECORDED = "UNRECORDED"
 GAP_RECORD = "usage_gap"                  # a reserved call the producer could not record, and why (write-once)
 SETTLEMENT_RECORD = "usage_settlement"    # the pre-CR interim's side record (legacy; no longer written)
+# CR-0074 (review finding RUN-10): a call whose answer was LOST (the connection broke, or an error came instead of the rest) is
+# booked and reconciled at its maximum, so it can hide no spend. LOST_ANSWERS of them on a plane do not stop its next paid
+# run; one more does, until the owner resolves each with a signed USAGE_RESOLUTION (asmh.sched.owner_operations). An answer
+# that arrived and cannot be measured (INCOMPLETE, INVALID, UNSUPPORTED) can come back with every call: it blocks at once, as
+# before. Every report keeps naming them all.
+LOST = ("TRANSPORT_ERROR", "ERROR")
+LOST_ANSWERS = 2
+UNCERTAIN = "settled at the reserved MAXIMUM or unmeasured"
+RESOLUTION = "USAGE_RESOLUTION"
 TERMINAL_RUN_STATES = ("REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED")
 _ID = re.compile(r"^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}$")
 
@@ -256,7 +266,7 @@ def record_problems(rec: Mapping[str, Any], *, profiles: Any = None) -> list[str
         out.append(f"settled under usage protocol {proto!r}, " + (f"superseded ({why[:120]})" if why else "unknown")
                    + f", not the pinned {_protocol_version()!r}")
     if st["basis"] != "MEASURED" or st["usage_status"] != "COMPLETE" or st["uncertain_usd"] > 0:
-        out.append(f"settled at the reserved MAXIMUM or unmeasured (basis {st['basis']}, usage {st['usage_status']}): "
+        out.append(f"{UNCERTAIN} (basis {st['basis']}, usage {st['usage_status']}): "
                    f"an uncertain charge of {st['uncertain_usd']} USD that no complete usage proves")
     if st["over_reservation"] or st["charged_usd"] > st["reserved_usd"] + EXACT_USD:
         out.append(f"settled above its reservation (charged {st['charged_usd']} > reserved {st['reserved_usd']} USD): "
@@ -713,13 +723,53 @@ def _ledger_problems(rec: Mapping[str, Any], res: Any, run_id: str) -> list[str]
     return out
 
 
-def settlement_problems(view: Any, run_id: str, *, profiles: Any = None) -> list[str]:
+def resolution_problem(view: Any, project_id: str, target: Mapping[str, Any]) -> str | None:
+    """Why the owner cannot resolve the usage record ``target`` names ({usage_record, digest, reason}), or None: one valid
+    record of the project, with that content, whose only fault is that its answer was not measured."""
+    if set(target) != {"usage_record", "digest", "reason"} or not str(target.get("reason") or "").strip():
+        return "a usage resolution names exactly its usage_record, that record's digest and the reason"
+    p = view.projection(f"record:{USAGE_RECORD}", str(target["usage_record"]))
+    if p is None or p.data.get("project_id") != project_id:
+        return f"project {project_id} has no usage record {str(target['usage_record'])[:60]!r}"
+    if record_digest(_body(p)) != target["digest"]:
+        return f"usage record {p.entity_id} has other content than the one signed for"
+    if (p.data.get("settlement") or {}).get("basis") != "MAXIMUM":
+        return f"usage record {p.entity_id} is not a charge at the maximum: there is nothing to resolve"
+    return None
+
+
+def _body(p: Any) -> dict[str, Any]:
+    from asmh.core.api import thaw
+    return thaw(p.data)
+
+
+def owner_resolved(view: Any) -> set[str]:
+    """The usage records whose uncertain charge the owner accepted with a signed USAGE_RESOLUTION; the record is still the one signed for."""
+    signed = {o.data["target"]["usage_record"]: o.data["target"]["digest"] for o in view.projections("record:owner_operation")
+              if o.data.get("capability") == RESOLUTION}
+    return {p.entity_id for p in view.projections(f"record:{USAGE_RECORD}")
+            if p.entity_id in signed and record_digest(_body(p)) == signed[p.entity_id]}
+
+
+def _accepted(view: Any) -> set[str]:
+    """The usage records whose uncertain charge does not stop a paid run (CR-0074): resolved by the owner, and the plane's first
+    LOST_ANSWERS lost answers."""
+    out, lost = owner_resolved(view), []
+    for p in view.projections(f"record:{USAGE_RECORD}"):
+        st = p.data.get("settlement") or {}
+        if p.entity_id not in out and st.get("basis") == "MAXIMUM" and st.get("usage_status") in LOST:
+            lost.append(p.entity_id)
+    return out | set(lost if len(lost) <= LOST_ANSWERS else ())
+
+
+def settlement_problems(view: Any, run_id: str, *, profiles: Any = None, accepted: Iterable[str] = ()) -> list[str]:
     """CR-0028 acceptance check (the checkpoint 27 interim's exact rule on the one artifact): the run's calls
     reconciled EXACTLY end to end. Each stored usage record (write-once, bound to this run, a valid draft.4 record)
     with its record problems, against the ledger reservation it names (same run, SETTLED, not recovered, maximum and
     actual within EXACT_USD, the token count); one record per call and per reservation; every model reservation of
     the run settled and named by a record; every usage gap of the run; each record's pinned profile resolved from the
-    plane's model-profile store ``profiles`` (CR-0028 rule 2). [] only when every call reconciles exactly."""
+    plane's model-profile store ``profiles`` (CR-0028 rule 2). [] only when every call reconciles exactly. ``accepted``: the
+    records whose uncertain charge is not named (paid_accounting_problems; a report names every one)."""
     entries, ledger = _run_state(view, run_id, profiles)
     out: list[str] = []
     calls: dict[str, str] = {}
@@ -729,7 +779,7 @@ def settlement_problems(view: Any, run_id: str, *, profiles: Any = None) -> list
         if cid in calls:
             out.append(f"call {cid}: a second usage record for the same call ({p.entity_id}; first {calls[cid]})")
         calls.setdefault(cid, p.entity_id)
-        out += [f"call {cid}: {x}" for x in probs]
+        out += [f"call {cid}: {x}" for x in probs if not (p.entity_id in accepted and x.startswith(UNCERTAIN))]
         if rec is None:
             continue
         ref = rec["settlement"]["ledger_reservation_ref"]
@@ -762,12 +812,19 @@ def paid_accounting_problems(view: Any, *, profiles: Any = None) -> list[str]:
     paid gateway while this is not empty; CR-0028 C17.4): every usage record on the plane that is rewritten, misbound,
     not a valid draft.4 record or not a clean settlement (UNRECORDED, uncertain, overrun, aggregate not recorded,
     superseded protocol), every usage gap, and every ENDED run whose calls do not reconcile exactly
-    (settlement_problems; a run still in flight is checked record by record)."""
+    (settlement_problems; a run still in flight is checked record by record). CR-0074: an uncertain charge the owner resolved, and
+    the plane's first LOST_ANSWERS lost answers, stay booked at their maximum and block nothing."""
     out: list[str] = []
+    accepted = _accepted(view)
     runs: set[str] = set()
     for p in view.projections(f"record:{USAGE_RECORD}"):
         _, _, probs = _load(p, profiles)
-        out += [f"usage record {p.entity_id} (call {str(p.data.get('call_id'))[:80]}): {x}" for x in probs]
+        for x in probs:
+            if x.startswith(UNCERTAIN):
+                if p.entity_id in accepted:
+                    continue
+                x += f"; the owner resolves it with a signed {RESOLUTION} for digest {record_digest(_body(p))}"
+            out.append(f"usage record {p.entity_id} (call {str(p.data.get('call_id'))[:80]}): {x}")
         if isinstance(p.data.get("run_id"), str):
             runs.add(p.data["run_id"])
     for g in view.projections(f"record:{GAP_RECORD}"):
@@ -779,7 +836,7 @@ def paid_accounting_problems(view: Any, *, profiles: Any = None) -> list[str]:
             runs.add(r.data["run_id"])
     ended = {r.entity_id for r in view.projections("execution_run") if r.state in TERMINAL_RUN_STATES}
     for run in sorted(runs & ended):
-        out += [f"run {run}: {x}" for x in settlement_problems(view, run, profiles=profiles)]
+        out += [f"run {run}: {x}" for x in settlement_problems(view, run, profiles=profiles, accepted=accepted)]
     return list(dict.fromkeys(out))
 
 
@@ -805,13 +862,14 @@ def ledger_model_spend(view: Any, run_id: str) -> float:
 
 
 def reconcile_run(view: Any, run_id: str, *, account: str = "PROJECT",
-                  tolerance: float = RECONCILE_TOLERANCE, profiles: Any = None) -> Reconciliation:
+                  tolerance: float = RECONCILE_TOLERANCE, profiles: Any = None,
+                  accepted: Iterable[str] = ()) -> Reconciliation:
     """AT-FR-EV-11 / AT-FR-CP-07 on a real run: the run's usage records (their settled amounts) against the ledger's
     settled model spend within 1%, AND every call exactly (settlement_problems), every record on `account`. The
-    account row's `settled_usd` is the records' settled total."""
+    account row's `settled_usd` is the records' settled total. ``accepted``: as in settlement_problems."""
     recs = usage_records_of(view, run_id)
     rc = reconcile(recs, {account: ledger_model_spend(view, run_id)}, tolerance=tolerance)
-    extra = [f"run {run_id} {x}" for x in settlement_problems(view, run_id, profiles=profiles)]
+    extra = [f"run {run_id} {x}" for x in settlement_problems(view, run_id, profiles=profiles, accepted=accepted)]
     extra += [f"run {run_id} call {r['call_id']}: account {r['account']!r} is not {account!r}"
               for r in recs if r["account"] != account]
     rows = {k: dict(v) for k, v in rc.by_account.items()}

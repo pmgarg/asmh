@@ -40,19 +40,21 @@ __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceL
 from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
 
 __all__ += ["deploy_harness", "verify_harness_build"]
-from asmh.security.privacy import (Kms, KmsCustody, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
+from asmh.security.privacy import (DEFAULT_RETENTION_DAYS, Kms, KmsCustody, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
                                    restored_sample_problems, tls13_server_context)
 from asmh.security.data_protection import (MACHINE_CLASSES, RECORD_CLASSES, SENSITIVE_CLASSES,  # noqa: F401,E402
                                            classify_write, encryption_status, require_data_class, unencrypted_paths)
-from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_drill  # noqa: F401,E402
+from asmh.security.retention_scan import RetentionIncomplete, overdue  # noqa: F401,E402
+from asmh.security.event_shipping import logged_projects, shipped_events, shipped_path  # noqa: F401,E402
+from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_backup, restore_drill  # noqa: F401,E402
 from asmh.security.privacy import KeyUnavailable  # noqa: F401,E402
 from asmh.security.project_crypto import (ProjectCipher, SealedLog, SealRefused, is_sealed,  # noqa: F401,E402
                                           is_sealed_bytes, unsealed_files)
 
 __all__ += ["KeyUnavailable", "ProjectCipher", "SealedLog", "SealRefused", "is_sealed", "is_sealed_bytes",
             "unsealed_files"]
-__all__ += ["Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
-            "BackupSchedule", "DrillFailed", "restored_sample_problems", "KmsCustody", "MACHINE_CLASSES",
+__all__ += ["DEFAULT_RETENTION_DAYS", "logged_projects", "Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
+            "BackupSchedule", "DrillFailed", "RetentionIncomplete", "overdue", "restore_backup", "shipped_events", "shipped_path", "restored_sample_problems", "KmsCustody", "MACHINE_CLASSES",
             "RECORD_CLASSES", "SENSITIVE_CLASSES", "classify_write", "encryption_status", "require_data_class",
             "unencrypted_paths"]
 from asmh.security.ai_governance import ModelInventory, validate_profile  # noqa: F401,E402
@@ -111,10 +113,11 @@ from asmh.security.agent_vm import (CONTAINER_ISOLATION_CLASS, FIRECRACKER_SHA25
 
 __all__ += ["CONTAINER_ISOLATION_CLASS", "FIRECRACKER_SHA256", "ISOLATION_CLASS", "KERNEL_SHA256",
             "IsolationRecorder", "MicrovmRuntime", "MicrovmSandboxBackend", "isolation_problems"]
-from asmh.security.dep_controller import DependencyController, DependencyOutcome, PypiRegistry  # noqa: F401,E402
+from asmh.security.dep_controller import (FOREIGN_MANIFESTS, DependencyController, DependencyOutcome,  # noqa: F401,E402
+                                         PypiRegistry, foreign_manifest)
 from asmh.security.source_archives import GITHUB, VIEW_RECORD, GithubArchives, SourceArchiveController  # noqa: F401,E402
 
-__all__ += ["DependencyController", "DependencyOutcome", "PypiRegistry"]
+__all__ += ["DependencyController", "DependencyOutcome", "FOREIGN_MANIFESTS", "PypiRegistry", "foreign_manifest"]
 from asmh.security.signer_deploy import SignerDeployment  # noqa: F401,E402
 
 __all__ += ["SignerDeployment"]

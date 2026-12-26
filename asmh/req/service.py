@@ -8,10 +8,11 @@ the committing transaction (C06 registers REQUIREMENT_GUARDS; other predicates b
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, TransitionEngine, ValidationError, new_id, record_digest, thaw
 from asmh.req import intake, records
 from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
 
@@ -20,6 +21,7 @@ OPERATOR_ID = "asmh-eval-operator"            # CR-0012 evaluation operator: nev
 USES = ("HUMAN", "DEVELOPMENT")              # DEVELOPMENT: a scripted development stand-in, never qualified evidence
 MAP_WAIT = "stakeholder-map"                  # P2-RV-01: WaitBounds key of a submitted set waiting for its stakeholder map
 MAX_REVIEW_REASKS = 3                         # TBC (owner-tunable): re-asks of a decided review's lapsed REVIEW approval
+WITHDRAWABLE = ("DRAFT", "PROPOSED")              # RUN-09: what the owner's requirement review may withdraw (Q05)
 SETTLEMENT_RECORD = "requirement_review_settlement"   # CP23-04: one row per (review, ask): RECORDED -> SETTLED | VOID
 # checkpoint 27 / CP26-01: the consumer's durable acknowledgement of a signed decision it applied, one per signed digest
 # (record_digest of the signed map / review decision as delivered), created only in the application's own transaction
@@ -73,6 +75,9 @@ def decision_ack_id(digest: str) -> str:
     return new_id("art", ms=0, rand=h[:10])
 
 
+FINISHED_TASK = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
+
+
 class ApprovalPort(Protocol):
     def request(self, kind: str, subject: Mapping[str, Any], *, binds_digest: str, requested_by: str,
                 must_acknowledge: list[str] = ...) -> str: ...
@@ -87,7 +92,8 @@ class RequirementsService:
                  clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False,
                  checkpoint: Callable[[str], Any] | None = None,
                  human_roles: Callable[[str], Any] | None = None, reviewer_trust: Any = None,
-                 waits: Any = None):
+                 waits: Any = None, task_ask: Callable[[str, str], str] | None = None,
+                 ask_state: Callable[[str, str], str] | None = None):
         """`operator_allowed(project_id)`: may a service principal (the evaluation operator, CR-0012 amendment 1)
         do the owner's spec submit on this project? The composition answers True only for evaluation projects;
         the default refuses every service principal, so production is unchanged."""
@@ -113,6 +119,9 @@ class RequirementsService:
         # phase 2: a check of each criterion this plane deploys (asmh.req.linter.status_only_problem, set by the
         # composition): a criterion no protected test can verify is the author's to fix, before the design is compiled
         self.criterion_check: Callable[[Mapping[str, Any]], str | None] | None = None
+        # RUN-05: the plane's ASK for one consultation of a task: `task_ask(task, consultation)` requests it bound to the
+        # task's CURRENT binds, which is what A01 compares a grant with; `ask_state(task, approval)` is LIVE, ENDED or STALE.
+        self.task_ask, self.ask_state = task_ask, ask_state
 
     # ------------------------------------------------------------------------------------------- reads
     def get(self, machine: str, entity_id: str):
@@ -169,7 +178,8 @@ class RequirementsService:
         gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on")
                 if k in p.data and k not in data]
         if gone:
-            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead")
+            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead (the owner "
+                                  "withdraws this one in the requirement review)")
         # Fruntime-02: the defects of the requirement review that sent it back are answered by this revision; the
         # revised content gets a new review of the new set (its set digest changes), so they no longer block Q01
         data = {**data, "quality_defects": [], "quality_review": None}
@@ -634,7 +644,7 @@ class RequirementsService:
         Returns what it opened ([] when nothing was due)."""
         # CP23-04: a recorded decision whose effects were not (all) applied (a crash, an error) is settled first, from
         # the store, re-verified; before, a REQUESTED ask of a DECIDED review made this job return for ever
-        settled = self.reconcile_quality_reviews(project_id)
+        settled = self.reconcile_quality_reviews(project_id) + self._review_without_withdrawn(project_id)
         return self._ensure_quality_review(project_id) + settled
 
     def _ensure_quality_review(self, project_id: str) -> list[str]:
@@ -717,7 +727,7 @@ class RequirementsService:
         No register composed, a bad or revoked signature, a foreign or stale review: refused, nothing recorded."""
         from asmh.req import review as RV
         from asmh.req import signed_review as SR
-        entries, m, digest, _ = self._review_state(project_id)
+        entries, m, digest, members = self._review_state(project_id)
         rid = RV.review_id(project_id, digest)
         with self.engine.store.read() as u:
             p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
@@ -732,6 +742,13 @@ class RequirementsService:
                                   set_digest=digest, binding=RV.review_binding(rec), items=list(rec["items"]),
                                   ask=ask[-1][1] if ask else None)
         who = {"id": str(body["reviewer"]["identity"]), "kind": "human"}
+        if fixed := [r for r in body.get("withdraw") or () if self.get("requirement", r).state not in WITHDRAWABLE]:
+            raise ValidationError(f"cannot withdraw {fixed}: an approved requirement is changed by a change request, not by the "
+                                  "review of the set")
+        if held := sorted({q.entity_id for q in members.values() if q.entity_id not in (body.get("withdraw") or ())
+                           and any(f'"{r}"' in json.dumps([thaw(q.data).get(k) for k in ("depends_on", "parent", "derived_from")])
+                                   for r in body.get("withdraw") or ())}):
+            raise ValidationError(f"cannot withdraw {body['withdraw']}: {held} depend on what is withdrawn; have them revised first")
         ack = self._unapplied(signed)               # checkpoint 27 / CP26-01: after verification, before any effect
         try:
             return self._decide_quality_review(project_id, who, body["verdicts"], idempotency_key=idempotency_key,
@@ -1140,12 +1157,68 @@ class RequirementsService:
                 except AsmhError as exc:
                     if not self._decided_by(spec, "DENIED", who):
                         failed.append(f"SPEC {spec} of {q.entity_id} not denied: {exc}"[:500])
+            if not failed:
+                done, failed = self._withdraw(project_id, rid, d, rec, who)
+                out += done
             if failed:
                 return out + self._settle_failed(project_id, rid, key, failed)
         self._put_row(project_id, sid, {"status": "SETTLED", "settled_at": self.now(), "effects": out})
         if self.waits is not None:
             self.waits.clear(project_id, key)
         return out
+
+    def _withdraw(self, project_id: str, rid: str, row: Mapping[str, Any], rec: Mapping[str, Any],
+                  who: Mapping[str, str]) -> tuple[list[str], list[str]]:
+        """RUN-09: the requirements the owner's signed decision withdraws leave the set (K2 Q05, the owner's own act: the actor
+        is the signer, and the kept signature is verified again here, whatever the stored row says). Before, a requirement
+        the reviewer found unnecessary stayed a DRAFT for ever and held every other SPEC back. Only content the decision
+        was made for: one revised since is left alone and said so. Returns (done, failed)."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        signed = (row.get("authentication") or {}).get("signed")
+        if not ((signed or {}).get("body") or {}).get("withdraw"):
+            return [], []
+        try:
+            body = SR.verify_decision(signed, self.reviewer_trust, project_id=project_id, review_id=rid,
+                                      set_digest=rec["set_digest"], binding=RV.review_binding(rec),
+                                      items=list(rec["items"]), ask=row.get("ask"))
+            if body["reviewer"]["identity"] != who.get("id"):
+                raise PolicyDenied("the signed decision is not its reviewer's")
+        except AsmhError as exc:
+            return [], [f"withdrawal of {signed['body']['withdraw']}: {exc}"[:500]]
+        bound = {e["id"]: e.get("spec_binding") for e in rec["set"]}
+        done, failed = [], []
+        for r in body["withdraw"]:
+            q = self.get("requirement", r)
+            if q.state == "WITHDRAWN":
+                continue                               # withdrawn before a crash: nothing to redo
+            if q.state not in WITHDRAWABLE or records.spec_binding(q.data) != bound.get(r):
+                done.append(f"{r} not withdrawn: it was changed since requirement review {rid}")
+                continue
+            try:
+                self.engine.transition(Command("requirement", r, "Q05", q.version, dict(who), f"requirement-withdraw:{rid}:{r}",
+                                               project_id, guard_inputs={"session": True, "requirement_review": rid},
+                                               payload={"review_id": rid, "ask": row.get("ask")}))
+                done.append(f"withdrew {r} by {who.get('id')} (Q05, requirement review {rid})")
+            except AsmhError as exc:
+                failed.append(f"{r} not withdrawn: {exc}"[:500])
+        return done, failed
+
+    def _review_without_withdrawn(self, project_id: str) -> list[str]:
+        """RUN-09: drafts whose attached automated review (FR-RQ-07, with the request coverage) still speaks of a set with a
+        withdrawn requirement are reviewed again as the set they now are, so a part of the request only the withdrawn one
+        carried is reported missing before anybody submits. Waits until every denied member is a DRAFT again (Q03)."""
+        with self.engine.store.read() as u:
+            mine = [p for p in u.projections.list("requirement") if p.data.get("project_id") == project_id]
+            spec = {p.entity_id: u.projections.get("approval", p.data.get("pending_spec_approval") or "") for p in mine
+                    if p.state == "PROPOSED"}
+        gone = {p.entity_id for p in mine if p.state == "WITHDRAWN"}
+        stale = sorted(p.entity_id for p in mine if p.state == "DRAFT" and not p.data.get("derived_from")
+                       and gone & set(p.data.get("review_set") or ()))
+        if not stale or any(a is not None and a.state == "DENIED" for a in spec.values()):
+            return []
+        self.attach_review(project_id, report=self.linked_report(stale[0]))
+        return [f"requirement set reviewed again without {sorted(gone)}"]
 
     def _decided_by(self, approval_id: str, state: str, who: Mapping[str, str]) -> bool:
         with self.engine.store.read() as u:
@@ -1229,12 +1302,15 @@ class RequirementsService:
     def _request_ask(self, task_id: str, cid: str) -> str:
         """The owner's ASK for one recorded consultation, bound to the record as it was proposed (without its
         `approval`). An ASK already requested for exactly that record (a crash before it was written back) is
-        reused, so the owner is never asked twice."""
+        reused, so the owner is never asked twice; one that expired, or is bound to an earlier state of the task, is asked
+        again (the question is still open)."""
         t = self.get("task", task_id)
         cons = thaw(t.data).get("consultations") or {}
         rec = cons[cid]
-        if rec.get("approval"):
+        if rec.get("approval") and (self.ask_state is None or self.ask_state(task_id, rec["approval"]) != "STALE"):
             return rec["approval"]
+        if self.task_ask is not None:
+            return self._ask_recorded(task_id, cid, self.task_ask(task_id, cid))
         digest = record_digest({k: v for k, v in rec.items() if k != "approval"})
         with self.engine.store.read() as u:
             prior = sorted(a.entity_id for a in u.projections.list("approval")
@@ -1243,25 +1319,78 @@ class RequirementsService:
                            and digest in list((a.data.get("binds") or {}).get("artifact_digests") or ()))
         aid = prior[0] if prior else self.approvals.request("ASK", {"type": "task", "id": task_id},
                                                             binds_digest=digest, requested_by=task_id)
+        return self._ask_recorded(task_id, cid, aid)
+
+    def _ask_recorded(self, task_id: str, cid: str, aid: str) -> str:
         t = self.get("task", task_id)
         cons = thaw(t.data).get("consultations") or {}
-        cons[cid] = {**cons[cid], "approval": aid}
+        prior = [a for a in [*(cons[cid].get("asks") or []), cons[cid].get("approval")] if a and a != aid]
+        cons[cid] = {**cons[cid], "approval": aid, **({"asks": prior} if prior else {})}
         self._put("task", task_id, {"consultations": cons}, "consultation ASK recorded")
         return aid
 
     def ensure_consultation_asks(self, project_id: str) -> list[str]:
         """Maintenance (cp22 F-runtime-04): request the ASK of every OPEN consultation of the project's tasks that has
-        none (a crash between T07, or the record, and the request). Returns the consultation ids it completed."""
+        none (a crash between T07, or the record, and the request) or, of a task not finished yet, whose ASK lapsed. A
+        recovery consultation has its own job. Returns the consultation ids it completed."""
         with self.engine.store.read() as u:
             tasks = [p for p in u.projections.list("task")
                      if p.data.get("project_id") == project_id and p.data.get("consultations")]
         done = []
         for p in tasks:
             for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items()):
-                if rec.get("status") == "OPEN" and not rec.get("approval"):
+                aid = rec.get("approval")
+                if rec.get("status") == "OPEN" and not rec.get("recovery") and (
+                        not aid or p.state not in FINISHED_TASK and self.ask_state is not None
+                        and self.ask_state(p.entity_id, aid) == "STALE"):
                     self._request_ask(p.entity_id, cid)
                     done.append(cid)
         return done
+
+    def open_questions(self, project_id: str) -> list[dict[str, Any]]:
+        """RUN-05: the agents' blocking questions the owner has not answered, with what a signed answer names (the
+        conductor's human dependency; the owner operation CONSULTATION / answer)."""
+        with self.engine.store.read() as u:
+            tasks = [p for p in u.projections.list("task")
+                     if p.data.get("project_id") == project_id and p.state not in FINISHED_TASK]
+        return [{"kind": "OWNER_QUESTION", "task": p.entity_id, "consultation": cid, "question": rec["question"],
+                 "options": list(rec["options"]), "digest": intake.question_digest(rec),
+                 "action": "the owner signs an owner operation CONSULTATION / answer naming the consultation, this digest and one "
+                           "option as its choice (tools/reviewer_cli.py owner-operation)"}
+                for p in tasks for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items())
+                if rec.get("status") == "OPEN" and rec.get("blocking") and not rec.get("recovery")]
+
+    def answer_question(self, project_id: str, target: Mapping[str, Any], principal: Mapping[str, str]) -> dict[str, Any]:
+        """RUN-05 (FR-RQ-06): the owner's authenticated answer (a signed owner operation): the consultation's ASK is granted by
+        the owner and the option they chose recorded with it; T11 then resumes a suspended task, whose next run reads the
+        answer. The grant comes first: a refused one (not an authorised human, a denied ask) records nothing. Safe to repeat."""
+        if set(target) != {"consultation", "digest", "choice"}:
+            raise ValidationError("an answer names exactly the consultation, its digest and the choice")
+        cid = str(target["consultation"])
+        with self.engine.store.read() as u:
+            found = [(p.entity_id, p.state, thaw(p.data)["consultations"][cid]) for p in u.projections.list("task")
+                     if p.data.get("project_id") == project_id and cid in (p.data.get("consultations") or {})]
+        if not found:
+            raise NotFound(f"consultation {cid} of project {project_id}")
+        task_id, state, rec = found[0]
+        if rec.get("recovery"):
+            raise ValidationError(f"consultation {cid} is a recovery consultation: the owner's grant of its ASK answers it")
+        if intake.question_digest(rec) != target["digest"]:
+            raise ValidationError(f"consultation {cid} is not the question this answer was signed for (another digest)")
+        if rec["status"] == "ANSWERED" and rec["answer"] == target["choice"]:
+            return rec
+        intake.answer_consultation(rec, choice=target["choice"], principal=principal, at=self.now())    # refused: nothing done
+        if state not in FINISHED_TASK:
+            ask = self.get("approval", self._request_ask(task_id, cid))
+            if ask.state == "REQUESTED":
+                try:
+                    self.approvals.grant(ask.entity_id, principal, ask.data["binds_digest"])
+                except PreconditionFailed as e:
+                    raise PolicyDenied(f"{principal.get('id')} may not answer consultation {cid}: "
+                                       f"{(e.extensions or {}).get('failed') or e}"[:1000]) from None
+            elif ask.state != "GRANTED":
+                raise ValidationError(f"the ASK {ask.entity_id} of consultation {cid} is {ask.state}")
+        return self.answer(task_id, cid, choice=target["choice"], principal=principal)
 
     def open_recovery_consultation(self, task_id: str, recovery: Mapping[str, Any], *,
                                    ask: Callable[[], str], ask_state: Callable[[str], str]) -> dict[str, Any]:

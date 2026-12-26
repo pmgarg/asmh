@@ -25,6 +25,15 @@ POSITIVE_LITERALS = frozenset({"PASS", "COMPATIBLE", "CALIBRATED", "CLOSED", "NO
                                "SUFFICIENT", "WAIVED", "CONFIRMED", "VALID", "READY"})
 # (the gate state literal for "does not apply" is guarded separately: tools/check_gate_state_writers.py allows one producer)
 
+# VER-08: decision functions with no caller on a running path: their callers are the release and promotion stages (phase 4). Each
+# works on its own and is tested; none of them holds anything back in a plane today, so no status may count them as working there.
+RELEASE_TIME_ONLY = (
+    "verify.validation:VerifierValidation.level_usable", "verify.validation:VerifierValidation.promotable",
+    "verify.product_validation:ProductValidationService.validation_ok",
+    "verify.product_validation:ProductValidationService.apv_items",
+    "verify.product_validation:ProductValidationService.product_evidence_current",
+    "verify.product_validation:assurance_report")
+
 # ------------------------------------------------------------------------------------------------ type 5: store provenance
 PROVENANCE_STORES = {
     "verify.product_store:ProductEvidenceStore": {
@@ -192,6 +201,8 @@ NOT_DECISIONS = {
     "verify.testhost_tests:_fast_enough": "as above: a performance check never makes a test non-vacuous",
     "verify.native_verify:NativeSession._performance": "a level 3 mutant is not timed; verify.testhost_tests:judge decides (registered)",
     "sched.integration.worker:merge_checks.quality_targets": "returns refusal reasons only ('APPROVED' filters the requirements read)",
+    "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
+                                                       "readiness decision is verify.test_jobs:suite_status over the store",
     "verify.oracles:_expected_output": "per-type evaluator reached only through verify.oracles:evaluate (registered)",
     "verify.oracles:_numerical": "as above",
     "verify.oracles:_property": "as above",

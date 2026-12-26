@@ -481,26 +481,31 @@ class ProtectedTestStore:
                 out.append(h)
         return out
 
-    def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping) -> list[str]:
+    def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping,
+                criteria: Iterable[str] | None = None) -> list[str]:
         """Run 35: the controller disputes the tests of ``obligation_id`` that decide it now (usable for a pass): a test
         that FAILED on distinct candidates of one build task whose builders could not make it pass may be unsatisfiable
         in the verification environment. A disputed test is no longer usable (P07, level 2 and 3 never run it) and the
         obligation reads MISSING, so the controller's authoring orders rework it and the new test needs its own
-        review. Nothing passes: the obligation stays mandatory and its build task waits for a usable test. Returns the
-        disputed handles (empty: nothing usable to dispute)."""
+        review. Nothing passes: the obligation stays mandatory and its build task waits for a usable test. ``criteria``
+        (E2E-04: an obligation has a test per criterion): only the tests filed under these. Returns the disputed handles
+        (empty: nothing usable to dispute)."""
+        only = None if criteria is None else set(criteria)
         self._gate(principal, "dispute", "verification.dispute", obligation_id, {"controller"})
         out = []
         for h, e in sorted(self._tests.items()):
-            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h) and not is_scenario(e.record):
+            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h) and not is_scenario(e.record) \
+                    and (only is None or e.record["criterion"] in only):
                 e.disputed = {**{str(k): v for k, v in dict(reason).items()}, "at": self.clock()}
                 out.append(h)
         return out
 
     def usable_tests(self, principal: Mapping, obligation_id: str, *, purpose: str) -> list[dict]:
-        """The tests that decide ``obligation_id`` now (usable for a pass), no bodies: handle and body digest, sorted.
+        """The tests that decide ``obligation_id`` now (usable for a pass), no bodies: handle, criterion, body digest, sorted.
         Controller only (the failure route binds a failure to the exact tests that failed)."""
         self._gate(principal, "usable_tests", purpose, obligation_id, {"controller"})
-        return [{"handle": h, "body_digest": bytes_digest(e.body)} for h, e in sorted(self._tests.items())
+        return [{"handle": h, "criterion": e.record["criterion"], "body_digest": bytes_digest(e.body)}
+                for h, e in sorted(self._tests.items())
                 if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h)
                 and not is_scenario(e.record)]
 
@@ -589,6 +594,22 @@ class ProtectedTestStore:
             elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None \
                     and "retired" not in e.notes:
                 out[oid] = "AWAITING_TEST_REVIEW"
+        return out
+
+    def criterion_status(self, principal: Mapping, *, purpose: str, obligation_ids: Iterable[str]) -> dict[str, str]:
+        """E2E-04: per criterion that a test of the named obligations is filed under (no bodies): READY (a usable test of
+        it) or AWAITING_TEST_REVIEW, as ``obligation_status`` says it of an obligation; a criterion no test exercises is
+        not in the answer. Controller only; logged like every other access."""
+        wanted = set(obligation_ids)
+        self._gate(principal, "criterion_status", purpose, ",".join(sorted(wanted)) or "*", {"controller"})
+        out: dict[str, str] = {}
+        for h, e in self._tests.items():
+            if e.record.get("obligation_id") in wanted:
+                if self.usable_for_pass(h):
+                    out[e.record["criterion"]] = "READY"
+                elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None \
+                        and "retired" not in e.notes:
+                    out.setdefault(e.record["criterion"], "AWAITING_TEST_REVIEW")
         return out
 
     def review_facts(self, principal: Mapping, handle: str, *, purpose: str) -> dict:

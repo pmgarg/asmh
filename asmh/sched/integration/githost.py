@@ -46,6 +46,11 @@ class MergeTree:
     conflicts: tuple[str, ...]
 
 
+def _names(out: str) -> list[str]:
+    """The names of a -z listing. One that is not UTF-8 reads as its escape (:func:`asmh.repo.sources.git_text`), so a record can hold it."""
+    return sorted(x for x in out.split("\0") if x)
+
+
 @dataclass
 class GitHost:
     repo: Path
@@ -72,11 +77,11 @@ class GitHost:
 
     def merge_tree(self, target_revision: str, candidate: str) -> MergeTree:
         """Git's own merge of the two commits (no working tree, no refs changed). Conflicts -> tree None."""
-        r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+        r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",      # -z: names unquoted
                       _sha(target_revision, "target revision"), _sha(candidate, "candidate"), ok=(0, 1))
-        lines = r.stdout.splitlines()
+        lines = r.stdout.split("\0")
         if r.returncode == 1:
-            return MergeTree(None, tuple(sorted(set(lines[1:]))) or ("unknown",))
+            return MergeTree(None, tuple(sorted({x for x in lines[1:] if x})) or ("unknown",))
         return MergeTree(lines[0].strip(), ())
 
     def commit_tree(self, tree: str, parents: list[str], message: str) -> str:
@@ -140,12 +145,22 @@ class GitHost:
         """Paths the candidate changed since its merge base with the target revision (what a merge would bring in)."""
         base = self.merge_base(target_revision, candidate)
         out = self._git("diff", "--name-only", "--no-renames", "-z", base, candidate).stdout
-        return sorted(x for x in out.split("\0") if x)
+        return _names(out)
+
+    def file_reader(self, treeish: str) -> Callable[[str], bytes | None]:
+        """path -> its content in the commit or tree `treeish` (None: no file there)."""
+        sha = _sha(treeish, "commit or tree")
+
+        def read(path: str) -> bytes | None:
+            r = subprocess.run(["git", "-C", str(self.repo), "cat-file", "blob", f"{sha}:{path}"], capture_output=True, timeout=120,
+                               env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+            return r.stdout if r.returncode == 0 else None
+        return read
 
     def tree_paths(self, tree: str) -> list[str]:
         """Every file path in ``tree`` (the exact merge tree), recursively."""
         out = self._git("ls-tree", "-r", "-z", "--name-only", _sha(tree, "tree")).stdout
-        return sorted(x for x in out.split("\0") if x)
+        return _names(out)
 
     def merge_base(self, target_revision: str, candidate: str) -> str:
         return self._git("merge-base", _sha(target_revision, "target revision"), _sha(candidate, "candidate")).stdout.strip()

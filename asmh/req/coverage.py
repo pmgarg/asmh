@@ -15,8 +15,14 @@ Deterministic, no model call (CR-0021 section 7):
 3. Mapping. A requirement cites a part or its statement with {source_id "request", kind SECTION, value "S<n>[.x]",
    excerpt_digest <digest of what it cites>}. A part is COVERED only when citing requirements carry every facet:
    every value in a criterion (given/when/then), an NFR target or a prohibition, with the part's polarity; for a
-   conditional part, the value in the Given/When of the criterion carrying it; for a negative part without values, a
-   prohibition or a criterion whose Then is negated, sharing a content word with the part.
+   conditional part, the condition in the Given/When of the criterion carrying the value; for a negative part without
+   values, a prohibition or a criterion whose Then is negated, sharing a content word with the part.
+   Polarity is the main clause's (`_reading`): a condition ("if the note does not exist"), a negated modifier of the
+   subject ("a request without a token") and quoted text do not negate the statement. They are conditions: the
+   criterion must have them in its Given/When. A value in a limit ("not shorter than 12 characters", "at most 10") is
+   judged by the direction of the limit (`_limit_carried`), so a criterion that states the limit positively carries it
+   and one that states the opposite limit is REVERSED. A period is also carried by two dates that far apart, and a rule that
+   refuses what is beyond a limit by the first value beyond it, refused (SW1-12).
 4. Findings: MISSING (part not cited, or a facet not carried), CHANGED_VALUE (a citing carrier has another value of
    the same kind: 8081 for 8080, 404 for 400, "5 ms" for "5 s"), REVERSED (opposite polarity), CONTRADICTION (two
    citing criteria with the same Given/When and a different Then), STALE_CITATION (unknown part, wrong digest),
@@ -33,11 +39,16 @@ Deterministic, no model call (CR-0021 section 7):
 
 Limit: the clause split and facet extraction are syntactic. A behaviour change with no value, marker or polarity
 change is left to the SPEC approver and the 29148 REQUIREMENT_REVIEW, who see each part beside its citing criteria.
+Where the check cannot decide it refuses, and the finding says what it could not decide and which wording settles it
+(a condition worded with none of the request's words; a limit whose allowed side the criterion does not state). The
+one thing it leaves to the reviewers without a finding is an "otherwise" (the opposite of another part's condition):
+the row then says so in `undecided`.
 """
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from functools import lru_cache
+from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
 from asmh.core.api import bytes_digest, record_digest, thaw
 
@@ -70,15 +81,102 @@ _UNIT_ALIASES = {"milliseconds": "ms", "millisecond": "ms", "sec": "s", "secs": 
 _UNIT_RE = "|".join(sorted(map(re.escape, UNITS), key=len, reverse=True))
 _NUMBER = re.compile(r"(?<![\w.$/<=&?])(\d+(?:\.\d+)?)(?:\s?(" + _UNIT_RE + r")(?![\w]))?(?![\w.]*\w)", re.IGNORECASE)
 _ANY_NUMBER = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s?(" + _UNIT_RE + r")(?![\w]))?(?![\w.]*\w)", re.IGNORECASE)
-_NEGATION = re.compile(r"\b(?:no|not|never|none|nor|without|cannot|can't|must not|mustn't|shall not|don't|does not"
-                       r"|doesn't|do not|isn't|is not|aren't|are not|refuses?|forbidden|prohibited)\b", re.IGNORECASE)
+_NEGATION = re.compile(r"(?<![\w-])(?:no|not|never|none|nor|neither|nothing|nobody|without|cannot|[a-z]+n['’]t|refuses?|forbidden"
+                       r"|prohibited)(?![\w-])", re.IGNORECASE)
 _CONDITION = re.compile(r"\b(?:if|when|whenever|unless|except|otherwise|by default|default)\b", re.IGNORECASE)
+_NOT_A_NEGATION = re.compile(r"\b(?:not only|whether or not|if not|(?:do not|don['’]t|never) forget|(?:say|state|explain|tell \w+)s? "
+                             r"that\b.*)", re.IGNORECASE)
+_QUOTE = re.compile(r"`[^`]*`|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^']{1,200}'(?!\w)")
+# a refusal: what a ban on an input looks like in a Then ("the response is HTTP 400", "the form is rejected")
+_REFUSED = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|block(?:s|ed)?|forbidden|prohibited|4\d\d|(?:an|the) error"
+                      r"|error (?:message|text)|invalid|fails?)\b", re.IGNORECASE)
+_REFUSING = re.compile(r"\b(?:refus\w*|reject\w*|den(?:y|ies|ied)|block(?:s|ed)?|forbidden|prohibited)\b", re.IGNORECASE)
+_BAN = re.compile(r"\b(?:cannot|can['’]t|can not|may not|not (?:be )?(?:allowed|permitted|able|possible)|(?:not|never|no|"
+                              r"\w+n['’]t)(?: \w+)? (?:accept|"
+                  r"allow|permit|let)\w*|not (?:be )?(?:empty|blank|null|negative|zero))\b(?!\s+(?:to\s+)?(?:be\s+)?(?:requir|need|ask|"
+                              r"demand|reject|refus|block|den|fail))",
+                  re.IGNORECASE)
+# a rule about the product's data, whose breach is refused ("bookings must not overlap", "a name must not repeat"): the subject
+# is no part of the product itself ("the service must not store passwords" is about what it does)
+_RULE = re.compile(r"^\W*(?P<subject>(?:[\w'’-]+\s+){1,9}?)(?:must|shall|should|may)\s+(?:not|never)\s+(?:overlap|exceed|repeat|collide|conflict|"
+                   r"clash|intersect|cross|duplicate|contain|include|have|end|start|begin|lie|fall|differ|see|read|edit|change|delete|open|book|vote|join|"
+                   r"be\s+(?:empty|blank|null|negative|zero|in the (?:past|future)|the same|equal|identical|duplicated?|before|after|older|newer|"
+                   r"longer|shorter|larger|smaller|higher|lower|more|less|earlier|later))\b", re.IGNORECASE)
+_ITSELF = re.compile(r"\b(?:services?|systems?|apps?|applications?|servers?|apis?|pages?|programs?|products?|it|site|website|tool|responses?|answers?|"
+                     r"requests?|ui|interface|process|log|logs|code|front\s*end|back\s*end|we)\b", re.IGNORECASE)
+# markers of a subordinate clause: the CR-0021 conditions, and time clauses, which only matter to the polarity
+_WHEN = re.compile(r"\b(?:if|when|whenever|unless|except|otherwise|in case|as (?:long|soon) as|after|before|until|while|where|because"
+                   r"|(?<!only )(?<!at )once(?! (?:a|an|per|every|only)\b))\b", re.IGNORECASE)
+_LEAD_IN = re.compile(r"^\W*(?:(?:and|but|or|so|also|then|for|only|even)\b\W*)*$", re.IGNORECASE)
+_AUX = (r"(?:is|are|was|were|has|have|had|does|do|did|must|shall|should|will|would|can|could|cannot|may|might|gets?|returns?|"
+        r"answers?|responds?|receives?|shows?|sees?|displays?|fails?|gives?|leads?|results?|goes|stays?|remains?|\w+n['’]t)")
+_FINITE = re.compile(r"\b" + _AUX + r"\b", re.IGNORECASE)
+_DO = (r"(?:return|respond|reply|answer|show|display|print|send|reject|refuse|deny|use|create|delete|remove|add|store|save|write|"
+       r"log|keep|redirect|hide|open|close|start|stop|give|list|notify|ask|exit|fail|do|don['’]t|never)")
+_THEN = re.compile(r"(?:[:;]|\s[-–—]+\s|\bthen\b)|(?<=\w)\s+(?=" + _DO + r"\b(?!\s+(?:is|are|was|were|has)\b))"
+                   r"|(?<=\w)\s+(?=(?:the (?:service|system|app|application|server|api|page|program|response|request)|it|we|you|they)"
+                   r"\s+" + _AUX + r"\b)", re.IGNORECASE)
+# a negated modifier of the subject or of a refused object: "a note that does not exist", "a request without a token"
+_MODIFIER = re.compile(r"\b(?:(?:that|which|who|whose)\s+(?:\w+\s+)?(?:(?:is|are|was|were|do|does|did|has|have|had|can|could|will"
+                       r"|would|should|may|must)\s+(?:not|never|no)|cannot|never|\w+n['’]t|contains? no|carr(?:y|ies) no)|without|"
+                       r"with (?:no|neither)|having no|(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!do )(?<!does )(?<!did )"
+                       r"(?<!must )(?<!may )(?<!can )(?<!should )(?<!shall )(?<!will )(?<!has )(?<!have )(?<!and )(?<!but )(?<!, )"
+                       r"not (?=\w+(?:ed|in|ing|able|own|sent|set)\b))\b", re.IGNORECASE)
+_IMPERATIVE = re.compile(r"^\W*(?:" + _DO + r"|build|make|provide|support|let|allow|include|put|render|export|play|track|"
+                         r"record|calculate|convert)\b", re.IGNORECASE)
+# limits: a comparator before the number ("shorter than 12", "at most 10") or after it ("12 or more")
+_CMP = r"(?:more|greater|larger|longer|higher|bigger|later|older|heavier|slower)"
+_CMP_LOW = r"(?:less|fewer|smaller|shorter|lower|earlier|younger|lighter|faster)"
+_NOT_OVER = re.compile(r"\b(?:no|not|never)\s+(?:be\s+|(?:any)\s+)?" + _CMP + r"\s+than\b|\b(?:(?:must|may|shall|should|can|will|do|"
+                       r"does)\s+(?:not|never)|cannot|never|\w+n['’]t)\s+(?:ever\s+)?(?:exceeds?|go over|be over|be above)\b",
+                       re.IGNORECASE)
+_NOT_UNDER = re.compile(r"\b(?:no|not|never)\s+(?:be\s+|(?:any)\s+)?" + _CMP_LOW + r"\s+than\b|\b(?:(?:must|may|shall|should|can|"
+                        r"will|do|does)\s+(?:not|never)|cannot|never|\w+n['’]t)\s+(?:ever\s+)?(?:be (?:under|below)|(?:fall|go|drop)s? "
+                        r"(?:under|below))\b", re.IGNORECASE)
+_SIDES = (("max", False, re.compile(r"\b(?:at most|up to|within|maximum(?: \w+){0,2}?(?: of| is|:)?|max\.?|no later than)\W*$", re.I)),
+          ("min", False, re.compile(r"\b(?:at least|minimum(?: \w+){0,2}?(?: of| is|:)?|min\.?)\W*$", re.I)),
+          ("above", True, re.compile(r"\b(?:" + _CMP + r"(?: \w+)? than|over|above|beyond|exceed(?:s|ed|ing)?)(?: \w+)?\W*$", re.I)),
+          ("below", True, re.compile(r"\b(?:" + _CMP_LOW + r"(?: \w+)? than|under|below)(?: \w+)?\W*$", re.I)))
+_SIDES_AFTER = (("max", False, re.compile(r"^\W*(?:\w+\s+)?(?:or (?:less|fewer|shorter|smaller|lower|under)|at most|maximum|max)\b", re.I)),
+                ("min", False, re.compile(r"^\W*(?:\w+\s+)?(?:or (?:more|longer|larger|higher|over)|at least|minimum|min)\b", re.I)))
+_INSTEAD = re.compile(r"\W*(?:instead of|rather than)\b", re.IGNORECASE)
+_PERMITS = re.compile(r"\b(?:allow\w*|let|lets|permit\w*|can|may|able|possible|works?)\b", re.IGNORECASE)
+_OTHERWISE = re.compile(r"\botherwise\b", re.IGNORECASE)
+_ONE_MORE = re.compile(r"\b(?:another|further|additional|extra|one more|\d*(?:1st|2nd|3rd|\dth)|(?:second|third|\w+(?:x|v|f|n|r|h|t)th))\b", re.I)
+_LIMIT_WORD = re.compile(r"\b(?:limit|minimum|maximum|min|max|threshold)\b", re.IGNORECASE)
+_DEFAULT = re.compile(r"\b(?:default|unset|not set|not given|not specified|omit(?:s|ted)?|missing|without|no|not|none|only)\b",
+                      re.IGNORECASE)
+_NUMBER_WORDS = {w: str(n) for n, w in enumerate(("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+                                                  "eleven", "twelve"), 2)}
+_NUMBER_WORD = re.compile(r"\b(?:" + "|".join(_NUMBER_WORDS) + r")\b", re.IGNORECASE)
+_PLACEHOLDER = re.compile(r"<[A-Za-z_][\w .-]*>|\{[A-Za-z_]\w*\}|(?<=/):[A-Za-z_]\w*")
+_NOT_A_PATH = re.compile(r"(?:and/or|either/or|he/she|she/he|his/her|him/her|s/he|yes/no|on/off|24/7|n/a|w/o)", re.IGNORECASE)
+# two ordinary words with a slash ("read/write access", "km/h") are words, not a path (SW1-12); a folder's name or a word that
+# says "folder" before it keeps the path
+_WORD_PAIR = re.compile(r"[A-Za-z]+/[A-Za-z]+")
+_FOLDERS = frozenset("src dist build bin lib app apps test tests doc docs static public assets data config configs etc out output outputs logs log "
+                     "tmp var usr opt home www web client server api scripts tools images img css js media uploads exports reports templates "
+                     "packages vendor target release releases node modules resources migrations fixtures examples".split())
+_PATH_BEFORE = re.compile(r"\b(?:folder|directory|dir|file|path|package|module|branch|image|in|into|under|from|at|to|inside|named|called|run|open|see)"
+                          r"\s+(?:the\s+)?$", re.IGNORECASE)
+# names of technologies written like a file ("Node.js"): how the product is built, so a requirement's statement carries one too
+_TECHNOLOGY = re.compile(r"(?:Node|Vue|Next|Nuxt|Express|Three|D3|React|Chart|Angular|Ember|Backbone|Moment|Alpine|P5|Nest|Socket|Paper|Fabric|Knockout|"
+                         r"Meteor|Day|Phaser|Pixi|Babylon|Discord|Underscore|Require|Electron|Tensorflow|TensorFlow|Mathjax|MathJax)\.js")
 _PAREN_ALT = re.compile(r"\s*\((or|unless|except|otherwise|if|when|default)\b([^)]*)\)", re.IGNORECASE)
 _CLAUSE = re.compile(r",?\s+(?:and|but|while|whereas)\s+(?=\S)", re.IGNORECASE)
 _STOP = {"the", "and", "with", "that", "this", "from", "into", "when", "once", "only", "other", "each", "every",
          "must", "shall", "should", "will", "have", "has", "for", "who", "which", "their", "them", "they", "then",
          "than", "also", "over", "under", "any", "all", "its", "are", "was", "were", "been", "being", "gets", "get",
-         "set", "not", "never", "without", "none", "client", "service", "system", "request", "response", "user"}
+         "set", "not", "never", "without", "none", "client", "service", "system", "request", "response", "user", "such",
+         "there", "nothing", "nobody", "neither", "cannot", "does", "app"}
+# verbs that say nothing about what a prohibition is about ("do not SEND sms", "must not USE ai")
+_WEAK = {"send", "sends", "sent", "use", "uses", "used", "show", "shows", "shown", "store", "stores", "stored", "keep", "keeps",
+         "make", "makes", "give", "gives", "display", "displays", "need", "needs", "want", "must", "contain", "contains"}
+_FUNCTION = {"a", "an", "the", "is", "are", "be", "am", "was", "were", "been", "of", "to", "in", "on", "at", "by", "for", "and", "or",
+             "if", "when", "it", "its", "as", "do", "does", "did", "has", "have", "had", "any", "no", "not", "none", "never", "such",
+             "there", "that", "this", "than", "then", "so", "we", "you", "they", "he", "she", "i", "but", "with", "from", "must",
+             "can", "may", "will", "shall", "should", "without", "cannot", "app", "one", "all", "my", "our", "your", "their",
+             "set", "unset", "given", "provided", "present", "specified", "defined", "again", "yet", "just", "nothing", "neither"}
 
 
 def enabled() -> bool:
@@ -116,6 +214,12 @@ def _number(n: str, unit: str | None) -> str:
     return f"{n} {_UNIT_ALIASES.get(u, u)}"
 
 
+def _words_with_slash(pair: str, before: str) -> bool:
+    if re.fullmatch(r"[A-Za-z]{1,4}/(?:s|h|min|sec|day)", pair):                                  # km/h, MB/s
+        return True
+    return bool(_WORD_PAIR.fullmatch(pair)) and not {w.lower() for w in pair.split("/")} & _FOLDERS and not _PATH_BEFORE.search(before)
+
+
 def statement_values(text: str) -> list[str]:
     """The explicit values of a text, in order, without duplicates: code spans, quoted strings, $VARIABLES, relative
     paths (dist/product.tar.gz), file names, URL paths (without the query), HTTP methods and numbers with their unit
@@ -137,7 +241,8 @@ def statement_values(text: str) -> list[str]:
         take("$" + m.group(1))
     rest = _VAR.sub(" ", rest)
     for m in _REL_PATH.finditer(rest):                    # dist/product.tar.gz
-        take(m.group(1).rstrip("."))
+        if not _NOT_A_PATH.fullmatch(m.group(1).rstrip(".")) and not _words_with_slash(m.group(1).rstrip("."), rest[:m.start()]):
+            take(m.group(1).rstrip("."))
     rest = _REL_PATH.sub(" ", rest)
     for m in _FILE.finditer(rest):
         take(m.group(1))
@@ -152,27 +257,177 @@ def statement_values(text: str) -> list[str]:
     return out
 
 
+class _Reading(NamedTuple):
+    main: str                    # the main clause: quoted text, conditions and negated subject modifiers left out
+    conditions: tuple[str, ...]  # the CR-0021 conditions ("if the note does not exist"), as written
+    leading: tuple[tuple[int, int], ...]    # spans of conditions before their main clause
+    trailing: tuple[tuple[int, int], ...]
+    modifiers: tuple[str, ...]   # negated modifiers of the subject ("that does not exist", "without a token")
+
+
+def _mask(text: str) -> str:
+    """`text` with its quoted strings and code spans blanked at the same length: they are data, never the statement's
+    words ('shows "No tasks yet"' negates nothing)."""
+    return _QUOTE.sub(lambda m: "\u00a4" * len(m.group(0)), text)
+
+
+def _condition_end(m: str, start: int, leading: bool) -> int:
+    """Where the subordinate clause that opens at `start` of the masked text ends. A leading one ends at the comma (or
+    "then", or the verb of the main clause) before the main clause; a comma of a list inside it ("the title, body or
+    id is missing", "is empty, too long, or blank") is not that comma. A trailing one ends before ", and ..."."""
+    if not leading:
+        x = re.compile(r",\s+(?=(?:and|but|then|within|otherwise)\b)", re.IGNORECASE).search(m, start)
+        return x.start() if x else len(m)
+    commas = [x.start() for x in re.finditer(r",(?=\s)", m[start:])]
+    commas = [start + c for c in commas]
+    k = 0
+    while k + 1 < len(commas):
+        seg = m[commas[k] + 1:commas[k + 1]]
+        listed = not _FINITE.search(m[start:commas[k]]) and re.search(r"\b(?:or|and)\b.*\b(?:" + _AUX + r"|missing|exists?)\b", seg,
+                                                                      re.IGNORECASE)
+        if listed or re.match(r"\s*or\b", seg, re.IGNORECASE):
+            k += 1
+        elif any(re.match(r"\s*or\b", m[c + 1:], re.IGNORECASE) for c in commas[k + 1:-1]):
+            k += 1
+        else:
+            break
+    if commas:
+        return commas[k]
+    x = _THEN.search(m, min(len(m), start + 1 + len(re.match(r"\w+\s*\w*\s*\w*", m[start:]).group(0))))
+    return x.start() if x else len(m)
+
+
+@lru_cache(maxsize=4096)
+def _reading(text: str) -> _Reading:
+    """A statement read as main clause and conditions. When nothing but a condition is found, the whole text is the
+    main clause (the check then falls back to the text as it stands)."""
+    m = _mask(text)
+    conds, lead, trail, out, pos = [], [], [], [], 0
+    while (x := _WHEN.search(m, pos)) is not None:
+        leading = bool(_LEAD_IN.match(m[pos:x.start()]))
+        end = x.end() if x.group(0).lower() == "otherwise" else _condition_end(m, x.start(), leading)
+        out.append(m[pos:x.start()])
+        if _CONDITION.match(x.group(0)):
+            conds.append(text[x.start():end])
+        (lead if leading else trail).append((x.start(), end))
+        pos = max(end, x.end())
+    main = " ".join([*out, m[pos:]])
+    if not re.search(r"\w", main):
+        main = "" if conds else m
+    mods = []
+    while (x := _MODIFIER.search(main)) is not None:
+        before, own = main[:x.start()], re.compile(r"\s*\w+").match(main, x.end())
+        subject = before.strip() and not _FINITE.search(before) and not _IMPERATIVE.match(before)
+        then = _FINITE.search(main, own.end() if own else x.end())
+        comma = re.compile(r",\s").search(main, x.end())
+        if not before.strip(" ,"):                         # "Without a token, the service answers 401"
+            cut = comma.start() if comma else then.start() if then else None
+        elif subject and then:                             # "A note that does not exist gets HTTP 404"
+            cut = then.start()
+        elif re.search(r"\b(?:for|from|of|to)\s+(?:[\w-]+\s+){1,4}$", before) and x.group(0).lower() != "without" \
+                or _REFUSING.search(before) and not _NEGATION.search(_REFUSING.sub("", before)):
+            cut = comma.start() if comma else len(main)    # "404 for a note that does not exist", "reject names that ..."
+        elif x.group(0).lower() == "without" and _PERMITS.search(before) and not _NEGATION.search(before):
+            cut = comma.start() if comma else len(main)    # "allow guests to order without an account"
+        else:
+            break
+        if cut is None:
+            break
+        mods.append(main[x.start():cut])
+        main = main[:x.start()] + " " + main[cut:]
+    return _Reading(main, tuple(conds), tuple(lead), tuple(trail), tuple(mods))
+
+
+def _plain_limits(text: str) -> str:
+    """"no more than" and "must not exceed" say "at most"; "not less than" says "at least": a limit, not a negation."""
+    return _NOT_UNDER.sub("at least", _NOT_OVER.sub("at most", text))
+
+
 def _negative(text: str) -> bool:
-    return bool(_NEGATION.search(str(text)))
+    """Whether the statement's main clause is negated."""
+    return bool(_INSTEAD.match(str(text))) or bool(_NEGATION.search(_NOT_A_NEGATION.sub(" ", _plain_limits(_reading(str(text)).main))))
+
+
+def _clauses(text: str) -> list[tuple[str, bool]]:
+    """The coordinated clauses of a Then with each one's polarity."""
+    t = str(text)
+    m, out, pos = _mask(t), [], 0
+    for x in [*re.finditer(r",?\s+(?:and|but|while|whereas)\s+|[,;]\s+|\s+(?=(?:instead of|rather than)\b)", m), None]:
+        piece = t[pos:x.start() if x else len(t)]
+        if piece.strip():
+            out.append((piece, _negative(piece)))
+        pos = x.end() if x else pos
+    return out
+
+
+def _stem(w: str) -> str:
+    for end, by in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""), ("e", "")):
+        if w.endswith(end) and len(w) - len(end) + len(by) >= 3:
+            return w[:len(w) - len(end)] + by
+    return w
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W\d_][^\W\d_\-]*", _CODE.sub(" ", str(text)))
 
 
 def _content_words(text: str) -> set[str]:
-    words = re.findall(r"[A-Za-z][A-Za-z\-]{3,}", _CODE.sub(" ", str(text)))
-    return {w.lower() for w in words if w.lower() not in _STOP}
+    """The stems of the words that carry content: four letters or more, or an acronym (AI, SMS); the short words when
+    there is no other ("No ads.")."""
+    words = _words(text)
+    out = {w.lower() for w in words if len(w) >= 4 and w.lower() not in _STOP}
+    out |= {w.lower() for w in words if 2 <= len(w) <= 3 and w.isupper() and w.lower() not in _FUNCTION and w != "HTTP"}
+    out = out or {w.lower() for w in words if len(w) >= 2 and w.lower() not in _FUNCTION | _STOP}
+    return {_stem(w) for w in out}
+
+
+def _all_words(text: str) -> set[str]:
+    """The stems a carrier offers for a match: every word that is not a function word, short ones included."""
+    return {_stem(w.lower()) for w in _words(text) if len(w) >= 2 and w.lower() not in _FUNCTION}
+
+
+def _subject_words(text: str) -> set[str]:
+    """What a prohibition is about: its content words without the weak verbs ("do not send SMS" is about SMS)."""
+    words = _content_words(text)
+    return words - {_stem(w) for w in _WEAK} or words
 
 
 def _split_clauses(text: str) -> list[str]:
-    """Coordinated clauses that each carry a value; negated list items ("no X, no Y, no Z")."""
-    items = [x.strip() for x in re.split(r",\s*(?=(?:and\s+)?(?:no|not|never|without)\b)", text, flags=re.IGNORECASE)]
-    if len(items) > 1 and all(_negative(x) for x in items):
-        return [re.sub(r"^and\s+", "", x, flags=re.IGNORECASE).rstrip(".") for x in items if x]
-    merged: list[str] = []
-    for s in _CLAUSE.split(text):
-        if merged and (not statement_values(s) or not statement_values(merged[-1])):
-            merged[-1] = f"{merged[-1]} and {s}"
+    """Coordinated clauses that each carry a value; a negated clause beside a value ("200 and never ..."); negated list items
+    ("no X, no Y and no Z"); a second result with its own condition ("..., or HTTP 404 when ..."). A condition before
+    its main clause is never split."""
+    masked = _mask(text)
+    r = _reading(text)
+    kept = lambda i: any(a <= i <= b for a, b in r.leading)                                              # noqa: E731
+    inside = lambda i: kept(i) or any(a <= i < b for a, b in r.trailing)                                 # noqa: E731
+    cuts: list[tuple[int, int, str]] = []
+    neg = r"(?:no|not|never|without|nor)\b(?! (?:only|" + _CMP + r" than|" + _CMP_LOW + r" than))"
+    for x in re.finditer(r",\s*(?:and\s+|but\s+|or\s+)?(?=" + neg + r")|\s+(?:and|but|nor)\s+(?=(?:no|never|not|without|does not|do not|"
+                         r"must not|is not|are not|cannot|\w+n['’]t)\b(?! only))", masked, re.IGNORECASE):
+        left = text[cuts[-1][1] if cuts else 0:x.start()]       # "X, not Y" with no value in X stays one negative part
+        if not inside(x.start()) and len(left.split()) >= (1 if cuts else 2) and (_negative(left) or statement_values(left)):
+            cuts.append((x.start(), x.end(), "polarity"))
+    for x in re.finditer(r",?\s+(?=(?:instead of|rather than)\b)", masked, re.IGNORECASE):
+        if not inside(x.start()) and statement_values(re.split(r"\b(?:if|when)\b", text[x.end():])[0]):
+            cuts.append((x.start(), x.end(), "polarity"))
+    for x in re.finditer(r",?\s+or\s+(?=[^,;]*\b(?:if|when|unless)\b)", masked, re.IGNORECASE):
+        w = re.compile(r"\b(?:if|when|unless)\b", re.IGNORECASE).search(masked, x.end())
+        if not inside(x.start()) and statement_values(text[:x.start()]) and statement_values(text[x.end():w.start()]):
+            cuts.append((x.start(), x.end(), "result"))
+    for x in _CLAUSE.finditer(masked):
+        if not kept(x.start()) and not any(a <= x.start() <= b or a <= x.end() <= b for a, b, _k in cuts):
+            cuts.append((x.start(), x.end(), "value"))
+    out: list[str] = []
+    pos, joined = 0, ""
+    for a, b, kind in [*sorted(cuts), (len(text), len(text), "end")]:
+        piece = text[pos:a]
+        if joined and (not statement_values(piece) or not statement_values(out[-1])):
+            out[-1] = f"{out[-1]}{joined}{piece}"
         else:
-            merged.append(s)
-    return merged
+            out.append(piece)
+        joined = "" if kind != "value" else " and " if " and " in text[a:b].lower() else text[a:b]
+        pos = b
+    return [p.strip().rstrip(".") if len(out) > 1 else p for p in out if p.strip()]
 
 
 def request_parts(text: str) -> list[dict[str, Any]]:
@@ -186,7 +441,8 @@ def request_parts(text: str) -> list[dict[str, Any]]:
             c = _norm(c).rstrip(".")
             m = re.search(r"\b(unless|except|otherwise|by default)\b", c, re.IGNORECASE)
             if m and m.start() > 0 and statement_values(c[:m.start()]):
-                clauses += [(c[:m.start()].rstrip(", "), False), (c[m.start():], True)]
+                before = c[:m.start()].rstrip(", ")
+                clauses += [(before, bool(_CONDITION.search(before))), (c[m.start():], True)]
             else:
                 clauses.append((c, bool(_CONDITION.search(c))))
         n = 0
@@ -205,16 +461,37 @@ def _variants(value: str) -> list[str]:
     return [value, value[1:]] if value.startswith("$") else [value]
 
 
+def placeholder_pattern(value: str) -> re.Pattern[str]:
+    """A value with <x>, {x} or :x placeholders as a pattern: its fixed parts, and one non-empty segment for each."""
+    out, pos = "", 0
+    for m in _PLACEHOLDER.finditer(value):
+        out += re.escape(value[pos:m.start()]) + r"(?:<[^<>\n]+>|[^\s/?#&\"'`]+)"
+        pos = m.end()
+    out += re.escape(value[pos:])
+    return re.compile((r"(?<![\w/])" if value[:1] in "/" or value[:1].isalnum() else "") + out + r"(?![\w/])", re.IGNORECASE)
+
+
+def _digits(text: str) -> str:
+    """`text` with the number words two to twelve as digits ("five minutes" states 5 min)."""
+    return _NUMBER_WORD.sub(lambda m: _NUMBER_WORDS[m.group(0).lower()], text)
+
+
+def _number_spans(text: str, value: str) -> list[tuple[int, int]]:
+    """Where `text` states the number `value` with its unit (positions in `_digits(text)`)."""
+    num, _, unit = value.partition(" ")
+    return [m.span() for m in _ANY_NUMBER.finditer(_digits(text))
+            if m.group(1) == num and (not unit or _number(num, m.group(2)).partition(" ")[2] == unit)]
+
+
 def _carries(text: str, value: str) -> bool:
     """Whole-token match; case-insensitive except for a $VARIABLE, whose name is matched exactly (environment
     variable names are case-sensitive, and the word "port" is not the variable PORT). A number with a unit is
-    matched with any spelling of that unit ("5 s" = "5 seconds")."""
+    matched with any spelling of that unit ("5 s" = "5 seconds"); a value with a placeholder ("/notes/<id>") by its
+    fixed parts with any one segment in the placeholder's place ("/notes/7", "/notes/{id}")."""
     if re.match(r"^\d", value):
-        num, _, unit = value.partition(" ")
-        for m in _ANY_NUMBER.finditer(str(text)):
-            if m.group(1) == num and (not unit or _number(num, m.group(2)).partition(" ")[2] == unit):
-                return True
-        return False
+        return bool(_number_spans(str(text), value))
+    if _PLACEHOLDER.search(value) and re.search(r"\w", _PLACEHOLDER.sub("", value)):
+        return bool(placeholder_pattern(value).search(str(text)))
     exact = value.startswith("$")
     low = str(text) if exact else str(text).casefold()
     for v in _variants(value):
@@ -245,43 +522,234 @@ def _same_kind_other(text: str, value: str) -> str | None:
     return None
 
 
+def _limit_side(text: str, span: tuple[int, int]) -> tuple[str, bool] | None:
+    """The comparator at a number: ("max" | "min" | "above" | "below", strict), or None ("exactly 2", "12 characters")."""
+    t = _plain_limits(_digits(text)[:span[0]])
+    for side, strict, rx in _SIDES:
+        if rx.search(t):
+            return side, strict
+    for side, strict, rx in _SIDES_AFTER:
+        if rx.search(_digits(text)[span[1]:]):
+            return side, strict
+    return None
+
+
+def _limits(text: str) -> dict[str, str]:
+    """value -> "max" | "min": the numbers a statement sets as a limit, with the side it allows. "At most 10" allows a
+    maximum; so does a negated or refused "more than 10" ("never shows more than", "refuses files over")."""
+    out: dict[str, str] = {}
+    main = _reading(text).main
+    neg = _negative(text) or bool(_REFUSING.search(main))
+    for v in statement_values(text):
+        if not re.match(r"^\d", v):
+            continue
+        for sp in _number_spans(main, v):
+            side = _limit_side(main, sp)
+            if side and not side[1]:
+                out[v] = side[0]
+            elif side and neg:
+                out[v] = {"above": "max", "below": "min"}[side[0]]
+    return out
+
+
+_OPPOSITE = {"max": "min", "min": "max", "above": "below", "below": "above"}
+_ALLOWS = {"max": "max", "below": "max", "min": "min", "above": "min"}       # a positive clause; a negated one: the other
+
+
+def _limit_carried(c: Mapping[str, Any], value: str, allowed: str) -> bool | None:
+    """Whether a carrier states the limit `value` with the side the request allows ("max": up to it, "min": from it):
+    True, False (it states the opposite) or None (it has the number, but not on which side of it what is allowed)."""
+    if c["kind"] != "criterion":
+        sides = [_limit_side(c["then"], sp) for sp in _number_spans(c["then"], value)]
+        if c["kind"] == "target":
+            return False if any(x and _ALLOWS[x[0]] != allowed for x in sides) else True
+        banned = [x[0] for x in sides if x and x[1]]        # a prohibition bans the forbidden side
+        return False if banned and all(_ALLOWS[x] == allowed for x in banned) else True
+    seen: list[bool | None] = []
+    for clause, neg in c["clauses"]:
+        for sp in _number_spans(clause, value):
+            side = _limit_side(clause, sp)
+            turned = neg != bool(_REFUSING.search(clause))
+            if side is None:
+                seen.append(None if turned else True)      # the boundary itself is what is observed
+            else:
+                seen.append((_ALLOWS[side[0]] == allowed) != (turned and side[1]))
+    refused = bool(_REFUSED.search(_mask(c["then"]))) or c["negative"]
+    for sp in _number_spans(c["gw"], value) if not seen else ():
+        side = _limit_side(c["gw"], sp)
+        if side is not None and side[1]:                   # "a password shorter than 12": it must be refused
+            seen.append(_ALLOWS[side[0]] != allowed if refused else None if _ALLOWS[side[0]] != allowed else True)
+        elif side is not None or _LIMIT_WORD.search(c["gw"]):
+            seen.append(True)
+        elif not refused:
+            seen.append(True)                              # the boundary case is accepted
+        else:                                              # refused: at the boundary itself, or at a value beyond it?
+            num, _, unit = value.partition(" ")
+            others = [float(m.group(1)) for m in _ANY_NUMBER.finditer(_digits(c["gw"])) if m.group(1) != num
+                      and (not unit or not m.group(2) or _number("1", m.group(2)) == _number("1", unit))]
+            beyond = any(o > float(num) if allowed == "max" else o < float(num) for o in others)
+            seen.append(beyond or allowed == "max" and bool(_ONE_MORE.search(c["gw"])))
+    return True if True in seen else False if False in seen else None
+
+
 def _condition_check(part: Mapping[str, Any]):
-    """For a conditional part: does a criterion put the condition in its Given/When? The condition is the text from
-    the marker on ("if the note is missing", "or $PORT when set"): its values must be in the Given/When; with no value
-    there, one of its content words must be; with neither ("when set"), the part's own values (the subject of the
-    condition, $PORT) must be."""
+    """For a conditional part: (does a criterion put the condition in its Given/When?, what the finding asks for). The
+    condition is the clause the marker opens ("if the note is missing", "or $PORT when set"), not the result beside it:
+    its values must be in the Given/When; with no value there, one of its content words must be; with neither ("when
+    set"), the part's own values (the subject of the condition, $PORT) must be. A default ("by default", "if none is
+    given") is met by a Given/When that says nothing was set, or has the values. An "otherwise" has no text of its own
+    to look for: it is left to the reviewers (`undecided`)."""
     text = str(part["text"])
-    m = _CONDITION.search(text)
-    cond = text[m.start():] if m else text
-    vals = statement_values(cond)
-    words = _content_words(re.sub(r"^\W*\w+", "", cond))       # the marker word itself is not content
+    conds = [c for c in _reading(text).conditions if not re.match(r"\W*otherwise\b", c, re.IGNORECASE)]
+    bare = not conds and not re.search(r"\bdefault\b", _mask(text), re.IGNORECASE)
+    if bare and _OTHERWISE.search(_mask(text)):
+        return (lambda c: True), ""
+    cond = " ".join(conds) if conds else "" if not bare else text
+    # a trailing condition runs to the end of the text: a value after a comma in it may be the result's ("... if the
+    # user is new, within 5 minutes"), so only its first clause must have its values in the Given/When
+    vals = [v for c in conds or [cond] for v in statement_values(re.split(r",\s", c)[0])]
+    marker = re.compile(r"^\W*\w+")
+    words = {w for c in conds or [cond] for w in _content_words(marker.sub("", c))}        # not the marker word itself
+    words -= {_stem(w) for w in _FUNCTION}
+    words = words or {_stem(w.lower()) for c in conds for w in _words(marker.sub("", c)) if w.lower() not in _FUNCTION}
     if vals:
-        return lambda c: all(_carries(c["gw"], v) for v in vals)
+        return (lambda c: all(_carries(c["gw"], v) for v in vals)), f"it must state {', '.join(vals)}"
     if words:
-        return lambda c: bool(words & _content_words(c["gw"]))
-    return lambda c: all(_carries(c["gw"], v) for v in part["values"])
+        return (lambda c: bool(words & _all_words(c["gw"]))), \
+            f"it must use the request's words for it (one of: {', '.join(sorted(words))})"
+    default = not conds or _NEGATION.search(cond)
+    return (lambda c: all(_carries(c["gw"], v) for v in part["values"]) or bool(default and _DEFAULT.search(c["gw"]))), \
+        "it must state the value there" + (", or that nothing was set" if default else "")
+
+
+def _modifier_check(part: Mapping[str, Any]):
+    """For a negated modifier of the subject ("a request without a token"): is it in the Given/When (one of its words)?"""
+    want = [words for m in _reading(str(part["text"])).modifiers if (words := _content_words(re.sub(r"^\W*\w+", "", m)))]
+    if not want:
+        return (lambda c: True), ""
+    return (lambda c: all(w & _all_words(c["gw"]) for w in want)), \
+        "it must use the request's words for it (" + "; ".join(f"one of: {', '.join(sorted(w))}" for w in want) + ")"
+
+
+def _negates(part: Mapping[str, Any], c: Mapping[str, Any]) -> bool:
+    """Whether a carrier can carry a negative part: it is negated itself, or the part bans or refuses an input and the
+    criterion's Then refuses it ("users cannot delete ..." -> HTTP 403). A ban on a demand ("must not require auth")
+    is not carried by a refusal: the refusal is the reversal."""
+    main = _reading(str(part["text"])).main
+    rule = _RULE.match(_mask(str(part["text"])))
+    ban = _BAN.search(main) or _REFUSING.search(main) or rule and not _ITSELF.search(rule["subject"])
+    if c["negative"] or ban and _REFUSED.search(_mask(c["then"])):
+        return True
+    # "has no error": its field is null, empty or 0, or the answer is a success (SW1-12)
+    gone = {_stem(w) for m in _NONE_OF.finditer(_mask(main)) for w in _words(m["what"]) if w.lower() not in _FUNCTION}
+    then = _mask(c["then"])
+    if any(_stem(m["what"].lower()) in gone for m in _IS_ABSENT.finditer(then)):
+        return True
+    left = _IS_ABSENT.sub(" ", then)
+    return bool(gone) and gone <= _FAILURES and bool(_SUCCESS.search(then)) and not _REFUSED.search(left) and not gone & _all_words(left)
+
+
+_NONE_OF = re.compile(r"(?<![\w-])(?:no|without(?: an?| any)?|not (?:have|contain|show|return)(?: an?| any)?)\s+(?P<what>[\w-]+)(?![\w-])", re.IGNORECASE)
+_IS_ABSENT = re.compile(r"(?<![\w-])(?P<what>[A-Za-z][\w-]*)[`\"']?\s*(?:is|are|=|:)\s*(?:null|none|empty|absent|missing|false|zero|0|an? empty \w+|\[\]|\{\})"
+                        r"(?![\w.])", re.IGNORECASE)
+_FAILURES = {_stem(w) for w in ("error", "errors", "failure", "failures", "exception", "exceptions", "crash", "warning", "warnings", "problem")}
+_SUCCESS = re.compile(r"\b(?:HTTP|status(?: code)?(?: is)?|answers?|returns?)\s+2\d\d\b|\bstatus (?:is|=) [`\"']?ok\b", re.IGNORECASE)
+
+
+# the value of a rule shown by its result (SW1-12)
+_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d))?)?(?![\w-])")
+_CLOCK = re.compile(r"(?<![\w:.-])([01]?\d|2[0-3]):([0-5]\d)(?![\w:])")
+_CALENDAR_UNIT = re.compile(r"^\s*(weeks?|months?|years?|days?|nights?)\b", re.IGNORECASE)
+
+
+def _shown_by_dates(c: Mapping[str, Any], value: str, text: str) -> bool:
+    """A criterion that states two dates or times exactly the period apart carries it: "expires after 30 days" with a booking of
+    2026-01-01 and expires_on 2026-01-31. Another end date does not."""
+    from datetime import datetime, timedelta
+    num, _, unit = value.partition(" ")
+    if c["kind"] != "criterion" or not num.isdigit():
+        return False
+    n = int(num)
+    if not unit:
+        spans = _number_spans(text, value)
+        m = _CALENDAR_UNIT.match(_digits(text)[spans[0][1]:]) if spans else None
+        unit = m[1].lower().rstrip("s") if m else ""
+    step = {"days": 86400, "night": 86400, "week": 604800, "h": 3600, "min": 60, "s": 1}.get(unit)
+    if step is None and unit not in ("month", "year") or not n:
+        return False
+    ends: dict[str, list[datetime]] = {"gw": [], "then": []}
+    for where, found in ends.items():
+        for m in _DATE.finditer(c[where]):
+            try:
+                found.append(datetime(*(int(x or 0) for x in m.groups())))
+            except ValueError:
+                continue
+        if unit in ("h", "min"):
+            found += [datetime(2000, 1, 1, int(m[1]), int(m[2])) for m in _CLOCK.finditer(_DATE.sub(" ", c[where]))]
+
+    def later(a: datetime) -> datetime | None:
+        if step is not None:
+            return a + timedelta(seconds=step * n)
+        months = a.month - 1 + n * (12 if unit == "year" else 1)
+        try:
+            return a.replace(year=a.year + months // 12, month=months % 12 + 1)
+        except ValueError:
+            return None
+    return any(later(a) == b or later(b) == a for a in ends["gw"] + ends["then"] for b in ends["then"])
+
+
+def _beside_the_limit(c: Mapping[str, Any], value: str, text: str, limits: Mapping[str, str]) -> bool:
+    """A rule that REFUSES what lies beyond a limit ("a title longer than 80 characters is refused") is shown by the first
+    value beyond it (81) and a refusal. A rule that allows up to a limit is not: 80 itself must then be accepted."""
+    num, _, unit = value.partition(" ")
+    if c["kind"] != "criterion" or value not in limits or not num.isdigit() or not _REFUSING.search(_reading(text).main):
+        return False
+    beyond = str(int(num) + (1 if limits[value] == "max" else -1))
+    return bool(_REFUSED.search(_mask(c["then"]))) and bool(_number_spans(c["gw"], f"{beyond} {unit}".strip()))
+
+
+def _polarity_right(part: Mapping[str, Any], c: Mapping[str, Any], value: str, limits: Mapping[str, str]) -> bool:
+    """Whether a carrier that has `value` has it with the part's polarity. A limit is judged by its side; where the carrier
+    does not show the side, a limit stated with a negation ("must not exceed 5 MB") needs a negated or refusing carrier."""
+    negated = part["negative"] or value in limits and bool(_NEGATION.search(_reading(str(part["text"])).main))
+    if value in limits:
+        got = _limit_carried(c, value, limits[value])
+        if got is not None and (got or negated or c["kind"] != "criterion" or any(
+                _number_spans(t, value) for t, _n in c["clauses"])):
+            return got
+    if c["kind"] == "target":
+        return True
+    if negated:
+        return _negates(part, c) or any(_carries(c["text"], v) and _limit_carried(c, v, side) for v, side in limits.items())
+    if _REFUSING.search(_reading(str(part["text"])).main):                      # "rejects names over 50 characters"
+        return True
+    if c["kind"] == "prohibition":
+        return False
+    here = [n for t, n in c["clauses"] if _carries(t, value)]
+    return not all(here) if here else not (c["clauses"] and c["clauses"][0][1])
 
 
 def _carriers(req: Mapping[str, Any]) -> list[dict[str, Any]]:
     """What can carry a facet in one requirement: each criterion (given/when kept apart from then), each prohibition
     (negative) and an NFR target."""
     out = []
+    says = str(req.get("statement") or "")
     for c in req.get("acceptance_criteria") or []:
         if isinstance(c, Mapping):
             gw = f"{c.get('given', '')} {c.get('when', '')}"
             then = str(c.get("then", ""))
-            out.append({"ref": str(c.get("id") or req.get("id")), "kind": "criterion", "gw": gw, "then": then,
-                        "text": f"{gw} {then}", "negative": _negative(then),
+            out.append({"statement": says, "ref": str(c.get("id") or req.get("id")), "kind": "criterion", "gw": gw, "then": then,
+                        "text": f"{gw} {then}", "clauses": _clauses(then), "negative": any(n for _t, n in _clauses(then)),
                         "key": (_norm(gw).lower(), _norm(then).lower())})
     for p in req.get("prohibitions") or []:
         rule = p.get("rule", "") if isinstance(p, Mapping) else str(p)
         ref = p.get("id") if isinstance(p, Mapping) else None
-        out.append({"ref": str(ref or req.get("id")), "kind": "prohibition", "gw": "", "then": rule, "text": rule,
-                    "negative": True, "key": None})
+        out.append({"statement": says, "ref": str(ref or req.get("id")), "kind": "prohibition", "gw": "", "then": rule, "text": rule,
+                    "clauses": [(rule, True)], "negative": True, "key": None})
     if req.get("target"):
         t = str(req.get("target"))
-        out.append({"ref": f"{req.get('id')}.target", "kind": "target", "gw": "", "then": t, "text": t,
-                    "negative": _negative(t), "key": None})
+        out.append({"statement": says, "ref": f"{req.get('id')}.target", "kind": "target", "gw": "", "then": t, "text": t,
+                    "clauses": [(t, _negative(t))], "negative": _negative(t), "key": None})
     return out
 
 
@@ -380,37 +848,67 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
             find("MISSING", pid, f"{pid} is cited by no requirement{note}: \"{text}\"")
             continue
         n0 = len(findings)
-        cond_ok = _condition_check(p)
+        cond_ok, cond_ask = _condition_check(p) if p["conditional"] else (lambda c: True, "")
+        mods_ok, mods_ask = _modifier_check(p)
+        limits = _limits(text)
         for v in p["values"]:
             holders = [c for c in carriers if _carries(c["text"], v)]
-            right = [c for c in holders if c["negative"] == p["negative"] or c["kind"] == "target"]
-            placed = [c for c in right if not p["conditional"] or c["kind"] != "criterion" or cond_ok(c)]
+            right = [c for c in holders if _polarity_right(p, c, v, limits)]
+            placed = [c for c in right if c["kind"] != "criterion" or cond_ok(c) and mods_ok(c)]
             if placed:
+                continue
+            if _TECHNOLOGY.fullmatch(v) and any(_carries(c["statement"], v) and _negative(c["statement"]) == p["negative"] for c in carriers):
+                continue                                   # no test sees what the product is built with; the requirement says it
+            if not holders and any((_shown_by_dates(c, v, text) or _beside_the_limit(c, v, text, limits)) and cond_ok(c) and mods_ok(c)
+                                   for c in carriers):
                 continue
             other = next((o for c in carriers if (o := _same_kind_other(c["text"], v))), None)
             if holders and not right:
                 find("REVERSED", pid, f"{pid} value {v} is carried only with the opposite polarity "
-                     f"({', '.join(c['ref'] for c in holders)}): \"{text}\"")
+                     f"({', '.join(c['ref'] for c in holders)}): \"{text}\"" + (
+                         f" (it is a limit: state it in the Then as {'at most' if limits[v] == 'max' else 'at least'} {v}, or show "
+                         f"that {v} is accepted and a value beyond it is not)" if v in limits else ""))
             elif right:
                 find("MISSING", pid, f"{pid} value {v} is carried ({', '.join(c['ref'] for c in right)}) but not "
-                     f"under its condition: the condition must be in the Given/When of that criterion: \"{text}\"")
+                     f"under its condition: the condition must be in the Given/When of that criterion"
+                     + "".join(f"; {x}" for x in (cond_ask, mods_ask) if x) + f": \"{text}\"")
             elif other is not None:
-                find("CHANGED_VALUE", pid, f"{pid} value {v} is carried as {other} by a citing requirement: \"{text}\"")
+                find("CHANGED_VALUE", pid, f"{pid} value {v} is carried as {other} by a citing requirement: \"{text}\""
+                     + (f" (a case at {other} does not state the limit: name {v} too)" if v in limits else ""))
             else:
                 find("MISSING", pid, f"{pid} value {v} is in no criterion, prohibition or target of a requirement "
                      f"citing it: \"{text}\"")
         if not p["values"]:
-            words = _content_words(text)
-            same = [c for c in carriers if c["negative"] == p["negative"] and words & _content_words(c["text"])]
-            opposite = [c for c in carriers if c["negative"] != p["negative"] and words & _content_words(c["then"])]
-            if p["negative"] and not same:
-                find("REVERSED" if opposite else "MISSING", pid,
-                     f"{pid} is a prohibition and no citing requirement has a prohibition or negated criterion about "
-                     f"it" + (f" (stated positively by {', '.join(c['ref'] for c in opposite)})" if opposite else "")
-                     + f": \"{text}\"")
-            elif not p["negative"] and opposite and not same:
-                find("REVERSED", pid, f"{pid} is stated positively but its citing requirements negate it "
-                     f"({', '.join(c['ref'] for c in opposite)}): \"{text}\"")
+            words = _subject_words(text) if p["negative"] else _content_words(text)
+            about = [c for c in carriers if words & _all_words(c["text"])]
+            if p["negative"]:
+                same = [c for c in about if _negates(p, c)]
+                object_ = {_stem(w) for m in _NONE_OF.finditer(_mask(_reading(text).main)) for w in _words(m["what"])} & words or words
+                opposite = [c for c in carriers if not _negates(p, c) and object_ & _all_words(c["then"])]
+                if not same:
+                    find("REVERSED" if opposite else "MISSING", pid,
+                         f"{pid} is a prohibition and no citing requirement has a prohibition or negated criterion about "
+                         f"it" + (f" (stated positively by {', '.join(c['ref'] for c in opposite)})" if opposite else "")
+                         + f": \"{text}\"")
+            else:
+                stated = _content_words(_reading(text).main) if re.search(r"\w{2}", _reading(text).main) else words
+                exact = {w.lower() for w in _words(_reading(text).main)}         # a scope exclusion reverses by its own words
+                opposite = [c for c in carriers if c["negative"] and any(
+                    n and (stated & _all_words(t) if c["kind"] == "criterion" else
+                           stated & {_stem(w) for w in exact & {x.lower() for x in _words(t)}}) for t, n in c["clauses"])]
+                same = [c for c in about if not c["negative"] or any(
+                    not n and (c not in opposite or words & _all_words(t)) for t, n in c["clauses"])]
+                refusing = _REFUSING.search(_reading(text).main)
+                if opposite and not same and not refusing:
+                    find("REVERSED", pid, f"{pid} is stated positively but its citing requirements negate it "
+                         f"({', '.join(c['ref'] for c in opposite)}): \"{text}\"")
+                elif (mods_ask or p["conditional"] and _NEGATION.search(_mask(" ".join(_reading(text).conditions)))) and not any(
+                        c["kind"] != "criterion" or c["negative"] or cond_ok(c) and mods_ok(c) for c in about):
+                    find("MISSING", pid, f"{pid} is carried but not under its condition: the condition must be in the Given/When "
+                         f"of a citing criterion" + "".join(f"; {x}" for x in (cond_ask, mods_ask) if x) + f": \"{text}\"")
+        if p["conditional"] and _OTHERWISE.search(_mask(text)):
+            row["undecided"] = ("\"otherwise\" is the opposite of the condition before it: read whether the citing criteria's "
+                                "Given/When say that; the check does not")
         seen: dict[str, tuple[str, str]] = {}
         for c in carriers:
             if c["key"] is None:
@@ -669,8 +1167,13 @@ def parts_text(request_text: str) -> str:
         facets = []
         if p["values"]:
             facets.append("values: " + ", ".join(p["values"]))
+        r = _reading(p["text"])
         if p["conditional"]:
-            facets.append("condition/default: its value goes in the Given/When of the criterion")
+            facets.append("condition/default" + (f" ({'; '.join(r.conditions)})" if r.conditions else "")
+                          + ": it goes in the Given/When of the criterion, its result in the Then")
+        if r.modifiers:
+            facets.append(f"condition ({'; '.join(' '.join(m.split()) for m in r.modifiers)}): it goes in the Given/When of the "
+                          "criterion")
         if p["negative"]:
             facets.append("negative: a prohibition, or a criterion whose Then is negated")
         lines.append(f"  {p['id']} (excerpt_digest {p['digest']}): {p['text']}"

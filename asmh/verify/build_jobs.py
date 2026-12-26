@@ -14,13 +14,15 @@
   ``product_of(project_id)`` ({build_command, service_command, service_port, pythonpath, timeout_s}: the controller's
   trusted runtime configuration, never the candidate's);
 * requirement_versions: the task's requirement refs, plus the current APPROVED version of the requirement of any criterion
-  the plan adds from an expected obligation (run 31); suite: {suite_id, digest} of the project's protected store.
+  the plan adds from an expected obligation (run 31); the plan also names the obligations whose tests may run at all
+  (``obligations``: the expected ones and those already verified on code it contains, never a later task's: VER-02); suite: {suite_id, digest} of the project's protected store.
 
 Returns None (the worker reports WAITING, nothing recorded) while any input is missing: no run result with a commit, no
 repo, no design compilation, no protected store or no product configuration.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
@@ -33,7 +35,7 @@ from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expe
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import VerificationPlan
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, criterion_requirement
-from asmh.verify.test_jobs import _compilation
+from asmh.verify.test_jobs import _compilation, suite_status
 
 SUITE_ID = "protected"
 BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
@@ -57,11 +59,12 @@ def default_run_result(view: Any, task: Mapping, run_id: str) -> Mapping | None:
 
 def claims_of(result: Mapping, criteria) -> tuple[dict, ...]:
     """K1 claims are strings. A claim names the criterion it claims by its id (``req_<ULID>.AC<n>``); a claim that names
-    none of the task's criteria cannot be supported by any result and stays a gap (C13.2 unsupported claims)."""
+    none of the task's criteria cannot be supported by any result and stays a gap (C13.2 unsupported claims). An id ends where
+    its number ends: a claim for ``.AC10`` does not name ``.AC1`` (SW1-14)."""
     out = []
     for c in result.get("claims") or []:
         text = str(c)
-        named = [k for k in criteria if k in text]
+        named = [k for k in criteria if re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text)]
         out.append({"text": text, "criterion": named[0] if len(named) == 1 else None})
     return tuple(out)
 
@@ -145,6 +148,25 @@ def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping, 
     return kept or full
 
 
+def regression_obligations(view: Any, compilation: Mapping, task_id: str, task: Mapping, *, phase: int = RUNTIME_PHASE) -> set[str]:
+    """VER-02: the obligations other tasks already verified on code this run contains: those of the SUCCEEDED build tasks
+    it depends on (directly or transitively: it was leased on their merged work) and, once the task itself SUCCEEDED (its
+    merge tree), of every build task whose merge request is MERGED. Their tests filed under a criterion the run looks at
+    stay in it as regression tests."""
+    pid = task["project_id"]
+    tasks = {t.entity_id: t for t in view.projections("task") if t.data.get("project_id") == pid}
+    up, frontier = set(), set(task.get("depends_on") or ())
+    while frontier:
+        up |= frontier
+        frontier = {x for t in frontier if t in tasks for x in tasks[t].data.get("depends_on") or ()} - up
+    if task_id in tasks and tasks[task_id].state == "SUCCEEDED":
+        up |= {m.data.get("task") for m in view.projections("record:merge_request")
+               if m.data.get("project_id") == pid and m.data.get("status") == "MERGED"}
+    return {e["id"] for t in sorted(x for x in up if x in tasks and x != task_id) if tasks[t].state == "SUCCEEDED"
+            and tasks[t].data.get("kind") in BUILDER_KINDS
+            for e in task_expected(view, compilation, t, thaw(tasks[t].data), phase=phase)}
+
+
 def committed_task_expected(engine: Any, task_id: str) -> list[str] | None:
     """Checkpoint 23 full review Fverify-02: the ids of the obligations a build task must verify, derived from committed
     state (the task record and the project's CURRENT design compilation, task_expected: what build_jobs gives), never
@@ -210,6 +232,68 @@ def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:
     return sorted(out)
 
 
+# ISO/IEC 25010 security and its sub-characteristics (a NON_FUNCTIONAL requirement names one)
+SECURITY_CHARACTERISTICS = ("security", "confidentiality", "integrity", "non-repudiation", "accountability",
+                            "authenticity", "resistance")
+
+
+def _models_in_force(view: Any, project_id: str) -> list[Mapping]:
+    """The newest reviewed threat model and every model submitted after it that nobody has reviewed yet (V-IB-02): an open
+    model adds what it names and never takes away what the reviewed one says. No review yet: every model."""
+    from asmh.verify.threat_model import ThreatModelRegistry
+    log = ThreatModelRegistry.from_view(view, project_id)._log
+    submitted = {r.id: r.seq for r in reversed(log)}                    # a review is a second record of the same id
+    reviewed = [r for r in log if r.reviewed_by is not None]
+    done = {r.id for r in reviewed}
+    newest = max(reviewed, key=lambda r: submitted[r.id], default=None)
+    after = submitted[newest.id] if newest is not None else 0
+    return ([newest.model] if newest is not None else []) + [r.model for r in log if r.id not in done and r.seq > after]
+
+
+def security_trigger(view: Any, project_id: str, criteria: Any, comp: Mapping | None) -> tuple[bool, str]:
+    """LLD C13.4 "security-relevant change" (level 3), read from committed facts: (whether verifying `criteria` is one, why or
+    why not); the plan carries the sentence into the attempt's record. It is when a criterion belongs to a requirement whose
+    ISO/IEC 25010 characteristic is a security one, or when an obligation of the approved design covers a criterion at an
+    interface that a threat model in force puts at a trust boundary or names in an abuse case. The model is made before the
+    design, and nothing makes the design keep its interface names: while an exposed interface of the model is not in the design,
+    an obligation at an interface the model does not know may be the one meant, so it counts (never a silent no). VER-06: the
+    LLD names the trigger and not its test; this definition is proposed as a CR."""
+    wanted = set(criteria or ())
+    for rid in sorted({criterion_requirement(c) for c in wanted}):
+        p = view.projection("requirement", rid)
+        words = str(p.data.get("quality_characteristic") or "").lower().replace("_", "-") if p is not None else ""
+        hit = next((c for c in SECURITY_CHARACTERISTICS if c in words), None)
+        if hit:
+            return True, f"requirement {rid} has quality characteristic {hit}"
+    none = "no criterion belongs to a security requirement"
+    models = _models_in_force(view, project_id)
+    if not models:
+        return False, f"{none}; the project has no threat model, so no interface was looked at"
+    if comp is None:
+        return False, f"{none}; no design in force, so no interface was looked at"
+    exposed, known = set(), set()
+    for tm in models:
+        known |= {i["id"] for i in tm["interfaces"]}
+        exposed |= {a["interface"] for a in tm["abuse_cases"] if a.get("interface")} | {
+            f["interface"] for f in tm["data_flows"] if f.get("interface") and f["crosses"]} | {
+            i["id"] for i in tm["interfaces"] if i["exposure"] == "EXTERNAL"}
+    obligations = [o for o in comp.get("test_obligations") or []]
+    designed = {i["id"] for i in comp.get("interfaces") or [] if i.get("id")} | {
+        i for o in obligations for i in o.get("interfaces") or ()}
+    unmatched = sorted(exposed - designed)
+    for o in obligations:
+        if not wanted & set(o.get("criteria") or ()):
+            continue
+        hit = sorted(exposed & set(o.get("interfaces") or ()))
+        if hit:
+            return True, f"obligation {o['id']} covers interface {hit[0]} of the threat model"
+        unknown = sorted(set(o.get("interfaces") or ()) - known)
+        if unmatched and unknown:
+            return True, (f"obligation {o['id']} covers interface {unknown[0]}, which the threat model does not name, and its "
+                          f"exposed interfaces {unmatched} are not in the design: they may be the same")
+    return False, f"{none}, and none is covered at an exposed interface of the threat model"
+
+
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
                protected_store_of: Callable[[str], Any],
                run_result_of: Callable[[Any, Mapping, str], Mapping | None] = default_run_result,
@@ -228,9 +312,11 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             result = run_result_of(view, d, run_id)
             comp, _why = _compilation(current_design_record(view, d["project_id"]))
             expected = task_expected(view, comp, tid, d, phase=engine.deployed_phase) if comp is not None else None
+            regression = regression_obligations(view, comp, tid, d, phase=engine.deployed_phase) if comp is not None else set()
             approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
                         if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
             open_reviews = awaited_reviews_open(view, d)
+            security = security_trigger(view, d["project_id"], d.get("acceptance_criteria_refs"), comp)
             # CP22-05: every expected obligation still has a route under the CURRENT approved criteria (the same
             # texts P07, submit and the TEST_REVIEW analysis route with)
             if comp is not None and expected:
@@ -258,7 +344,13 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         # CR-0018: a CLI-only criterion has no protected test; the MERGE_CANDIDATE product-validation journey verifies it,
         # so level 2 does not look for one and a claim naming it is left to that journey (never a pass here)
         cli_only = cli_only_criteria(comp.get("interfaces"), phase=engine.deployed_phase)
-        criteria = tuple(c for c in all_criteria if c not in cli_only)
+        # VER-02: a criterion covered only by obligations left to a later task (task_expected) is verified there: like a
+        # CLI-only one, level 2 does not look for a test of it here and a claim naming it is left to that task
+        covered = [(o["id"], set(o.get("criteria") or ())) for o in comp.get("test_obligations") or []]
+        mine = {e["id"] for e in expected or ()}
+        deferred = {c for c in all_criteria if any(c in cs for _o, cs in covered)
+                    and not any(c in cs for o, cs in covered if o in mine)} - set(cli_only)
+        criteria = tuple(c for c in all_criteria if c not in cli_only and c not in deferred)
         # run 29: a protected test is filed under ONE criterion of its obligation; an expected obligation that also covers
         # a criterion of another task (TO-HEALTH: health + port) has its test filed there, so level 2, which selects
         # tests by criterion, must also run the obligation's other (served) criteria or the obligation is never observed
@@ -276,14 +368,16 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         criteria += tuple(extra)
         tier2 = [e["id"] for e in expected or () if e.get("requires_controller_observation")]
         if tier2 and hasattr(store, "obligation_status"):
-            st = store.obligation_status(CONTROLLER, purpose=f"level 2 inputs of task {tid}", obligation_ids=tier2)
+            with engine.store.read() as u:      # E2E-04: and every criterion they serve has a test of its own
+                st = suite_status(ReadView(u), pid, comp, store, tier2, purpose=f"level 2 inputs of task {tid}")
             waiting = sorted(o for o in tier2 if st.get(o) != "READY")
             if waiting:
                 # run 26 item 2: an obligation without a usable protected test is the test side's work (order_missing
                 # orders or reworks it); verifying now would only miss it and end the builder's task
                 raise Unavailable(f"protected tests not ready for obligations {waiting}: "
                                   f"{ {o: st.get(o, 'MISSING') for o in waiting} }")
-        claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only)
+        claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only
+                       and c["criterion"] not in deferred)
         # run 32: the criteria each expected obligation's evidence is signed for (all it covers in the approved design,
         # except CLI-only ones, which only the product-validation journey verifies (CR-0018), and those of requirements
         # with no APPROVED version); level 2 and the claim check judge a criterion by the same rule (cp58)
@@ -299,6 +393,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
             native=native_plan(product, phase),                                      # S2.7.4 (None: a Python product)
+            obligations=tuple(sorted(mine | regression)),
+            security_relevant=security[0], security_reason=security[1],             # level 3 (VER-06)
             project_id=pid,                                                         # level 4 review binding
             obligation_contracts=stated_contracts(comp))                            # S2.7.5 (used from phase 2)
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
@@ -311,4 +407,5 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
     return job
 
 
-__all__ = ["SUITE_ID", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "security_trigger", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria",
+           "regression_obligations", "task_expected", "claims_of", "default_run_result", "verification_versions"]

@@ -97,7 +97,7 @@ class StoreEvidence:
                     continue                         # not gate evidence at all (project, artifact coverage)
                 items.append(ItemEvidence(rec["id"], gate, item, rec["result"]["outcome"],
                                           self.evidence_status(rec, current, revoked), True,
-                                          rec["verifier"]["identity"]))
+                                          rec["verifier"]["identity"], rec["created_at"], rec["test_suite"]["suite_id"]))
                 req = rec["subject"].get("requirement")
                 if req:
                     nodes.append({"type": "REQUIREMENT", "id": req["id"]})

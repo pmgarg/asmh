@@ -5,6 +5,7 @@ TRAINING / VALIDATION / SEALED-1 sets.
   build_eval_registry.py            write evals/registry/{registry.json,sets.json}
   build_eval_registry.py --check    rebuild in memory and fail if the stored registry differs or a task is INVALID
 """
+import argparse
 import json
 import sys
 import tempfile
@@ -115,13 +116,16 @@ def sets_export(reg: dict) -> dict:
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Build (or --check) the evaluation registry")     # P0EV-10: an unknown
+    ap.add_argument("--check", action="store_true", help="change nothing; fail if the stored registry differs")
+    check = ap.parse_args().check                                       # argument is refused, never a rebuild
     cache = Path(tempfile.gettempdir()) / "asmh-eval-repo-cache"
     reg, problems = build(cache)
     text = json.dumps(reg, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
     if problems:
         print("\n".join(problems))
         sys.exit("evaluation corpus has problems")
-    if "--check" in sys.argv:
+    if check:
         stored = (OUT / "registry.json").read_text() if (OUT / "registry.json").exists() else ""
         if stored != text:
             sys.exit("evals/registry/registry.json is out of date")

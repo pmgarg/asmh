@@ -172,6 +172,13 @@ def parse_requirement(text: str) -> tuple[str, str, str | None]:
     return _norm(m.group(1)), spec, (m.group(7) or None)
 
 
+def requirement_extras(text: str) -> tuple[str, ...]:
+    """The normalised extras a requirement asks of its distribution (`uvicorn[standard]>=0.1` -> ("standard",)): that distribution's
+    own requirements under the marker `extra == "standard"` are then needed too (SEC-10)."""
+    parse_requirement(text)                                    # refuses what is not understood
+    return tuple(sorted({_norm(e.strip()) for e in (_REQ.match(text).group(2) or "[]")[1:-1].split(",") if e.strip()}))
+
+
 def default_environment(python_version: str = "3.12", full: str = "3.12.0") -> dict[str, str]:
     return {"python_version": python_version, "python_full_version": full, "sys_platform": "linux",
             "platform_system": "Linux", "os_name": "posix", "platform_machine": "x86_64",

@@ -27,6 +27,10 @@ jobs:
     # Owner 2026-12-14 18:59 UTC (no CI twice): a branch push whose branch has an open PR runs nothing here, because
     # that PR's run tests the same head commit. Job names carry " [push]" on push runs, so a skipped push job can never
     # stand in for a required check (the required checks come from the PR run). If the lookup fails, the push runs.
+    # P0EV-02: only an explicit run=false skips the jobs below. GitHub reports a job skipped by its condition as passed
+    # to a required check, so a gate job that failed or was lost (no output) must let them run, never skip them. They
+    # use !cancelled(), not always(), because always() would also keep a superseded run going; `python` alone is
+    # always(), so a run cancelled at any point ends with a red required check instead of a skipped one.
     runs-on: ubuntu-24.04
     permissions: { contents: read, pull-requests: read }
     outputs: { run: "${{ steps.g.outputs.run }}" }
@@ -47,7 +51,7 @@ jobs:
   baseline-integrity:
     name: ${{ github.event_name == 'push' && 'baseline-integrity [push]' || 'baseline-integrity' }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -74,7 +78,7 @@ jobs:
   python-shard:
     name: ${{ format('python-shard ({0}){1}', matrix.shard, github.event_name == 'push' && ' [push]' || '') }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # The developer and acceptance suite in 20 parallel shards (owner 2026-12-14 18:14 and 2026-12-22 05:42 UTC: CI wall
     # time). The shards split whole test FILES (tools/run_tests.py --shard, balanced on tools/test_timings.json; refresh
     # it with --update-timings when shard times drift) and together run every file exactly once;
@@ -142,7 +146,7 @@ jobs:
     # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
     name: ${{ github.event_name == 'push' && 'python [push]' || 'python' }}
     needs: [gate, python-shard]
-    if: always() && needs.gate.outputs.run == 'true'
+    if: always() && needs.gate.outputs.run != 'false'
     runs-on: ubuntu-24.04
     steps:
       - name: All test shards passed
@@ -151,7 +155,7 @@ jobs:
   eval-corpus:
     name: ${{ github.event_name == 'push' && 'eval-corpus [push]' || 'eval-corpus' }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # S0.3.1/2/3/8: rebuild the evaluation registry with the validity pipeline and compare it with the stored one.
     # Brownfield tasks run third-party code only inside the offline runner image (--network none, no capabilities).
     runs-on: ubuntu-24.04
@@ -173,7 +177,7 @@ jobs:
   formal:
     name: ${{ github.event_name == 'push' && 'formal [push]' || 'formal' }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # S0.5.3 (FR-VR-30): TLC on the independent TLA+ models (every injected fault found), then each fault replayed
     # against the reference kernel's regression cases.
     runs-on: ubuntu-24.04
@@ -193,7 +197,7 @@ jobs:
   ajv-differential:
     name: ${{ github.event_name == 'push' && 'ajv-differential [push]' || 'ajv-differential' }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -204,7 +208,7 @@ jobs:
   contract-validator:
     name: ${{ github.event_name == 'push' && 'contract-validator [push]' || 'contract-validator' }}
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -223,7 +227,7 @@ jobs:
     # Owner 2026-12-14 18:14 UTC (CI wall time): plain branch pushes run the fast validator above; the full validator
     # runs on every PR into main, on main itself, nightly and on manual dispatch.
     needs: gate
-    if: needs.gate.outputs.run == 'true' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:

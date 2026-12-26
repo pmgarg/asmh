@@ -12,6 +12,7 @@ Implementation status is tracked per story in governance/implementation-ledger.j
 from asmh.sched.admission import (MAX_OBJECTIVES, PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems,
                                   kahn_acyclic, split_planning_proposal)
 from asmh.sched.maintenance import MaintenanceJobs
+from asmh.sched.owner_operations import OwnerOperations
 from asmh.sched.leases import EXPIRY_LIMIT, HEARTBEAT, LEASE_TTL, LeaseManager, LeaseView, lease_of
 from asmh.sched.phase2_adaptation import kept_criteria, shown as adaptation_shown  # noqa: F401
 from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle, approved_requirement_refs, fire_project, is_control_plane_task  # noqa: F401
@@ -81,3 +82,13 @@ __all__ += ["latest_verified_baseline", "verification_plane", "control_plane", "
 
 from asmh.sched.owner_channel import only_written_by, owner_channel, owner_channel_problems  # noqa: E402
 __all__ += ["only_written_by", "owner_channel", "owner_channel_problems"]
+
+
+def data_protection_plane(store, directory, now, protected_root=None):
+    """The composition a store's data-protection jobs run on while no trial holds it (SEC-07; asmh.evals.standing_maintenance);
+    `now` is a callable returning the time."""
+    from asmh.sched.composition import Clock, ControlPlane
+    return ControlPlane(store, directory, Clock(now), protected_root=protected_root)
+
+
+__all__ += ["data_protection_plane"]

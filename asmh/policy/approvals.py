@@ -339,8 +339,13 @@ def _sod_parties(data: Mapping[str, Any]) -> frozenset[str] | None:
     if not isinstance(by, Mapping) or not isinstance(by.get("id"), str) or not by["id"] \
             or not isinstance(authors, (list, tuple)) or not all(isinstance(a, str) for a in authors):
         return None
-    parties = {by["id"], *authors}
-    return frozenset(parties | {p.partition(":")[2] for p in parties if p.partition(":")[0] in PRINCIPAL_KINDS})
+    return _people({by["id"], *authors})
+
+
+def _people(ids: Iterable[str]) -> frozenset[str]:
+    """The ids as given and as the directory writes them: `human:<id>` (a trace's writing) is <id> (SEC-12)."""
+    ids = set(ids)
+    return frozenset(ids | {i.partition(":")[2] for i in ids if i.partition(":")[0] in PRINCIPAL_KINDS})
 
 
 @dataclass
@@ -544,7 +549,7 @@ class ApprovalGuards:
             return False, SOD_UNKNOWN
         if ap in sod:
             return False, "approver is the requester or an author of a bound change"
-        if data.get("kind") == "RELEASE" and (not isinstance(data.get("reviewers"), list) or ap in data["reviewers"]):
+        if data.get("kind") == "RELEASE" and (not isinstance(data.get("reviewers"), list) or ap in _people(data["reviewers"])):
             return False, "the release approver reviewed the change"
         return True, ""
 

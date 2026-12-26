@@ -209,3 +209,134 @@ def test_the_job_is_derived_from_committed_state(b):
     assert p.task_id == b.task and p.criteria == (b.crit,) and p.service_command == PRODUCT["service_command"]
     assert p.claims == ({"text": b.result["claims"][0], "criterion": b.crit},)
     assert b.jobs()({"subject": {"machine": "task", "id": new_id("tsk")}}) is None
+
+
+def _plan(b):
+    return b.jobs()({"subject": {"machine": "task", "id": b.task}, "request_id": "r"})["plan"]
+
+
+def _set(b, **changes):
+    from dataclasses import replace
+    with b.p.store.transaction() as u:
+        pr = u.projections.get("requirement", b.rid)
+        u.projections.put(replace(pr, data={**thaw(pr.data), **changes}))
+
+
+def _security_model(b, tm, *, seq=1, id="art_tm", reviewed_by=None):
+    b.p.eng.put_record("threat_model", new_id("art"), {"id": id, "seq": seq, "project_id": b.p.prj, "model": tm,
+                       "digest": "x", "author": "a", "reviewed_by": reviewed_by}, project_id=b.p.prj,
+                       actor={"id": "c", "kind": "service"}, idempotency_key=f"tm{seq}")
+
+
+def test_a_security_relevant_change_selects_level_3(b):
+    """VER-06 (FR-VR-05, LLD C13.4): the trigger is computed from committed facts at every risk class; before, no plan
+    ever set it. The job of a project whose threat model names the interface the task's obligation covers."""
+    from asmh.core.api import ReadView
+    from asmh.verify.build_jobs import current_design_record, _compilation
+    from asmh.verify.service import select_levels
+    from tests.dev.test_threat_model import model
+    b.design()
+    plan = _plan(b)
+    assert not plan.security_relevant and plan.risk_class in ("LOW", "MEDIUM")
+    with b.p.store.read() as u:
+        comp, _why = _compilation(current_design_record(ReadView(u), b.p.prj))
+    iface = next(o for o in comp["test_obligations"] if o["id"] == "TO-ADD")["interfaces"][0]
+    import json
+    _security_model(b, json.loads(json.dumps(model(project_id=b.p.prj)).replace('"api"', json.dumps(iface))))
+    plan = _plan(b)
+    assert plan.security_relevant and iface in plan.security_reason
+    assert 3 in select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=True,
+                              security_relevant=plan.security_relevant)
+
+
+def test_a_security_quality_requirement_is_security_relevant(b):
+    from asmh.core.api import ReadView
+    from asmh.verify.build_jobs import security_trigger
+    for name, want in (("Performance efficiency", False), ("Security", True), ("security/confidentiality", True),
+                       ("Non_Repudiation", True), (None, False)):
+        _set(b, quality_characteristic=name)
+        with b.p.store.read() as u:
+            assert security_trigger(ReadView(u), b.p.prj, [b.crit], None)[0] is want, name
+
+
+def _trigger(b, comp, criteria=None, project=None):
+    from asmh.core.api import ReadView
+    from asmh.verify.build_jobs import security_trigger
+    with b.p.store.read() as u:
+        return security_trigger(ReadView(u), project or b.p.prj, criteria or [b.crit], comp)
+
+
+def _design(b, interface="api"):
+    return {"interfaces": [{"id": interface}, {"id": "csv"}, {"id": "internal"}],
+            "test_obligations": [{"id": "TO-ADD", "criteria": [b.crit], "interfaces": [interface]},
+                                 {"id": "TO-X", "criteria": ["req_x.AC1"], "interfaces": ["internal"]}]}
+
+
+def test_a_change_at_an_interface_of_the_threat_model_is_security_relevant(b):
+    from tests.dev.test_threat_model import model
+    b.design()
+    comp = _design(b)
+    assert _trigger(b, comp) == (False, "no criterion belongs to a security requirement; the project has no threat model, so no "
+                                        "interface was looked at")
+    _security_model(b, model(project_id=b.p.prj))
+    got, why = _trigger(b, comp)
+    assert got and "TO-ADD covers interface api" in why
+    assert "no design in force" in _trigger(b, None)[1]
+    comp["test_obligations"][0]["interfaces"] = ["csv"]                                # inside, in no abuse case
+    assert _trigger(b, comp)[0] is False
+    comp["test_obligations"][0]["interfaces"] = ["api"]
+    assert _trigger(b, comp, ["req_x.AC1"])[0] is False                                # the change is elsewhere
+    assert _trigger(b, comp, project=new_id("prj"))[0] is False                        # another project's model
+
+
+def test_a_design_that_names_its_interfaces_otherwise_than_the_model_does_not_switch_level_3_off(b):
+    """VER-06 left 1: the model (made before the design) says api, the design IF-LOGIN."""
+    from tests.dev.test_threat_model import model
+    b.design()
+    _security_model(b, model(project_id=b.p.prj))
+    got, why = _trigger(b, _design(b, "IF-LOGIN"))
+    assert got and "IF-LOGIN" in why and "['api'] are not in the design" in why
+    comp = _design(b, "IF-LOGIN")
+    comp["test_obligations"][0]["interfaces"] = ["csv"]                                # the model knows it, as an internal one
+    assert _trigger(b, comp)[0] is False
+    comp["interfaces"].append({"id": "api"})                                           # every exposed interface is in the design
+    comp["test_obligations"][0]["interfaces"] = ["internal"]
+    assert _trigger(b, comp)[0] is False
+
+
+def test_a_newer_open_model_never_takes_level_3_away(b):
+    """V-IB-02: a reviewed model names the interface; an agent's newer, unreviewed one leaves it out."""
+    from tests.dev.test_threat_model import model
+    b.design()
+    with_api, without = model(project_id=b.p.prj), model(project_id=b.p.prj)
+    without["interfaces"][0]["exposure"] = "INTERNAL"
+    without["abuse_cases"] = [{k: v for k, v in a.items() if k != "interface"} for a in without["abuse_cases"]]
+    without["data_flows"][0]["crosses"] = []
+    comp = _design(b)
+    _security_model(b, with_api, seq=1, id="art_a")
+    _security_model(b, without, seq=2, id="art_b")
+    _security_model(b, with_api, seq=3, id="art_a", reviewed_by="human:sam")
+    assert _trigger(b, comp)[0] is True
+    _security_model(b, without, seq=4, id="art_c")
+    assert _trigger(b, comp)[0] is True
+    _security_model(b, without, seq=5, id="art_c", reviewed_by="human:sam")             # a person decided it
+    assert _trigger(b, comp)[0] is False
+    _security_model(b, with_api, seq=6, id="art_d")                                     # a newer open one may add
+    assert _trigger(b, comp)[0] is True
+
+
+@needs_grader
+def test_the_level_1_suite_holds_both_test_file_names(b, tmp_path):
+    """VER-08: a builder's `*_test.py` is a test file (mutation.is_test_file) and runs at level 1; `conftest.py` is not."""
+    from tests.dev.test_verify_service import GOOD
+    b.design()
+    b.repo, b.sha = TVS.make_repo(tmp_path / "r2", GOOD, {
+        "server.py": TVI.SERVER % {"probes": [], "skew": 0}, "tests/test_a.py": "def test_a():\n    assert True\n",
+        "tests/b_test.py": "def test_b():\n    assert False\n", "conftest.py": "", "test_notes.txt": "x"})
+    b.result = {"commit": b.sha, "claims": []}
+    job = b.jobs()({"subject": {"machine": "task", "id": b.task}, "request_id": "r"})
+    run = b.verifier.verify(repo=job["repo"], commit=job["candidate"], plan=job["plan"], builder=job["builder"],
+                            candidate_run=job["candidate_run"], verifying_run=job["verifying_run"])
+    level1 = {r.check: r.outcome for r in run.results if r.level == 1}
+    assert level1.get("tests/b_test.py") == "FAIL" and level1.get("tests/test_a.py") == "PASS"
+    assert not {"conftest.py", "test_notes.txt"} & set(level1) and run.outcome == "FAIL"

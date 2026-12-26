@@ -2,7 +2,7 @@
 maintenance jobs (ControlPlane.maintenance(restore=) for the monthly drill; the daily backup registered on the same
 MaintenanceJobs) over the plane's durable SqliteStateStore and an evidence store. The drill restores the newest
 recorded backup into a clean directory, records its RPO/RTO report and fails (job FAILED, retried) when there is no
-backup, the backup is corrupt or older than the RPO target."""
+backup, the backup is corrupt or older than a day."""
 from __future__ import annotations
 
 import shutil
@@ -62,7 +62,7 @@ def test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_dir
     for _ in range(3):
         clock.advance(days=1)
         assert jobs.run_due().get("backup") == "RAN"
-    assert len(records(p, BACKUP_RECORD)) == 4 and len(list((tmp / "backups").iterdir())) == 2
+    assert len(records(p, BACKUP_RECORD)) == 4 and len(list((tmp / "backups").glob("backup-*"))) == 2
     clock.advance(days=27)
     out = jobs.run_due()
     assert out["restore_drill"] == "RAN", out
@@ -81,8 +81,8 @@ def test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_record
         sched.drill()
     assert records(p, DRILL_RECORD)[-1]["verdict"] == "FAIL"
     sched.backup()
-    clock.advance(days=2)                                          # no daily backup ran: older than the RPO target
-    with pytest.raises(Exception, match="RPO target"):
+    clock.advance(days=2)                                          # no daily backup ran: older than a day
+    with pytest.raises(Exception, match="newest full backup is"):
         sched.drill()
     # through the plane's jobs: the backup target is gone, so the backup fails and the drill has nothing to restore
     shutil.rmtree(tmp / "backups")

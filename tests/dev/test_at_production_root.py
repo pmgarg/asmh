@@ -89,6 +89,12 @@ class Deployment:
         return ControlPlane(SqliteStateStore(self.enc / "state" / "state.db"), DIRECTORY, Clock())
 
 
+def compose(cp, config, **kw):
+    """The production root with the owner's (test) signer register, as a deployment passes it (SEC-04)."""
+    from tests.dev.test_approvals import owner_trust
+    return D.compose_data_protection(cp, config, **{"owner_trust_of": owner_trust, **kw})
+
+
 @pytest.fixture
 def lifecycle_signer(identity_keys):
     from asmh.security.api import SigningService
@@ -118,10 +124,15 @@ def test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_b
 
     Failing before (checkpoint 24 round 3, fd58a89): ImportError: cannot import name 'deployment' from 'asmh.evals'
     (no production root called ControlPlane.compose_data_protection or registered the backup job and drill)."""
+    composes_backs_up_and_restores(Deployment(tmp_path), lifecycle_signer)
+
+
+def composes_backs_up_and_restores(dep, lifecycle_signer):
+    """The test above on ``dep`` (config, operations project, encryption check, plane). Returns the backup and drill records, which the
+    protected host's drill (tests/dev/data_protection_drill.py) reports for the owner's own volumes."""
     from asmh.core.api import ValidationError
-    dep = Deployment(tmp_path)
     cp = dep.plane()
-    st = D.compose_data_protection(cp, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+    st = compose(cp, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                    encryption_status=dep.status)
     assert st.composed and st.problems == [] and st.operations_project == dep.ops, st.as_report()
     assert cp.data_protection.custody is not None and cp.data_protection.backups is not None
@@ -150,6 +161,7 @@ def test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_b
     assert drill["rto_s"] <= drill["rto_target_s"] and drill["rpo_s"] <= drill["rpo_target_s"]
     assert not any(Path(dep.doc["drills_root"]).iterdir())        # restored into a clean directory, then discarded
     assert list(Path(dep.doc["kms_custody_root"]).iterdir())      # the custodian copy is outside the data volume
+    return backup, drill
 
 
 def test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs(p, conducted, monkeypatch,  # noqa: F811
@@ -165,7 +177,7 @@ def test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_d
     from tests.dev.test_production_runner import World, _f
     dep = Deployment(tmp_path)
     real = dep.plane()
-    D.compose_data_protection(real, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+    compose(real, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                               encryption_status=dep.status)
     _project(real, dep.ops)
     w = World(p)
@@ -206,10 +218,10 @@ def test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_o
     }
     for name, (cfg, why) in cases.items():
         with pytest.raises(PolicyDenied, match=why):
-            D.compose_data_protection(dep.plane(), cfg, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+            compose(dep.plane(), cfg, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                       encryption_status=dep.status)
         cp = dep.plane()
-        st = D.compose_data_protection(cp, cfg, signer=lifecycle_signer, qualified=False, checkout=ROOT,
+        st = compose(cp, cfg, signer=lifecycle_signer, qualified=False, checkout=ROOT,
                                        encryption_status=dep.status)
         assert not st.composed and any(why in x for x in st.problems), (name, st.problems)
         assert st.as_report()["holds"] is False and cp.data_protection is None
@@ -220,18 +232,18 @@ def test_a_qualified_entry_refuses_and_a_development_run_records_every_missing_o
         dep.key.write_bytes(content)
         os.chmod(dep.key, mode)
         with pytest.raises(PolicyDenied, match=why):
-            D.compose_data_protection(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+            compose(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                       encryption_status=dep.status)
     dep.key.write_bytes(os.urandom(32))
     os.chmod(dep.key, 0o600)
     inside = dep.write({**dep.doc, D.KEY_FILE: str(ROOT / "pyproject.toml")}, "d.json")
     with pytest.raises(PolicyDenied, match="inside the dispatched checkout"):
-        D.compose_data_protection(dep.plane(), inside, signer=lifecycle_signer, qualified=True, checkout=ROOT,
+        compose(dep.plane(), inside, signer=lifecycle_signer, qualified=True, checkout=ROOT,
                                   encryption_status=dep.status)
     # the owner's volume is not encrypted (the real mount table of this container): composed, but refused qualified
     with pytest.raises(PolicyDenied, match="storage encryption not verified"):
-        D.compose_data_protection(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT)
-    st = D.compose_data_protection(dep.plane(), dep.config, signer=lifecycle_signer, qualified=False, checkout=ROOT)
+        compose(dep.plane(), dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT)
+    st = compose(dep.plane(), dep.config, signer=lifecycle_signer, qualified=False, checkout=ROOT)
     assert st.composed and any("storage encryption not verified" in x for x in st.problems)
 
 
@@ -323,3 +335,93 @@ def test_the_qualified_runner_refuses_before_its_start_line_while_the_qa_registe
         with pytest.raises(PolicyDenied, match="QA signer register: OWNER"):
             w.runner.run(trial)
         assert w.runtime.launches == 0 and trial not in w.reg.entries and w.created == []
+
+
+def test_a_deployment_without_the_owners_signer_register_is_refused(tmp_path, lifecycle_signer):
+    """SEC-04: no production caller composed the verifier, so a legal hold or key revocation could never be ordered."""
+    dep = Deployment(tmp_path)
+    kw = {"signer": lifecycle_signer, "checkout": ROOT, "encryption_status": dep.status, "owner_trust_of": None}
+    with pytest.raises(PolicyDenied, match="no register of the owner's keys"):
+        compose(dep.plane(), dep.config, qualified=True, **kw)
+    st = compose(dep.plane(), dep.config, qualified=False, **kw)
+    assert not st.composed and any("no register of the owner's keys" in x for x in st.problems)
+
+
+# ------------------------------------------------------------------------------------------------ SEC-02
+@pytest.fixture
+def lived_in(tmp_path, lifecycle_signer, producer, verifier):  # noqa: F811
+    """A protected plane whose trial project has evidence that its state names, and an artifact."""
+    from types import SimpleNamespace
+    from tests.dev.test_gates_composed import gate_evidence
+    dep = Deployment(tmp_path)
+    cp = dep.plane()
+    compose(cp, dep.config, signer=lifecycle_signer, qualified=True, checkout=ROOT, encryption_status=dep.status)
+    trial = new_id("prj")
+    _project(cp, dep.ops)
+    _project(cp, trial)
+    dp = cp.data_protection
+    artifact = dp.artifact_store(trial).put(b"artifact body", data_class="SPEC")
+    store = dp.evidence_store(trial, verifier)
+    eid = store.append_evidence(producer.produce(gate_evidence(trial, "SEC-1", "PASS")))
+    cp.engine.put_record("verification_attempt", new_id("art"), {"project_id": trial, "evidence_ids": [eid]}, project_id=trial,
+                         actor=SVC, idempotency_key="names-it")
+    yield SimpleNamespace(dep=dep, cp=cp, dp=dp, trial=trial, eid=eid, store=store, artifact=artifact, b=dp.backups,
+                          root=lambda k: Path(dep.doc[k]), backup=lambda b: Path(dep.doc["backups_root"]) / b["dir"])
+    store.close()
+
+
+def test_a_backup_holds_evidence_and_artifacts_and_the_drill_opens_them(lived_in):
+    w = lived_in
+    b = w.b.backup()
+    assert b["files"] == {"artifacts": 2, "evidence": 1} and "lost" not in b                # the object and its class tag
+    kept = w.backup(b) / "trees"
+    assert (kept / "evidence" / f"{w.trial}.sqlite").is_file()
+    assert b"artifact body" not in b"".join(f.read_bytes() for f in kept.rglob("*") if f.is_file())      # sealed there too
+    assert w.b.drill()["verdict"] == "PASS"
+    (kept / "evidence" / f"{w.trial}.sqlite").unlink()                                        # the backup itself damaged
+    with pytest.raises(Exception, match="missing from the backup"):
+        w.b.drill()
+
+
+def test_the_drill_fails_when_the_evidence_was_lost_before_the_backup(lived_in):
+    import shutil
+    w = lived_in
+    w.store.close()
+    shutil.rmtree(w.root("evidence_root"))
+    shutil.rmtree(w.root("artifacts_root"))
+    b = w.b.backup()
+    assert b["files"] == {"artifacts": 0, "evidence": 0}
+    with pytest.raises(Exception, match="names 1 evidence records that the backup does not hold"):
+        w.b.drill()
+
+
+def test_a_store_file_or_row_lost_since_the_last_backup_is_recorded_and_fails_the_drill(lived_in):
+    import sqlite3
+    w = lived_in
+    w.b.backup()
+    obj = next(f for f in w.root("artifacts_root").rglob("*") if f.is_file() and not f.name.endswith(".class"))
+    kept = obj.read_bytes()
+    obj.unlink()
+    lost = w.b.backup()
+    assert lost["lost_count"] == 1 and obj.name in lost["lost"][0]["file"]
+    w.b.backup()                                                                              # still said by a later one
+    with pytest.raises(Exception, match="an earlier backup held are gone"):
+        w.b.drill()
+    obj.write_bytes(kept)                                                                     # put back from the backup
+    assert "lost" not in w.b.backup() and w.b.drill()["verdict"] == "PASS"
+    c = sqlite3.connect(w.root("evidence_root") / f"{w.trial}.sqlite", isolation_level=None)
+    for (name,) in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+        c.execute(f"DROP TRIGGER {name}")
+    c.execute("DELETE FROM evidence")
+    c.close()
+    assert w.b.backup()["lost"] == [{"file": f"evidence/{w.trial}.sqlite", "rows": 1}]
+
+
+def test_a_swapped_artifact_or_another_projects_evidence_fails_the_drill(lived_in):
+    w = lived_in
+    f = w.root("evidence_root") / f"{w.trial}.sqlite"
+    w.store.close()
+    f.rename(f.with_name(f"{w.dep.ops}.sqlite"))                                              # presented as another project's
+    w.b.backup()
+    with pytest.raises(Exception, match="does not open"):
+        w.b.drill()

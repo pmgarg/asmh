@@ -25,6 +25,7 @@ from importlib import resources
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import RUNTIME_PHASE, thaw
+from asmh.core.api import authority_violations as violations
 
 ACK_RECORD = "proposal_ack"          # = runflow.ACK_RECORD (C's sink writes one per proposal)
 COMPLETION_GATE = "completion_gate"
@@ -230,31 +231,11 @@ def _resolve(rel: str, ref: str) -> tuple[str, dict[str, Any]]:
 
 
 def derived_field_findings(schema_rel: str, instance: Any) -> list[str]:
-    """Values an agent may not set: a field marked `x-asmh-derived` with `agent_may_set` holds another value (the
-    controller derives it, e.g. SR-09 research outcome, SR-08 interface status)."""
-    found: list[str] = []
-
-    def walk(rel: str, sch: Any, inst: Any, path: str, depth: int) -> None:
-        if depth > 40 or not isinstance(sch, Mapping):
-            return
-        if "$ref" in sch:
-            rel, sch = _resolve(rel, sch["$ref"])
-        der = sch.get("x-asmh-derived")
-        if isinstance(der, Mapping) and "agent_may_set" in der and inst is not None \
-                and inst not in der["agent_may_set"]:
-            found.append(f"{path or '/'}: {inst!r} is derived by the controller ({der.get('rule')}); an agent may "
-                         f"set only {der['agent_may_set']}")
-        if isinstance(inst, Mapping):
-            for k, v in inst.items():
-                sub = (sch.get("properties") or {}).get(k)
-                if sub is not None:
-                    walk(rel, sub, v, f"{path}/{k}", depth + 1)
-        elif isinstance(inst, list) and isinstance(sch.get("items"), Mapping):
-            for i, v in enumerate(inst):
-                walk(rel, sch["items"], v, f"{path}/{i}", depth + 1)
-
-    walk(schema_rel, _schema(schema_rel), instance, "", 0)
-    return found
+    """Values an agent may not set (SR-00, asmh.core.authority: the rule the proposal pipeline applies too): every
+    field the controller derives, unless the value is one the field's `agent_may_set` lists."""
+    return [v.message() + "; it is derived by the controller: " +
+            ("leave it out" if v.allowed is None else f"send one of {list(v.allowed)}")
+            for v in violations(schema_rel, instance)]
 
 
 def _body_schema_rel(kind: str) -> str:

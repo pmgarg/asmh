@@ -46,7 +46,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.frozen import thaw
 from asmh.core.interfaces import Conflict, NotFound, ValidationError
@@ -142,34 +142,43 @@ def verified_baseline_at(engine: Any, project_id: str, commit: str | None, tree:
 
 
 def _git(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> str:
+    return _git_bytes(repo, *args, env=env, input=input).decode()
+
+
+def _git_bytes(repo: Path, *args: str, env: Mapping[str, str] | None = None, input: bytes | None = None) -> bytes:
     e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     e.update(_GIT_ENV)
     e.update(env or {})
     r = subprocess.run(["git", "-C", str(repo), *args], env=e, input=input, capture_output=True, timeout=120)
     if r.returncode != 0:
         raise Conflict(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()[:300]}")
-    return r.stdout.decode(errors="backslashreplace")
+    return r.stdout
 
 
 def tree_digest(repo: Path, commit: str) -> str:
     """sha256 over the sorted (mode, path, blob) listing of the commit's tree (independent of the commit hash)."""
-    rows = _git(repo, "ls-tree", "-r", "--full-tree", commit).splitlines()
-    listing = sorted((r.split("\t", 1)[1], r.split()[0], r.split()[2]) for r in rows if "\t" in r)
-    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in listing).encode()).hexdigest()
+    rows = _git_bytes(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")          # -z: names unquoted (V-IA-05)
+    return _listing_digest((os.fsdecode(name), *(x.decode() for x in meta.split()[0:3:2]))
+                           for meta, _, name in (r.partition(b"\t") for r in rows if r))
+
+
+def _listing_digest(rows: Iterable[tuple[str, str, str]]) -> str:
+    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in sorted(rows)).encode("utf-8", "surrogateescape")
+                                      ).hexdigest()
 
 
 def dir_digest(root: Path) -> str:
     """The same digest computed from files on disk (blob = git hash-object of the content)."""
     listing = []
     for p in sorted(root.rglob("*")):
-        if p.is_dir() or ".git" in p.relative_to(root).parts:
+        if (p.is_dir() and not p.is_symlink()) or ".git" in p.relative_to(root).parts:
             continue
         rel = p.relative_to(root).as_posix()
         mode = "120000" if p.is_symlink() else ("100755" if os.access(p, os.X_OK) else "100644")
-        data = os.readlink(p).encode() if p.is_symlink() else p.read_bytes()
+        data = os.fsencode(os.readlink(p)) if p.is_symlink() else p.read_bytes()
         blob = hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()
         listing.append((rel, mode, blob))
-    return "sha256:" + hashlib.sha256("\n".join("\x1f".join(x) for x in sorted(listing)).encode()).hexdigest()
+    return _listing_digest(listing)
 
 
 def snapshot(repo: Path, ref: str, parent: str | None, message: str) -> str:

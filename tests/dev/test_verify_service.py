@@ -358,4 +358,5 @@ def test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates(tmp_pat
     for _w, _p, files in level3:                                               # one criterion's file + its own canary
         assert len([f for f in files if not f.startswith("test_zcanary_")]) == 1
         assert len([f for f in files if f.startswith("test_zcanary_")]) == 1
+    assert not list((tmp_path / "work").rglob("prot-*"))     # V-SA-06: no clear copy of a protected test is left behind
     assert l3[0].outcome == "FAIL"           # every mutant survives a double that passes everything: score 0, aggregated

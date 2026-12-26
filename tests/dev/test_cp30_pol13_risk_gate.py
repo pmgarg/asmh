@@ -8,7 +8,8 @@ pure evaluator decides it from the check result only (evidence and waivers never
 
 TRUST ANCHORS (what the marked assertions trust):
 * the risk records (`record:risk`, project-scoped) committed through the plane's TransitionEngine: written by
-  asmh.policy.risk.RiskRegister (register/update by an authenticated caller; accept only by the risk's human owner);
+  asmh.policy.risk.RiskRegister (register/raise by an authenticated caller; lower only by a registered human; accept
+  only by the risk's human owner through a GRANTED RISK_ACCEPTANCE approval);
   any in-process component holding the engine can also put_record (class-level residual of every controller record,
   named in the report, not corrected here);
 * the overlay's runtime copy inside the package (written by a reviewed commit; its governance copy is byte-identical);
@@ -29,7 +30,7 @@ import pytest
 
 from asmh.core.api import InMemoryStateStore, PolicyDenied, ValidationError, new_id
 from asmh.gates.api import ApplicabilityContext, GateInputs, core_catalogue
-from asmh.policy.risk import RiskRegister, _assessed, _key_id
+from asmh.policy.risk import _assessed, _key_id
 from asmh.thread.api import CurrentVersions
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -67,7 +68,8 @@ def _plane(ev, catalogue=None):
     svc = p.cp.gates(p.prj, inputs=lambda sid: inputs, evidence_store=ev.store(p.prj), catalogue=catalogue)
     for item in ("SEC-1", "SEC-2"):
         ev.store(p.prj).append_evidence(ev.producer.produce(_sec_evidence(p.prj, item)))
-    risks = RiskRegister(p.eng, project_id=p.prj, now=p.clock.iso)
+    risks = p.cp.risk_register(p.prj)
+    risks.approvals = p.cp.approvals
     return p, svc, risks
 
 
@@ -78,7 +80,10 @@ def _register(risks, key="R-1", residual="HIGH", owner=OWNER):
 
 
 def _accept(risks, key="R-1", actor=OWNER):
-    return risks.accept(key, actor=actor, approval_ref="apr_01J00000000000000000000009",
+    ref = risks.request_acceptance(risks.approvals, key, requested_by=AGENT)
+    if actor["kind"] == "human":
+        risks.approvals.grant(ref, OWNER, risks.approvals.record(ref)["binds_digest"])
+    return risks.accept(key, actor=actor, approval_ref=ref,
                         rationale="redaction verified; residual accepted until review")
 
 
@@ -96,7 +101,8 @@ def test_cp30_pol13_an_unaccepted_high_residual_risk_fails_the_composed_security
     HIGH residual risk, and FAILS (SEC-RSK-1 failing, non-waivable) as soon as an unaccepted HIGH residual risk is
     registered. Before checkpoint 30 the gate had no such item and stayed PASS."""
     p, svc, risks = _plane(gate_evidence_store)
-    assert _gate(svc).state == "PASS"                                     # empty register: nothing to accept
+    ev = _gate(svc)                                                        # empty register: the gate says so
+    assert ev.state == "PASS" and "register is empty" in str(next(o.notes for o in ev.items if o.item == ITEM))
     _register(risks)
     ev = _gate(svc)
     assert ev.state == "FAIL" and ITEM in ev.failing_items, ev.reasons  # AT-FR-POL-13: NEGATIVE unaccepted-high-residual-risk-fails-the-composed-gate
@@ -187,7 +193,8 @@ def test_cp30_pol13_neither_evidence_nor_another_project_nor_a_given_catalogue_d
     _register(risks)
     ev_store.store(p.prj).append_evidence(ev_store.producer.produce(_sec_evidence(p.prj, ITEM)))
     assert _gate(svc).state == "FAIL"
-    other = RiskRegister(p.eng, project_id=new_id("prj"), now=p.clock.iso)
+    other = p.cp.risk_register(new_id("prj"))
+    other.approvals = p.cp.approvals
     _register(other)
     _accept(other)
     assert _gate(svc).state == "FAIL"

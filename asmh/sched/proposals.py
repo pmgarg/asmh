@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, check_proposal, record_digest, thaw
 from asmh.schemas import k5
 from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
 from asmh.sched.leases import lease_of
@@ -142,6 +142,10 @@ class ProposalPipeline:
                        for e in self._envelope.iter_errors(env)})
         if errs:
             return None, ["schema: " + e for e in errs[:10]]
+        try:
+            check_proposal(thaw(p))                    # SR-00 (FR-CP-13): no field the control plane derives
+        except ValidationError as e:
+            return None, [str(x) for x in (e.extensions or {}).get("errors") or [e.detail]][:10]
         # 2. the run and its lease
         if getattr(run, "revoked", True):
             return None, ["run is not live: its authority is revoked"]
@@ -348,7 +352,11 @@ def design_committers(engine: Any, clock: Callable[[], datetime], *, research_co
                         "accepted (requirements must be approved or the owner must resolve the part first): "
                         + "; ".join(uncovered[:8]))
         from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
-        errs += validate_design_compilation(content) or DS.configuration_problems(content, phase=engine.deployed_phase)
+        shape = validate_design_compilation(content)
+        errs += shape or DS.configuration_problems(content, phase=engine.deployed_phase)
+        if not shape:                                # E2E-05: a contract its route cannot take as it is written
+            with engine.store.read() as u:
+                errs += DS.contract_slips(content, criteria_texts=DS.approved_criterion_texts(ReadView(u), ctx.run.project_id))
         if errs:                                     # told in run: only the author can fix what the design binds
             raise ValidationError("; ".join(errs))
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
