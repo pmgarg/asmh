@@ -32,11 +32,13 @@ import tarfile
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import workdirs
+from asmh.verify import bounded
 from asmh.verify import microvm as MV
 from asmh.verify.guest import product_agent as GA
 from asmh.verify.service import ExecutorUnavailable
@@ -63,7 +65,7 @@ def _identified(facts: dict) -> dict:
 
 
 def _host_docker(*args: str, timeout: int = 120, stdin: bytes | None = None, env: Mapping | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["docker", *args], capture_output=True, timeout=timeout, env=dict(env or _ENV), input=stdin)
+    return bounded.run(["docker", *args], timeout=timeout, env=env or _ENV, stdin=stdin)
 
 
 def host_image_id(ref: str, what: str = "product session image") -> str:
@@ -73,20 +75,58 @@ def host_image_id(ref: str, what: str = "product session image") -> str:
     return r.stdout.decode().strip()
 
 
+class CandidateOutputTooLarge(ValueError):
+    """A container left more in its output folder than a session carries, or names no path can hold: the candidate's fault."""
+
+
+class _Session:
+    """What both kinds of session do with a command. What comes back is an observation of what the command ran: an engine (or a VM) that
+    does not answer any more is :class:`ExecutorUnavailable`, never an exit code or a time limit of the candidate (VM-03)."""
+    _env: Mapping[str, str] = _ENV
+
+    def docker(self, *args: str, timeout: int = 120, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+        """``docker args``. Too much output ends it (:class:`asmh.verify.bounded.Flooded`, a non-zero exit code); ``TimeoutExpired`` means
+        that the engine still answers and the command did not end. A container that ``run`` waited for ends with it."""
+        name = None
+        if args[0] == "run" and args[1] != "-d":
+            if "--name" not in args[1:4]:
+                args = ("run", "--name", f"asmh-run-{uuid.uuid4().hex[:12]}", *args[1:])
+            name = args[args.index("--name") + 1]
+        try:
+            r = _host_docker(*args, timeout=timeout, stdin=stdin, env=self._env)
+        except subprocess.TimeoutExpired:
+            self._remove(name)
+            self.require_alive()
+            raise
+        if isinstance(r, bounded.Flooded):
+            self._remove(name)
+        if r.returncode != 0:
+            self.require_alive()
+        return r
+
+    def _remove(self, container: str | None) -> None:
+        """The client that waited for this container was ended, the container was not."""
+        if container is not None:
+            try:
+                _host_docker("rm", "-f", container, timeout=60, env=self._env)
+            except subprocess.TimeoutExpired:
+                pass                              # the engine is asked next
+
+    def popen(self, *args: str, **kw) -> subprocess.Popen:
+        return subprocess.Popen(["docker", *args], env=dict(self._env), **kw)
+
+
 # ------------------------------------------------------------------ the machine's own engine
-class HostSession:
+class HostSession(_Session):
     """Folders are mounted where they are, so there is nothing to carry and nothing to compare."""
     ends_with_it = False             # containers and networks outlive the session: whoever made them removes them
 
-    def docker(self, *args: str, timeout: int = 120, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-        return _host_docker(*args, timeout=timeout, stdin=stdin)
-
-    def popen(self, *args: str, **kw) -> subprocess.Popen:
-        return subprocess.Popen(["docker", *args], env=_ENV, **kw)
+    def __init__(self, resolve: Callable[[str, str], str] = lambda ref, what: host_image_id(ref, what)):
+        self._resolve = resolve
 
     def image(self, ref: str, what: str = "product session image") -> str:
-        host_image_id(ref, what)
-        return ref
+        """Its content id: every container of the engine's sessions has the same one, wherever the name points by now (VM-02)."""
+        return self._resolve(ref, what)
 
     def mount(self, path: Path, dest: str, *, ro: bool) -> list[str]:
         return ["-v", f"{path}:{dest}{':ro' if ro else ''}"]
@@ -98,7 +138,12 @@ class HostSession:
         return []
 
     def require_alive(self) -> None:
-        pass
+        try:
+            r = _host_docker("version", "-f", "{{.Server.Version}}", timeout=60)
+        except subprocess.TimeoutExpired:
+            r = None
+        if r is None or r.returncode != 0:
+            raise ExecutorUnavailable("this machine's Docker engine does not answer")
 
     def facts(self) -> dict:
         return {"isolation": CONTAINER}
@@ -111,8 +156,13 @@ class HostEngine:
     def identity(self) -> dict:
         return _identified({"executor": "docker", "isolation": CONTAINER})
 
+    def _image(self, ref: str, what: str) -> str:
+        """The id ``ref`` had when this engine first used it, while this machine has that image."""
+        ids = self.__dict__.setdefault("_ids", {})
+        return ids.setdefault(ref, host_image_id(ids.get(ref, ref), what))
+
     def open(self, images: Iterable[str] = ()) -> HostSession:
-        return HostSession()
+        return HostSession(self._image)
 
 
 # ------------------------------------------------------------------ a microVM with an engine of its own
@@ -188,6 +238,9 @@ class _Vm:
         with self.lock:
             if self._sock is None:
                 raise self.lost("it is closed")
+            late = threading.Timer(timeout, GA._close, (self._sock,))       # the whole answer, not each read of it
+            late.daemon = True
+            late.start()
             try:
                 self._sock.settimeout(timeout)
                 if send is None:
@@ -195,14 +248,20 @@ class _Vm:
                 else:
                     send(self._files)
                 got = GA.read_line(self._files)
+                if got.get("too_large"):
+                    raise CandidateOutputTooLarge(str(got["too_large"])[:300])
                 if got.get("error"):
                     raise self.lost(f"{request.get('op')} failed: {str(got['error'])[:1500]}")
                 if receive is not None:
                     receive(self._files, got)
                 return got
+            except CandidateOutputTooLarge:
+                raise                             # a whole answer: the VM is as it was
             except (OSError, ValueError) as e:
                 self.end()                        # half an answer is never read as the next one
                 raise self.lost(f"{request.get('op')}: {type(e).__name__}: {e}") from None
+            finally:
+                late.cancel()
 
     def end(self) -> None:
         with self.lock:
@@ -218,7 +277,7 @@ class _Vm:
             self._files = self._sock = None
 
 
-class MicrovmSession:
+class MicrovmSession(_Session):
     """The same calls as :class:`HostSession`, answered by the VM's engine. A folder of the session is carried to the VM before a
     container sees it and back (``collect``) after a container wrote it; only what changed is sent."""
     ends_with_it = True              # everything the session made ends with its VM
@@ -231,8 +290,10 @@ class MicrovmSession:
         self._lst = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._lst.bind(str(self._sock_path))
         os.chmod(self._sock_path, 0o600)
+        self._env = {**_ENV, "DOCKER_HOST": f"unix://{self._sock_path}"}
         self._lst.listen(64)
-        threading.Thread(target=self._relay, daemon=True).start()
+        self._door = threading.Thread(target=self._relay, daemon=True)
+        self._door.start()
 
     def _relay(self) -> None:
         while True:
@@ -247,23 +308,10 @@ class MicrovmSession:
                 continue
             threading.Thread(target=GA.join, args=(c, v), daemon=True).start()
 
-    @property
-    def _env(self) -> dict:
-        return {**_ENV, "DOCKER_HOST": f"unix://{self._sock_path}"}
-
-    def docker(self, *args: str, timeout: int = 120, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-        r = _host_docker(*args, timeout=timeout, stdin=stdin, env=self._env)
-        if r.returncode != 0:
-            self.require_alive()                  # a lost VM is no observation of the candidate
-        return r
-
-    def popen(self, *args: str, **kw) -> subprocess.Popen:
-        return subprocess.Popen(["docker", *args], env=self._env, **kw)
-
     def image(self, ref: str, what: str = "product session image") -> str:
-        """The image as this VM's engine names it: by content, the one the machine has under ``ref`` now."""
+        """The image as this VM's engine names it: by content, the one the engine recorded for ``ref``."""
         got = self._images.get(ref)
-        if got is None or host_image_id(ref, what) != got[0]:
+        if got is None:
             raise ExecutorUnavailable(f"{what} {ref} is not one this product session was opened with")
         return got[1]
 
@@ -273,8 +321,8 @@ class MicrovmSession:
     def mount(self, path: Path, dest: str, *, ro: bool) -> list[str]:
         with self._vm.lock:
             name, now = self._name(path), GA.scan(os.fspath(path))
-            if "" not in now:
-                raise FileNotFoundError(f"no such folder: {path}")
+            if "" not in now or now[""][0] == "l":
+                raise FileNotFoundError(f"no such folder or file, or a link: {path}")
             new, gone = GA.changes(self._trees[os.fspath(path)][1], now)
             if new or gone:
                 self._vm.ask({"op": "put"}, send=lambda f: GA.send_tree(f, os.fspath(path), now, new, gone, {"op": "put", "tree": name}))
@@ -282,6 +330,7 @@ class MicrovmSession:
         return ["-v", f"{GA.SCRATCH}/trees/{name}:{dest}{':ro' if ro else ''}"]
 
     def collect(self, path: Path) -> None:
+        """CandidateOutputTooLarge: the containers left more there than a session carries (nothing was collected)."""
         with self._vm.lock:
             name = self._name(path)
             self._vm.ask({"op": "get", "tree": name}, receive=lambda f, head: GA.receive_tree(f, os.fspath(path), head))
@@ -295,14 +344,19 @@ class MicrovmSession:
             if changed else []
 
     def require_alive(self) -> None:
-        self._vm.ask({"op": "ready", "wait_s": 5}, timeout=60)
+        """The VM answers, and its engine answers with the images the session was opened with."""
+        got = self._vm.ask({"op": "ready", "wait_s": 5}, timeout=60).get("images") or []
+        if gone := {inside for _here, inside in self._images.values()} - set(got):
+            raise self._vm.lost(f"its engine has lost the images {sorted(gone)}")
 
     def facts(self) -> dict:
         return dict(self._facts)
 
     def close(self) -> None:
+        GA._close(self._lst)                      # closing alone does not wake the thread that accepts
         self._lst.close()
         self._vm.end()
+        self._door.join(5)
         shutil.rmtree(self._vm.dir, ignore_errors=True)
 
 
@@ -335,8 +389,9 @@ class MicrovmEngine:
                 raise ExecutorUnavailable(f"product microVM: {p} is not the pinned artefact")
 
     def identity(self) -> dict:
-        """What every session runs on, compared with what is on disk NOW. The same artefacts and images give the same identity in every
-        process; the image store is made from the images by each engine, so its digest is a fact of a session, not of the identity."""
+        """What every session runs on, compared with what is on disk NOW. The names of the images are read ONCE, here: a name that another
+        job of this machine moves to a new build changes nothing for this engine, which uses the recorded ids (VM-02). The same
+        artefacts and images give the same identity in every process; the image store is made from the images by each engine, so its digest is a fact of a session, not of the identity."""
         with self._lock:
             if self._ident is None:
                 self._check_host()
@@ -368,9 +423,6 @@ class MicrovmEngine:
         self._check_pins()
         if MV.sha256_file(self._own_rootfs) != self._ident["rootfs"]:
             raise ExecutorUnavailable("product microVM: the root file system is not the recorded one")
-        for ref, want in self._ident["images"].items():
-            if host_image_id(ref) != want:
-                raise ExecutorUnavailable(f"product microVM: image {ref} is not the recorded one")
 
     # -------------------------------------------------------------- one VM
     def _boot(self, mode: str, drives: list[tuple[str, str, bool]], d: Path) -> _Vm:
@@ -409,6 +461,13 @@ class MicrovmEngine:
 
     def _make_store(self, ids: tuple[str, ...]) -> tuple[Path, str, dict]:
         """Load the images into an empty data folder with the guest's own engine, in a VM that runs nothing else."""
+        for i in ids:
+            try:
+                have = host_image_id(i)
+            except ExecutorUnavailable:
+                have = None
+            if have != i:
+                raise ExecutorUnavailable(f"product microVM: what this machine has as image {i} is not the recorded one (it was removed)")
         d = Path(tempfile.mkdtemp(prefix="store-", dir=self.work))
         try:
             saved = d / "images.tar"
@@ -432,6 +491,7 @@ class MicrovmEngine:
                 vm.end()
             saved.unlink()
             (d / "temporary.ext4").unlink()
+            MV.shrink_drive(store)               # it is hashed whole before every boot
             os.chmod(store, 0o400)
             return store, MV.sha256_file(store), configs
         except BaseException:
