@@ -39,17 +39,35 @@ def step_script() -> str:
     return script
 
 
-def mine(mark: str) -> list[int]:
-    """Every live process that inherited the drill's mark, whatever its parent or session."""
-    out = []
+def processes() -> dict[tuple[int, int], tuple[int, bool]]:
+    """(pid, start time) -> (its parent, whether it inherited a drill's mark), for every process that is not a zombie."""
+    out = {}
     for p in Path("/proc").glob("[0-9]*"):
         try:
-            if f"{MARK}={mark}".encode() in (p / "environ").read_bytes().split(b"\0") \
-                    and (p / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
-                out.append(int(p.name))
+            stat = (p / "stat").read_text().rsplit(")", 1)[1].split()
+            if stat[0] != "Z":
+                out[int(p.name), int(stat[19])] = int(stat[1]), (p / "environ").read_bytes()
         except OSError:
             continue
     return out
+
+
+class Family:
+    """The step's processes: each one seen below the step while it ran (a server started with an empty environment and left to init is
+    still one of them), and each one that carries the drill's mark."""
+
+    def __init__(self, step: int, mark: str):
+        self.pids, self.seen, self.mark = {step}, set(), f"{MARK}={mark}".encode()
+
+    def look(self) -> list[int]:
+        now, size = processes(), -1
+        while size != len(self.pids):
+            size = len(self.pids)
+            for key, (parent, env) in now.items():
+                if key[0] in self.pids or parent in self.pids or self.mark in env.split(b"\0"):
+                    self.pids.add(key[0])
+                    self.seen.add(key)
+        return [k[0] for k in self.seen if k in now]
 
 
 def docker(*args: str) -> set[str]:
@@ -74,10 +92,12 @@ def test_a_cancelled_job_ends_its_trial_in_order_and_leaves_nothing_running(runn
     with open(runner / "step.log", "wb") as log:
         step = subprocess.Popen(["bash", "-e", str(script)], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     try:
-        until = time.monotonic() + 600
+        family, until = Family(step.pid, mark), time.monotonic() + 600
         while not docker("ps", "-q") - before["containers"]:                       # a verification's container runs now
             assert step.poll() is None and time.monotonic() < until, (runner / "step.log").read_text()[-3000:]
+            family.look()
             time.sleep(0.05)
+        family.look()
         t0 = time.monotonic()
         step.send_signal(signal.SIGINT)
         with_grace(step, SIGTERM_AFTER_S)
@@ -88,11 +108,12 @@ def test_a_cancelled_job_ends_its_trial_in_order_and_leaves_nothing_running(runn
         text = (runner / "step.log").read_text()
         assert step.poll() is not None, f"still running after {took:.1f} s: the runner would kill it\n{text[-3000:]}"
         assert step.returncode != 0
-        assert not mine(mark), "a process of the trial outlived its job"
+        left = [(p, Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ")[:200]) for p in family.look()]
+        assert not left, "a process of the trial outlived its job"
         left = {k: things()[k] - before[k] for k in before}
         assert not any(left.values()), left
     finally:
-        for pid in mine(mark):
+        for pid in family.look():
             os.kill(pid, signal.SIGKILL)
     rec = TR.read_record(state)
     assert rec["status"] == TR.STOPPED and rec["charged_usd"] == SPENT and TR.resumable(rec), rec       # the spend is known, not lost
