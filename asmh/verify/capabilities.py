@@ -351,17 +351,61 @@ _LOCAL_STORE_RE = re.compile(
     r"(?<![\w-])(?:sqlite3?|in[- ]memory|in[- ]process|embedded|local|on[- ]disk|file[- ]based)\s+(?:[\w-]+\s+)?"
     r"(?:databases?|dbs?|stores?|caches?|queues?|tables?)(?![\w-])|(?<![\w-])(?:databases?|dbs?)\s+files?(?![\w-])")
 
-# the product's own surface denied ("no other endpoints", as an owner's request says it): a prohibition on the candidate, which
-# the test observes by calling it, never another service it needs (paid run 51946599942: every criterion of it was refused)
-_OWN_SURFACE_RE = re.compile(r"(?<![\w-])(?:no|not\s+any|without(?:\s+any)?)\s+other\s+(?:http\s+)?endpoints?(?![\w-])")
-# a client asking one path again until the candidate answers it: the readiness wait every black-box driver does, its end is stated
-_READY_POLL_RE = re.compile(r"(?<![\w-])polls?\s+(?:get\s+)?/[\w./-]*\s+until\s+it\s+(?:answers|responds)(?![\w-])"
-                            r"(?!\s+(?:within|in|under|or|for|every|after|before)(?![\w-]))")
+# the product's own surface denied ("no other endpoints", "shall not expose any other endpoints", as an owner's request says it):
+# a prohibition on the candidate, which the test observes by calling it, never another service it needs (phase 2's paid run
+# 51946599942). Independent review CP33-IR05: only that is set aside. The sentence must deny what the candidate SERVES (the
+# denial starts it or a comma-separated item, or follows a serving verb; no word before it makes the candidate call, use or
+# depend on something), and what follows must end the sentence or list plain paths ("than GET /add and GET /health"): "calls
+# no other endpoints", "no other endpoints except /billing on port 9001 of a different process" stay the need they state.
+_SERVED = r"(?:serv\w*|expos\w*|offer\w*|provid\w*|defin\w*|implement\w*|publish\w*|ha(?:s|ve|d|ving)|includ\w*|add(?:s|ed)?)"
+_OWN_SURFACE_RE = re.compile(
+    r"(?<![\w-])(?:(?P<plain>no|not\s+any)|without(?:\s+any)?|(?:not|never)\s+(?:serve|expose|offer|provide|define|"
+    r"implement|publish|have|include|add)(?:\s+any)?)\s+other\s+(?:http\s+|api\s+|public\s+)?endpoints?(?![\w-])")
+_OUTBOUND_RE = re.compile(
+    r"(?<![\w-])(?:call(?:s|ed|ing)?|us(?:e|es|ed|ing)|queries|quer(?:y|ied|ying)|rel(?:y|ies|ied|ying)|(?:reach|contact|send|"
+    r"forward|connect|depend|fetch|consult|talk|invok|consum|poll|redirect|prox|relay|delegat|push|pull|subscrib)\w*)(?![\w-])")
+_BEFORE_SURFACE_RE = re.compile(
+    rf"(?:^|[,:(\[\"'`–—-]|(?<![\w-])(?:{_SERVED}|there\s+(?:is|are|be|exist)|and|but|with))\s*$")
+_PATHS = (r"(?:(?:get|head|post|put|patch|delete|options)\s+)?/[\w{}/.-]*(?<!\.)"
+          r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)(?:(?:get|head|post|put|patch|delete|options)\s+)?"
+          r"/[\w{}/.-]*(?<!\.))*")
+_OWN_VERB = rf"(?:(?:is|are|be|was|were)\s+(?:{_SERVED}|available|present|allowed)|exists?)"
+_EXCEPT = r"(?:other\s+than|than|except(?:\s+for)?|besides|beyond|apart\s+from|but|save(?:\s+for)?|unless|only)"
+_AFTER_SURFACE_RE = re.compile(
+    rf"\s*(?:(?:shall\s+|may\s+|must\s+|will\s+|can\s+)?{_OWN_VERB}\s*)?"
+    r"(?:(?:on|in|by)\s+(?:the|this)\s+(?:service|product|candidate|server|program|application)\s*)?"
+    rf"(?:{_EXCEPT}\s+(?:{_PATHS}|(?:these|those)(?:\s+(?:two|three|four|five|\d+))?)\s*(?:{_OWN_VERB}\s*)?)?"
+    rf"(?:$|[.;:)\]\"'`]|(?:,|[–—-]+)(?!\s*{_EXCEPT}(?![\w-]))|(?:and|or)\s+(?:no|not|nothing)(?![\w-]))")
+# a client asking the candidate's health path again until it answers: the wait for readiness every black-box test does before it
+# starts. The controller's driver does it, bounded (asmh.verify.service.DRIVER_READY_S: a candidate not ready by then FAILs).
+# Only that is set aside: the actor is the test's client, the path is a health path, the end is its first answer and nothing
+# qualifies it. A poll by the product, or of anything else, is behaviour the text leaves open (CP33-IR05).
+_READY_POLL_RE = re.compile(
+    r"(?:(?<=^)|(?<=[.;:,]\s)|(?<=\ba\s)|(?<=\bthe\s)|(?<=\band\s))"
+    r"(?:(?:http|test)\s+)?(?:client|caller|tester|(?:test\s+)?(?:harness|driver))\s+polls?\s+(?:get\s+)?"
+    r"/(?:health|healthz|healthcheck|ready|readyz|live|livez|ping)\s+until\s+it\s+(?:answers|responds)(?![\w-])"
+    r"(?!\s+(?:with|within|in|under|or|for|every|after|before|at|again)(?![\w-]))")
+
+
+def _own_surface(text: str) -> str:
+    """`text` (one text of its own, lower-cased) with each denial of further served endpoints replaced by a neutral word."""
+    def neutral(m: re.Match) -> str:
+        before = re.split(r"[.;]\s", text[:m.start()])[-1]
+        ok = (not _OUTBOUND_RE.search(before) and _AFTER_SURFACE_RE.match(text, m.end())
+              and (not m.group("plain") or _BEFORE_SURFACE_RE.search(before)))
+        return "own-surface" if ok else m.group(0)
+    return _OWN_SURFACE_RE.sub(neutral, text)
 
 
 def _foreign(text: str) -> str:
     """`text` (lower-cased) without the phrases that name a store or a surface of the candidate itself."""
-    return _OWN_SURFACE_RE.sub(" own-surface ", _LOCAL_STORE_RE.sub(" local-store ", text))
+    return _own_surface(_LOCAL_STORE_RE.sub(" local-store ", text))
+
+
+def _settled(text: str) -> str:
+    """One text, lower-cased, its own-surface denials and readiness polls set aside: read before texts are joined, so that
+    neither the start nor the end of another text decides what this one says."""
+    return _READY_POLL_RE.sub("client calls it", _own_surface(" ".join(text.lower().split())))
 
 
 # the names a black-box or in-process test speaks or reads as data: formats, protocols, encodings, units, currencies,
@@ -650,7 +694,7 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                                  "whose timing is not calibrated")
     together, obligation = overlap_stated(route, obligation, phase), _prose(obligation, phase)
     segments = _need_segments(obligation, criteria_texts)
-    text = " ".join(" ".join(segments).lower().split())
+    text = " ".join(_settled(x) for x in segments)
     if not together and not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
                                                         or _OVERLAP_RE.search(text)):      # CP22-05: overlap phrased as an order
         return _r("NEED_CONCURRENCY", f"{oid}: concurrent requests ({m.group(0)!r} in its steps, effects or criterion "
@@ -1160,7 +1204,7 @@ def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = F
     if m := _HARDWARE_RE.search(text):
         return _r("NEED_HARDWARE", f"{oid}: {where} needs hardware ({m.group(0)!r}): "
                                    f"{MISSING_FOR_KIND['HARDWARE_INTERFACE']}, which no phase 1 route has")
-    settled = _READY_POLL_RE.sub(" calls it ", text)
+    settled = _settled(text)
     for cls, rx in _UNRESOLVED_RE:
         if m := rx.search(settled):
             return _clarify(oid, where, cls, m)
@@ -1168,7 +1212,7 @@ def _text_need(route: str, oid: Any, where: str, text: str, calibrated: bool = F
 
 
 def _norm_text(parts: Any) -> str:
-    return " ".join(" ".join(s for s in _strings(parts) if s).lower().split())
+    return " ".join(_settled(s) for s in _strings(parts) if s and s.strip())
 
 
 def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping, calibrated: bool = False, together: bool = False
