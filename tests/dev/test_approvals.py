@@ -78,7 +78,7 @@ def owner_key():
         from asmh.security.api import generate_key_pair
         from tests.dev.policy_fixtures import ensure_tools
         ensure_tools()
-        _OWNER["key"] = generate_key_pair(Path(tempfile.mkdtemp(prefix="asmh-owner-")) / "k", "pw-owner")
+        _OWNER["key"] = generate_key_pair(Path(tempfile.mkdtemp(prefix="test-owner-")) / "k", "pw-owner")
     return _OWNER["key"]
 
 
@@ -278,11 +278,12 @@ def test_release_approvals_cannot_be_requested_while_releases_are_off(w, kind):
         w.ask(kind, subject=("release", "rel_2"), requested_by=SVC, reviewers=["rita"])
 
 
-def test_reviewer_rule_applies_to_release_records(w):
+@pytest.mark.parametrize("written", ["rita", "human:rita"])                             # SEC-12: a trace's writing of a person
+def test_reviewer_rule_applies_to_release_records(w, written):
     """The RELEASE reviewer rule of separation_of_duties, exercised on a record written directly (requests for
     RELEASE are refused at runtime until phase 4, but the guard must already hold)."""
     w.binds["release"]["rel_3"] = {}
-    rid, _ = w.ask("REVIEW", subject=("release", "rel_3"), requested_by=SVC, reviewers=["rita"])
+    rid, _ = w.ask("REVIEW", subject=("release", "rel_3"), requested_by=SVC, reviewers=[written])
     p = w.state("approval", rid)
     with w.store.transaction() as u:
         w.engine._write_entity(u, Command("approval", rid, "", p.version, SVC, "", PRJ), "approval", rid, "REQUESTED",

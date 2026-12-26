@@ -128,9 +128,8 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
     out += _key_file_problems(doc.get(KEY_FILE), checkout)
     if doc.get(MASTER_KEY_FILE) is not None:
         out += _key_file_problems(doc[MASTER_KEY_FILE], checkout, MASTER_KEY_FILE)
-        if isinstance(doc[MASTER_KEY_FILE], str) and isinstance(doc.get("data_root"), str) \
-                and _inside(Path(doc[MASTER_KEY_FILE]), doc["data_root"]):
-            out.append(f"{MASTER_KEY_FILE} lies inside data_root: it must not be copied with what it protects")
+    out += [f"{name} lies inside {k}: it must not be copied with what it protects" for name in (KEY_FILE, MASTER_KEY_FILE)
+            for k in PATH_KEYS if isinstance(doc.get(name), str) and isinstance(doc.get(k), str) and _inside(Path(doc[name]), doc[k])]
     out += _retention(doc.get(RETENTION))[1]
     return doc, out
 
@@ -176,6 +175,8 @@ def _key_file_problems(path: Any, checkout: Path | str | None, name: str = KEY_F
         return [f"{name} ({path}) is not a regular file"]
     if st.st_mode & 0o077:
         return [f"{name} ({path}) is readable or writable by others (mode {oct(st.st_mode & 0o777)}): 0600 only"]
+    if st.st_uid not in (os.geteuid(), 0):
+        return [f"{name} ({path}) belongs to another user (uid {st.st_uid}), who can replace it"]
     if st.st_size != CUSTODIAN_KEY_BYTES:
         return [f"{name} ({path}) holds {st.st_size} bytes, not a {CUSTODIAN_KEY_BYTES}-byte key"]
     return []

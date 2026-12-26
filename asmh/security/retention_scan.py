@@ -61,11 +61,20 @@ def _files(root: Path, data_class: str) -> Iterator[tuple[str, str, float]]:
             yield project, data_class, f.stat().st_mtime
 
 
+def _run_archives(root: Path, owner: str) -> Iterator[tuple[str, str, float]]:
+    """Archived runs name no project and hold only synthetic data (a protected plane writes none): test data of `owner`."""
+    for f in root.rglob("*"):
+        if f.is_file() and not f.is_symlink():
+            yield owner, "TEST_DATA", f.stat().st_mtime
+
+
 def overdue(stores: Mapping[str, Any], *, days: Callable[[str, str], int], now: float,
-            gone: Callable[[str], bool], held: Callable[[str, str], bool]) -> list[dict[str, Any]]:
-    """`stores`: state (a file), evidence, artifacts, protected tests, logs (directories); None or absent = not composed."""
+            gone: Callable[[str], bool], held: Callable[[str, str], bool], operations_project: str) -> list[dict[str, Any]]:
+    """`stores`: state (a file), evidence, artifacts, protected tests, logs, run archive (directories); None or absent = not
+    composed. `operations_project` answers for the run archives."""
     read = {"state": _state, "evidence": lambda p: _evidence(Path(p)), "artifacts": lambda p: _artifacts(Path(p)),
-            "protected tests": lambda p: _files(Path(p), "TEST_DATA"), "logs": lambda p: _files(Path(p), "EVIDENCE_AUDIT")}
+            "protected tests": lambda p: _files(Path(p), "TEST_DATA"), "logs": lambda p: _files(Path(p), "EVIDENCE_AUDIT"),
+            "run archive": lambda p: _run_archives(Path(p), operations_project)}
     found: dict[tuple[str, str, str], list[float]] = {}
     for name, where in stores.items():
         if where is None or not Path(where).exists():

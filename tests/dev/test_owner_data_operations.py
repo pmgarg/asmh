@@ -8,16 +8,19 @@ PATH (the store's own place/release, another project's directory, another plane'
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, new_id
+from asmh.core.api import NotFound, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, new_id
 from asmh.sched.api import OwnerOperations
 from tests.dev.conftest import *  # noqa: F401,F403
+from tests.dev.k5_fixtures import k5_project
 from tests.dev.owner_signing import owner_key, owner_register
 from tests.dev.test_cp23_fix2_data import _attacker_put
 from tests.dev.test_cp23_fix_data import hold, key_authorization, w  # noqa: F401
-from tests.dev.test_cp23_project_encryption import world  # noqa: F401
+from tests.dev.test_cp23_project_encryption import CUSTODIAN_KEY, _owner_authorizer, world  # noqa: F401
+from tests.dev.test_integration_flow import SVC, Clock, Platform
 
 
 def _holds(w, project):  # noqa: F811
@@ -175,3 +178,64 @@ def test_a_crash_before_the_file_is_moved_applies_the_operation_once(channel, mo
     assert "applied" in ops.step(c.ops)[0]
     with c.p.store.read() as u:
         assert len(u.projections.list("record:legal_hold")) == 1
+
+
+def test_a_malformed_file_is_refused_and_stops_no_other(channel, monkeypatch):
+    """V-SB-02: each of these raised out of the job and kept every later file waiting."""
+    c, ops = channel, channel.p.cp.owner_operations
+    ops.step(c.ops)
+    body = {"format": "asmh-owner-operation/1", "capability": "LEGAL_HOLD", "operation": "place", "projects": [c.a],
+            "target": {"plane": c.ops, "scope": "project", "reason": "r"}}
+    bad = {"a1": json.dumps({"body": {**body, "capability": ["LEGAL_HOLD"]}}), "a2": json.dumps({"body": body, "x": float("nan")}),
+           "a3": json.dumps({"body": {**body, "projects": ["\ud800"]}}), "a4": "[" * 200000, "a5": '{"body": 7}', "a6": "[]",
+           "a7": json.dumps({"body": {**body, "target": [1]}}), "a8": json.dumps({"body": {**body, "projects": [c.a, 5]}})}
+    for name, text in bad.items():
+        (c.dir / f"{name}.json").write_text(text)
+    (c.dir / "b.json").mkdir()
+    _sign(c, "LEGAL_HOLD", "place", c.a, "scope=project", "reason=case 7", name="z.json")
+    said = ops.step(c.ops)
+    assert len(said) == 10 and all("refused" in x for x in said[:8]) and "not a file" in said[8] and "applied" in said[9], said
+    assert _holds(c, c.a) == ["project"]
+    # an error nobody foresaw: that file waits, is said, and the next one is applied
+    real = ops.apply
+    monkeypatch.setattr(ops, "apply", lambda p, e: 1 / 0 if e["body"]["operation"] == "place" else real(p, e))
+    _sign(c, "LEGAL_HOLD", "place", c.a, "scope=class:SPEC", "reason=case 7", name="y.json")
+    _sign(c, "LEGAL_HOLD", "release", c.a, "scope=project", "reason=closed", name="z.json")
+    said = ops.step(c.ops)
+    assert "waits: ZeroDivisionError" in said[1] and "applied" in said[2] and (c.dir / "y.json").exists()
+
+
+def _another_plane(w):  # noqa: F811
+    """A second trial of the same deployment: its own log, the same data, keys, custody, evidence and artifacts."""
+    p, ops, a = Platform(SqliteStateStore(w.tmp / "other.db"), Clock()), new_id("prj"), new_id("prj")
+    dp = p.cp.compose_data_protection(
+        data_root=w.tmp / "data", signer=w.signer, operations_project=ops, backups_root=w.tmp / "backups",
+        drills_root=w.tmp / "drills2", kms_custody_root=w.tmp / "custodian" / "kms", kms_custodian_key=CUSTODIAN_KEY,
+        evidence_root=w.tmp / "evidence", artifacts_root=w.tmp / "artifacts", temp_dir=w.tmp / "tmp2", logs_dir=w.tmp / "logs2",
+        owner_authorizer=_owner_authorizer())
+    for pid in (ops, a):
+        p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
+                     data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "o", "risk_class": "LOW",
+                                        "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
+    return SimpleNamespace(p=p, dp=dp, ops=ops, a=a, tmp=w.tmp, signer=w.signer)
+
+
+def test_only_the_plane_whose_log_has_a_project_decides_about_it(w, tmp_path):  # noqa: F811
+    """V-SB-01: the trials of a deployment share the data volume and the key store; a hold is in one log. Another plane's
+    retention deleted the held record, and a shred the holding plane refuses was applied when its file was given to another."""
+    rid = w.dp.store.write(w.a, "PROMPT_TRACE", b"held")
+    hold(w, "place", w.a, rid)
+    o = _another_plane(w)
+    mine = o.a
+    theirs = o.dp.store.write(mine, "PROMPT_TRACE", b"due")
+    o.p.clock.advance(days=400)
+    o.dp.lifecycle.run()
+    assert w.dp.store.read(w.a, rid) == b"held" and o.dp.store.get(theirs).status != "ACTIVE"
+    with o.p.store.read() as u:
+        assert {r.data["project_id"] for r in u.projections.list("record:deletion_proof")} == {mine}
+    assert all(r["project_id"] == mine or r["project_id"] == w.ops for r in o.p.cp.overdue_records())
+    for order in (lambda: o.p.cp.shred_project(w.a, reason="erasure", authorization=key_authorization(o, "shred", w.a)),
+                  lambda: hold(o, "place", w.a, "project"), lambda: hold(o, "release", w.a, rid)):
+        with pytest.raises(NotFound, match="not in this plane's log"):
+            order()
+    assert w.dp.kms.project_status(w.a) == "ACTIVE" and _holds(w, w.a) == [rid]

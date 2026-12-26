@@ -43,7 +43,7 @@ class _Deployment:
     """What tests/dev/test_at_production_root.py composes from: the drill's own deployment file on the owner's volumes."""
 
     def __init__(self, folders: Mapping[str, Path], status: Any):
-        self.ops, self.status = new_id("prj"), status
+        self.ops, self.status, self.planes = new_id("prj"), status, []
         etc = folders["kms_custody_root"] / "etc"
         etc.mkdir(mode=0o700)
         key, self.config = etc / "synthetic-custodian.key", etc / "data-protection.json"
@@ -56,7 +56,8 @@ class _Deployment:
 
     def plane(self) -> ControlPlane:
         from tests.dev.test_integration_flow import DIRECTORY, Clock
-        return ControlPlane(SqliteStateStore(self.state), DIRECTORY, Clock())
+        self.planes.append(ControlPlane(SqliteStateStore(self.state), DIRECTORY, Clock()))
+        return self.planes[-1]
 
 
 def _plaintext_in(folders: Mapping[str, Path]) -> list[str]:
@@ -73,8 +74,7 @@ def real_content(plane: tuple, work: Path) -> dict[str, int]:
     from asmh.security.api import SignerKeyRegister
     from asmh.sched.api import OwnerOperations
     from asmh.thread.api import EvidenceProducer, EvidenceVerifier
-    from asmh.evals.reviewers import OWNER_APPROVER, SSH_ED25519, provision
-    from tests.dev.owner_signing import owner_register
+    from tests.dev.owner_signing import new_credential, owner_register
     from tests.dev.test_at_production_root import SVC, _project
     from tests.dev.test_evidence import TRUST
     from tests.dev.test_gates_composed import gate_evidence
@@ -96,7 +96,7 @@ def real_content(plane: tuple, work: Path) -> dict[str, int]:
         assert backup["files"]["evidence"] == 1 and backup["files"]["artifacts"] >= 1 and "lost" not in backup, backup
         assert dp.backups.drill()["verdict"] == "PASS"
         # the owner's own route: the plane's status file, one operation file signed with the owner's key
-        owner = provision(work / "credential", "drill-owner", OWNER_APPROVER, algorithm=SSH_ED25519)      # synthetic, deleted with the drill
+        owner = new_credential(work / "credential", "drill-owner")      # synthetic, deleted with the drill
 
         def trust() -> Any:
             return owner_register(owner)
@@ -150,11 +150,13 @@ def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, chec
     out: dict[str, Any] = {"format": FORMAT, "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                            "records": "synthetic", "clock": "the drill's own (the retention and rotation periods do not pass in real time)",
                            "volumes": {k: {x: check(r)[x] for x in ("mount", "encrypted", "mechanism")} for k, r in roots.items()}}
+    planes: list = []
     try:
         for f in folders.values():
             f.mkdir(mode=0o700, parents=True)
         signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
         dep = _Deployment(folders, status)
+        planes = dep.planes
         backup, restored = R.composes_backs_up_and_restores(dep, signer)
         out["AT-NFR-PR-01"] = "PASS: an unclassified write was refused; every path of the boundary is on encrypted storage"
         out["AT-NFR-PR-07"] = {"verdict": "PASS", "stores": sorted(backup["stores"]),
@@ -165,6 +167,7 @@ def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, chec
         tmp.mkdir()
         (tmp / "backups").symlink_to(own["backups_root"])
         plane = C.compose_plane({**own, "encryption_status": status}, folders["data_root"] / "second.db", os.urandom(32), identity_keys, tmp)
+        planes.append(plane[0].cp)
         assert plane[0].cp.data_protection_problems() == [], plane[0].cp.data_protection_problems()
         C.test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane(plane)
         out["AT-NFR-PR-02"] = "PASS: the expired record was deleted with a signed proof and no backup or key copy restores it"
@@ -173,12 +176,17 @@ def run(identity_keys: Mapping, *, config: str | os.PathLike | None = None, chec
         third = {k: v / "third" for k, v in folders.items()}
         work = folders["temp_dir"] / "content"
         work.mkdir()
-        out["evidence, artifacts and stored answers"] = {"verdict": "PASS", "files_in_backup": real_content(C.compose_plane(
-            {**third, "encryption_status": status}, folders["data_root"] / "third.db", os.urandom(32), identity_keys, work), work)}
+        content = C.compose_plane({**third, "encryption_status": status}, folders["data_root"] / "third.db", os.urandom(32), identity_keys, work)
+        planes.append(content[0].cp)
+        out["evidence, artifacts and stored answers"] = {"verdict": "PASS", "files_in_backup": real_content(content, work)}
         found = _plaintext_in(folders)
         assert found == [], f"plaintext of a synthetic record on disk: {found}"
         out["AT-NFR-PR-04"] = "PASS: only TLS 1.3 was accepted; no synthetic record is readable in any file of the drill"
     finally:
+        for cp in planes:                                  # their event-log shipping ends before its folders do
+            if cp.data_protection is not None and cp.data_protection.backups is not None:
+                cp.data_protection.backups.shipper.close()
+            cp.store.close()
         for f in folders.values():
             shutil.rmtree(f, ignore_errors=True)
     left = [k for k, f in folders.items() if f.exists()]

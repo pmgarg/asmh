@@ -48,9 +48,12 @@ def _claims(envelope: Any) -> dict[str, Any]:
     try:
         from asmh.policy.api import operation_claims
         p = operation_claims(envelope)
-        return {"capability": p["capability"], "operation": p["operation"], "target": dict(p["target"]),
-                "projects": list(p["projects"])}
-    except (KeyError, TypeError, ValueError) as e:
+        claim = {"capability": p["capability"], "operation": p["operation"], "target": dict(p["target"]),
+                 "projects": list(p["projects"])}
+        if not all(isinstance(x, str) for x in (claim["capability"], claim["operation"], *claim["target"], *claim["projects"])):
+            raise TypeError("a name is not text")
+        return claim
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as e:
         raise ValidationError(f"not an owner operation file ({type(e).__name__})") from None
 
 
@@ -72,6 +75,9 @@ class OwnerOperations:
         if plane:
             self._show_status(d)
         for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+            if f.is_symlink() or not f.is_file():
+                out.append(f"{f.name}: ignored: not a file")
+                continue
             raw = f.read_bytes()
             try:
                 rid = self.apply(project_id, _parse(raw))
@@ -81,6 +87,9 @@ class OwnerOperations:
             except Unavailable as e:
                 log.warning("owner operation %s waits: %s", f.name, e)
                 out.append(f"{f.name}: waits: {e}"[:500])
+            except Exception as e:  # noqa: BLE001 - V-SB-02: one file never stops the owner's other files; it stays and is said
+                log.exception("owner operation %s failed", f.name)
+                out.append(f"{f.name}: waits: {type(e).__name__}: {e}"[:500])
             else:
                 move_aside(f, raw, "applied")
                 out.append(f"{f.name}: applied ({rid})")
@@ -180,10 +189,15 @@ class OwnerOperations:
         return {"revoked": eid, "already_revoked": done}
 
 
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} is not JSON")
+
+
 def _parse(raw: bytes) -> Mapping[str, Any]:
     try:
-        env = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
+        env = json.loads(raw, parse_constant=_no_constant)
+        json.dumps(env, ensure_ascii=False).encode("utf-8")          # a lone surrogate has no digest
+    except (ValueError, RecursionError):
         raise ValidationError("not JSON") from None
     if not isinstance(env, dict):
         raise ValidationError("not a signed envelope")

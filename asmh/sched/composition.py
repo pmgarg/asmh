@@ -1199,7 +1199,7 @@ class ControlPlane:
         from pathlib import Path
         from types import SimpleNamespace
         from asmh.security.api import (BackupSchedule, Kms, KmsCustody, LifecycleJob, ProjectCipher, ProtectedStore,
-                                       SealedLog, classify_write, restored_sample_problems)
+                                       SealedLog, classify_write, logged_projects, restored_sample_problems)
         if self._data_protection is not None:
             raise Conflict("data protection is already composed on this control plane")
         root = Path(data_root)
@@ -1219,10 +1219,11 @@ class ControlPlane:
                                        f"keys of what is backed up there)")
         root.mkdir(parents=True, exist_ok=True)
         os.chmod(root, 0o700)
-        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s, master=kms_master_key)
         if kms_custody_root is not None:
             custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=self.clock.ts, master=kms_master_key)
-            kms.custody = custody
+            custody.require_same_binding(root / "kms.sqlite")            # V-SB-08
+        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s, master=kms_master_key)
+        kms.custody = custody
         # cp23 B1 (Fpolicy-05 owner decision 2026-12-18): per-project envelope encryption at the content boundary:
         # one content key per project in this KMS; the state store seals every new event payload and projection data
         # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
@@ -1259,15 +1260,16 @@ class ControlPlane:
             """SEC-07: a project's key is at the custodian before its events are shipped (and only once per project)."""
             if custody is None or set(projects) <= in_custody:
                 return
-            names = custody.backups()
-            if names:
-                in_custody.update(custody.projects(names[-1]))
+            best = custody.holding(projects)                  # V-SA-03: not the newest name; clocks differ
+            if best is not None:
+                in_custody.update(custody.projects(best))
             if not set(projects) <= in_custody:
                 custody.export(kms)
                 in_custody.update(projects)
 
         def newest_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
-            return restored_cipher(clean, m if custody is None else {**m, "kms_custody": (custody.backups() or [""])[-1]})
+            return restored_cipher(clean, m if custody is None else {
+                **m, "kms_custody": custody.holding(logged_projects(Path(clean) / "state.db")) or ""})
 
         def verify_restored(clean: Any, m: Mapping[str, Any]) -> list[str]:
             data_file = clean / m["stores"]["data"]["file"]
@@ -1312,6 +1314,7 @@ class ControlPlane:
         # hash-chained log records the project's (owner-verified) shred, never because the KMS file says so
         store.shred_status = self._recorded_shred_status
         store.recorded_holds = self._recorded_holds          # SEC-04: a hold is the owner's signed, logged decision
+        store.of_this_log = self._of_this_log                # V-SB-01: the volume is shared, the holds are in each log
         from asmh.core.api import SqliteStateStore
         if isinstance(self.store, SqliteStateStore):
             self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
@@ -1331,7 +1334,7 @@ class ControlPlane:
             boundary["run archive"] = archive_root
         if self.protected_root is not None:                 # SEC-03: the protected tests are project content too
             boundary["protected tests"] = self.protected_root
-        roots = {"evidence": evidence_root, "artifacts": artifacts_root, "logs": logs_dir,
+        roots = {"evidence": evidence_root, "artifacts": artifacts_root, "logs": logs_dir, "run archive": archive_root,
                  "temp": temp_dir if temp_dir is not None else tempfile.gettempdir()}
         cipher.roots = dict(roots)                          # Fpolicy-06: evidence stores bound to the evidence root
 
@@ -1406,6 +1409,7 @@ class ControlPlane:
         composed owner_authorizer, bound (plane, project, operation, prior status) and single use (its nonce and
         envelope digest must not appear in any recorded key status). A caller-supplied `actor` is never authority."""
         dp = self._require_dp()
+        self._require_of_this_log(project_id)
         if authorization is None:
             raise PolicyDenied(f"project key {operation} needs the owner's signed PROJECT_KEY_CONTROL authorization "
                                f"(a caller-supplied actor {dict(actor or {})!r} is not an authority)")
@@ -1458,6 +1462,16 @@ class ControlPlane:
                 held[r["scope"]] = {"scope": r["scope"], "by": r["by"]["id"], "reason": r["reason"], "record": r["_id"]}
         return list(held.values())
 
+    def _of_this_log(self, project_id: str) -> bool:
+        with self.store.read() as u:
+            return u.events.head(project_id) is not None
+
+    def _require_of_this_log(self, project_id: str) -> None:
+        """V-SB-01: the trials of a deployment share the data volume and the KMS, but each has its own log, and only the log of a
+        project's own trial knows its legal holds and key status. No other plane deletes, holds or keys that project."""
+        if not self._of_this_log(project_id):
+            raise NotFound(f"project {project_id} is not in this plane's log: its holds and key are decided on its own trial's plane")
+
     def legal_holds(self, project_id: str) -> list[dict[str, str]]:
         """Every legal hold in force on the project."""
         return self._require_dp().store.holds(project_id)
@@ -1471,6 +1485,7 @@ class ControlPlane:
             raise PolicyDenied(f"legal hold {operation} refused: no owner-authorization verifier is composed")
         if not isinstance(reason, str) or not reason.strip():
             raise ValidationError(f"legal hold {operation} states its reason")
+        self._require_of_this_log(project_id)
         request = {"capability": "LEGAL_HOLD", "operation": operation, "project": project_id,
                    "target": {"plane": dp.project, "scope": scope, "reason": reason}}
         grant = dp.owner_authorizer(authorization, request)
@@ -1740,8 +1755,9 @@ class ControlPlane:
                 holds[project] = {h["scope"] for h in dp.store.holds(project)}
             return bool(holds[project] & {"project", f"class:{data_class}"})
         return overdue({"state": getattr(self.store, "path", None), "evidence": dp.roots["evidence"],
-                        "artifacts": dp.roots["artifacts"], "protected tests": self.protected_root, "logs": dp.roots["logs"]},
-                       days=dp.store._days, now=self.clock.ts(), gone=shredded.__contains__, held=held)
+                        "artifacts": dp.roots["artifacts"], "protected tests": self.protected_root, "logs": dp.roots["logs"],
+                        "run archive": dp.roots["run archive"]}, operations_project=dp.project,
+                       days=dp.store._days, now=self.clock.ts(), gone=lambda p: p in shredded or not self._of_this_log(p), held=held)
 
     def _recorded_shred_status(self, project_id: str) -> str | None:
         """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log

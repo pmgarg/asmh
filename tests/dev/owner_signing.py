@@ -6,14 +6,22 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from asmh.evals.reviewers import OWNER_APPROVER, SSH_ED25519, ReviewerRegister, ReviewerTrust, load_credential, provision
+from asmh.evals.reviewers import OWNER_APPROVER, SSH_ED25519, ReviewerRegister, ReviewerTrust, _provision_ssh, load_credential, provision
 
 
 @lru_cache(maxsize=None)
 def owner_key(identity: str = "olivia-owner", role: str = OWNER_APPROVER, algorithm: str = SSH_ED25519) -> tuple[dict, Any, Path]:
     """(register entry, credential, credential file) of a synthetic signer, one per process."""
-    path = Path(tempfile.mkdtemp(prefix="asmh-owner-key-")) / "credential"
-    return provision(path, identity, role, algorithm=algorithm), load_credential(path), path
+    # not asmh-*: a trial on the same machine deletes what ended processes left under that name (asmh.core.workdirs.sweep)
+    path = Path(tempfile.mkdtemp(prefix="test-owner-key-")) / "credential"
+    return new_credential(path, identity, role, algorithm), load_credential(path), path
+
+
+def new_credential(path: Path, identity: str, role: str = OWNER_APPROVER, algorithm: str = SSH_ED25519) -> dict:
+    """A synthetic credential without a passphrase: ssh-keygen would ask for one on the terminal."""
+    if algorithm != SSH_ED25519:
+        return provision(path, identity, role, algorithm=algorithm)
+    return _provision_ssh(path, identity, role, now=None, passphrase="")
 
 
 def owner_register(*entries: dict) -> ReviewerTrust:
