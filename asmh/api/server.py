@@ -481,7 +481,7 @@ class ApiApp:
     def h_post_v1_projects_projectid_approvals_id_deny(self, req: Request) -> Response:
         svc = self._need("approvals")
         self._get("approval", req.params["id"], req.project_id)
-        svc.deny(req.params["id"], req.actor)
+        svc.deny(req.params["id"], req.actor, notes=req.body["reason"])
         return Response(202, svc.record(req.params["id"]))
 
     def h_post_v1_projects_projectid_verification_jobs_id_human_decision(self, req: Request) -> Response:

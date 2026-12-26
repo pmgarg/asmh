@@ -934,7 +934,7 @@ class Conductor:
                     self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
                                             acknowledged_assumptions=d.acknowledged_assumptions)
                 else:
-                    self.cp.approvals.deny(a["id"], dict(d.principal))
+                    self.cp.approvals.deny(a["id"], dict(d.principal), notes=d.reason)
             except AsmhError as exc:
                 # the guards refused this decision: the approval is still open and the others are still asked. A port that
                 # takes a person's answer is asked again (it puts to the person what its operator could not decide); before,
