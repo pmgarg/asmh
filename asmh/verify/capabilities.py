@@ -322,6 +322,9 @@ _LOCAL_STORE_RE = re.compile(
 # denial starts it or a comma-separated item, or follows a serving verb; no word before it makes the candidate call, use or
 # depend on something), and what follows must end the sentence or list plain paths ("than GET /add and GET /health"): "calls
 # no other endpoints", "no other endpoints except /billing on port 9001 of a different process" stay the need they state.
+# The verifier of that fix found the reading still wider than the candidate's own surface: the words before the denial are now
+# read by what they must BE (nothing, a denial of something else, or a serving clause), never by a list of outbound verbs, and
+# after the path list the sentence ends; what a further clause of it says must be about the candidate's own answers too.
 _SERVED = r"(?:serv\w*|expos\w*|offer\w*|provid\w*|defin\w*|implement\w*|publish\w*|ha(?:s|ve|d|ving)|includ\w*|add(?:s|ed)?)"
 _OWN_SURFACE_RE = re.compile(
     r"(?<![\w-])(?:(?P<plain>no|not\s+any)|without(?:\s+any)?|(?:not|never)\s+(?:serve|expose|offer|provide|define|"
@@ -329,8 +332,16 @@ _OWN_SURFACE_RE = re.compile(
 _OUTBOUND_RE = re.compile(
     r"(?<![\w-])(?:call(?:s|ed|ing)?|us(?:e|es|ed|ing)|queries|quer(?:y|ied|ying)|rel(?:y|ies|ied|ying)|(?:reach|contact|send|"
     r"forward|connect|depend|fetch|consult|talk|invok|consum|poll|redirect|prox|relay|delegat|push|pull|subscrib)\w*)(?![\w-])")
-_BEFORE_SURFACE_RE = re.compile(
-    rf"(?:^|[,:(\[\"'`–—-]|(?<![\w-])(?:{_SERVED}|there\s+(?:is|are|be|exist)|and|but|with))\s*$")
+_OWN_SUBJECT = (r"(?:(?:the|this|a|an|its|our)\s+)?(?:[\w.`]+\s+){0,1}?(?:service|server|api|product|candidate|program|application|"
+                r"app|system|it|`?server\.py`?)")
+# what may stand before the denial in its own sentence: other clauses that deny something or say what the candidate serves
+_SERVING_RE = re.compile(
+    rf"(?:{_OWN_SUBJECT}\s+|there\s+)?(?:(?:shall|must|will|may|should|does|do)\s+(?:not\s+|never\s+)?)?(?:only\s+)?"
+    rf"(?:{_SERVED}|is|are|be|exists?)(?![\w-])(?P<what>.*)", re.S)
+_DENIAL_RE = re.compile(r"(?:no|not\s+any|without(?:\s+any)?)\s+[\w-]+(?:\s+[\w-]+){0,2}\s*")
+_REACHES_OUT_RE = re.compile(
+    r"(?<![\w-])(?:port\s+\d+|(?:another|other|different|separate|external|remote|outside|third[- ]party)\s+(?:\w+\s+)?(?:process|"
+    r"program|service|server|system|machine|host)(?:es|s)?|which|whose|it\s+(?:reaches|calls|asks|reads|gets|uses))(?![\w-])")
 _PATHS = (r"(?:(?:get|head|post|put|patch|delete|options)\s+)?/[\w{}/.-]*(?<!\.)"
           r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)(?:(?:get|head|post|put|patch|delete|options)\s+)?"
           r"/[\w{}/.-]*(?<!\.))*")
@@ -343,13 +354,13 @@ _AFTER_SURFACE_RE = re.compile(
     rf"(?:$|[.;:)\]\"'`]|(?:,|[–—-]+)(?!\s*{_EXCEPT}(?![\w-]))|(?:and|or)\s+(?:no|not|nothing)(?![\w-]))")
 # a client asking the candidate's health path again until it answers: the wait for readiness every black-box test does before it
 # starts. The controller's driver does it, bounded (asmh.verify.service.DRIVER_READY_S: a candidate not ready by then FAILs).
-# Only that is set aside: the actor is the test's client, the path is a health path, the end is its first answer and nothing
-# qualifies it. A poll by the product, or of anything else, is behaviour the text leaves open (CP33-IR05).
+# Only that is set aside: the actor is the test's client, the path is a health path, the end is its first answer and the clause
+# ends there. A poll by the product, or of anything else, is behaviour the text leaves open (CP33-IR05).
 _READY_POLL_RE = re.compile(
     r"(?:(?<=^)|(?<=[.;:,]\s)|(?<=\ba\s)|(?<=\bthe\s)|(?<=\band\s))"
     r"(?:(?:http|test)\s+)?(?:client|caller|tester|(?:test\s+)?(?:harness|driver))\s+polls?\s+(?:get\s+)?"
-    r"/(?:health|healthz|healthcheck|ready|readyz|live|livez|ping)\s+until\s+it\s+(?:answers|responds)(?![\w-])"
-    r"(?!\s+(?:with|within|in|under|or|for|every|after|before|at|again)(?![\w-]))")
+    r"/(?:health|healthz|healthcheck|ready|readyz|live|livez|ping)\s+until\s+it\s+(?:answers|responds)"
+    r"(?=\s*(?:$|[.;:,)]))")
 
 # infrastructure the owner rules out ("There is no login, database, outside service, or web page", the wording of the independent
 # reviewer's rehearsal task, CP33-IR04): the opposite of a need. Only a WHOLE clause that denies the candidate a plain list of such
@@ -376,12 +387,30 @@ def _without_denied(text: str) -> str:
     return "".join(x if n % 2 or not _DENIED_RE.match(x.strip()) else " ruled-out " for n, x in enumerate(_CLAUSE_RE.split(text)))
 
 
+def _serves(before: str) -> bool:
+    """Whether the words before a denial, in its own sentence, only say what the candidate itself serves or lacks. A
+    dash or a colon starts a new statement ("the calculator: no other endpoints")."""
+    before = re.split(r"[:(\[\"'`–—]|\s-\s", before)[-1]
+    parts = [x.strip() for x in re.split(r"\s*,\s*(?:and\s+|but\s+)?|\s+(?:and|but|with)\s*$", before) if x.strip()]
+    for n, part in enumerate(parts):
+        part = re.sub(r"^(?:and|but|with)(?:\s+|$)", "", part)
+        if not part or _DENIAL_RE.fullmatch(part) or n and re.fullmatch(_PATHS, part) or \
+                re.fullmatch(rf"{_OWN_SUBJECT}(?:\s+(?:shall|must|will|may|should|does|do))?", part):
+            continue
+        m = _SERVING_RE.fullmatch(part)
+        if m is None or _OUTBOUND_RE.search(m["what"]) or _REACHES_OUT_RE.search(m["what"]):
+            return False
+    return True
+
+
 def _own_surface(text: str) -> str:
     """`text` (one text of its own, lower-cased) with each denial of further served endpoints replaced by a neutral word."""
     def neutral(m: re.Match) -> str:
         before = re.split(r"[.;]\s", text[:m.start()])[-1]
-        ok = (not _OUTBOUND_RE.search(before) and _AFTER_SURFACE_RE.match(text, m.end())
-              and (not m.group("plain") or _BEFORE_SURFACE_RE.search(before)))
+        after = _AFTER_SURFACE_RE.match(text, m.end())
+        rest = re.split(r"[.;](?:\s|\Z)", text[after.end():])[0] if after and text[after.end() - 1:after.end()] not in (".", ";") \
+            else ""
+        ok = (after and not _OUTBOUND_RE.search(before + " " + rest) and not _REACHES_OUT_RE.search(rest) and _serves(before))
         return "own-surface" if ok else m.group(0)
     return _OWN_SURFACE_RE.sub(neutral, text)
 
