@@ -57,3 +57,34 @@ def test_one_unready_story_keeps_the_item_pending_and_nothing_is_ever_pass(tmp_p
 def test_parametrised_test_ids_resolve_to_their_function(tmp_path):
     root = tree(tmp_path, {"S1.1": story("CANDIDATE_READY", ["FR-A"], ["tests/t.py::test_a[memory]"])})
     assert X.coverage(root)["sections"]["mandatory_acceptance"]["items"][0]["readiness"] == "READY"
+
+
+def test_the_exit_packet_asks_for_the_verifiers_qualification(tmp_path, monkeypatch, capsys):
+    """EV2-08 (FR-VR-19, CR-0073): a ready story is not enough while no signed held-out result is in force."""
+    import pytest
+
+    from asmh.evals import heldout_approval as H
+    root = tree(tmp_path, {"S1.1": story("CANDIDATE_READY", ["FR-A", "FR-VR-19"], ["tests/t.py::test_a"])})
+    f = root / "governance/exit-reports/templates/phase-1.json"
+    f.write_text(f.read_text().replace('{"id": "FR-C"}', '{"id": "FR-VR-19"}'))
+
+    def row(q=None):
+        cov = X.coverage(root, q)
+        return next(r for r in cov["sections"]["mandatory_acceptance"]["items"] if r["id"] == "FR-VR-19"), X.markdown(cov)
+    r, md = row()
+    assert r["readiness"] == "PENDING" and "not asked" in r["qualification"]["problems"][0] and "NOT in force: not asked" in md
+    assert row({"in_force": False, "problems": ["the owner revoked the approval"]})[0]["readiness"] == "PENDING"
+    assert row({"in_force": True, "problems": []})[0]["readiness"] == "READY"
+    args = ["coverage", "--root", str(root), "--json", str(tmp_path / "o.json")]
+    with pytest.raises(SystemExit):
+        X.main(args + ["--heldout-result", "r.json"])                                # some of the files are no question
+    files = [x for n in ("heldout-result", "approvals", "register", "microvm-artefacts", "microvm-rootfs") for x in (f"--{n}", n)]
+    asked = []
+    monkeypatch.setattr(H, "protected_status", lambda *a: asked.append(a) or {"in_force": True, "problems": []})
+    assert X.main(args + files) == 0 and asked[0][0] == "heldout-result"
+    items = json.loads((tmp_path / "o.json").read_text())["sections"]["mandatory_acceptance"]["items"]
+    assert next(r for r in items if r["id"] == "FR-VR-19")["readiness"] == "READY"
+    monkeypatch.undo()
+    files[3] = str(ROOT / "governance/x.json")                                        # approvals from the checkout
+    assert X.main(args + files) == 0
+    assert "inside the checkout" in (tmp_path / "o.json").read_text()

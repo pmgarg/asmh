@@ -303,6 +303,23 @@ def qualification_report(result: Path | str, approvals: Path | str | bytes | Non
     return {"in_force": not problems, "problems": problems}
 
 
+def protected_status(result: Path | str, approvals: Path | str, register: Path | str, artefacts: Path | str,
+                     rootfs: Path | str) -> dict:
+    """:func:`qualification_report` for the verifier of this checkout on the microVM named, asked by a person or the exit packet.
+    `approvals` and `register` are copies from the protected governance ref; one inside the checkout is refused."""
+    from asmh.evals.reviewers import ReviewerTrust
+    from asmh.evals.trial_resume import TrialStateError, governance_register
+    from asmh.verify.api import FirecrackerExecutor
+    checkout = Path(__file__).resolve().parents[2]
+    if Path(approvals).resolve().is_relative_to(checkout):
+        raise ValidationError("--approvals lies inside the checkout: copy it from the protected governance ref")
+    try:
+        trust = ReviewerTrust(governance_register(register, checkout=checkout))
+    except TrialStateError as e:
+        raise ValidationError(str(e)) from None
+    return qualification_report(result, approvals, FirecrackerExecutor(Path(artefacts), Path(rootfs)), trust)
+
+
 def _main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m asmh.evals.heldout_approval")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -321,18 +338,7 @@ def _main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "status":
-            from asmh.evals.reviewers import ReviewerTrust
-            from asmh.evals.trial_resume import TrialStateError, governance_register
-            from asmh.verify.api import FirecrackerExecutor
-            checkout = Path(__file__).resolve().parents[2]
-            if Path(a.approvals).resolve().is_relative_to(checkout):
-                raise ValidationError("--approvals lies inside the checkout: copy it from the protected governance ref")
-            try:
-                register = governance_register(a.register, checkout=checkout)
-            except TrialStateError as e:
-                raise ValidationError(str(e)) from None
-            got = qualification_report(a.result, a.approvals, FirecrackerExecutor(Path(a.microvm_artefacts), Path(a.microvm_rootfs)),
-                                       ReviewerTrust(register))
+            got = protected_status(a.result, a.approvals, a.register, a.microvm_artefacts, a.microvm_rootfs)
             print("IN FORCE" if got["in_force"] else "NOT IN FORCE: " + "; ".join(got["problems"]))
             return 0 if got["in_force"] else 1
         if a.cmd == "request":
