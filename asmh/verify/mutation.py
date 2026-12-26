@@ -101,8 +101,16 @@ def _apply(tree: ast.AST, index: int) -> ast.AST:
     return ast.fix_missing_locations(t)
 
 
+def _written(tree: ast.AST) -> str | None:
+    try:
+        return ast.unparse(copy.deepcopy(tree))
+    except RecursionError:
+        return None
+
+
 def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS) -> list[Mutant]:
-    """Deterministic first-order mutants of the non-test Python files (path -> source)."""
+    """Deterministic first-order mutants of the non-test Python files (path -> source). A file that does not parse, or a generated
+    one nested deeper than Python can write back, has no site."""
     if type(max_mutants) is not int or max_mutants < 1:
         raise ValueError("max_mutants must be a positive integer")
     all_sites = []
@@ -111,18 +119,20 @@ def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS) -
             continue
         try:
             tree = ast.parse(files[path])
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue                                      # level 1 (clean rebuild) reports it
+        if (plain := _written(tree)) is None:
+            continue
         nodes = list(ast.walk(tree))
         for idx, op, desc in _sites(tree):
-            all_sites.append((path, tree, idx, op, desc, getattr(nodes[idx], "lineno", 0)))
+            all_sites.append((path, tree, plain, idx, op, desc, getattr(nodes[idx], "lineno", 0)))
     if len(all_sites) > max_mutants:
         step = len(all_sites) / max_mutants
         all_sites = [all_sites[int(k * step)] for k in range(max_mutants)]
     out = []
-    for n, (path, tree, idx, op, desc, line) in enumerate(all_sites):
+    for n, (path, tree, plain, idx, op, desc, line) in enumerate(all_sites):
         src = ast.unparse(_apply(tree, idx))
-        if src == ast.unparse(tree):
+        if src == plain:
             continue
         out.append(Mutant(f"M{n:03d}", path, line, op, desc, src + "\n"))
     return out

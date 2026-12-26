@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, ValidationError, tree_archive
+from asmh.core.api import Conflict, ValidationError, extract_tree, tree_archive
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -167,16 +167,13 @@ class GitHost:
         reads a directory, such as B's dependency merge check. Checkpoint 22 FEVALS-01: the exact tree
         (asmh.core.api.tree_archive: ls-tree and hashed blobs), never ``git archive``, which obeys the candidate's
         own .gitattributes (an export-ignored manifest would be missing here while tree_paths lists it); extraction
-        with the tar ``data`` filter (no absolute paths, no links out of ``dest``, no device files)."""
-        import io
-        import tarfile
+        with the tar ``data`` filter (no absolute paths, no device files); a link out of ``dest`` refuses the export."""
         dest = Path(dest)
         dest.mkdir(parents=True, exist_ok=True)
         if any(dest.iterdir()):
             raise ValidationError(f"export target {dest} is not empty")
         data, _tree, _paths = tree_archive(self.repo, _sha(tree, "tree"))
-        with tarfile.open(fileobj=io.BytesIO(data)) as t:
-            t.extractall(dest, filter="data")
+        extract_tree(data, dest)
         return dest
 
     def is_ancestor(self, a: str, b: str) -> bool:

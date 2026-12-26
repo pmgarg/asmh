@@ -30,21 +30,19 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import io
 import json
 import os
 import secrets
 import shutil
 import stat
 import subprocess
-import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest, tree_archive
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, extract_tree, record_digest, tree_archive
 from asmh.schemas import k5
 from asmh.verify import bounded as BOUNDED
 from asmh.verify import disk as DISK
@@ -139,8 +137,7 @@ def freeze(repo: Path, commit: str, dest: Path) -> FrozenCandidate:
     if got != tree:
         raise ValidationError(f"{commit}: exported tree {got} is not its tree {tree}")
     dest.mkdir(parents=True, exist_ok=False)
-    with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-        tf.extractall(dest, filter="data")
+    extract_tree(data, dest)
     fc = FrozenCandidate(commit, tree, dest, _hash_tree(dest))
     for dirpath, dirnames, filenames in os.walk(dest, topdown=False):
         for n in filenames + dirnames:
@@ -574,7 +571,7 @@ def declared_tests(source: str) -> int:
     """Test functions a pytest file declares (module-level and in Test* classes), counted as data, never run."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return 0
     n = 0
     for node in tree.body:
@@ -591,7 +588,7 @@ def expected_test_ids(module: str, source: str) -> frozenset[tuple[str, str]] | 
     root: module-level ``test*`` -> (module, name); ``Test*`` class methods -> (module.Class, name). None if unparseable."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):          # no Python, a NUL byte, nested past the parser's depth
         return None
     ids = set()
     for node in tree.body:
