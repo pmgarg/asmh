@@ -14,7 +14,8 @@
   ``product_of(project_id)`` ({build_command, service_command, service_port, pythonpath, timeout_s}: the controller's
   trusted runtime configuration, never the candidate's);
 * requirement_versions: the task's requirement refs, plus the current APPROVED version of the requirement of any criterion
-  the plan adds from an expected obligation (run 31); suite: {suite_id, digest} of the project's protected store.
+  the plan adds from an expected obligation (run 31); the plan also names the obligations whose tests may run at all
+  (``obligations``: the expected ones and those already verified on code it contains, never a later task's: VER-02); suite: {suite_id, digest} of the project's protected store.
 
 Returns None (the worker reports WAITING, nothing recorded) while any input is missing: no run result with a commit, no
 repo, no design compilation, no protected store or no product configuration.
@@ -136,6 +137,25 @@ def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) 
     return kept or full
 
 
+def regression_obligations(view: Any, compilation: Mapping, task_id: str, task: Mapping) -> set[str]:
+    """VER-02: the obligations other tasks already verified on code this run contains: those of the SUCCEEDED build tasks
+    it depends on (directly or transitively: it was leased on their merged work) and, once the task itself SUCCEEDED (its
+    merge tree), of every build task whose merge request is MERGED. Their tests filed under a criterion the run looks at
+    stay in it as regression tests."""
+    pid = task["project_id"]
+    tasks = {t.entity_id: t for t in view.projections("task") if t.data.get("project_id") == pid}
+    up, frontier = set(), set(task.get("depends_on") or ())
+    while frontier:
+        up |= frontier
+        frontier = {x for t in frontier if t in tasks for x in tasks[t].data.get("depends_on") or ()} - up
+    if task_id in tasks and tasks[task_id].state == "SUCCEEDED":
+        up |= {m.data.get("task") for m in view.projections("record:merge_request")
+               if m.data.get("project_id") == pid and m.data.get("status") == "MERGED"}
+    return {e["id"] for t in sorted(x for x in up if x in tasks and x != task_id) if tasks[t].state == "SUCCEEDED"
+            and tasks[t].data.get("kind") in BUILDER_KINDS
+            for e in task_expected(view, compilation, t, thaw(tasks[t].data))}
+
+
 def committed_task_expected(engine: Any, task_id: str) -> list[str] | None:
     """Checkpoint 23 full review Fverify-02: the ids of the obligations a build task must verify, derived from committed
     state (the task record and the project's CURRENT design compilation, task_expected: what build_jobs gives), never
@@ -219,6 +239,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             result = run_result_of(view, d, run_id)
             comp, _why = _compilation(current_design_record(view, d["project_id"]))
             expected = task_expected(view, comp, tid, d) if comp is not None else None
+            regression = regression_obligations(view, comp, tid, d) if comp is not None else set()
             approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
                         if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
             open_reviews = awaited_reviews_open(view, d)
@@ -249,7 +270,13 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         # CR-0018: a CLI-only criterion has no protected test; the MERGE_CANDIDATE product-validation journey verifies it,
         # so level 2 does not look for one and a claim naming it is left to that journey (never a pass here)
         cli_only = cli_only_criteria(comp.get("interfaces"))
-        criteria = tuple(c for c in all_criteria if c not in cli_only)
+        # VER-02: a criterion covered only by obligations left to a later task (task_expected) is verified there: like a
+        # CLI-only one, level 2 does not look for a test of it here and a claim naming it is left to that task
+        covered = [(o["id"], set(o.get("criteria") or ())) for o in comp.get("test_obligations") or []]
+        mine = {e["id"] for e in expected or ()}
+        deferred = {c for c in all_criteria if any(c in cs for _o, cs in covered)
+                    and not any(c in cs for o, cs in covered if o in mine)} - set(cli_only)
+        criteria = tuple(c for c in all_criteria if c not in cli_only and c not in deferred)
         # run 29: a protected test is filed under ONE criterion of its obligation; an expected obligation that also covers
         # a criterion of another task (TO-HEALTH: health + port) has its test filed there, so level 2, which selects
         # tests by criterion, must also run the obligation's other (served) criteria or the obligation is never observed
@@ -274,7 +301,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
                 # orders or reworks it); verifying now would only miss it and end the builder's task
                 raise Unavailable(f"protected tests not ready for obligations {waiting}: "
                                   f"{ {o: st.get(o, 'MISSING') for o in waiting} }")
-        claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only)
+        claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only
+                       and c["criterion"] not in deferred)
         # run 32: the criteria each expected obligation's evidence is signed for (all it covers in the approved design,
         # except CLI-only ones, which only the product-validation journey verifies (CR-0018), and those of requirements
         # with no APPROVED version); level 2 and the claim check judge a criterion by the same rule (cp58)
@@ -289,6 +317,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
             obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
+            obligations=tuple(sorted(mine | regression)),
             project_id=pid)                                                         # level 4 review binding
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
@@ -300,4 +329,5 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
     return job
 
 
-__all__ = ["SUITE_ID", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria", "regression_obligations",
+           "task_expected", "claims_of", "default_run_result", "verification_versions"]

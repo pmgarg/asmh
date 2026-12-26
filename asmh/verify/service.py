@@ -725,6 +725,10 @@ class VerificationPlan:
     # same ``obligation_criteria`` the publisher signs "<ob>#<crit>" records with; a criterion its obligation's test is
     # not filed under is judged by that obligation's tests (see _level2)
     obligation_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # VER-02: the obligations whose protected tests this run may run and count (levels 2 and 3, the task's candidate and
+    # its merge tree): the expected ones and those already verified on code it contains (build_jobs). A test of an
+    # obligation left to a later task, filed under a criterion of this one, is not run. None: every test of the criteria
+    obligations: tuple[str, ...] | None = None
     # checkpoint 19 section 11 (S1.9.6): the project the task belongs to, which the level 4 human semantic review is
     # bound to (None: level 4 cannot be reviewed and stays UNVERIFIABLE HUMAN_REVIEW)
     project_id: str | None = None
@@ -1035,6 +1039,11 @@ class VerifierService:
             self.executor.trees[str(ws)] = got
         return ws
 
+    def _in_plan(self, h: str, plan: VerificationPlan) -> bool:
+        """VER-02: the protected test is of an obligation this run is about (``plan.obligations``; None: any)."""
+        return plan.obligations is None or self.store.record_of(
+            CONTROLLER, h, purpose=f"test selection of task {plan.task_id}").get("obligation_id") in plan.obligations
+
     def _level3(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         """Level 3: mutation testing of the tier 2 (protected) suite. Every in-process run holds ONE criterion's protected
         files (LLD C13.3/C13.5) in a fresh copy of the snapshot, with a fresh protected directory, fresh canaries and its
@@ -1050,7 +1059,7 @@ class VerifierService:
         suites = []
         for crit in plan.criteria:
             files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
-            files = {h: b for h, b in sorted(files.items()) if not handles or h in handles}
+            files = {h: b for h, b in sorted(files.items()) if (not handles or h in handles) and self._in_plan(h, plan)}
             if files:
                 suites.append((crit, files))
         # checkpoint 19 (S1.9.6): tier 2 obligations are verified black-box (controller-observed), so their protected
@@ -1060,7 +1069,7 @@ class VerifierService:
             for crit in plan.criteria:
                 bb = self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
                 for h, body in sorted(bb.items()):
-                    if not handles or h in handles:
+                    if (not handles or h in handles) and self._in_plan(h, plan):
                         blackbox.append((crit, h, body, self.store.record_of(
                             CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")))
         if not suites and not blackbox:
@@ -1235,7 +1244,7 @@ class VerifierService:
         files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
         files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
                                                 f"{plan.task_id}"))
-        files = {h: b for h, b in files.items() if not handles or h in handles}
+        files = {h: b for h, b in files.items() if (not handles or h in handles) and self._in_plan(h, plan)}
         for h, body in sorted(files.items()):
             rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
             if only is not None and rec.get("obligation_id") != only:
