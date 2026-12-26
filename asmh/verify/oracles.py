@@ -187,8 +187,8 @@ def _performance(obs, spec):
     def answered(action, a):
         """True: accepted; False: refused; None: the observation does not say."""
         c, ended = code(a), a.get("exit_code", a.get("exit"))
-        if a.get("status") not in (None, "PASS") or (c is None and (action.get("op") == "api" or a.get("status") is None)):
-            return None
+        if a.get("status") not in (None, "PASS") or (c is None and action and (action.get("op") == "api" or a.get("status") is None)):
+            return None                                    # run_checks names the action of every observation; a bare timing has none
         return (c is None or 100 <= c < 400) and ended in (None, 0)
     failed = [(i, a.get("status") or code(a)) for i, a in enumerate(o.get("observation") or {} for o in obs)
               if a.get("status") in ("DOWN", "FAIL", "TIMEOUT") or (code(a) or 0) >= 500]
