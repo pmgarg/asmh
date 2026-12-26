@@ -149,7 +149,7 @@ class OwnerOperations:
         port = getattr(self.cp, "requirements", None)
         rows = port.open_questions(project_id) if port is not None else []
         pv = (getattr(self.cp, "products", None) or {}).get(project_id)
-        tickets = [{k: n[k] for k in ("ticket", "session", "class", "where")} for n in pv.human_needs(project_id)] if pv is not None else []
+        tickets = [{k: n[k] for k in ("ticket", "session", "class", "where", "replacement") if k in n} for n in pv.human_needs(project_id)] if pv is not None else []
         raises = getattr(self.cp, "budget_raises", None)
         asks = {"tickets": tickets, "budgets": raises.needs(project_id) if raises is not None else [],
                 "charges": [{k: v for k, v in n.items() if k not in ("kind", "action")} for n in self.cp.charge_needs(project_id)]}

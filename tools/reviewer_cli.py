@@ -133,7 +133,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target consultation=evd_... --target digest=sha256:... --target choice=OPTION --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability DEFECT_TICKET --operation close --project prj_...
         --target ticket=dt-... --target session=pvs-... --target reason=TEXT --ref REF --credential-file PATH --out FILE
-        a defect ticket whose own tree passes now is closed (both values are in the run's list of pending items)
+        a defect ticket whose own tree passes now is closed, or one whose journey or check QA replaced: the list of pending items
+        holds both values and says whether the replaced obligation itself passes on the new build (FAIL: the defect may still be there)
   reviewer_cli.py owner-operation --capability WAIT_ESCALATION --operation reopen --project prj_...
         --target wait=KEY --target escalation=apr_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
         a wait whose escalation you DENIED counts from zero again (both values are in the run's list of pending items)

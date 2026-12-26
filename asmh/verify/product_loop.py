@@ -48,7 +48,7 @@ from asmh.verify.product_vm import HostEngine
 from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.integration import Reason
-from asmh.verify.product_validation import LIVE, ProductValidationService, Session, digest
+from asmh.verify.product_validation import LIVE, ProductValidationService, Session, digest, replacement_of
 from asmh.verify.qa_signers import QaSignerRegister
 from asmh.verify.service import freeze
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
@@ -296,9 +296,10 @@ class ProductValidation:
 
     # ------------------------------------------------------------------ VER-04: the tickets only a person can close
     def human_needs(self, project_id: str) -> list[dict]:
-        """The defect tickets that a passing session of the same tree leaves for a person to close (the conductor's human
-        dependency; the owner operation DEFECT_TICKET / close)."""
+        """The defect tickets that a passing session leaves for a person to close (the conductor's human dependency; the owner operation
+        DEFECT_TICKET / close). `replacement`: QA's replacement of the obligation, and how it and the replaced one did there."""
         return [{"kind": "DEFECT_TICKET", "ticket": t.id, "session": s.id, "class": t.record["class"], "where": t.record.get("where"),
+                 **({"replacement": dict(r)} if (r := replacement_of(s, t.record["regression_test"])) else {}),
                  "action": "the owner signs an owner operation DEFECT_TICKET / close naming the ticket, this session and a reason "
                            "(tools/reviewer_cli.py owner-operation)"}
                 for t, s in self.service(project_id).closable_tickets()]
