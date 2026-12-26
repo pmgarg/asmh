@@ -95,7 +95,11 @@ def test_only_a_connection_that_did_not_open_counts_as_not_sent(monkeypatch):
         class Broken:                                       # connected, then the connection broke while the request was sent
             def sendall(self, *a):
                 raise BrokenPipeError
+
             def close(self):
+                pass
+
+            def settimeout(self, _s):
                 pass
         monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Broken())
         monkeypatch.setattr(t, "context", type("C", (), {"wrap_socket": lambda self, raw, **k: raw})())
