@@ -49,19 +49,29 @@ def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mappin
     ``record:requirement_review``), its binding (``review_binding``), its checklist and each member's content, and
     the ASK it answers (checkpoint 23 pass 2 P2-RV-03: the REVIEW approval id now requested; a signed decision answers
     exactly that ask, once: a re-ask after an expiry or an owner's revocation needs a NEW signed decision)."""
+    from asmh.req.records import spec_content
     r = thaw(dict(review))
-    shown = []
-    for e in r.get("set") or ():
-        q = thaw(dict(requirements.get(e["id"]) or {}))
-        shown.append({"id": e["id"], "version": e.get("version"), "title": q.get("title"),
-                      "statement": q.get("statement"), "kind": q.get("kind"), "priority": q.get("priority"),
-                      "acceptance_criteria": q.get("acceptance_criteria") or [],
-                      # what the requirement also says and the set digest binds: never signed without being shown
-                      **{k: q[k] for k in ("prohibitions", "quality_characteristic", "target") if q.get(k)}})
+    # everything the set digest binds, so the reviewer signs only what the packet shows (CP33-IR03; packet_problems)
+    shown = [{**spec_content(requirements.get(e["id"]) or {}), **thaw(dict(e))} for e in r.get("set") or ()]
     return {"format": PACKET_FORMAT, "project_id": r["project_id"], "review_id": str(review_id),
             "set_digest": r["set_digest"], "binding": binding, "items": list(r["items"]),
             "stakeholder_map_digest": r.get("stakeholder_map_digest"), "requirements": shown,
             "checklist": [{"item": i} for i in r["items"]], "ask": ask}
+
+
+def packet_problems(packet: Mapping[str, Any]) -> list[str]:
+    """Why the packet does not show what its decision would bind: a requirement whose shown content has another digest than the
+    one in the set, or a set digest that is not the digest of the entries shown."""
+    from asmh.req.records import spec_binding
+    from asmh.req.review import set_digest
+    p = thaw(dict(packet))
+    reqs = [q for q in p.get("requirements") or () if isinstance(q, Mapping)]
+    bad = [f"requirement {q.get('id')}: the content shown is not the content bound" for q in reqs
+           if spec_binding(q) != q.get("spec_binding")]
+    entries = [{k: q.get(k) for k in ("id", "version", "spec_binding", "authors", "assumptions")} for q in reqs]
+    if set_digest(entries, p.get("stakeholder_map_digest")) != p.get("set_digest"):
+        bad.append("the set digest is not the digest of the requirements shown")
+    return bad
 
 
 def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str, str]], *, identity: str, role: str,
@@ -69,6 +79,8 @@ def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str,
     """The unsigned decision: a verdict and evidence for every item of exactly this packet's review."""
     if packet.get("format") != PACKET_FORMAT:
         raise ValidationError("not a requirement review packet")
+    if bad := packet_problems(packet):
+        raise ValidationError(f"the packet does not show what a decision would sign: {'; '.join(bad[:3])}")
     if role not in REVIEW_SIGNER_ROLES:
         raise PolicyDenied(f"a requirement review is signed with an owner key in one of {list(REVIEW_SIGNER_ROLES)}")
     v = {str(k): {"verdict": str((x or {}).get("verdict", "")), "evidence": str((x or {}).get("evidence", ""))}
