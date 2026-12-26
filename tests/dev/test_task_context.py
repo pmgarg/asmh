@@ -1231,7 +1231,7 @@ def test_a_compiled_design_refers_to_the_criteria_instead_of_repeating_their_wor
 def test_the_instructions_follow_the_planes_deployed_phase_and_not_this_codes(p, monkeypatch):
     """Review 4, D-7. The deployed phase is the plane's; nothing an agent writes reaches it."""
     from asmh.context import task_context as T
-    rules = {"ELICITATION": [T.NFR_PHASE2_RULE, T.STATUS_CRITERION_RULE, T.CONSTRAINT_RULE_PHASE2], "PLANNING": [T.COMPILED_ORDER_RULE],
+    rules = {"ELICITATION": [T.NFR_PHASE2_RULE, T.STATUS_CRITERION_RULE, T.TEST_SIGHT_RULE, T.CONSTRAINT_RULE_PHASE2], "PLANNING": [T.COMPILED_ORDER_RULE],
              "DESIGN": [T.NFR_PHASE2_RULE, T.CLI_OUTPUT_RULE, T.REALISATION_RULE, T.PROTOCOL_RULE, T.BEHAVIOUR_RULE]}
     for kind in DELIVERABLES:
         t = {"kind": kind, "role": "planner", "objective": "o"}

@@ -385,6 +385,21 @@ NFR_PHASE2_RULE = ("The quality gate measures some non-functional targets; a NON
                    "make it measurable: record one that is not as an open question for the owner instead of a requirement.")
 
 
+# Paid run 51946599942: a phase 2 author was never told what a protected test cannot see, wrote "no persistence" as criteria
+# over a restart, read-only folders and $HOME, and spent both reworks on criteria no route verifies. Told up front.
+# Only what must NOT happen moves: a positive need (data that survives a restart) keeps its criterion and escalates.
+TEST_SIGHT_RULE = (
+    "What a protected test sees: the answers of the running product over its network interface, and the files left in its "
+    "own working directory, which starts empty. It cannot restart the product, change folder permissions, look into other "
+    "folders ($HOME, $TMPDIR, the installed files) or watch a database. So write a rule about what the product must NOT do "
+    "in two parts: what a test sees as a criterion (e.g. Given the product runs in an empty working directory, When a "
+    "client sends the requests, Then the working directory contains 0 files), and the rest, word for word, as entries of "
+    "the same requirement's `prohibitions`, which the owner checks in the source review; keep the words restart and database out "
+    "of that requirement's statement and criteria. When the product MUST do something a test cannot see, write it "
+    "as the criterion it is: the owner then decides how it is verified. A criterion about an answer that must be refused "
+    "names the exact status or range (`405`, `400 to 499`), never only `not 200`.\n")
+
+
 def nfr_rule(phase: int) -> str:
     """What the verifiers of a control plane deployed at ``phase`` can say about a non-functional target."""
     return NFR_PHASE2_RULE if phase >= 2 else NFR_PHASE1_RULE
@@ -424,7 +439,7 @@ _DELIVERABLES: dict[str, str | Callable[[Callable[..., str]], str]] = {
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
-                   + from2(STATUS_CRITERION_RULE) + (from2(CONSTRAINT_RULE_PHASE2) or CONSTRAINT_RULE_PHASE1),
+                   + from2(STATUS_CRITERION_RULE, TEST_SIGHT_RULE) + (from2(CONSTRAINT_RULE_PHASE2) or CONSTRAINT_RULE_PHASE1),
     "DESIGN": lambda from2: "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "
@@ -1691,7 +1706,9 @@ class TaskContext:
                                 else ": the approver recorded no reasons; check it against every rule in 'What to "
                                      "deliver' above"))
             lines += ["Revise each one by sending `requirement.draft` again with the SAME title: it replaces that "
-                      "DRAFT's content. Do not resubmit unchanged content: a denial of that content stands. Then "
+                      "DRAFT's content. To correct a title, send the new title and add {\"source_id\": \"draft\", \"kind\": "
+                      "\"SECTION\", \"value\": <the requirement's id>} to its `source_refs`; a new title without it drafts a "
+                      "second requirement. Do not resubmit unchanged content: a denial of that content stands. Then "
                       "submit a new `elicitation_report.submit`."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))

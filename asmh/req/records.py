@@ -282,11 +282,14 @@ def content_problems(data: Mapping[str, Any]) -> list[str]:
 
 def spec_binding(data: Mapping[str, Any]) -> str:
     """What a SPEC approval binds: the requirement's content and its clarifications (kernel digest_of requirement).
-    Not the projection counter, which the approval's own Q02 changes."""
+    Not the projection counter, which the approval's own Q02 changes. Everything a person approves is bound: the title,
+    the prohibitions (their source review, CR-0017) and a quality target too, so a rework of only one of these is new
+    content that is reviewed again (paid run 51946599942: a failed title), never the denied one resubmitted."""
     d = thaw(data)
     return record_digest({"id": d["id"], "version": d["version"], "c": d.get("criteria", []),
                           "ac": d.get("acceptance_criteria", []), "s": d["statement"], "p": d.get("priority"),
-                          "cl": d.get("clarifications", [])})
+                          "cl": d.get("clarifications", []), "t": d.get("title"), "pr": d.get("prohibitions") or [],
+                          "q": d.get("quality_characteristic"), "tg": d.get("target")})
 
 
 def unvalidated_assumptions(data: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
