@@ -57,8 +57,8 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
-from asmh.sched.api import SANDBOX_WORKER
-from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, budget_account,
+from asmh.sched.api import SANDBOX_WORKER, LockOrderViolation
+from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, Unavailable, budget_account,
                            evaluation_of, record_digest, thaw)
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
@@ -78,10 +78,12 @@ AUTHORITY_WITHDRAWN = "AUTHORITY_WITHDRAWN"      # its authority failed a rechec
 
 def _infrastructure_errors() -> tuple[type[BaseException], ...]:
     """Fe2e-04: exceptions that are infrastructure failures of the plane, not refusals: D's ExecutorUnavailable (no
-    isolated executor), and the operating-system and subprocess failures of the executors' own tooling."""
+    isolated executor), the operating-system and subprocess failures of the executors' own tooling, and (SW2-03) the
+    store's own operational failures (a full disk, a locked or restarting database)."""
+    import sqlite3
     import subprocess
     from asmh.verify.api import ExecutorUnavailable
-    return ExecutorUnavailable, OSError, subprocess.SubprocessError
+    return ExecutorUnavailable, OSError, subprocess.SubprocessError, sqlite3.OperationalError
 
 
 def _head_event(store: Any, project_id: str) -> dict | None:
@@ -125,6 +127,11 @@ KEPT_OUTCOMES = FINAL_OUTCOMES | ENDING_OUTCOMES
 # INFRASTRUCTURE_FAILURE even when the aborted attempts committed events (a transient error of one or two rounds is
 # retried by the next round)
 INFRA_ERROR_ROUNDS = 3
+# SW2-03: rounds alone say nothing about how long an outage lasted (three rounds pass within a second while the container
+# engine restarts). The trial ends only when the outage also lasted INFRA_OUTAGE_S; between the rounds of an outage the
+# conductor pauses INFRA_PAUSES_S (the last one repeats), so an outage costs few rounds of the trial's round limit.
+INFRA_OUTAGE_S = 600.0
+INFRA_PAUSES_S = (5.0, 10.0, 20.0, 40.0, 60.0)
 # Router candidates from each project state (asmh/sched/triggers.py PROJECT), used only to explain a stall.
 STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH": ("P05",), "DESIGN": ("P07",),
                 "IMPLEMENTATION": ("P10",)}
@@ -218,7 +225,8 @@ class Conductor:
                  execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
                  durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None,
                  keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False,
-                 audit: Callable[[str], Mapping[str, Any]] | None = None):
+                 audit: Callable[[str], Mapping[str, Any]] | None = None,
+                 outage_limit_s: float = INFRA_OUTAGE_S):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -241,6 +249,7 @@ class Conductor:
         # trial ends NO_PROGRESS with its blockers. Committed events alone (budget reservations, refused proposals,
         # telemetry) are not milestones: an agent looping on refusals produces them without progress.
         self.idle_limit_s = idle_limit_s
+        self.outage_limit_s = float(outage_limit_s)     # SW2-03: how long an outage lasts before it ends the trial
         # checkpoint 19 review CP19-01: a development trial that may wait for a person across processes keeps its
         # limits and counts in committed state too (record:trial_limits), so a restart after AWAITING_HUMAN continues
         # them, never resets them. A registered trial always does (M08).
@@ -312,6 +321,7 @@ class Conductor:
         self._tokens = self._read_tokens(rec)
         rec.progress.clear()
         last_mark, last_moved = None, self.monotonic()
+        outage_since, outage_paused, outage_n = None, 0.0, 0        # SW2-03: the outage the rounds are in now
         while True:
             self._save(rec)
             state = self._project_state()
@@ -332,25 +342,36 @@ class Conductor:
                 except Conflict:
                     rec.outcome = None
                     continue
-            if rec.rounds >= self.max_rounds:
-                rec.outcome = "ROUND_LIMIT"
-                return self._end(rec)
-            if self.monotonic() - started > self.wall_limit_s or self.past_deadline():
-                rec.outcome = "WALL_LIMIT"
+            limit = "ROUND_LIMIT" if rec.rounds >= self.max_rounds else \
+                "WALL_LIMIT" if self.monotonic() - started > self.wall_limit_s or self.past_deadline() else None
+            if limit is not None:
+                if self._infrastructure_rounds(rec) >= INFRA_ERROR_ROUNDS:
+                    return self._end_outage(rec)        # reached inside an outage: never the arm's own result
+                rec.outcome = limit
                 return self._end(rec)
             rec.rounds += 1
             self._save(rec, round_open=rec.rounds)      # CP15-05: the round is committed as used before any work
+            round_began = self.monotonic()
             moved = self.round(rec)
             self._save(rec, round_open=None)
-            if self._infrastructure_rounds(rec) >= INFRA_ERROR_ROUNDS:
-                # Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which
-                # would otherwise count as progress until the round limit graded the arm for an outage)
-                rec.final_state = self._project_state()
-                rec.outcome = "INFRASTRUCTURE_FAILURE"
-                rec.blockers = self.blockers() + [{"infrastructure": e["actor"], "error": e["error"]}
-                                                  for e in rec.errors if e["round"] == rec.rounds
-                                                  and e.get("infrastructure")]
-                return self._end(rec)
+            infra_rounds = self._infrastructure_rounds(rec)
+            # SW2-03: a dependency that answers Unavailable while nothing else moves is waited for the same way; what it
+            # means when it lasts is decided as before (no_progress_reason)
+            unavailable = not moved and any(e["round"] == rec.rounds and e.get("unavailable") for e in rec.errors)
+            if not infra_rounds and not unavailable:
+                outage_since, outage_paused, outage_n = None, 0.0, 0
+            else:
+                outage_since = round_began if outage_since is None else outage_since
+                # the pauses asked for count too: the clock of a driver whose wait returns early never stretches the limit
+                lasted = max(self.monotonic() - outage_since, outage_paused)
+                if lasted < self.outage_limit_s or 0 < infra_rounds < INFRA_ERROR_ROUNDS:
+                    pause = INFRA_PAUSES_S[min(outage_n, len(INFRA_PAUSES_S) - 1)]
+                    outage_n, outage_paused = outage_n + 1, outage_paused + pause
+                    self.wait(pause)
+                    last_moved += pause             # the outage's own pause is no idling of the agents (idle_limit_s)
+                    continue
+            if infra_rounds:
+                return self._end_outage(rec)
             if self.idle_limit_s is not None:
                 mark = self.milestones()
                 if mark != last_mark:
@@ -409,6 +430,8 @@ class Conductor:
             if why in ("STALLED", "BUDGET_EXHAUSTED"):     # run 15: a budget stop said nothing of which budget
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
+                rec.blockers += [{"unexpected_error": e["actor"], "error": e["error"]} for e in rec.errors
+                                 if e["round"] == rec.rounds and e.get("unexpected")]
             elif why == "INFRASTRUCTURE_FAILURE" and lost:  # CP25-05: which run was lost and what nothing reclaimed
                 rec.blockers = self.blockers() + lost
             try:
@@ -662,6 +685,15 @@ class Conductor:
                       **({"data_protection": dp} if dp else {})}
         return rec
 
+    def _end_outage(self, rec: TrialRecord) -> TrialRecord:
+        """Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which would
+        otherwise count as progress until the round limit graded the arm for an outage)."""
+        rec.final_state = self._project_state()
+        rec.outcome = "INFRASTRUCTURE_FAILURE"
+        rec.blockers = self.blockers() + [{"infrastructure": e["actor"], "error": e["error"]} for e in rec.errors
+                                          if e["round"] == rec.rounds and e.get("infrastructure")]
+        return self._end(rec)
+
     @staticmethod
     def _infrastructure_rounds(rec: TrialRecord) -> int:
         """Fe2e-04: how many consecutive rounds, up to the current one, recorded an infrastructure error."""
@@ -799,7 +831,7 @@ class Conductor:
         for name, fn in self.progress_sources.items():
             try:
                 out[name] = fn(self.project_id)
-            except AsmhError as exc:         # a source that cannot be read reports no progress (never a false one)
+            except Exception as exc:  # noqa: BLE001 - a source that cannot be read reports no progress (never a false one)
                 rec.errors.append({"round": rec.rounds, "actor": f"progress:{name}", "error": f"{type(exc).__name__}: {exc}"})
                 out[name] = self._tokens.get(name)
         return out
@@ -820,6 +852,7 @@ class Conductor:
         except AsmhError as exc:         # an actor refused: recorded, the loop goes on (the guard said no)
             failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}",
+                               **({"unavailable": True} if isinstance(exc, Unavailable) else {}),
                                **({"failed": failed} if failed else {})})
             return
         except _infrastructure_errors() as exc:
@@ -829,6 +862,16 @@ class Conductor:
             # else moves (E09), instead of the exception aborting the conductor and its runner with no outcome
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"[:2000],
                                "infrastructure": True})
+            return
+        except LockOrderViolation:      # the debug lock-order checker reports a defect of the plane: never contained
+            raise
+        except Exception as exc:  # noqa: BLE001 - SW2-03: contained to this turn, recorded and logged, never a success
+            # an input or a fault nobody foresaw in ONE actor's turn (a parser's ValueError) never ends the trial for all
+            # the others: the turn is recorded as failed and, when nothing else moves, the trial ends with this error
+            # among its blockers. A process stop (KeyboardInterrupt, SystemExit) still leaves the loop.
+            logging.getLogger("asmh.evals.conductor").exception("trial %s: the turn of %s raised", self.project_id, actor)
+            rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"[:2000],
+                               "unexpected": True})
             return
         rec.actions.extend({"round": rec.rounds, "actor": actor, "action": a} for a in done)
 

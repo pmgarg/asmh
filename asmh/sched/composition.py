@@ -82,6 +82,7 @@ from asmh.sched.run_admission import RunAdmission
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
+from asmh.sched.turns import LockOrderViolation
 from asmh.sched.waits import PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, parked_disposition_id, wait_binds
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
@@ -264,10 +265,6 @@ class ApprovalsPort:
 
 LOCK_ORDER_ENV = "ASMH_LOCK_ORDER_CHECK"     # "1": the debug lock-order checker is on (the test suite sets it)
 LOCK_ORDER = "plane lock -> state store -> protected store"
-
-
-class LockOrderViolation(RuntimeError):
-    """A thread took a lock out of the plane's lock order (LOCK_ORDER); raised by the debug checker only."""
 
 
 class PlaneLock:
