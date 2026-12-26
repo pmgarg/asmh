@@ -321,7 +321,8 @@ class TaskRunEffects:
 
     def attempt_reset(self, ctx: EffectContext) -> None:
         self._task(ctx)
-        ctx.patch(attempt=0, lease_expiries=0, retry_backoff=None)
+        # SW3-03: a reopened task may be negotiated with every runtime again (T21 would end it at once otherwise)
+        ctx.patch(attempt=0, lease_expiries=0, retry_backoff=None, rejected_runtimes=[])
 
     # ------------------------------------------------------------------------------------------------ dependants
     def dependants_block(self, ctx: EffectContext) -> None:

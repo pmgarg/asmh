@@ -9,6 +9,7 @@ import pytest
 
 import tests.dev.test_integration_flow as F
 import tests.dev.test_request_coverage as Q
+import tests.dev.test_runflow as TR
 from asmh.core.api import Conflict, InMemoryStateStore, PreconditionFailed, new_id, thaw
 from asmh.context.loop import RunLoopMonitor
 from asmh.evals.conductor import Conductor
@@ -252,3 +253,27 @@ def test_sw3_02_a_denial_is_the_owners_pending_item_and_an_answer_to_another_sto
     assert p.state("task", task) == "SUSPENDED"
     assert [(x["kind"], x["task"], x["reason"]) for x in pending if x.get("dependency") == "owner-denied stop"] == [
         ("OWNER_DENIED_STOP", task, "LOOP_DETECTED")]
+
+
+# ------------------------------------------------------------------------------------------------------------- SW3-03
+def test_sw3_03_a_task_every_runtime_rejected_asks_the_owner_and_a_reopened_one_is_negotiated_again(tmp_path):
+    clock = F.Clock()
+    s = InMemoryStateStore(clock=clock.dt)
+    p = TR.RunPlatform(s, clock, TR._workspace(tmp_path), probes_for=[])
+    try:
+        _, impl = F.to_implementation(p)
+        p.tick()
+        assert p.state("task", impl) == "READY" and not asks(p, "ESCALATION", "task")     # not negotiated: no verdict
+        name = p.adapter.declare()["runtime"]["name"]
+        p.eng.record_data("task", impl, {"rejected_runtimes": [name]}, expected_version=p.proj("task", impl).version,
+                          project_id=p.prj, actor=SVC, note="R02/T05 excluded the runtime")
+        p.tick()
+        assert p.state("task", impl) == "FAILED_TERMINAL"
+        (ask,) = asks(p, "ESCALATION", "task")
+        p.grant(ask.entity_id)
+        p.fire("task", impl, "T17", OWNER)
+        p.tick()
+        assert (p.state("task", impl), list(p.proj("task", impl).data["rejected_runtimes"])) == ("READY", [])
+    finally:
+        p.close()
+        s.close()
