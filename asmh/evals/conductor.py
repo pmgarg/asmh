@@ -64,6 +64,8 @@ from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDen
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
 TASK_DONE = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED"})
+# E2E-08: the states whose recorded failure is the task's present one; a retry keeps the record of the attempt before it
+TASK_FAILED = frozenset({"FAILED_RETRYABLE", "FAILED_TERMINAL"})
 BUDGET_REASONS = frozenset({"BUDGET_EXHAUSTED", "budget.exhausted"})
 # cp22 Fe2e-03: ENVIRONMENT counts toward the infra limit (LLD C03.5) and D routes it to T10 INFRA_LIMIT
 INFRA_FAILURES = frozenset({"SANDBOX_OR_INFRA", "INFRA_LIMIT", "INFRASTRUCTURE", "ENVIRONMENT"})
@@ -683,7 +685,7 @@ class Conductor:
             return "BUDGET_EXHAUSTED"
         if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
                for e in rec.errors) or any(
-                t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
+                t.state in TASK_FAILED and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
                 or self.lost_runs():
             # CP25-05: a run whose lease ran out and that nothing reclaimed (no reaper, or the reaper refused) is a
             # lost runtime: an infrastructure failure, never a stall of the product's work
@@ -715,6 +717,8 @@ class Conductor:
         req = getattr(self.cp, "requirements", None)
         if callable(getattr(req, "review_needs", None)):
             out["requirement review"] = req.review_needs
+        if callable(getattr(req, "open_questions", None)):
+            out["question to the owner"] = req.open_questions               # RUN-05
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
