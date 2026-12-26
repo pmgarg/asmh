@@ -158,6 +158,13 @@ from asmh.verify.env_currency import (EnvironmentCurrency, environment_identity,
                                       recover_environment, verification_config)
 __all__ += ["EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
 from asmh.verify.qualification import sign_result as sign_qualification  # noqa: E402
+# the owner's signed approval and aggregate result of a held-out suite (CR-0073, asmh.evals.heldout_approval)
+from asmh.verify.qualification import (REPORT_SCHEMA as QUALIFICATION_REPORT_SCHEMA,  # noqa: E402
+                                       RESULT_FORMAT as QUALIFICATION_RESULT_FORMAT,
+                                       approval_packet as qualification_approval_packet,
+                                       result_problems as qualification_result_problems)
+__all__ += ["QUALIFICATION_REPORT_SCHEMA", "QUALIFICATION_RESULT_FORMAT", "qualification_approval_packet",
+            "qualification_result_problems"]
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record  # noqa: E402
 
 __all__ += ["environment_of", "isolation_of", "record_environment", "sign_qualification", "sign_typed_record",

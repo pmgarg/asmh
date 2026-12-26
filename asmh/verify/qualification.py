@@ -280,6 +280,12 @@ def qualification_problems(envelope: Mapping, executor: Any, approved_suites: It
         rep, b, _who = verify_typed_record(envelope, verifier, REPORT_SCHEMA)
     except EvidenceRejected as e:
         return [f"the qualification is not authenticated K3 evidence: {e}"]
+    return result_problems(rep, b, executor, approved_suites, required_isolation=required_isolation)
+
+
+def result_problems(rep: Mapping, b: Mapping, executor: Any, approved_suites: Iterable[str], *, required_isolation: str) -> list[str]:
+    """Why an AUTHENTICATED report ``rep``, bound to ``b`` (suite, verifier_version, executor), does not qualify the current
+    verifier. The caller has verified the signature over both (K3 evidence here, the owner's in asmh.evals.heldout_approval)."""
     out = []
     if rep.get("status") != "VALID":
         out.append(f"the qualification is not VALID ({rep.get('status')})")
@@ -349,5 +355,5 @@ if __name__ == "__main__":
     sys.exit(_main())
 
 
-__all__ = ["RESULT_FORMAT", "SUITE_FORMAT", "load_manifest", "qualification_problems", "result_digest", "run_suite",
+__all__ = ["RESULT_FORMAT", "SUITE_FORMAT", "load_manifest", "qualification_problems", "result_digest", "result_problems", "run_suite",
            "sign_result", "suite_digest", "verifier_version"]
