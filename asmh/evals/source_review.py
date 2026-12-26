@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, tar_tree_id, tree_archive
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, shown_path, tar_tree_id, tree_archive
 from asmh.evals.review_files import DECISION_SETTLE_S, install_file, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
@@ -103,7 +103,7 @@ def verify_source_archive(packet: Mapping[str, Any], data: bytes) -> list[str]:
     if got != tree:
         raise ValidationError(f"source.tar holds tree {got}, not the packet's tree {tree}: files are missing or "
                               "changed; nothing shown")
-    return paths
+    return [shown_path(p) for p in paths]                    # V-RD-04
 
 
 def _items_problem(packet: Mapping[str, Any], items: Mapping[str, Any]) -> str | None:

@@ -29,6 +29,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -117,7 +118,7 @@ def file_digest(p: Path) -> str:
     h = hashlib.sha256()
     if p.is_dir():
         for f in sorted(x for x in p.rglob("*") if x.is_file()):
-            h.update(f.relative_to(p).as_posix().encode() + b"\0" + hashlib.sha256(f.read_bytes()).digest())
+            h.update(os.fsencode(f.relative_to(p).as_posix()) + b"\0" + hashlib.sha256(f.read_bytes()).digest())
     else:
         h.update(p.read_bytes())
     return "sha256:" + h.hexdigest()

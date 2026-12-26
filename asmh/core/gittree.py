@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import subprocess
 import tarfile
 from pathlib import Path
@@ -94,6 +95,13 @@ def tree_id_of(entries: list[tuple[bytes, str, str]], like: str) -> str:
             raise ValidationError(f"{path!r} appears twice")
         node[name] = (mode, bytes.fromhex(oid))
     return _tree_hash(algo, root).hex()
+
+
+def shown_path(path: str) -> str:
+    """V-RD-04: a file name as text every record, digest and message can hold. Git and Linux allow names that are not
+    UTF-8 (Python shows their bytes as lone surrogates, which no record can store): such a byte is written ``\\xNN``, as
+    asmh.sched.integration.githost writes it. Any other name is returned unchanged."""
+    return os.fsencode(path).decode("utf-8", "backslashreplace")
 
 
 def tree_archive(repo: Path | str, rev: str, *, timeout: float = 120) -> tuple[bytes, str, list[str]]:
@@ -182,4 +190,4 @@ def tar_tree_id(data: bytes, like: str) -> tuple[str, list[str]]:
     return tree_id_of(entries, like), [p.decode("utf-8", "surrogateescape") for p, _m, _o in entries]
 
 
-__all__ = ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]
+__all__ = ["GITLINK_PAX", "shown_path", "tar_tree_id", "tree_archive", "tree_id_of"]

@@ -40,7 +40,7 @@ from email.parser import Parser
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import Outage, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Outage, PolicyDenied, ValidationError, record_digest, shown_path, thaw
 from asmh.security.admission import NA, OrgContext, admit_closure
 from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
@@ -581,7 +581,7 @@ def _pyproject_problems(path: Path) -> list[str]:
 def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subject: Mapping[str, Any]) -> list[str]:
     problems: list[str] = []
     for p in sorted(tree.rglob("*")):
-        rel = p.relative_to(tree)
+        rel = Path(shown_path(str(p.relative_to(tree))))      # V-RD-04
         if ".git" in rel.parts or not p.is_file():
             continue
         if foreign_manifest(rel.as_posix(), lambda _p, p=p: p.read_bytes()):
