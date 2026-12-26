@@ -122,6 +122,8 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     print(f"E05 GATE: {report['e05_gate']}", flush=True)
     assert report["model_calls"] == 0 and report["charged_usd"] == 0, (report["model_calls"], report["charged_usd"])
     assert "PROVIDER" not in set(report.get("model_provenance", {}).values()), report.get("model_provenance")
+    # CP33-IR07: every scripted call is measured, and calls, notional usage and the budget account agree exactly
+    assert report["accounting"]["ok"] and report["accounting"]["synthetic"]["calls"] > 0, report["accounting"]["problems"]
     assert report["policy_activation"]["digest"] == activation["digest"], report.get("policy_activation")
     assert report["data_protection"]["holds"], report["data_protection"]
     assert report.get("requirement_review", {}).get("dir"), report.get("requirement_review")

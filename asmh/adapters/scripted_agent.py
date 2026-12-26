@@ -62,9 +62,11 @@ def _sse(events: list[dict[str, Any]]) -> bytes:
 
 # Checkpoint 24 CP23-03: B's gateway settles a call below its maximum only when the reported output_tokens covers
 # the generated content the answer carries at no more than asmh.security.gateway.PROTOCOL.output_bytes_per_token
-# bytes a token (tests/dev/test_cp24_gateway_protocol.py checks the two stay equal). The scripted model reports 5
-# output tokens, or more when its content needs more, so its answers stay provider-plausible.
+# bytes a token (tests/dev/test_cp24_gateway_protocol.py checks the two stay equal). The scripted model reports what a
+# provider would: about 4 bytes a token, at least 5. CP33-IR07: it used to report the gateway's own limit exactly, without the
+# 2 bytes of a tool call's opening "input": {}, so 1 answer in 32 was refused as low usage and booked at its maximum.
 OUTPUT_BYTES_PER_TOKEN = 64
+TYPICAL_BYTES_PER_TOKEN = 4
 
 
 def output_tokens(events: list[dict[str, Any]]) -> int:
@@ -73,7 +75,9 @@ def output_tokens(events: list[dict[str, Any]]) -> int:
         d = e.get("delta") if e.get("type") == "content_block_delta" else None
         if isinstance(d, dict):
             n += len(str(d.get("text") or d.get("partial_json") or d.get("thinking") or "").encode("utf-8"))
-    return max(5, -(-n // OUTPUT_BYTES_PER_TOKEN))
+        if (e.get("content_block") or {}).get("type") == "tool_use":
+            n += len(json.dumps(e["content_block"]["input"]))
+    return max(5, -(-n // TYPICAL_BYTES_PER_TOKEN))
 
 
 def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[dict[str, Any]]:
