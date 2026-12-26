@@ -2297,7 +2297,7 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any
             out.append(case)
             continue
         fac = criterion_facets(crit)
-        pol = next((p for p in ("REFUSAL", "ERROR", "LIMIT") if p in (fac.get("polarity") or ())), None)
+        pol = next((p for p in ("REFUSAL", "ERROR") if p in (fac.get("polarity") or ())), None)
         r = analyse(rec, t["body"].encode("utf-8"), ob, comp, criteria_texts=crits,
                     values=list(fac.get("then_values") or ()), polarity=pol)
         refused_by = sorted(k for k, c in r["checks"].items() if c.get("ok") is False)
