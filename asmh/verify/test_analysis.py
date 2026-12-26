@@ -837,6 +837,14 @@ def _json_carried(v: Any, flow: _Flow) -> bool:
     return v is None or isinstance(v, bool) or _value_present(str(v), flow)     # ``assert b["ok"]`` states true
 
 
+def _names_text(t: str, texts: Iterable[str]) -> bool:
+    """``t`` stands in one of the texts as itself, not as a piece of a longer word or number: "5" is not in "8085", "Ann" not
+    in "Annex" (SW1-18). ``_`` separates words: "total" is in "grand_total"."""
+    left, right = ("(?<![A-Za-z0-9])" if t[:1].isalnum() else ""), ("(?![A-Za-z0-9])" if t[-1:].isalnum() else "")
+    rx = re.compile(left + re.escape(t) + right, re.IGNORECASE)
+    return any(rx.search(x) for x in texts)
+
+
 def _value_present(v: str, flow: _Flow, extra: str = "", settings: Iterable[str] = ()) -> bool:
     """Whether an explicit criterion value reaches an assertion of the test: as a literal of what is compared with the
     answer (case-insensitive text, or an equal number: ``10_000`` and ``10000.0`` carry "10,000", 0.2 seconds "200 ms");
@@ -844,7 +852,7 @@ def _value_present(v: str, flow: _Flow, extra: str = "", settings: Iterable[str]
     expectation (``extra``). A JSON body key by key."""
     import json as _json
     t = v.strip().strip("'\"")
-    if not t or t.lower() in extra.lower() and extra:
+    if not t or extra and (_names_text(t, [extra]) if not re.fullmatch(r"-?\d+(?:\.\d+)?", t) else float(t) in _numbers([extra])):
         return True
     if t.startswith("$") and t[1:] in {*settings, *(x for x in flow.observed | flow.sent if isinstance(x, str))}:
         return True
@@ -870,7 +878,7 @@ def _value_present(v: str, flow: _Flow, extra: str = "", settings: Iterable[str]
         n = float(unit.group(1).replace(",", "").replace("_", ""))
         have = _numbers(flow.observed)
         return any(abs(n * f - h) < 1e-9 for f in _UNIT_FACTORS.get((unit.group(2) or "").lower(), (1,)) for h in have)
-    if any(t.lower() in x.lower() for x in texts):
+    if _names_text(t, texts):
         return True
     nums = _NUM.findall(t)
     return bool(nums) and all(float(x.replace(",", "").replace("_", "")) in _numbers(flow.observed) for x in nums)
