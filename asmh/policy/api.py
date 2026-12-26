@@ -45,7 +45,7 @@ from asmh.policy.risk import (HIGH_RESIDUAL_CHECK, RISK_SUBJECT, ConfigurationBa
 
 __all__ += ["ConfigurationBaselines", "HIGH_RESIDUAL_CHECK", "RISK_SUBJECT", "RiskRegister", "risk_binds", "SupplierRegister", "high_residual_check",
             "select_architecture"]
-from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
+from asmh.policy.approvals import asker, compose_binds, merge_binds  # noqa: F401,E402
 
 __all__ += ["compose_binds", "merge_binds", "escalation_in_transaction"]
 from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EVAL_OPERATOR_ID,  # noqa: F401,E402
@@ -74,7 +74,7 @@ from asmh.policy.waiver_authority import (CONSULTATION, EVIDENCE_REVOCATION, LOG
                                          data_protection_authorizer, owner_operation_authorizer,
                                          log_anchor_recovery_authorizer, project_key_authorizer,
                                          verify_owner_authorization, operation_claims, sign_owner_operation)
-__all__ += ["CONSULTATION", "LEGAL_HOLD", "PLANE_OPERATIONS", "USAGE_RESOLUTION", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
+__all__ += ["asker", "CONSULTATION", "LEGAL_HOLD", "PLANE_OPERATIONS", "USAGE_RESOLUTION", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
             "verify_owner_authorization", "operation_claims", "sign_owner_operation"]
 # checkpoint 30 (checkpoint 29 review R2b): the shared semantic resolver of the decision log (raw records -> settled)
 from asmh.policy.settled import SettledDecision  # noqa: F401,E402

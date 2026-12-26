@@ -84,7 +84,8 @@ TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
-                 "renews", "decision_notes")
+                 "renews", "decision_notes", "asked_for", "reask_reason")
+MAX_ASK_ATTEMPTS = 3                 # CR-0081: how often one exact question may be asked in all when nobody answered it
 MAX_DECISION_NOTES = 2000            # characters of the approver's words kept with a denial (as the signed reviews keep)
 # FR-DT-01, owner decision 4 (2026-12-23, CR-0039 item 2): a waiver DENIED by the fixed rule (W02 rule.non_waivable)
 # records the rule as the K5 property `denial_rule` (no longer a controller-internal key) instead of a human approver
@@ -304,6 +305,11 @@ def scope_outcome(view: ReadView, project_id: str, action: str, target: str, par
             if best is None or key > best[0]:
                 best = (key, p.entity_id, p.state)
     return (best[1], best[2]) if best else None
+
+
+def asker(subject: Mapping[str, Any]) -> str:
+    """Whose waiting action a request is for: the run, or the principal of a caller without a run."""
+    return str(subject.get("run_id") or f"principal:{subject.get('principal') or 'unknown'}")
 
 
 # ------------------------------------------------------------------------------------------------ directory
@@ -903,7 +909,8 @@ class ApprovalService:
                 subject: tuple[str, str], requested_by: Mapping[str, str], authors: Iterable[str] = (),
                 reviewers: Iterable[str] = (), required_role: str | None = None, expires_in_s: int = 86400,
                 required_acknowledgements: Iterable[str] = (), waiver: Mapping[str, Any] | None = None,
-                idempotency_key: str | None = None) -> str:
+                idempotency_key: str | None = None, asked_for: str | None = None) -> str:
+        """`asked_for`: the run (or, without one, the principal) whose action waits for the answer (`asker`)."""
         machine = "waiver" if waiver is not None else "approval"
         if expires_in_s <= 0:
             raise ValidationError("expires_in_s must be positive")
@@ -946,6 +953,8 @@ class ApprovalService:
             "reviewers": sorted(set(reviewers)), "required_acknowledgements": sorted(set(required_acknowledgements))}
         if waiver is not None:
             data["waiver"] = dict(waiver)
+        if asked_for is not None:
+            data["asked_for"] = str(asked_for)
         _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": rid, "version": 1,
                    "state": "REQUESTED"})
         self.engine.create(machine, rid, project_id=project_id, actor=requested_by,
@@ -1102,11 +1111,14 @@ class ApprovalService:
         with self.engine.store.read() as u:
             if u.projections.get("approval", new) is not None:
                 return new
+        return self._create_again(rid, new, d, now)
+
+    def _create_again(self, rid: str, new: str, d: Mapping[str, Any], now: datetime, **more: Any) -> str:
         life = _parse(d["expires_at"]) - _parse(d["created_at"])
         data = {k: d[k] for k in ("record_type", "kind", "scope", "data_class", "binds", "binds_digest", "required_role",
                                   "created_by", "project_id", "subject")}
         data |= {k: d.get(k) or [] for k in ("authors", "reviewers", "required_acknowledgements")}
-        data |= {"created_at": _ts(now), "expires_at": _ts(now + life), "renews": rid}
+        data |= {"created_at": _ts(now), "expires_at": _ts(now + life), "renews": rid, **more}
         _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": new, "version": 1,
                    "state": "REQUESTED"})
         try:
@@ -1115,6 +1127,47 @@ class ApprovalService:
         except Conflict:                    # a concurrent renewal of the same request created it
             self._get("approval", new)
         return new
+
+    def may_ask_again(self, rid: str, asked_for: str) -> bool:
+        """CR-0081 (FR-POL-05): whether the action of `asked_for` may ask the expired request ``rid`` again. The expiry stays the
+        DENY of every run that asked it before, so only another run may; MAX_ASK_ATTEMPTS requests of the exact scope and
+        binding in all; never once a person denied exactly this scope, whatever it was bound to."""
+        with self.engine.store.read() as u:
+            p = u.projections.get("approval", rid)
+            if p is None or p.state != "EXPIRED":
+                return False
+            same = [q for q in u.projections.list("approval") if q.data.get("project_id") == p.data.get("project_id")
+                    and thaw(q.data.get("scope")) == thaw(p.data["scope"])]
+        asked = [q for q in same if q.data.get("binds_digest") == p.data["binds_digest"]]
+        return (not any(q.state == "DENIED" for q in same) and len(asked) < MAX_ASK_ATTEMPTS
+                and asked_for not in {q.data.get("asked_for") for q in asked})
+
+    def expired_for(self, asked_for: str, project_id: str, action: str, target: str, params_digest: str | None,
+                    current_binds_digest: str) -> tuple[str, str] | None:
+        """(id, "EXPIRED") of the request of exactly this scope and binding that this asker's own action waited for."""
+        with self.engine.store.read() as u:
+            for p in u.projections.list("approval"):
+                s = p.data.get("scope") or {}
+                if (p.state == "EXPIRED" and p.data.get("asked_for") == asked_for and p.data.get("project_id") == project_id
+                        and (s.get("action"), s.get("target"), s.get("params_digest")) == (action, target, params_digest)
+                        and p.data.get("binds_digest") == current_binds_digest):
+                    return p.entity_id, "EXPIRED"
+        return None
+
+    def ask_again(self, rid: str, *, asked_for: str, requested_by: Mapping[str, str], authors: Iterable[str] = ()) -> str:
+        """The separate request (own id) that asks the expired ``rid`` again for another run: the same scope, binding and role,
+        the reason recorded, everyone who asked before still barred from deciding it. Two runs asking at once share it."""
+        d, now = thaw(self._get("approval", rid).data), self.clock()
+        new = new_id("apr", ms=int(_parse(d["expires_at"]).timestamp() * 1000),
+                     rand=hashlib.sha256(f"asked again\x00{rid}".encode()).digest()[:10])
+        with self.engine.store.read() as u:
+            if u.projections.get("approval", new) is not None:
+                return new
+        if not self.may_ask_again(rid, asked_for):
+            raise Conflict(f"approval {rid} may not be asked again for {asked_for}")
+        d["authors"] = sorted({*(d.get("authors") or []), *authors})
+        return self._create_again(rid, new, {**d, "created_by": dict(requested_by)}, now, asked_for=asked_for,
+                                  reask_reason=f"{rid} expired unanswered at {d['expires_at']}; needed again by {asked_for}")
 
     def find_grant(self, project_id: str, action: str, target: str, params_digest: str | None,
                    current_binds_digest: str) -> str | None:
