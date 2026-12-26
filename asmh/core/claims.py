@@ -155,6 +155,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "checkpoint 30 CR-0042: decides only whether the recovery consultation's ASK must be asked "
         "again (LIVE while REQUESTED or GRANTED at the current binds); it grants nothing, T16's guard decides through "
         "recovery_consultation.unanswered"),
+    "asmh/req/service.py::answer_question": (
+        "NON_AUTHORITY", "RUN-05: an ASK already GRANTED is not granted again when the same signed answer is applied twice (a stop "
+        "between the grant and the recorded choice); one in any other state is refused. The answer resumes nothing: T11's guard "
+        "reads the ASK itself, at the task's current binds"),
     "asmh/policy/risk.py::acceptance_grant_problem": (
         "AUTHORITY", "EV2-04: a risk is ACCEPTED only by a GRANTED, unexpired RISK_ACCEPTANCE of its owner whose binds "
         "digest is the digest of exactly this assessment, recomputed from the register's entry"),

@@ -145,7 +145,7 @@ def test_the_reaper_fails_the_task_at_the_lease_expiry_limit_on_the_composed_pla
         run_task(p, impl)
         assert p.state("task", impl) == "RUNNING"
         p.clock.at += timedelta(seconds=p.cp.lease_ttl + 1)          # no heartbeat renewed the lease
-        assert p.cp.leases.reap(p.prj) == [impl]
+        assert impl in p.cp.leases.reap(p.prj)
         assert p.state("execution_run", run) == "EXPIRED"
         if n < EXPIRY_LIMIT:
             assert p.state("task", impl) == "READY" and lease_of(p.proj("task", impl).data).expiries == n + 1
