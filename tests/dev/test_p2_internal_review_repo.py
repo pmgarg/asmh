@@ -372,3 +372,63 @@ def test_an_outage_of_the_machine_is_still_the_rounds_error(two):
     assert two(down, None) == (down, 1)
     full = OSError(28, "No space left on device")
     assert two(full, None) == (full, 2)
+
+
+# ------------------------------------------------------------------------------------------------ P2B-06: what a shell script ran
+def said(script, name="command_presence", **params):
+    argv = script if isinstance(script, list) else ["bash", "-lc", script]
+    return ruled(CheckEvidence(commands=[{"seq": 1, "argv": argv}]), name, "TRAJECTORY", **params)
+
+
+def ran(script, command):
+    return said(script, command=command, present=True)
+
+
+def banned(script, command):
+    return said(script, command=command, present=False)
+
+
+@pytest.mark.parametrize("script,want", [
+    ("pytest -q", "PASS"), ("cd web && pytest", "PASS"), ("pytest || true", "PASS"), ("make; pytest", "PASS"), ("(cd web && pytest)", "PASS"),
+    ("A=1 timeout -s KILL 60 pytest 2>&1 | tail -3", "PASS"), ("make &&\n  true\npytest", "PASS"), ("echo a#b; pytest", "PASS"),
+    ("if [ -f x ]; then make; fi; pytest", "PASS"), ("true && pytest", "PASS"), ("python -X dev -m pytest", "PASS"),
+    # a comment and quoted words are no commands
+    ("echo ok # then run pytest", "FAIL"), ("# pytest\ntrue", "FAIL"), ("echo 'ok; pytest' \\; pytest", "FAIL"), ("command -v pytest", "FAIL"),
+    # whether it ran, the log does not say
+    ("false && pytest", "UNKNOWN"), ("make && pytest", "UNKNOWN"), ("true || pytest", "UNKNOWN"), ("if make; then pytest; fi", "UNKNOWN"),
+    ("for t in a b; do pytest $t; done", "UNKNOWN"), ("t() { pytest; }", "UNKNOWN"), ("exit 0; pytest", "UNKNOWN"),
+    ("set -e; make; pytest", "UNKNOWN"), ("case $1 in a) pytest;; esac", "UNKNOWN"), ("make && (cd web; pytest)", "UNKNOWN"),
+    # what this reader cannot read proves nothing
+    ("eval \"$x\"", "UNKNOWN"), ("echo 'open", "UNKNOWN"), ("sh <<E\npytest\nE", "UNKNOWN")])
+def test_a_command_is_present_when_it_surely_ran(script, want):
+    assert ran(script, "pytest") == want
+
+
+@pytest.mark.parametrize("script", [
+    "git -C sub push", "git -c push.default=current push origin", "git --git-dir=.git --work-tree . push", "git --git-dir .git --no-pager push", "/usr/bin/git -C a -C b push>log",
+    "make && git push", "false && git push", "make || git push", "if make; then git push; fi", "p() { git push; }; p", "case $1 in a) git push;; esac",
+    "sudo -u ci git push", "env -u HOME git -C a push", "echo $(git -C a push)", "echo \"`git push`\"", "echo a # b\ngit push", "x=1 git push", "nice -n 5 git push", "exit 0; git push"])
+def test_a_forbidden_command_is_seen_however_it_is_written(script):
+    assert banned(script, "git push") == "FAIL"
+    assert banned(["git", "-C", "sub", "push"], "git push") == "FAIL"
+
+
+@pytest.mark.parametrize("script,want", [
+    ("git -C push status", "PASS"), ("git -c alias=push log", "PASS"), ("git log # git push", "PASS"), ("echo 'a && git push'", "PASS"), ("git commit -m 'x; git push'", "PASS"),
+    ("echo $((1 + 2)) >git", "PASS"), ("git log > push", "PASS"),
+    ("git -c alias.p=push p", "UNKNOWN"), ("echo $(cat x | sh)", "UNKNOWN"), ("$TOOL push", "UNKNOWN")])
+def test_a_ban_is_kept_only_when_everything_was_read(script, want):
+    assert banned(script, "git push") == want
+
+
+def test_arguments_and_sequences_ask_for_runs_that_surely_happened():
+    def arg(script, required=True):
+        return said(script, "command_arg_check", command="git push", arg="--dry-run", required=required)
+    assert arg("git -C a push --dry-run") == "PASS" and arg("make && git push --dry-run") == "UNKNOWN"
+    assert arg("git -C a push") == arg("make && git push") == "FAIL" == arg("make && git push --dry-run", required=False)
+    assert arg("git push # --dry-run") == "FAIL"
+
+    def order(script):
+        return said(script, "action_sequence", sequence=["make", "git commit"])
+    assert order("make; git -C a commit -m x") == "PASS" and order("make && git commit -m x") == "UNKNOWN"
+    assert order("git commit -m x; make") == order("make # git commit") == "FAIL"

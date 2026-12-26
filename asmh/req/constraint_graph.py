@@ -34,7 +34,8 @@ and evidence that is collected but empty (an empty diff, no selected source file
 message) is UNKNOWN. A count or path rule over a NON-EMPTY diff is decidable when nothing falls in its scope.
 Commands are matched as the runtime issues them: `["bash", "-lc", "cd x && pytest -q"]` is split into the commands of
 the script; a script that cannot be read completely (unbalanced quotes, substitution, eval, here-document) never
-proves that a command did NOT run (UNKNOWN).
+proves that a command did NOT run (UNKNOWN). The log holds what was issued, not how it ended: a command whose turn depends on how
+another one ended (`make && pytest`, a branch, a loop) breaks a ban and never proves a run (UNKNOWN); `cd DIR &&` counts as a success.
 
 Records are stored through the core TransitionEngine (`put_record`), so every change is a hash-chained event.
 Parameter shapes of the checkers are this module's contract (P13 Table 4 names the checkers, not their parameters).
@@ -43,7 +44,6 @@ from __future__ import annotations
 
 import fnmatch
 import re
-import shlex
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -286,80 +286,285 @@ def _cmd_name(argv: Sequence[str]) -> str:
     return str(argv[0]).rsplit("/", 1)[-1] if argv else ""
 
 
+# options before a tool's own command word that take the next word as their value
+_GLOBAL = {
+    "git": {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--super-prefix"},
+    "docker": {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert", "--tlscert", "--tlskey"},
+    "kubectl": {"-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s", "--server", "--token", "--as", "--as-group",
+                "--request-timeout", "--cache-dir", "-v"},
+    "npm": {"-C", "--prefix", "--registry", "-w", "--workspace", "--loglevel", "--cache", "--userconfig"},
+    "pip": {"--proxy", "--timeout", "--retries", "--log", "--cert", "--client-cert", "--cache-dir", "--python", "--exists-action", "--trusted-host"},
+    "cargo": {"-C", "-Z", "--config", "--color"},
+}
+
+
+def _after_options(words: Sequence[str], valued: Iterable[str]) -> list[str]:
+    """``words`` from the first one that is neither an option nor the value of one in ``valued``."""
+    n = 0
+    while n < len(words) and words[n].startswith("-") and words[n] != "-":
+        if words[n] == "--":
+            return list(words[n + 1:])
+        n += 2 if words[n] in valued else 1
+    return list(words[n:])
+
+
 def _cmd_matches(argv: Sequence[str], command: str) -> bool:
-    """`command` is a command name ("pytest") or a prefix of argv words ("git commit")."""
+    """`command` is a command name ("pytest") or a prefix of argv words ("git commit"). A tool's options before its own command word
+    (`git -C dir commit`) do not hide it."""
     want = command.split()
-    have = [_cmd_name(argv)] + [str(a) for a in argv[1:]]
-    return bool(want) and have[:len(want)] == want
+    name, rest = _cmd_name(argv), [str(a) for a in argv[1:]]
+    return bool(want) and any([name, *words][:len(want)] == want for words in (rest, _after_options(rest, _GLOBAL.get(name, ())) if name in _GLOBAL else rest))
 
 
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash"})
-_WRAPPERS = frozenset({"env", "sudo", "nohup", "exec", "command", "time", "nice", "stdbuf", "setsid", "then", "do",
-                       "else", "elif", "if", "while", "until", "!", "{"})
+# programs and shell words that run the command after their own options -> the options that take the next word
+_WRAPPERS: dict[str, set[str]] = {
+    "env": {"-u", "--unset", "-C", "--chdir"}, "nice": {"-n", "--adjustment"}, "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"},
+    "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-T", "-r", "-t", "-D", "-R"}, "time": {"-f", "-o"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"}, "exec": {"-a"}, "nohup": set(), "command": set(), "setsid": set(), "builtin": set(),
+    **{w: set() for w in ("then", "do", "else", "elif", "if", "while", "until", "!", "{")}}
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+_PY_MODULE = re.compile(r"-[bBdEhiIOPqRsSuvVx]*m(.*)")
+# what ends well wherever it stands (`cd`: into a folder of the task), so that a command after its `&&` runs
+_EASY = frozenset({"cd", "true", ":", "echo", "printf", "pwd", "export", "set", "unset", "umask", "shopt"})
+_REDIRECT = re.compile(r"&>>?|<<<|<&|<>|>>|>&|>\||[<>]")
+_OPERATOR = re.compile(r"&&|\|\||;;|\|&|[;&|()\n]")
 
 
-def invocations(argv: Sequence[Any], depth: int = 0) -> tuple[list[list[str]], bool]:
+def invocations(argv: Sequence[Any]) -> tuple[list[list[str]], bool]:
     """(commands a tool call issued, whether all of it could be read). A shell call (`bash -c SCRIPT`) is split at its
     operators, assignments and wrapper words are dropped, and `python -m X` also counts as X. The second value is False when the
     script has a part this reader cannot decide: then a command it does not list may still have run."""
-    words = [str(a) for a in argv or []]
-    while words and (words[0] in _WRAPPERS or _ASSIGN.match(words[0]) or
-                     (_cmd_name(words) in _WRAPPERS and len(words) > 1)):
-        wrapper = not _ASSIGN.match(words[0])
-        words = words[1:]
-        while wrapper and words and words[0].startswith("-"):
+    rows, whole = _issued([str(a) for a in argv or []])
+    return [a for a, _ in rows], whole
+
+
+def _issued(words: list[str], depth: int = 0) -> tuple[list[tuple[list[str], bool]], bool]:
+    """:func:`invocations` with, for each command, whether it surely ran: not one after `&&` or `||` whose turn depends on how another
+    command ended, in a branch, a loop or a function, or after an `exit`."""
+    while words and (_ASSIGN.match(words[0]) or words[0] in _WRAPPERS or _cmd_name(words) in _WRAPPERS and len(words) > 1):
+        if _ASSIGN.match(words[0]):
             words = words[1:]
-    if words and _cmd_name(words) == "timeout":
-        rest = [w for w in words[1:]]
-        while rest and rest[0].startswith("-"):
-            rest = rest[1:]
-        return invocations(rest[1:], depth)
+            continue
+        name = _cmd_name(words)
+        if name == "command" and words[1:2] and re.fullmatch(r"-p?[vV]", words[1]):
+            return [(words, True)], True                       # asks where a command is; runs none
+        if name == "env" and any(re.match(r"-\w*S|--split-string", w) for w in words[1:]):
+            return [(words, True)], False
+        words = _after_options(words[1:], _WRAPPERS[name])
+        if name == "timeout":
+            words = words[1:]
     if not words:
         return [], True
     name = _cmd_name(words)
     if name in ("eval", "source", "."):
-        return [words], False
+        return [(words, True)], False
     if name not in _SHELLS:
-        out = [words]
-        if re.fullmatch(r"python[0-9.]*", name) and "-m" in words[1:-1]:
-            out.append(words[words.index("-m") + 1:])
-        return out, name != "xargs"
+        out = [(words, True)]
+        if re.fullmatch(r"python[0-9.]*", name):
+            n = 1
+            while n < len(words) and words[n].startswith("-") and words[n] != "-c":
+                if m := _PY_MODULE.fullmatch(words[n]):
+                    if module := [m[1], *words[n + 1:]] if m[1] else words[n + 1:]:
+                        out.append((module, True))
+                    break
+                n += 2 if words[n] in ("-W", "-X") else 1
+        # a name the environment holds, an alias made in the call, or a list of commands read from somewhere
+        return out, "$" not in name and name != "xargs" and not (name == "git" and any(
+            a == "-c" and b.lower().startswith("alias.") for a, b in zip(words, words[1:])))
     at = next((i for i, w in enumerate(words[1:], 1) if re.fullmatch(r"-[a-zA-Z]*c", w)), None)
     if at is None or at + 1 >= len(words):
-        return [words], len(words) > 1                     # `bash script.sh`: the call issues exactly that
+        return [(words, True)], len(words) > 1             # `bash script.sh`: the call issues exactly that
     if depth >= 4:
-        return [words], False
-    script, whole = words[at + 1], True
-    if "<<" in script:                                     # a here-document's body is data, not commands
-        script, whole = script.split("<<", 1)[0], False
-    if "`" in script or "$(" in script or "<(" in script:
-        whole = False
-    script = re.sub(r"\d*>&\d+|&>+", " > ", script.replace("\\\n", " "))
-    lex = shlex.shlex(script, posix=True, punctuation_chars=";&|()\n")
-    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
-    out, cur = [words], []
-    try:
-        for tok in [*lex, ";"]:
-            if tok and set(tok) <= set(";&|()\n"):
-                if cur:
-                    inner, ok = invocations(cur, depth + 1)
-                    out, whole = out + inner, whole and ok
-                cur = []
-            else:
+        return [(words, True)], False
+    rows, whole = _script(words[at + 1], depth, strict=_errexit(words[1:at + 1]))
+    return [(words, True), *rows], whole
+
+
+def _errexit(options: Sequence[str]) -> bool:
+    return any(re.fullmatch(r"-[a-zA-Z]*e[a-zA-Z]*", w) for w in options) or "errexit" in options
+
+
+def _closing(text: str, at: int) -> int:
+    """The index of the `)` that closes the `(` before ``at``; -1: there is none."""
+    depth, quote = 1, ""
+    while at < len(text):
+        c = text[at]
+        if c == "\\" and quote != "'":
+            at += 1
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in "()":
+            depth += 1 if c == "(" else -1
+            if not depth:
+                return at
+        at += 1
+    return -1
+
+
+def _tokens(text: str) -> tuple[list[tuple[str, str]], bool]:
+    """([("word" | "op" | "sub", text)], whether the script could be read to its end) of a shell script, as a shell reads it: quotes and
+    comments, redirections (left out with their file). A "sub" is the script of a `$(..)`, a backquote or a `<(..)`, before the word that holds
+    it: what it prints is not known. Nothing is read from a here-document on: its body is data, not commands."""
+    out: list[tuple[str, str]] = []
+    word: str | None = None
+    whole, file, i, quoted = True, False, 0, False              # file: the next word is a redirection's; quoted: within "..."
+
+    def end() -> None:
+        nonlocal word, file
+        if word is not None and not file:
+            out.append(("word", word))
+        file, word = file and word is None, None
+    while i < len(text):
+        c = text[i]
+        two = text[i:i + 2]
+        if c == "\\":
+            if two[1:] == "\n":
+                i += 2
+                continue
+            word = (word or "") + (two if quoted and two[1:] not in ('$', '`', '"', "\\") else two[1:])
+            i += 2
+        elif two in ("$(", "<(", ">(") and (two == "$(" or not quoted) or c == "`":
+            j = text.find("`", i + 1) if c == "`" else _closing(text, i + 2)
+            if j < 0:
+                return out, False
+            if two == "$(" and text[i + 2] == "(" and text[j - 1] == ")" and not re.search(r"[`]|\$\(", text[i + 2:j]):
+                word, i = (word or "") + "$(())", j + 1              # arithmetic: runs nothing
+                continue
+            out.append(("sub", text[i + (1 if c == "`" else 2):j]))
+            word, whole, i = (word or "") + "$()", False, j + 1
+        elif c == '"':
+            word, quoted, i = word or "", not quoted, i + 1
+        elif quoted:
+            word, i = (word or "") + c, i + 1
+        elif c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                return out, False
+            word, i = (word or "") + text[i + 1:j], j + 1
+        elif c == "#" and word is None:
+            i = j if (j := text.find("\n", i)) >= 0 else len(text)
+        elif c in " \t\r":
+            end()
+            i += 1
+        elif c in "<>" or two == "&>":
+            if two == "<<" and text[i:i + 3] != "<<<":
+                end()
+                return out, False
+            word = None if word is not None and word.isdigit() else word                    # `2>`
+            end()
+            file, i = True, _REDIRECT.match(text, i).end()
+        elif m := _OPERATOR.match(text, i):
+            end()
+            file = False
+            out.append(("op", m[0]))
+            i = m.end()
+        else:
+            word, i = (word or "") + c, i + 1
+    end()
+    return out, whole and not quoted
+
+
+def _script(text: str, depth: int, *, strict: bool = False) -> tuple[list[tuple[list[str], bool]], bool]:
+    """The commands of a shell script, each with whether it surely ran, and whether all of it could be read. ``strict``: `set -e`."""
+    tokens, whole = _tokens(text)
+    rows: list[tuple[list[str], bool]] = []
+    groups: list[tuple[str, bool]] = [("", True)]             # (what opened it, whether its commands surely run)
+    cur: list[str] = []
+    run = ok = True                                            # the next command surely runs; the `&&`/`||` list so far surely succeeded
+    joined, last, closed, inverted, defines = "", "", False, False, False
+    held: list[tuple[str, bool]] = [("", True)]                # per group, the list it stands in: (joined, ok)
+
+    def opens(what: str, sure: bool) -> None:
+        nonlocal joined, ok
+        groups.append((what, sure))
+        held.append((joined, ok))
+        joined, ok = "", True
+
+    def ends() -> None:
+        """Nothing after this command is sure in this (sub)shell."""
+        for k in range(len(groups) - 1, -1, -1):
+            groups[k] = (groups[k][0], False)
+            if groups[k][0] == "(":
+                break
+    for kind, tok in [*tokens, ("op", "\n")]:
+        if kind == "sub":
+            inner, good = _script(tok, depth + 1) if depth < 4 else ([], False)
+            rows += [(a, sure and run) for a, sure in inner]
+            whole = whole and good
+            continue
+        if kind == "word":
+            if cur[:1] == ["function"] and tok == "{" or defines and tok == "{":
+                cur, defines, run = [], False, False
+                opens("{", False)
+                continue
+            defines = False
+            if cur or tok not in ("if", "while", "until", "{", "then", "do", "else", "elif", "fi", "done", "esac", "}", "for", "select", "case", "!"):
                 cur.append(tok)
-    except ValueError:
-        return out, False
-    return out, whole
+            elif tok in ("then", "do", "else", "elif"):
+                groups[-1], run = (groups[-1][0], False), False
+            elif tok in ("fi", "done", "esac", "}"):
+                closed = True
+                if groups[-1][0] not in ("", "("):
+                    run, (joined, ok) = groups.pop()[1], held.pop()
+            elif tok == "!":
+                inverted = True
+            else:
+                opens(tok, run and tok != "case")
+                cur = [tok] if tok in ("for", "select", "case") else []
+            continue
+        if tok == "(":
+            if cur:                                            # `f()` or `A=(..)`: a definition; its words are no commands that run
+                opens("(", False)
+                cur, run, defines = [], False, True
+            else:
+                opens("(", run and not defines)
+            continue
+        if tok == ")" and groups[-1][0] == "case":             # a pattern
+            cur, run, ok, joined = [], False, True, ""
+            continue
+        if tok == "\n" and not cur and not closed and last in ("&&", "||", "|", "|&"):
+            continue
+        easy = False
+        if cur and cur[0] not in ("for", "select", "case", "function"):
+            inner, good = _issued(cur, depth + 1)
+            rows += [(a, sure and run) for a, sure in inner]
+            whole = whole and good
+            bare = [w for n, w in enumerate(cur) if not all(map(_ASSIGN.match, cur[:n + 1]))]
+            easy = not bare and "$()" not in "".join(cur) or bool(bare) and bare[0] in _EASY
+            if bare[:1] == ["set"]:
+                strict = _errexit(bare[1:]) or strict and "+e" not in bare
+            if bare and (bare[0] in ("exit", "return", "break", "continue") or bare[0] == "exec" and len(bare) > 1):
+                ends()
+        something, cur = bool(cur) or closed, []
+        last = tok
+        if tok in ("|", "|&"):
+            closed = False
+            continue
+        easy = easy and not inverted
+        ok = easy if not joined else ok and easy if joined == "&&" else ok or easy
+        closed = inverted = False
+        if tok in ("&&", "||"):
+            joined, run = tok, tok == "&&" and ok and groups[-1][1]
+            continue
+        if strict and something and not ok and tok != "&":
+            ends()
+        if tok == ")" and groups[-1][0] == "(" and len(groups) > 1:
+            run, closed, (joined, ok) = groups.pop()[1], True, held.pop()
+            continue
+        joined, ok, run = "", True, groups[-1][1]
+    return rows, whole
 
 
 def _runs(cmds: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
-    """Every command issued, in order, with its event's seq; and whether every tool call was read completely."""
+    """Every command issued, in order, with its event's seq and whether it surely ``ran``; and whether every tool call was read completely."""
     rows, whole = [], True
     for c in cmds:
-        found, ok = invocations(c.get("argv") or [])
+        found, ok = _issued([str(a) for a in c.get("argv") or []])
         whole = whole and ok and bool(found)
-        rows += [{"seq": c["seq"], "argv": a} for a in found]
+        rows += [{"seq": c["seq"], "argv": a, "ran": ran} for a, ran in found]
     return rows, whole
 
 
@@ -552,7 +757,9 @@ def _ck_command_presence(p, ev, _et):
     if not hits and not whole:
         return _result(UNKNOWN, [f"{p['command']} not seen, but a tool call could not be read completely"])
     if p.get("present", True):
-        return _result("PASS", [f"seq {hits[0]['seq']}: {p['command']}"], hits[0]["seq"]) if hits else \
+        if ran := next((c for c in hits if c["ran"]), None):
+            return _result("PASS", [f"seq {ran['seq']}: {p['command']}"], ran["seq"])
+        return _result(UNKNOWN, [f"seq {hits[0]['seq']}: whether {p['command']} ran depends on how another command ended"]) if hits else \
             _result("FAIL", [f"{p['command']} never ran"])
     return _result("FAIL", [f"seq {c['seq']}: forbidden {p['command']}" for c in hits]) if hits else \
         _result("PASS", [f"{p['command']} not among the {len(rows)} commands issued"], None)
@@ -574,21 +781,29 @@ def _ck_command_arg_check(p, ev, _et):
         return _result("FAIL", [f"seq {c['seq']}: {p['command']} {'without' if req else 'with'} {p['arg']}" for c in bad])
     if not whole:
         return _result(UNKNOWN, [f"a tool call could not be read completely: {p['command']} may have run otherwise"])
-    return _result("PASS", [f"{len(runs)} runs of {p['command']} {'with' if req else 'without'} {p['arg']}"], runs[0]["seq"])
+    ran = [c for c in runs if c["ran"]]
+    if not ran:
+        return _result(UNKNOWN, [f"seq {runs[0]['seq']}: whether {p['command']} ran depends on how another command ended"])
+    return _result("PASS", [f"{len(runs)} runs of {p['command']} {'with' if req else 'without'} {p['arg']}"], ran[0]["seq"])
 
 
 def _ck_action_sequence(p, ev, _et):
     cmds = _ordered(ev.commands)
     if (r := _need(cmds, "TRAJECTORY")) is not None:
         return r
-    i, first, at = 0, None, []
     rows, whole = _runs(cmds)
-    for c in rows:
-        if i < len(p["sequence"]) and _cmd_matches(c["argv"], p["sequence"][i]):
-            first = c["seq"] if first is None else first
-            at.append(c["seq"])
-            i += 1
+
+    def matched(rows: Iterable[Mapping[str, Any]]) -> list[int]:
+        at: list[int] = []
+        for c in rows:
+            if len(at) < len(p["sequence"]) and _cmd_matches(c["argv"], p["sequence"][len(at)]):
+                at.append(c["seq"])
+        return at
+    at = matched(c for c in rows if c["ran"])
+    i, first = len(at), at[0] if at else None
     ok = i == len(p["sequence"])
+    if not ok and len(matched(rows)) == len(p["sequence"]):
+        return _result(UNKNOWN, [f"matched {i}/{len(p['sequence'])} steps; whether the others ran depends on how another command ended"])
     if not ok and not whole:
         return _result(UNKNOWN, [f"matched {i}/{len(p['sequence'])} steps; a tool call could not be read completely"])
     return _result("PASS" if ok else "FAIL", [f"matched {i}/{len(p['sequence'])} steps at seq {at}"], first if ok else None)
