@@ -120,6 +120,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
         once. The runner verifies it against the governance ref's reviewer register
 
+  reviewer_cli.py heldout-approve --request REQUEST.json --days N --reason TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py heldout-revoke --approval APPROVAL.json --reason TEXT --ref REF --credential-file PATH --out FILE
+  reviewer_cli.py heldout-result --aggregate AGGREGATE.json --approval APPROVAL.json --credential-file PATH --out FILE
+        CR-0073 (FR-VR-19): OWNER_APPROVER only. Approve a held-out verifier suite (identity, digest and counts) for one
+        exact verifier version, revoke an approval, or sign the aggregate counts of a run (asmh.evals.heldout_approval)
+
   reviewer_cli.py archive-checkpoint --request REQUEST.json --generation N [--max-tail K] --reason TEXT --ref REF
         --checkpoints GOVERNANCE-CHECKPOINTS.json --register GOVERNANCE-REGISTER.json [--reroot]
         --credential-file PATH --out FILE
@@ -889,6 +895,19 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--generation", type=int, required=True)
     p.add_argument("--max-tail", type=int, default=0)
     p.add_argument("--reroot", action="store_true")
+    p = sub.add_parser("heldout-approve")
+    p.add_argument("--credential-file")
+    for a in ("--request", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--days", type=int, required=True)
+    p = sub.add_parser("heldout-revoke")
+    p.add_argument("--credential-file")
+    for a in ("--approval", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p = sub.add_parser("heldout-result")
+    p.add_argument("--credential-file")
+    for a in ("--aggregate", "--approval", "--out"):
+        p.add_argument(a, required=True)
     p = sub.add_parser("export-request")
     p.add_argument("--kind", required=True, choices=("stakeholder-map", "requirement-review", "data-admission"))
     for a in ("--packet", "--runner", "--out"):
@@ -1117,6 +1136,21 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out, signed)
             print(f"signed archive chain checkpoint written to {args.out}: add it to the \"checkpoints\" list of "
                   "governance/archive-chain-checkpoints.json on governance/phase1-controls")
+        elif args.cmd in ("heldout-approve", "heldout-revoke", "heldout-result"):
+            from asmh.evals import heldout_approval as HA
+            cred = load_credential(_cred_path(args))
+            read = lambda p: json.loads(Path(p).read_text(encoding="utf-8"))  # noqa: E731
+            if args.cmd == "heldout-approve":
+                signed = HA.sign_approval(cred, read(args.request), days=args.days, reason=args.reason, ref=args.ref, confirm=confirm)
+                where = f'the "approvals" list of {HA.APPROVALS_GOVERNANCE_PATH} on governance/phase1-controls'
+            elif args.cmd == "heldout-revoke":
+                signed = HA.sign_revocation(cred, read(args.approval), reason=args.reason, ref=args.ref, confirm=confirm)
+                where = f'the "revocations" list of {HA.APPROVALS_GOVERNANCE_PATH} on governance/phase1-controls'
+            else:
+                signed = HA.sign_result(cred, read(args.aggregate), read(args.approval), confirm=confirm)
+                where = "the qualification evidence (keep the raw result private)"
+            _write_new(args.out, signed)
+            print(f"signed record written to {args.out}: add it to {where}")
         elif args.cmd == "reconcile":
             out = Path(args.out or Path(args.state) / "reconciliation.json")
             if out.exists():
