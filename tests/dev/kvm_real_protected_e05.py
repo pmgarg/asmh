@@ -19,10 +19,13 @@ preflight. The generation is then driven by the paid trial's OWN driver (kvm_rea
 - the source-provenance guard on every protected-branch move (merges=True), C's Pi runtime and D's verification
   executor in Firecracker microVMs.
 
-The ONLY difference from a paid generation: no provider route is composed. The agents are the scripted model double
-on Pi (tests/dev/test_integration_flow.PiRuntime with real_model=None), behind no gateway and with no model key, so
-the run spends nothing; the report labels the model TEST_DOUBLE and a provider call fails the run. QA stays the
-labelled development stand-in (dev_qa=True, as in the paid trial: genuine QA is the owner's FR-VR-32/36 item)."""
+The differences from a paid generation: no provider route is composed, and what the agents submit is a script. The
+agents are the scripted model double on Pi (tests/dev/test_integration_flow.PiRuntime with real_model=None), behind no
+gateway and with no model key, so the run spends nothing; their requirements, design, tests and product are the ones of
+tests/dev/protected_run_product.py, written by the builder so that a person can review them honestly (nobody is asked to
+pass a text to finish the run: a refused requirement or source ends it without an E05 pass, as the double cannot
+rework). The report labels the model TEST_DOUBLE and a provider call fails the run. QA stays the labelled development
+stand-in (dev_qa=True, as in the paid trial: genuine QA is the owner's FR-VR-32/36 item)."""
 from __future__ import annotations
 
 import json
@@ -31,6 +34,7 @@ import platform
 from pathlib import Path
 
 from tests.dev import kvm_real_model_trial as K   # first: its execution identity gate runs at import on the runner
+from tests.dev import protected_run_product
 from asmh.core.api import thaw
 from asmh.evals import trial_resume as TR
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures)
@@ -38,7 +42,7 @@ from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 ROOT = K.ROOT
 SCRIPTED_MODEL = "scripted-double"
-# owner available for the evening of 2026-12-25 (until 23:00 IST): the generation waits for his signed requirement and
+# owner card 2026-12-25 13:43 UTC "Yes, wait up to 60 min": the generation waits for the owner's signed requirement and
 # source reviews while it is alive (imported on the runner as the run's OWNER-STEPS say), instead of ending
 # AWAITING_HUMAN at the first one, so no checkpoint, resume reservation or merge is needed per review. If the wait is
 # used up the generation suspends as before (a resume then continues it). Durable: counted over all generations.
@@ -94,9 +98,11 @@ def test_one_protected_free_trial_in_microvms(producer, verifier, policy_trust, 
     owner_trust, owner_bundle, activation = owner_signed_policy()
     K.require_protected_runner()     # USD 0, before the trial opens: a refusal here uses no reservation
 
+    content = protected_run_product.compose(monkeypatch)
+
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         # no `real_model`: no provider route, gateway or key is composed; the scripted double answers on Pi
-        return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs}}
+        return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs}, **content}
 
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json"))
     report = K.drive_trial(ledger_run=ledger_run, budget=budget, state=K.run_state(ledger_run),
