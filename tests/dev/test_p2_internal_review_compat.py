@@ -1,4 +1,4 @@
-"""Internal review of phase 2, area P2C (compatibility): P2C-02 the schema comparison ends on every schema."""
+"""Internal review of phase 2, area P2C (compatibility): P2C-02 the schema comparison ends on every schema, P2C-01 and P2C-08 the ABI verdicts."""
 from __future__ import annotations
 
 import random
@@ -9,6 +9,7 @@ import pytest
 
 from asmh.arch import compat as C
 from asmh.sched.schema_compat import compare as sched_compare
+from asmh.verify import abi_analyzer as A
 
 EMAILS = [r"^[a-z0-9]+([.-]?[a-z0-9]+)*@[a-z0-9]+([.-]?[a-z0-9]+)*$", r"^([a-zA-Z0-9_.-]+)+@example[.]com$", "((a+)+)+$", "a*a*a*a*a*a*b",
           "(a?){1000000000}b"]
@@ -97,3 +98,76 @@ def test_the_matcher_agrees_with_re_on_the_safe_fragment():
     assert min(seen.values()) > 1000
     with pytest.raises(ValueError):
         C._matches("(a)\\1", "aa")
+
+
+# ------------------------------------------------------------------------------------------------ P2C-01, P2C-08
+ADDED = "Functions changes summary: 0 Removed, 0 Changed, 1 Added function\nVariables changes summary: 0 Removed, 0 Changed, 0 Added variable\n"
+
+
+def test_additions_are_compatible_only_with_type_information_on_both_sides():
+    assert A.classify_abidiff(A.ABIDIFF_CHANGE, ADDED, True) == ("COMPATIBLE", "additions only")
+    assert A.classify_abidiff(A.ABIDIFF_CHANGE, ADDED, False) == ("UNKNOWN", A.NO_TYPES) == A.classify_abidiff(0, "", False)
+    assert A.classify_abidiff(A.ABIDIFF_CHANGE | A.ABIDIFF_INCOMPATIBLE, "", False)[0] == "BREAKING"          # a symbol is gone
+
+
+@pytest.mark.parametrize("code", [124, 125, 126, 127, 134, 137, 139, -9, 1, 2, 3])
+def test_a_timeout_or_crash_of_the_tool_is_unknown_whatever_bits_its_status_has(code):
+    for debug in (True, False):
+        assert A.classify_abidiff(code, "timed out", debug)[0] == "UNKNOWN"
+    assert "time limit" in A.classify_abidiff(124, "", True)[1]
+
+
+FUNC = "<elf-symbol name='{}' type='func-type' binding='{}-binding' visibility='default-visibility'{} is-defined='yes'/>\n"
+
+
+def test_functions_of_objects_without_type_information_are_named():
+    typed = FUNC.format("f", "global", "") + "elf-symbol-id='f'\n" + FUNC.format("c1@@V1", "global", " alias='c2'") + "elf-symbol-id='c2@@V1'\n"
+    assert A.untyped_functions(typed + FUNC.format("inline", "weak", "") + FUNC.format("_ZThn16_N1D1gEv", "global", "")) == []
+    assert A.untyped_functions(typed + FUNC.format("bare", "global", "")) == ["bare"]
+
+
+class FakeAnalyzer:
+    tool_version, image, image_id = "abidiff: 2.4.0", "i", "sha256:0"
+
+    def __init__(self, code=0, report="", bare=(), inventory=None):
+        self.code, self.report, self.bare, self.listed = code, report, list(bare), inventory
+
+    def inventory(self, _old, _new):
+        if isinstance(self.listed, Exception):
+            raise self.listed
+        lib = [{"path": "/x/lib/l.so.1", "soname": "l.so.1", "debug_info": True}]
+        return self.listed or {"old": lib, "new": lib}
+
+    def abidiff(self, *_a):
+        return self.code, self.report
+
+    def untyped(self, _prefix, _lib, side):
+        return self.bare if side == "new" else []
+
+
+def judged(tmp_path, analyzer):
+    pkg = A.InstalledPackage("c", "a", tmp_path, {}, source_api={"status": "PASS"})
+    r = A.compare(pkg, pkg, interface_id="I", old_digest="a", new_digest="b", at="2026-12-26T00:00:00Z", analyzer=analyzer)
+    return r["verdict"], " ".join(r["report"]["reasons"])
+
+
+def test_the_comparison_is_unknown_when_a_tool_fails_or_a_part_has_no_types(tmp_path):
+    assert judged(tmp_path, FakeAnalyzer())[0] == "COMPATIBLE" == judged(tmp_path, FakeAnalyzer(A.ABIDIFF_CHANGE, ADDED))[0]
+    v, why = judged(tmp_path, FakeAnalyzer(A.ABIDIFF_CHANGE, ADDED, bare=["_Z5totalv"]))
+    assert v == "UNKNOWN" and "_Z5totalv" in why
+    assert judged(tmp_path, FakeAnalyzer(A.TIMED_OUT, "timed out"))[0] == "UNKNOWN"
+    v, why = judged(tmp_path, FakeAnalyzer(inventory=A.ToolFailed("could not be listed")))               # never "library removed"
+    assert v == "UNKNOWN" and "could not be listed" in why and "removed" not in why
+    assert judged(tmp_path, FakeAnalyzer(A.ABIDIFF_CHANGE | A.ABIDIFF_INCOMPATIBLE, bare=["f"]))[0] == "BREAKING"
+
+
+def test_a_listing_that_ends_early_is_a_failed_tool(monkeypatch, tmp_path):
+    import subprocess
+    an = object.__new__(A.AbiAnalyzer)
+    for code, out in ((A.TIMED_OUT, b""), (137, b"old\t/old/lib/l.so\tl.so.1\t1\n")):
+        monkeypatch.setattr(an, "_run", lambda *a, c=code, o=out, **k: subprocess.CompletedProcess([], c, o, b""), raising=False)
+        with pytest.raises(A.ToolFailed):
+            an.inventory(tmp_path, tmp_path)
+    monkeypatch.setattr(an, "_run", lambda *a, **k: subprocess.CompletedProcess([], 0, b"FAILED\n", b""), raising=False)
+    with pytest.raises(A.ToolFailed):
+        an.untyped(tmp_path, "/old/lib/l.so", "old")
