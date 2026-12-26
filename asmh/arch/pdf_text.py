@@ -2,7 +2,8 @@
 
 ``read_pdf(data)`` gives a :class:`Reading`: the text the document's pages show, one after the other, and the ``doubts``, every reason
 why the pages show more, less or other than that text, each with the page it is about, and where it is about some letters only (unknown or
-drawn letters, a raised digit, texts that touch or overprint) the part of the page's height they stand in. A statement is certain (C10.2:
+drawn letters, a raised digit, texts that touch or overprint, text painted over or struck through) the part of the page's height they
+stand in. A statement is certain (C10.2:
 confidence 1.0) only when no doubt concerns the place it stands in (asmh.arch.reading);
 a caller that uses the text without the doubts states more than was read. ``text`` is None when the file itself cannot be read
 (asmh.arch.pdf_file: objects come from the cross-reference information only, or the file is refused).
@@ -286,6 +287,7 @@ class _Page:
         self.path: list[list[tuple]] = []
         self.clip_next: bool | None = None
         self.tm = self.tlm = _IDENTITY
+        self.adrift = False                                  # a letter without a width came before on this line: the place is a guess
         self.run: _Run | None = None
         self.prior: tuple | None = None                      # (end, along, size) of the text shown last
         self.latest: _Run | None = None                      # the run shown last
@@ -503,9 +505,9 @@ class _Page:
             self.doubts.add(SOFT_MASK)                       # the mask's group can draw letters, which show through what is painted
         colour = None if self.s.effect or self.s.altered else colour
         for run, box in self.shown.near(area.box):
-            if self._holds(area, self.s.clips, box) != OUT:
-                self.doubts.add(COVERED)
-                break
+            if COVERED not in run.why and self._holds(area, self.s.clips, box) != OUT:
+                run.why.add(COVERED)                         # said once, however often it is painted over
+                self._spot(COVERED, run)
         self.paints.add(area.box, (area, self.s.clips, colour, alpha))
 
     def _holds(self, area: _Area, clips: tuple, box: tuple) -> int:
@@ -641,7 +643,7 @@ class _Page:
         if self.s.effect:
             self.doubts.add(MASKED)
         self._save([], {})
-        tm, path = (self.tm, self.tlm), self.path
+        tm, path = (self.tm, self.tlm, self.adrift), self.path
         grouped = self.doc.get(x.d.get("Group")) is not None
         alpha = self.s.fill_alpha if grouped else self.group_alpha
         if grouped:
@@ -655,7 +657,7 @@ class _Page:
         self._content(body, res if isinstance(res, dict) else r)
         self.forms.pop()
         self.s = self.saved.pop()
-        (self.tm, self.tlm), self.path = tm, path
+        (self.tm, self.tlm, self.adrift), self.path = tm, path
 
     def _marked(self, a: list, _r: dict) -> None:
         if a and a[0] == "OC":
@@ -663,7 +665,7 @@ class _Page:
 
     # ---- text
     def _bt(self, _a: list, _r: dict) -> None:
-        self.tm = self.tlm = _IDENTITY
+        self.tm, self.tlm, self.adrift = _IDENTITY, _IDENTITY, False
 
     def _tf(self, a: list, r: dict) -> None:
         if len(a) < 2:
@@ -675,6 +677,7 @@ class _Page:
     def _td(self, a: list, _r: dict) -> None:
         x, y = _numbers(a, 2)
         m = self.tlm
+        self.adrift = False
         self.tm = self.tlm = (m[0], m[1], m[2], m[3], x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5])
 
     def _big_td(self, a: list, r: dict) -> None:
@@ -683,6 +686,7 @@ class _Page:
 
     def _set_tm(self, a: list, _r: dict) -> None:
         self.tm = self.tlm = tuple(_numbers(a, 6))
+        self.adrift = False
 
     def _tj(self, a: list, _r: dict) -> None:
         if not a or not isinstance(a[-1], bytes):
@@ -759,9 +763,13 @@ class _Page:
                 run.why.add(LETTERS)
             if DRAWN in font.doubts:
                 self._drawing(run, font, c, _mul((s.size * s.tz, 0, 0, s.size, x, s.rise), t))
-            if w is None:
-                self.doubts.add(LETTERS)                     # no width: where the next letters stand is not known
-                w = 500
+            if w is None:                                    # where the next letters of the line stand is not known
+                self.adrift, w = True, 500
+                # a font the file does not have can be any other; and a spot is a part of the page's height: a line that goes up is in many
+                if id(font) in self.doc.absent or abs(d[1]) > 0.01:
+                    self.doubts.add(LETTERS)
+            if self.adrift:
+                run.why.add(LETTERS)
             step = (w * unit + s.tc + (s.tw if c == 32 and font.size == 1 else 0.0)) * s.tz
             if ch and not ch.isspace():
                 if step * k <= 0.35 * abs(w * unit * s.tz) and w >= 0 and not (w == 0 and _attached(ch)):
@@ -876,7 +884,7 @@ class _Page:
             self.doubts.add(CUT)
         if s.effect:
             self.doubts.add(MASKED)
-        elif DRAWN not in run.why and not self._visible(s, box, math.hypot(*run.up)):
+        elif DRAWN not in run.why and not self._visible(run, box, math.hypot(*run.up)):
             self.doubts.add(FAINT)                           # a drawn letter paints itself: its own doubt stands
         for under, other in self.shown.near(box):
             self.doc.spend(1)
@@ -943,8 +951,9 @@ class _Page:
                 for x in (a, b, other):
                     self._spot(ORDER, x)
 
-    def _visible(self, s: _State, box: tuple, up: float) -> bool:
+    def _visible(self, run: _Run, box: tuple, up: float) -> bool:
         """Whether the text has another colour than everything it can stand on: the page (white) and what was painted there before."""
+        s = run.s
         if s.altered:
             return False
         width = s.line * math.sqrt(abs(s.ctm[0] * s.ctm[3] - s.ctm[1] * s.ctm[2]))
@@ -957,7 +966,7 @@ class _Page:
                 continue
             if got == PART and (isinstance(area, _Stroke) or area.box[3] - area.box[1] <= 0.5 * (box[3] - box[1])) \
                     and min(area.box[2], box[2]) - max(area.box[0], box[0]) >= 0.5 * wide:
-                self.doubts.add(STRUCK)
+                self._spot(STRUCK, run)
             under.append((got, colour, alpha))
             if got == IN and alpha == 1.0 and colour is not None:
                 break
@@ -1076,6 +1085,7 @@ class _Pages(Document):
     def __init__(self, data: bytes) -> None:
         super().__init__(data)
         self.ops, self.unit, self.fonts = MAX_OPS, 1.0, {}
+        self.absent: set[int] = set()
 
     def spend_op(self, n: int = 1) -> None:
         self.ops -= n
@@ -1087,6 +1097,8 @@ class _Pages(Document):
         if key not in self.fonts:
             self.spend(FORM_OPS)
             self.fonts[key] = (f, read_font(self, f))
+            if not isinstance(self.get(f), dict):
+                self.absent.add(id(self.fonts[key][1]))      # nothing in the file describes it
         return self.fonts[key][1]
 
     def pages(self) -> Iterator[dict]:

@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from asmh.arch.api import read_pdf
 from asmh.core.api import new_id
 from asmh.repo.api import build_index, diff_change, discover, language_symbols
 from asmh.repo.coverage import changed_since
@@ -16,6 +17,7 @@ from asmh.verify import behaviour as B
 from asmh.verify import mutation as MU
 from asmh.verify.service import ExecResult, ExecutorUnavailable
 from tests.dev import test_integration_flow as IF
+from tests.dev.pdf_fixture import classic, objects, pdf, show
 from tests.dev.repo_fixture import git, make_repo
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_phase2_repo import VM, baseline, world  # noqa: F401
@@ -432,3 +434,66 @@ def test_arguments_and_sequences_ask_for_runs_that_surely_happened():
         return said(script, "action_sequence", sequence=["make", "git commit"])
     assert order("make; git -C a commit -m x") == "PASS" and order("make && git commit -m x") == "UNKNOWN"
     assert order("git commit -m x; make") == order("make # git commit") == "FAIL"
+
+
+# ------------------------------------------------------------------------------------------------ P2A-08: a doubt about one line of a PDF
+WHITE, BLACK = b"1 g ", b"0 g "
+FAR = "claims are kept for 10 years"
+BULLET = b"<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>"
+MARKED = {                                                   # what is drawn at and around the line at height 700 -> its doubt
+    "painted over": show("limit 300") + b"40 690 200 30 re f " + BLACK,
+    "painted over ": show("limit 300") + b"82 690 20 30 re f " + b"40 690 200 30 re f " + BLACK,
+    "painted over  ": show("limit 300") + b"50 704 m 120 704 l S ",
+    "a line through it": b"1 0 0 RG 50 704 m 120 704 l S " + show("limit 300"),
+}
+
+
+def two_fonts(content, second=BULLET):
+    o = objects(content, more={6: second})
+    o[3] = o[3].replace(b"/F1 5 0 R", b"/F1 5 0 R/F2 6 0 R")
+    return classic(o)
+
+
+def doubts(body, words):
+    found, why = read_pdf(body).about(words)
+    assert found, (words, read_pdf(body))
+    return " ".join(why)
+
+
+@pytest.mark.parametrize("why", MARKED)
+@pytest.mark.parametrize("first", [True, False])
+def test_a_doubt_about_some_letters_is_about_their_line_only(why, first):
+    far = show(FAR, 50, 500)
+    body = pdf(far + MARKED[why] + show("of a manager", 300) if first else MARKED[why] + show("of a manager", 300) + far)
+    assert doubts(body, FAR) == ""
+    assert why.strip() in doubts(body, "limit 300") and why.strip() in doubts(body, "of a manager")             # its line, wherever on it
+    assert why.strip() in doubts(body, f"{FAR} limit 300" if first else f"300 of a manager {FAR}")              # a statement that runs through it
+    assert not read_pdf(body).certain
+
+
+def test_a_symbol_without_a_width_is_a_doubt_of_its_line_only():
+    item = b"BT /F2 12 Tf 50 600 Td (l) Tj /F1 12 Tf ( one item) Tj 0 -40 Td (the next line) Tj ET "
+    body = two_fonts(show("limit 500", 50, 700) + item + show("beside it", 300, 600) + show(FAR, 50, 500))
+    assert doubts(body, "limit 500") == doubts(body, "the next line") == doubts(body, FAR) == ""
+    assert "not known" in doubts(body, "one item") and "not known" in doubts(body, "beside it")
+
+
+def test_what_follows_a_letter_without_a_width_stands_at_a_place_nobody_knows():
+    # raised on its line, in another font and another text object of the same line matrix: still behind that letter
+    raised = b"BT /F2 12 Tf 50 600 Td (l) Tj /F1 12 Tf 40 Ts (limit 500) Tj 0 Ts ET "
+    assert "not known" in doubts(two_fonts(raised), "limit 500")
+    # a line that runs up the page crosses the height of every other line
+    upwards = b"BT /F2 12 Tf 0 1 -1 0 30 100 Tm (l) Tj /F1 12 Tf (and so on) Tj ET "
+    assert "not known" in doubts(two_fonts(upwards + show(FAR, 50, 500)), FAR)
+
+
+def test_marks_all_over_a_page_are_a_doubt_about_the_page():
+    many = b"".join(show("x", 50, 20 + 2 * n, 4) + b"49 %d m 60 %d l S " % (21 + 2 * n, 21 + 2 * n) for n in range(320))
+    assert "painted over" in doubts(pdf(many + show(FAR, 300, 750)), FAR)
+
+
+def test_text_nobody_may_see_and_a_font_the_file_does_not_have_stay_doubts_of_the_page():
+    far = show(FAR, 50, 500)
+    assert "background" in doubts(pdf(far + WHITE + show("limit 300") + BLACK), FAR)
+    assert "too small" in doubts(pdf(far + show("limit 300", 50, 700, 1)), FAR)
+    assert "not known" in doubts(two_fonts(far + b"BT /F3 12 Tf 50 700 Td (limit 300) Tj ET "), FAR)
