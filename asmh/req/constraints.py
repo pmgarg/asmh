@@ -48,6 +48,18 @@ _ANSWER = re.compile(r"\b(?:https?|status|code|respon[ds]\w*|repl(?:y|ies|ied)|a
 _REFUSAL_STATUS = frozenset(("400", "401", "403", "404", "405", "409", "422", "429"))
 
 
+# "the status is 200, not 401 or 403": the named answer is the 200; the others are examples of what it is not
+_NOT_STATUS = re.compile(r"[,;(]?\s*(?:and\s+|but\s+)?(?:not|never)\s+(?:an?\s+)?(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d)"
+                         r"(?:\s*(?:,\s*(?:or\s+|nor\s+)?|/|or\s+|nor\s+)(?:HTTP\s+)?[1-5]\d\d(?!\w|[.,]\d))*\)?", re.IGNORECASE)
+_NAMED_STATUS = re.compile(r"(?<![\w.,-])[123]\d\d(?!\w|[.,]\d)")
+
+
+def _observed(text: str, then: str) -> str:
+    """The Then without the statuses it only excludes, when it names the one to observe; "not 200" alone stays as written."""
+    rest = _NOT_STATUS.sub(" ", then)
+    return rest if rest != then and _ANSWER.search(text) and _NAMED_STATUS.search(rest) else then
+
+
 def _statuses(text: str, then: str) -> set[str]:
     """The 4xx and 5xx HTTP statuses the Then names. A Then that is only the number counts too: nothing says it is anything else."""
     if not _ANSWER.search(text) and not re.fullmatch(r"\W*[45]\d\d\W*", then):
@@ -68,6 +80,7 @@ def criterion_facets(criterion: Any) -> dict[str, Any]:
     else:
         text = then = str(criterion or "")
         gw = ""
+    then = _observed(text, then)
     status = _statuses(text, then)
     pol = [n for n, found in (("ERROR", _ERROR.search(then) or status), ("REFUSAL", _REFUSAL.search(then) or status & _REFUSAL_STATUS),
                               ("LIMIT", _LIMIT.search(then))) if found]

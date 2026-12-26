@@ -960,6 +960,7 @@ def test_a_test_authoring_context_carries_its_obligation_interface_and_every_del
     assert f"test.obligation_id = {ob['id']}" in how and f"job_task_id: {tid}" in how and str(ob["criteria"]) in how
     assert f"'id': '{rid}', 'version': {version}" in how and "inputs_digest: sha256:" in how
     assert "contract.polarity NEGATIVE" in how and "saw_candidate: false" in how
+    assert "calls the interface's own operation" in how and "every value the Then names" in how and "answers every call alike" in how   # rule 4
     assert "test-environment" not in c                                  # no driver mapping composed: no item
     # run 25: how D's driver runs a black-box test (environment facts), pinned for the job
     p.ctx.test_environment = lambda task: {"runner": "pytest", "target_env": "ASMH_TARGET",

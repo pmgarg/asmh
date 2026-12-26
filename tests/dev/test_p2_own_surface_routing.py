@@ -34,7 +34,7 @@ def test_the_real_texts_of_the_paid_run_need_nothing_a_black_box_test_lacks():
 def test_no_persistence_written_as_the_author_is_told_has_a_route():
     """asmh.context.task_context.TEST_SIGHT_RULE: the part a test sees is a criterion, the rest is a prohibition."""
     assert _route(statement="Answering requests leaves no file in the working directory of the service.",
-                  given="server.py is running in an empty working directory", then="the working directory contains 0 files",
+                  given="server.py is running in an empty working directory", then='the JSON body is {"sum": 13} and the working directory contains 0 files',
                   effects=["no file is created in the working directory"]) == []
     assert "NEED_RESTART" in _route(then="the restarted server holds no state")
 

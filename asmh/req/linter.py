@@ -64,11 +64,15 @@ https status code codes response responses respond responds responded answer ans
 returned give gives get gets receive receives received send sends sent client clients caller callers user service server
 api endpoint request requests success successful successfully succeeds ok internal error not found""".split())
 _IDLE = frozenset("""a an the and is are has have been it service server api app application product program process system
-client clients user running run started start starts up ready available deployed installed launched healthy reachable
+client clients user running run runs started start starts up ready available deployed installed launched healthy reachable
 listening online normally any no state given with exists http""".split())
 _TOKENS = re.compile(r"[a-z0-9_$./{}\[\]\"'=:?&%-]+")
 _VERB = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
 _REQUEST = re.compile(r"\brequests?\b|\bcalls?\b", re.I)
+# "0 files" is what a product that does nothing leaves behind too: the disk view of a test exempts nothing (CP19-02)
+_NO_FILES = re.compile(r"\b(?:(?:the|its|that)\s+)?(?:own\s+)?(?:working\s+)?(?:directory|folder)\s+(?:still\s+)?(?:contains?|holds?|has)\s+"
+                       r"(?:0|zero|no)\s+(?:new\s+)?files?\b|\b(?:the|its)\s+(?:own\s+)?(?:working\s+)?(?:directory|folder)\s+is\s+(?:still\s+)?empty\b", re.I)
+_EMPTY_START = re.compile(r"\b(?:in|with|from)\s+(?:an|its(?:\s+own)?)\s+empty\s+(?:working\s+)?(?:directory|folder)\b", re.I)
 _MORE_STEPS = re.compile(r"\b(?:then|after|before|again|twice|second|repeat\w*|and\s+(?:sends?|calls?|requests?))\b", re.I)
 
 
@@ -76,20 +80,28 @@ def status_only_problem(c: Mapping[str, Any]) -> str | None:
     """Why no protected test of this criterion alone can tell the product from an empty one (None: one can). Only when
     ALL hold: the Then names nothing but a status an empty product also answers (or bare success); the Given names no
     state, setting or value; the When is one request. A body, a header, another status, a stated precondition or a
-    second step is something to test, and the criterion is accepted. Deterministic; it judges no wording."""
+    second step is something to test, and the criterion is accepted; "the folder contains 0 files" adds nothing (an empty product
+    writes none either). Deterministic; it judges no wording."""
     given, when, then = (str(c.get(k) or "") for k in ("given", "when", "then"))
+    no_files = bool(_NO_FILES.search(then))
+    if no_files:                                           # then further requests of the When add nothing either
+        given, then = _EMPTY_START.sub(" ", given), _NO_FILES.sub(" ", then)
     said = [t.strip(".'\"") for t in _TOKENS.findall(then.lower())]
     codes = {t for t in said if re.fullmatch(r"[1-5]\d\d", t)} | ({"200"} if "2xx" in said else set())
     rest = [t for t in said if t and t not in _FILLER and t not in codes and t != "2xx"]
     success = bool({"ok", "success", "successful", "successfully", "succeeds"} & set(said))
-    if rest or not (codes or success) or not codes <= EMPTY_PRODUCT_CODES:
+    if no_files:
+        rest = [t for t in rest if t not in ("both", "all", "each", "every", "statuses", "their")]
+    if rest or not (codes or success or no_files) or not codes <= EMPTY_PRODUCT_CODES:
         return None
     if any(t.strip(".'\"") not in _IDLE and not re.fullmatch(r"[\w-]+\.(?:py|sh)", t.strip(".'\""))
            for t in _TOKENS.findall(given.lower()) if t.strip(".'\"")):
         return None
-    if len(_VERB.findall(when) or _REQUEST.findall(when)) > 1 or _MORE_STEPS.search(when):
+    if not no_files and (len(_VERB.findall(when) or _REQUEST.findall(when)) > 1 or _MORE_STEPS.search(when)):
         return None
-    return (f"the Then clause names only {'HTTP ' + ', '.join(sorted(codes)) if codes else 'success'}, which a product that "
+    named = " and ".join((["HTTP " + ", ".join(sorted(codes))] if codes else ["success"] if success else [])
+                         + (["an empty folder"] if no_files else []))
+    return (f"the Then clause names only {named}, which a product that "
             "does nothing answers too, so no protected test of it can be accepted: name what else is observable (the "
             "response body, a header, stored state), or state in the Given what the product must already do or hold")
 

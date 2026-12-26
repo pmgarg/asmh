@@ -392,8 +392,9 @@ TEST_SIGHT_RULE = (
     "What a protected test sees: the answers of the running product over its network interface, and the files left in its "
     "own working directory, which starts empty. It cannot restart the product, change folder permissions, look into other "
     "folders ($HOME, $TMPDIR, the installed files) or watch a database. So write a rule about what the product must NOT do "
-    "in two parts: what a test sees as a criterion (e.g. Given the product runs in an empty working directory, When a "
-    "client sends the requests, Then the working directory contains 0 files), and the rest, word for word, as entries of "
+    "in two parts: what a test sees as a criterion (e.g. Given the product runs in an empty working directory, When a client "
+    "sends GET <path>, Then the body is <its exact answer> and the working directory contains 0 files; without the answer a "
+    "product that does nothing passes too), and the rest, word for word, as entries of "
     "the same requirement's `prohibitions`, which the owner checks in the source review; keep the words restart and database out "
     "of that requirement's statement and criteria. When the product MUST do something a test cannot see, write it "
     "as the criterion it is: the owner then decides how it is verified. A criterion about an answer that must be refused "
@@ -1350,7 +1351,12 @@ class TaskContext:
             f"   - test.authoring = {{job_task_id: {task.get('id')}, inputs_digest: {inputs_digest}, "
             "saw_candidate: false}; test.status = PROPOSED (or omit it)",
             "3. You never see candidate code or other protected tests; write the test from the requirement, the "
-            "obligation and the interface only."]
+            "obligation and the interface only.",
+            "4. The controller then reads and runs the test, and it is sent back unless all of this holds: every test function "
+            "asserts on what the product answers; it calls the interface's own operation (for a criterion about another path or "
+            "method, call that operation first and assert its answer); it asserts what the Given says the product already "
+            "answers; it contains every value the Then names; and it fails on a product that answers every call alike with an "
+            "empty 200, a 404 or a 500."]
         return CandidateItem("REMINDER", "test-authoring", _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True)
 
     def _research_plan(self, u, pid, pdata, task) -> list[CandidateItem]:

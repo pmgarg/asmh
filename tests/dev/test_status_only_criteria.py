@@ -20,7 +20,11 @@ def c(then, given="the service is running", when="a client sends GET /health"):
 
 VACUOUS = [c("the response is HTTP 200"), c("HTTP 200"), c("the service returns status code 200 OK"),
            c("the response is HTTP 200", given="server.py is started"), c("the client receives a successful response"),
-           c("the server responds with 404 Not Found"), c("a 2xx status is returned", given="the API is up")]
+           c("the server responds with 404 Not Found"), c("a 2xx status is returned", given="the API is up"),
+           # paid run 51946599942: "no persistence" as the author is told to write it; a product that does nothing writes no file
+           c("the working directory contains 0 files", given="the service runs in an empty working directory",
+             when="a client sends GET /add?a=6&b=7 and then GET /health"),
+           c("both response statuses are 200 and the working directory contains 0 files"), c("its own directory is still empty")]
 WELL_FORMED = [
     c('the response is HTTP 200 with JSON body {"status": "UP"}'), c("the response is HTTP 200 and the body is empty"),
     c("the response is HTTP 200 and lists the 2 expenses"), c("the response is HTTP 400", when="a client sends GET /add?a=x&b=1"),
@@ -29,6 +33,8 @@ WELL_FORMED = [
     c("the response is HTTP 200", given="expense E-1 is approved"), c("the response is HTTP 404", given="expense E-9 was deleted"),
     c("the response is HTTP 200", when="a client sends POST /items and then GET /items/1"),
     c("the expense status is APPROVED"), c("the exit code is 0", given="a checkout", when="build.sh is run"),
+    c('the JSON body is {"sum": 13} and the working directory contains 0 files', given="server.py runs in an empty working directory"),
+    c("the working directory contains 1 file"), c("the working directory contains 0 files", given="the working directory holds a file app.log"),
     c("an error is returned"), c("dist/product.tar.gz is written")]
 
 
