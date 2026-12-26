@@ -158,7 +158,8 @@ def test_a_research_slice_takes_its_sources_and_claim_check_in_the_same_rounds(t
 def bundle(tmp_path):
     d = tmp_path / "reviews" / "approvals" / "apr_1"
     d.mkdir(parents=True)
-    (d / "packet.json").write_text(json.dumps({"format": "asmh-approval-review-packet/1"}))
+    (d / "packet.json").write_text(json.dumps({"format": "asmh-approval-review-packet/1", "approval_id": "apr_1",
+                                               "approval": {"kind": "ESCALATION", "required_role": "owner"}}))
     got = O.collect(tmp_path / "s", tmp_path / "reviews", RUNNER, tmp_path / "b.json", settle_s=0.0)
     assert got["items"] == ["approval/apr_1"]
     return d, tmp_path / "b.json", got["code"]
