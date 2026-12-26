@@ -18,7 +18,6 @@ through its API and is phase 4 work (SLSA source track L3).
 """
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -47,14 +46,8 @@ class MergeTree:
 
 
 def _names(out: str) -> list[str]:
-    """The names of a -z listing. One that is not UTF-8 is refused with the reason: no record could hold it (V-IC-04)."""
-    names = sorted(x for x in out.split("\0") if x)
-    for n in names:
-        try:
-            n.encode("utf-8")
-        except UnicodeEncodeError:
-            raise ValidationError(f"a file name is not UTF-8: {os.fsencode(n)!r}") from None
-    return names
+    """The names of a -z listing (see GitHost._git for one that is not UTF-8)."""
+    return sorted(x for x in out.split("\0") if x)
 
 
 @dataclass
@@ -63,8 +56,10 @@ class GitHost:
 
     def _git(self, *args: str, ok=(0,), env: Mapping[str, str] | None = None, stdin: str | None = None):
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent", **(env or {})}
-        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, encoding="utf-8",
-                           errors="surrogateescape", timeout=120, env=e, input=stdin)
+        # SW2-07, V-IC-04: Git prints file names as the bytes the candidate chose. A name that is not UTF-8 is read with its
+        # bytes escaped (\xe9): readable in a record, never an exception, and still recognised by its directory and suffix
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=120, env=e,
+                           input=stdin, encoding="utf-8", errors="backslashreplace")
         if r.returncode not in ok:
             raise ValidationError(f"git {args[0]} failed: {r.stderr[:300]}")
         return r
@@ -84,7 +79,6 @@ class GitHost:
         """Git's own merge of the two commits (no working tree, no refs changed). Conflicts -> tree None."""
         r = self._git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",      # -z: names unquoted
                       _sha(target_revision, "target revision"), _sha(candidate, "candidate"), ok=(0, 1))
-        _names(r.stdout)
         lines = r.stdout.split("\0")
         if r.returncode == 1:
             return MergeTree(None, tuple(sorted({x for x in lines[1:] if x})) or ("unknown",))

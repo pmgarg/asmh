@@ -218,3 +218,14 @@ def test_evidence_of_another_project_is_not_found(ops):
         ops.ev.store(ops.prj).get(eid)
     ops.sign(eid)
     assert "refused" in ops.step()[0] and ops.ev.store(other).revoked_ids() == set()
+
+
+def test_a_plane_with_its_own_time_holds_the_owner_to_real_time(ops):
+    """A trial's plane keeps its own clock and the owner signs in real time: the machine's clock decides."""
+    eid = ops.evidence()
+    real = ops.cp.clock.dt() + timedelta(days=40)
+    ops.cp.owner_operations = OwnerOperations(ops.cp, ops.dir.parent, trust_of=lambda: ops.trust, clock=lambda: real)
+    ops.sign(eid, "plane-time.json")
+    assert "refused" in ops.step()[0] and eid not in ops.revoked()
+    ops.sign(eid, "real-time.json", at=real)
+    assert "applied" in ops.step()[0] and eid in ops.revoked()

@@ -2,6 +2,7 @@
 loss from it, every trial and every idle store has its data-protection jobs, and an operator can restore."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -341,6 +342,15 @@ def test_the_command_lists_restores_and_says_why_it_refuses(idle, capsys):
     assert T.main(["restore", "--config", str(idle.dep.config), "--backup", "../data", "--to", str(to)]) == 1
     os.replace(idle.dep.key, str(idle.dep.key) + ".lost")
     assert T.main(["backups", "--config", str(idle.dep.config)]) == 1
+
+
+def test_the_job_reaches_the_signing_service_as_the_lifecycle_manager(tmp_path):
+    from asmh.security.api import LIFECYCLE
+    from tools import data_protection_job as T
+    (tmp_path / "signer.json").write_text(json.dumps({"address": ["127.0.0.1", 1], "server_name": "s", "project_id": new_id("prj")}))
+    for name in ("ca", "cert", "key"):
+        (tmp_path / f"{name}.pem").write_text("synthetic")
+    assert T._signer(None) is None and T._signer(str(tmp_path)).identity == LIFECYCLE
 
 
 # ------------------------------------------------------------------------------------------------ SEC-01

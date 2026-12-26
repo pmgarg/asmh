@@ -1692,11 +1692,17 @@ def test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_st
     if performed:
         assert final == "CONFIRMED", (step, final)                           # the true external state
     elif step == "after_claim":
-        # killed after the claim and before the call's time was recorded: absence cannot be CONFIRMED (no settle
-        # window to measure, intents.absence_confirmed), so the reconciler escalates to the owner (I09), never retries
-        assert final == "MISMATCH", (step, final)
-        evs = [e for e in s2.iter_events() if e.envelope["subject"]["id"] == iid and e.transition_id]
-        assert evs[-1].transition_id == "I09"                                # effects: escalation.create
+        # killed after the claim and before the call's time was recorded. The executor commits that time, at the version it
+        # read, before it calls, so no call was made and a paused executor's write is refused once the intent has moved
+        # (CORE-04): the settle window starts at the recovery, and two lookups after it confirm the absence (I05)
+        assert final == "ABORTED", (step, final)
+        evs = [e for e in s2.iter_events() if e.envelope["subject"]["id"] == iid]
+        claimed = next(e for e in evs if e.transition_id == "I01").envelope["subject"]["version"]
+        with pytest.raises(Conflict):
+            eng2.record_data("side_effect_intent", iid, {"attempt": 1, "executed_at": 1.0}, expected_version=claimed,
+                             project_id=PRJ, actor={"kind": "service", "id": "C02.side_effect_executor"}, note="attempt")
+        assert [e.transition_id for e in evs if e.transition_id][-1] == "I05"
+        assert target.journal().count(iid) == 0
     else:
         assert final == "ABORTED", (step, final)                             # confirmed absent: never performed
     if step in ("before_claim", "after_claim", "after_attempt_record", "in_call_before_effect"):

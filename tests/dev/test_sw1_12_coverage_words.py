@@ -72,6 +72,7 @@ FAITHFUL = [
     ("Names shorter than 3 characters are refused.", "the service runs", "a client sends POST /names with a name of 2 characters", "HTTP 400"),
     ("The start/stop button has a label.", "the page is open", "a client sends GET /", "HTTP 200 and the button has the label Start"),
     ("The import shows no warnings.", "a valid file exists", "a client sends POST /import", "HTTP 200 and warnings is an empty list"),
+    ("The import runs without an error.", "a valid file exists", "a client sends POST /import", "HTTP 201"),
     ("An end date must not be before the start date.", "the service runs", "a client sends POST /trips with an end date before the start date", "HTTP 422"),
 ]
 
@@ -97,6 +98,8 @@ def test_a_faithful_criterion_covers_the_request(req, given, when, then):
     ("The title may have up to 80 characters.", "the service runs", "a client sends POST /notes with a title of 81 characters", "HTTP 400"),
     ("The health answer has no error.", "the service runs", "a client sends GET /health", "HTTP 200 and the field error is set"),
     ("The health answer has no error.", "the service runs", "a client sends GET /health", "HTTP 500"),
+    ("The health answer has no error.", "the service runs", "a client sends GET /health", "HTTP 200"),
+    ("The import shows no warnings.", "a valid file exists", "a client sends POST /import", "HTTP 200"),
     ("Bookings of the same room must not overlap.", "room 1 is booked", "a client sends POST /rooms/1/bookings", "HTTP 201 and both bookings overlap"),
     ("Passwords must not be stored in plain text.", "the service runs", "a client sends POST /passwords", "HTTP 400"),
     ("The service must not store passwords.", "the service runs", "a client sends POST /passwords", "HTTP 400"),
