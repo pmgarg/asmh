@@ -142,7 +142,7 @@ def test_sw3_01_the_escalation_of_a_failed_task_is_asked_again_until_the_task_mo
     new = asks(p, "ESCALATION", "task")[-1]
     assert new.data["renews"] == first.entity_id
     p.grant(new.entity_id)
-    p.fire("task", elic.entity_id, "T17", OWNER)
+    later(p, minutes=1)                                      # V-RD-01: the grant itself reopens it
     assert p.state("task", elic.entity_id) == "READY"
     n = len(asks(p, "ESCALATION", "task"))
     later(p, days=8)
@@ -264,6 +264,47 @@ def test_sw3_02_a_denial_is_the_owners_pending_item_and_an_answer_to_another_sto
     assert p.state("task", task) == "SUSPENDED"
     assert [(x["kind"], x["task"], x["reason"]) for x in pending if x.get("dependency") == "owner-denied stop"] == [
         ("OWNER_DENIED_STOP", task, "LOOP_DETECTED")]
+
+
+# ------------------------------------------------------------------------------------------------------------- V-RD-01
+def test_v_rd_01_the_owners_grant_reopens_a_failed_task_once_and_a_second_failure_needs_a_new_answer(build):
+    p = build
+    task = next(t.entity_id for t in p.tasks("IMPLEMENTATION") if t.state == "LEASED")
+
+    def fail():
+        F.run_task(p, task)
+        p.fire("task", task, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+        return [a.entity_id for a in asks(p, "ESCALATION", "task") if a.state == "REQUESTED"][-1]
+    first = fail()
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL"                  # nobody answered: nothing reopens it
+    p.grant(first)
+    assert p.cp.lapsed_questions.reopen_granted(p.prj) == [task] and p.state("task", task) == "READY"
+    with p.store.read() as u:
+        fired = [e for e in u.events.since(0, project_id=p.prj) if e.transition_id == "T17"]
+    assert [dict(e.envelope["actor"]) for e in fired] == [{"kind": "human", "id": OWNER["id"]}]       # the act of who granted it
+    p.fire("execution_run", p.proj("task", task).data["current_run_id"], "R11", F.RUNTIME)   # the stopped run ended
+    p.tick()
+    assert p.state("task", task) == "LEASED"
+    second = fail()
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL" and second != first               # the old grant is used
+    p.approvals.deny(second, OWNER)
+    later(p, minutes=2)
+    assert p.state("task", task) == "FAILED_TERMINAL"
+
+
+def test_v_rd_01_a_grant_that_ran_out_reopens_nothing_and_is_asked_again(build):
+    p = build
+    task = next(t.entity_id for t in p.tasks("IMPLEMENTATION") if t.state == "LEASED")
+    F.run_task(p, task)
+    p.fire("task", task, "T10", SVC, guard_inputs={"failure_class": "POLICY"})
+    ask = asks(p, "ESCALATION", "task")[-1]
+    p.grant(ask.entity_id)
+    p.clock.advance(days=30)
+    assert p.cp.lapsed_questions.reopen_granted(p.prj) == [] and p.state("task", task) == "FAILED_TERMINAL"
+    later(p, minutes=2)
+    assert asks(p, "ESCALATION", "task")[-1].data["renews"] == ask.entity_id
 
 
 # ------------------------------------------------------------------------------------------------------------- SW3-03

@@ -786,6 +786,9 @@ class Conductor:
         pid = self.project_id                           # this round to reclaim (lost_runs)
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
+        stops = getattr(self.cp, "lapsed_questions", None)
+        if callable(getattr(stops, "reopen_granted", None)):      # V-RD-01: T17 of a granted FAILED_TERMINAL escalation
+            self._turn(rec, "granted reopens", lambda: [f"T17 {t}" for t in stops.reopen_granted(pid)])
         self._turn(rec, "design_stage", lambda: self.cp.design_stage.step(pid))
         if callable(getattr(self.cp, "diagnose_run_failures", None)):
             # CP19-01: a failed agent run is diagnosed before the scheduler's tick, so its retry (T14) or escalation

@@ -3763,6 +3763,8 @@ class ControlPlane:
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
                       due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("granted_reopens", HEARTBEAT,                                                 # V-RD-01
+                      lambda: len(self.lapsed_questions.reopen_granted(project_id)))
         jobs.register("lapsed_questions", HEARTBEAT, lambda: len(                                    # SW3-01
             [*self.requirements.ensure_resolution_asks(project_id), *self.lapsed_questions.sweep(project_id)]))
         if self.policy_engine is not None:      # checkpoint 27 (FR-POL-05): an unanswered ASK's expiry, independently

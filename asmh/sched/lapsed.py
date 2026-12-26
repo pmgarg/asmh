@@ -34,7 +34,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, ReadView, thaw
+from asmh.core.api import Command, Conflict, PreconditionFailed, ReadView, thaw
 from asmh.sched.project import CONTROL_PLANE
 
 LAPSED = ("EXPIRED", "STALE")
@@ -126,6 +126,31 @@ class LapsedQuestions:
         """Ask every due question again; returns the new requests' ids."""
         out = [self.approvals.renew(rid) for rid in self.due(project_id)]
         self._name_spec_requests(project_id)
+        return out
+
+    def reopen_granted(self, project_id: str) -> list[str]:
+        """V-RD-01: the owner's GRANT of a FAILED_TERMINAL task's escalation reopens the task (K2 T17). T17 is a person's
+        act, so it is recorded as the act of the person who granted, never of a service; T17's guard (approval_current)
+        decides whether the grant answers THIS failure and is unexpired. Read from the committed approval, so a process
+        lost between the grant and the reopening loses nothing, and one key per approval: a grant is used once. Returns
+        the reopened task ids."""
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            granted = [a for a in view.projections("approval") if a.state == "GRANTED" and a.data.get("kind") == "ESCALATION"
+                       and a.data.get("project_id") == project_id and (a.data.get("subject") or {}).get("type") == "task"
+                       and (a.data.get("approver") or {}).get("kind") == "human"]
+            rows = [(t, a.entity_id, thaw(a.data["approver"])) for a in granted
+                    if (t := view.projection("task", a.data["subject"]["id"])) is not None
+                    and t.state == "FAILED_TERMINAL" and t.data.get("project_id") == project_id
+                    and self.guards.current_digest(view, ("task", t.entity_id)) == a.data.get("binds_digest")]
+        out = []
+        for t, aid, who in rows:
+            try:
+                self.engine.transition(Command("task", t.entity_id, "T17", t.version, {"kind": "human", "id": who["id"]},
+                                               f"approval-reopen:{aid}", project_id))
+                out.append(t.entity_id)
+            except (PreconditionFailed, Conflict):      # expired (asked again by ``sweep``), or the task moved on
+                continue
         return out
 
     def _name_spec_requests(self, project_id: str) -> None:
