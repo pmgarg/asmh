@@ -103,6 +103,13 @@ def _apply(tree: ast.AST, index: int) -> ast.AST:
     return ast.fix_missing_locations(t)
 
 
+def _written(tree: ast.AST) -> str | None:
+    try:
+        return ast.unparse(copy.deepcopy(tree))
+    except RecursionError:
+        return None
+
+
 CHANGED_AND_IMPACTED, WHOLE_REPOSITORY = "CHANGED_AND_IMPACTED", "WHOLE_REPOSITORY"
 Lines = Mapping[str, "Iterable[tuple[int, int]] | None"]       # path -> [first, last] lines to mutate; None: the whole file
 
@@ -187,7 +194,8 @@ def _drawn(sites: list, max_mutants: int, in_change: Callable[[Any], bool]) -> l
 def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, lines: Lines | None = None,
                      changed: Lines | None = None) -> list[Mutant]:
     """Deterministic first-order mutants of the non-test Python files (path -> source), only at sites that touch ``lines`` when
-    given; sites on ``changed`` lines come first (:func:`_drawn`)."""
+    given; sites on ``changed`` lines come first (:func:`_drawn`). A file that does not parse, or a generated one nested deeper than
+    Python can write back, has no site."""
     if type(max_mutants) is not int or max_mutants < 1:
         raise ValueError("max_mutants must be a positive integer")
     all_sites = []
@@ -196,7 +204,7 @@ def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, l
             continue
         try:
             tree = ast.parse(files[path])
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue                                      # level 1 (clean rebuild) reports it
         nodes = list(ast.walk(tree))
         for idx, op, desc in _sites(tree):
@@ -204,10 +212,18 @@ def generate_mutants(files: Mapping[str, str], max_mutants: int = MAX_MUTANTS, l
             end = getattr(nodes[idx], "end_lineno", None) or at
             if _within(lines, path, at, end):
                 all_sites.append((path, tree, idx, op, desc, at, changed is not None and _within(changed, path, at, end)))
+    plain: dict[str, str | None] = {}                     # path -> its text as mutants are written, None: it cannot be
+    while True:
+        drawn = _drawn(all_sites, max_mutants, lambda s: s[-1])
+        for path, tree in {s[0]: s[1] for s in drawn if s[0] not in plain}.items():
+            plain[path] = _written(tree)
+        if all(plain[s[0]] is not None for s in drawn):
+            break
+        all_sites = [s for s in all_sites if plain.get(s[0], "") is not None]
     out = []
-    for n, (path, tree, idx, op, desc, line, own) in enumerate(_drawn(all_sites, max_mutants, lambda s: s[-1])):
+    for n, (path, tree, idx, op, desc, line, own) in enumerate(drawn):
         src = ast.unparse(_apply(tree, idx))
-        if src == ast.unparse(tree):
+        if src == plain[path]:
             continue
         out.append(Mutant(f"M{n:03d}", path, line, op, desc, src + "\n", own))
     return out

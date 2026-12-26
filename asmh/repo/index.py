@@ -36,7 +36,7 @@ import yaml
 from asmh.core.api import ValidationError, record_digest
 from asmh.repo import cmacros
 from asmh.repo.langs import EXTENSIONS, UNSUPPORTED_SOURCE, Extract, extract, grammar_versions
-from asmh.repo.sources import tree_file
+from asmh.repo.sources import git_text, tree_file
 
 INDEX_FORMAT = "asmh-repo-index/2"          # 2: `repaired`; a stored index of format 1 is not read, it is built again
 EDGE_KINDS = ("references", "imports", "calls", "inherits", "reads_config", "consumes_interface", "generated_from",
@@ -81,10 +81,10 @@ TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec|testing)/|(^|/)test_[^/]*\.
 
 
 def _git(root: Path, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
     if r.returncode != 0:
-        raise ValidationError(f"git {' '.join(args)} failed: {r.stderr.strip()[:300]}")
-    return r.stdout
+        raise ValidationError(f"git {' '.join(args)} failed: {git_text(r.stderr).strip()[:300]}")
+    return git_text(r.stdout)
 
 
 def checkout_state(root: Path, commit: str) -> str:
@@ -310,6 +310,7 @@ def _config_keys(path: str, data: bytes) -> tuple[list[tuple[str, int]], str | N
             keys = [s for s in cp.sections()] + [f"{s}.{k}" for s in cp.sections() for k in cp[s]]
         else:                                   # .env, .properties
             keys = [m.group(1) for m in re.finditer(r"^\s*(?:export\s+)?([A-Za-z_][\w.\-]*)\s*[=:]", text, re.M)]
+        "".join(keys).encode()                  # half a character (an escape of the file) cannot be stored
     except Exception as e:                      # a parse failure of user data is recorded, never raised
         return [], f"{type(e).__name__}: {str(e)[:200]}"
     del name
@@ -419,7 +420,7 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
     full = checkout_state(rootp, commit)
     listing = _git(rootp, "ls-files", "-s", "-z").split("\0")
     blobs: dict[str, str] = {}
-    links: dict[str, Path | str] = {}                       # symbolic link -> what it leads to in the repository, or why nothing
+    links: dict[str, Path | str] = {}                       # symbolic link -> what it leads to in the repository, or why nothing is read
     for ent in listing:
         if not ent:
             continue
@@ -427,8 +428,10 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
         mode, blob = meta.split()[0], meta.split()[1]
         if mode == "160000":                    # submodule: not part of this repository's text
             continue
-        blobs[path] = blob
-        if mode == "120000":
+        twice, blobs[path] = path in blobs, blob
+        if twice or "\\" in path and not os.path.lexists(rootp / path):
+            links[path] = "unreadable: its name is not UTF-8"
+        elif mode == "120000":
             try:
                 links[path] = tree_file(rootp, path)
             except OSError as e:
@@ -478,8 +481,11 @@ def build_index(root: str | os.PathLike, commit: str = "HEAD") -> RepoIndex:
         if b"\0" in data[:8000]:
             ix.unparsed[p] = "binary content"
             continue
-        ex = extract(lang, data, known)
-        extracts[p] = ex
+        try:
+            ex = extracts[p] = extract(lang, data, known)
+        except RecursionError:                                        # a generated table: source nobody read
+            ix.unparsed[p] = "nested deeper than this reader follows"
+            continue
         if ex.errors:
             ix.unparsed[p] = f"syntax errors at lines {sorted(set(ex.errors))[:10]}"
         head = b"\n".join(data.splitlines()[:8]).decode("utf-8", "replace")

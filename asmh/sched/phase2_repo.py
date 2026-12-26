@@ -30,7 +30,6 @@ import copy
 import gzip
 import hashlib
 import json
-import re
 import shlex
 import shutil
 import subprocess
@@ -43,7 +42,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from asmh.core.api import workdirs
 from asmh.core.api import AsmhError, Conflict, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.repo.api import (WHOLE_REPOSITORY, CommandRunner, CoverageMap, RepoIndex, RunOutcome, analyse, build_index, component_of, diff_change,
-                           discover, mutation_scope, run_order, validate)
+                           discover, git_text, mutation_scope, run_order, validate)
 from asmh.req.api import is_brownfield
 from asmh.schemas.registry import k5
 from asmh.sched.integration.controller import BASELINE_RECORD, INTEGRATION_CONTROLLER, latest_verified_baseline
@@ -63,10 +62,15 @@ def _stable(kind: str, *parts: str) -> str:
 
 
 def _git(root: Path, *a: str) -> str:
-    r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(root), *a], capture_output=True)
     if r.returncode != 0:
-        raise ValidationError(f"git {a[0]}: {r.stderr.strip()[:300]}")
-    return r.stdout.strip()
+        raise ValidationError(f"git {a[0]}: {git_text(r.stderr).strip()[:300]}")
+    return git_text(r.stdout).strip()
+
+
+def _why(e: Exception) -> str:
+    """What an exception says, as text a record can hold."""
+    return f"{type(e).__name__}: {e}"[:500].encode("utf-8", "backslashreplace").decode()
 
 
 def provenance_problem(view: ReadView, record_type: str, rid: str, writer: Mapping[str, str], *,
@@ -339,8 +343,8 @@ class RepositoryUnderstanding:
 
     # ------------------------------------------------------------------------------------------------ the job
     def step(self, project_id: str | None = None) -> list[dict]:
-        """Index the current baseline when it has no index record yet. A failure is recorded (FAILED, with its reason)
-        and is not a verification result: candidates then get the full suite. A toolchain that was unavailable is named in the
+        """Index the current baseline when it has no index record yet. A failure of any kind is recorded (FAILED, with its reason), so it
+        is not tried again on the same baseline, and is not a verification result: candidates then get the full suite. A toolchain that was unavailable is named in the
         record and in the action; the commands are tried again once it is there. Outcomes of another image or rootfs than the one this
         deployment runs are discovered anew: a new version of the record, whose ``rediscovered`` and whose action say what changed."""
         pid = self.project_id
@@ -353,7 +357,7 @@ class RepositoryUnderstanding:
             try:
                 base = self.accept(pid) if self.accept is not None else None
             except AsmhError as e:
-                return [{"action": "INTAKE_BASELINE_REFUSED", "reason": f"{type(e).__name__}: {e}"[:500]}]
+                return [{"action": "INTAKE_BASELINE_REFUSED", "reason": _why(e)}]
             base = base or self._intake()
         if base is None:
             return []
@@ -366,8 +370,8 @@ class RepositoryUnderstanding:
             return []
         try:
             data = self._index(base)
-        except (AsmhError, OSError, subprocess.SubprocessError) as e:
-            data = {"status": "FAILED", "reason": f"{type(e).__name__}: {e}"[:500]}
+        except Exception as e:                    # what a repository of any shape can raise ends here, named in the record
+            data = {"status": "FAILED", "reason": _why(e)}
         if changed:
             data["rediscovered"] = changed
         data = {**data, "commit": base["commit"], "tree": base["tree"], "baseline": base["id"], "at": self.clock()}
@@ -390,7 +394,10 @@ class RepositoryUnderstanding:
         p = view.projection("project", self.project_id)
         if p is None or not is_brownfield(thaw(p.data)) or self.repo_of(self.project_id) is None or intake_index(view, self.project_id):
             return None
-        return "the existing repository is not indexed yet (S2.1.1): the discovery report has to name its index"
+        failed = next((r.data.get("reason") for r in view.projections(f"record:{INDEX_RECORD}") if r.data.get("project_id") == self.project_id
+                       and r.data.get("baseline") == INTAKE and r.data.get("status") == "FAILED"), None)
+        return "the existing repository is not indexed yet (S2.1.1): the discovery report has to name its index" + (
+            f"; the last attempt failed: {failed}" if failed else "")
 
     def _intake(self) -> dict[str, Any] | None:
         """The repository a brownfield project starts on, while discovery has not reported it: the head of its main branch. The first one
@@ -497,8 +504,8 @@ class RepositoryUnderstanding:
             return why
         try:
             self._load(d)
-        except (OSError, ValueError, KeyError, TypeError, EOFError, AsmhError) as e:
-            return f"the stored index is missing or altered ({type(e).__name__}: {e})"
+        except Exception as e:                    # whatever an altered file raises (zlib.error, AttributeError): it is not used
+            return f"the stored index is missing or altered ({_why(e)})"
         return None
 
     def _load(self, d: Mapping[str, Any]) -> RepoIndex:
@@ -569,14 +576,20 @@ class RepositoryUnderstanding:
 
     # ------------------------------------------------------------------------------------------------ impact
     def impact_of(self, task_id: str, candidate: str, repo: Any) -> tuple[dict | None, dict[str, str], str | None]:
-        """(K5 report, {test file: component}, None) of ``candidate``, or (None, {}, why refused)."""
+        """(K5 report, {test file: component}, None) of ``candidate``, or (None, {}, why refused): anything the change, the coverage map or
+        the trace links raise refuses the analysis (full scope), never the verification."""
         ix, meta, why = self.current()
         report: dict[str, Any] | None = None
         comps: dict[str, str] = {}
-        cov, attempt = self.coverage(ix) if ix is not None else (None, None)
-        seen = cov.digest() if cov is not None else None
-        links = self.trace(ix) if ix is not None else None
-        traced = record_digest(links) if links is not None else None
+        cov = attempt = seen = links = traced = None
+        try:
+            if ix is not None:
+                cov, attempt = self.coverage(ix)
+                seen = cov.digest() if cov is not None else None
+                links = self.trace(ix)
+                traced = record_digest(links)
+        except Exception as e:
+            ix, cov, attempt, seen, links, traced, why = None, None, None, None, None, None, f"impact analysis refused: {_why(e)}"[:500]
         rid = _stable(IMPACT_RECORD, self.project_id, task_id, candidate, (meta or {}).get("index_digest") or str(why),
                       str(seen), str(traced))
         with self.engine.store.read() as u:
@@ -596,8 +609,8 @@ class RepositoryUnderstanding:
                 k5().validate(IMPACT_SCHEMA, report)
                 comps = {f: component_of(f, ix) for f in _git(Path(repo), "-c", "core.quotePath=false", "ls-tree", "-r",
                                                               "--name-only", "-z", candidate).split("\0") if f}
-            except (AsmhError, OSError) as e:
-                report, comps, why = None, {}, f"impact analysis refused: {type(e).__name__}: {e}"[:500]
+            except Exception as e:
+                report, comps, why = None, {}, f"impact analysis refused: {_why(e)}"[:500]
         if prior is None:
             self._put(IMPACT_RECORD, rid, {"task": task_id, "candidate": candidate, "index": (meta or {}).get("id"),
                                            "index_digest": (meta or {}).get("index_digest"),
@@ -650,7 +663,10 @@ class RepositoryUnderstanding:
         ix, _meta, stale = self.current()
         if report is None or ix is None:
             return {"mode": WHOLE_REPOSITORY, "reason": f"no impact analysis: {why or stale}"[:300]}
-        return mutation_scope(ix, repo, report)
+        try:
+            return mutation_scope(ix, repo, report)
+        except Exception as e:                    # no narrower scope is known
+            return {"mode": WHOLE_REPOSITORY, "reason": f"no mutation scope: {_why(e)}"[:300]}
 
     def _put(self, record_type: str, rid: str, data: Mapping[str, Any], version: int) -> Any:
         return self.engine.put_record(record_type, rid, dict(data), project_id=self.project_id, actor=dict(INDEXER),

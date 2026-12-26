@@ -74,8 +74,7 @@ class VerificationPlane:
         # each runs sandboxes in its turn (candidate builds and suites, the system suite, the merge's product
         # validation): its turn is taken without the plane's mutation lock (asmh.sched.turns, CP19-01)
         out: dict[str, Callable[[str], list]] = {
-            "verification": sandbox_worker(lambda pid: (self.repository.step(pid) if self.repository else [])
-                                           + list(self.controller.work(pid, build_job=self.build_job))),
+            "verification": sandbox_worker(lambda pid: self._indexed(pid) + list(self.controller.work(pid, build_job=self.build_job))),
             "system": sandbox_worker(lambda pid: list(self.system.work(pid, system_job=self.system_job))),
         }
         if self.phase2 is not None:                       # its facts of a tested tree come before the merge decision
@@ -85,6 +84,14 @@ class VerificationPlane:
         if self.worker is not None:
             out["integration"] = sandbox_worker(lambda pid: list(self.worker.work(pid)))
         return out
+
+    def _indexed(self, pid: str) -> list:
+        """The repository index job, before the verification worker in its round. What it raises is its own action, with the reason: the
+        tasks are verified in the same round (without an index they get the full scope)."""
+        try:
+            return list(self.repository.step(pid)) if self.repository else []
+        except Exception as e:
+            return [{"action": "REPOSITORY_INDEX_ERROR", "reason": f"{type(e).__name__}: {e}"[:500].encode("utf-8", "backslashreplace").decode()}]
 
 
 def _need(**ports: Any) -> None:

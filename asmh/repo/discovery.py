@@ -24,6 +24,8 @@ What is proposed is what can run in a sandbox without network, from a clean chec
   without a build system, has only the uv commands;
 * Makefile: a target whose recipe starts a program from the developer's home directory (`~/...`, `$(HOME)/...`) cannot run from a
   clean checkout and is named under `skipped`;
+* a manifest that cannot be read, or whose content has another shape than its tool gives it, is named under `problems`; it never takes the
+  other manifests with it. A job of a CI file is read on its own, too, and one whose matrix the workflow computes is named;
 * a manifest in an auxiliary directory (examples, scripts, docs, ...) is not the repository's build: with a root manifest it
   is listed under `skipped` with its reason, never silently dropped.
 
@@ -103,15 +105,30 @@ AUXILIARY = frozenset({"example", "examples", "demo", "demos", "script", "script
 _MANIFESTS = frozenset({"package.json", "pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg", "pom.xml", "build.gradle",
                         "build.gradle.kts", "go.mod", "Cargo.toml", "CMakeLists.txt", "Makefile", "makefile", "GNUmakefile"})
 _MAKEFILES = ("Makefile", "makefile", "GNUmakefile")
+# what reading a manifest of another shape than its tool gives it raises, beside the parsers' own errors
+_SHAPE = (OSError, ValueError, yaml.YAMLError, AttributeError, TypeError, LookupError, RecursionError)
 _PY_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 
 
 def _add(out: list[Command], kind: str, argv: Sequence[str], source: str) -> None:
     if argv[0] == "make" and "-C" not in argv:
         argv = ["make", "-C", ".", *argv[1:]]
+    "\0".join((*argv, source)).encode()          # half a character (an escape of the manifest) is no command: UnicodeEncodeError
     c = Command(kind, list(argv), source)
     if all(x.key() != c.key() for x in out):
         out.append(c)
+
+
+def _mapping(value: Any, what: str) -> Mapping[str, Any]:
+    """A table of a manifest; absent is empty."""
+    if value is None or isinstance(value, dict):
+        return value or {}
+    raise TypeError(f"{what} is a {type(value).__name__}, not a mapping")
+
+
+def _table(value: Any, key: str) -> Mapping[str, Any]:
+    """A table of a pyproject.toml that is read for another manifest's sake: its own entry names what is wrong with it."""
+    return got if isinstance(value, Mapping) and isinstance(got := value.get(key), Mapping) else {}
 
 
 def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
@@ -139,19 +156,20 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
             continue
         try:
             if name == "package.json":
-                pkg = json.loads(text(p))
-                scripts = pkg.get("scripts") or {}
+                scripts = _mapping(_mapping(json.loads(text(p)), "the file").get("scripts"), "scripts")
                 runner = "pnpm" if f"{d}/pnpm-lock.yaml".lstrip("./") in files else \
                     "yarn" if f"{d}/yarn.lock".lstrip("./") in files else "npm"
                 prefix = ["--prefix", d] if runner == "npm" and d != "." else (["--cwd", d] if d != "." else [])
                 if (f"{d}/package-lock.json".lstrip("./") in files) or runner != "npm":
                     _add(out, "INSTALL", [runner, "ci" if runner == "npm" else "install", *prefix], p)
                 for s, kind in (("build", "BUILD"), ("test", "TEST"), ("lint", "LINT")):
+                    if s in scripts and not isinstance(scripts[s], str):
+                        raise TypeError(f"scripts.{s} is a {type(scripts[s]).__name__}, not a command")
                     if s in scripts and "no test specified" not in scripts[s]:
                         _add(out, kind, [runner, "run", s, *prefix] if runner == "npm" else [runner, *prefix, s], p)
             elif name == "pyproject.toml":
                 t = tomllib.loads(text(p))
-                tool = t.get("tool", {})
+                tool, project = _mapping(t.get("tool"), "tool"), _mapping(t.get("project"), "project")
                 cwd = [] if d == "." else ["--directory", d]
                 uv = _uses_uv(files, t, d)
                 if uv and _pip_can(t):
@@ -164,7 +182,7 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                     run = ["python", "-m"]
                     _add(out, "INSTALL", ["python", "-m", "pip", "install", "--no-build-isolation", "-e", d], p)
                 if "pytest" in tool or any("pytest" in json.dumps(v) for v in
-                                           (t.get("project", {}).get("optional-dependencies", {}),
+                                           (project.get("optional-dependencies", {}),
                                             t.get("dependency-groups", {}))):
                     _add(out, "TEST", [*run, "pytest", "-q"] if run[0] == "uv" else ["python", "-m", "pytest", "-q"], p)
                 if "build-system" in t:
@@ -205,15 +223,16 @@ def discover(root: str | Path, commit: str = "HEAD") -> Discovery:
                     elif tgt in targets:
                         _add(out, kind, ["make", "-C", d, tgt], p)
             elif is_ci(p) and name.endswith((".yml", ".yaml")):
-                for where, script, cwd in _ci_scripts(p, text(p), skipped):
+                for where, script, cwd in _ci_scripts(p, text(p), skipped, problems):
                     _ci_commands(out, script, where, cwd, files, text, skipped)
-        except (OSError, ValueError, yaml.YAMLError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        except _SHAPE as e:
             problems.append(f"{p}: {type(e).__name__}: {str(e)[:200]}")
     if not any(c.kind == "TEST" for c in out) and (tests := sorted(p for p in files if _PY_TEST.search(p))):
         _add(out, "TEST", ["python", "-m", "pytest", "-q"], f"{tests[0]} (test files, no configured test command)")
     if not any(c.kind == "TEST" for c in out):
         problems.append("no test command discovered")
-    return Discovery(full, out, problems, skipped)
+    plain = lambda s: s.encode("utf-8", "backslashreplace").decode()                                        # noqa: E731
+    return Discovery(full, out, [plain(x) for x in problems], [{k: plain(v) for k, v in x.items()} for x in skipped])
 
 
 def _targets(makefile: str) -> set[str]:
@@ -246,12 +265,12 @@ UV_OFFLINE = "the sandbox has no network for the lock's files; the project's own
 
 
 def _uses_uv(files: set[str], pyproject: Mapping[str, Any], d: str) -> bool:
-    return "uv" in pyproject.get("tool", {}) or f"{d}/uv.lock".lstrip("./") in files
+    return "uv" in _table(pyproject, "tool") or f"{d}/uv.lock".lstrip("./") in files
 
 
 def _pip_can(pyproject: Mapping[str, Any]) -> bool:
     """A package that builds without uv: a build system, and no dependency only uv can find (workspace members, uv sources)."""
-    uv = pyproject.get("tool", {}).get("uv") or {}
+    uv = _table(_table(pyproject, "tool"), "uv")
     return "build-system" in pyproject and not uv.get("workspace") and not uv.get("sources")
 
 
@@ -270,31 +289,55 @@ _OTHER_OS = re.compile(r"windows|macos|bsd", re.I)
 _SHELL = "|;&><`$"
 
 
-def _ci_scripts(path: str, body: str, skipped: list[dict[str, str]]) -> list[tuple[str, str, str]]:
-    """(source, script, working directory) of every shell step of the CI file's Linux jobs."""
+def _lines(script: Any) -> list[str]:
+    """The commands of a GitLab `script`: one string, or a list whose entries may be lists themselves (a YAML alias, `!reference`)."""
+    if script is None or isinstance(script, str):
+        return [script] if script else []
+    if not isinstance(script, list):
+        raise TypeError(f"script is a {type(script).__name__}, not a command or a list of them")
+    return [x for s in script if isinstance(s, (str, list)) for x in _lines(s)]
+
+
+def _ci_scripts(path: str, body: str, skipped: list[dict[str, str]], problems: list[str] | None = None) -> list[tuple[str, str, str]]:
+    """(source, script, working directory) of every shell step of the CI file's Linux jobs. A job of another shape is a problem of its
+    own."""
     docs = yaml_documents(body)
     if len(docs) > 1:
         raise yaml.YAMLError("a CI file is one document")
-    doc = docs[0] if docs and docs[0] else {}
-    out = []
-    if path == ".gitlab-ci.yml":
-        for job, spec in doc.items():
-            if isinstance(spec, dict):
-                lines = [x for x in spec.get("script") or [] if isinstance(x, str)]
-                out.append((f"{path}#{job}.script", "\n".join(lines), "."))      # one shell runs them all
-        return out
-    for job, spec in (doc.get("jobs") or {}).items():
-        spec = spec or {}
-        matrix = (spec.get("strategy") or {}).get("matrix")
-        on = f"{spec.get('runs-on')} {json.dumps(matrix, default=str) if '${{' in str(spec.get('runs-on')) else ''}"
-        if _OTHER_OS.search(on) and not re.search("ubuntu|linux", on, re.I):
-            skipped.append({"source": f"{path}#jobs.{job}", "reason": f"runs on {str(spec.get('runs-on'))[:60]}, not Linux"})
-            continue
-        base = ((spec.get("defaults") or {}).get("run") or {}).get("working-directory") or "."
-        for i, step in enumerate(spec.get("steps") or []):
-            if isinstance((step or {}).get("run"), str):
-                out.append((f"{path}#jobs.{job}.steps[{i}]", step["run"], str(step.get("working-directory") or base)))
+    doc = _mapping(docs[0] if docs else None, "the file")
+    out: list[tuple[str, str, str]] = []
+    problems = [] if problems is None else problems
+    gitlab = path == ".gitlab-ci.yml"
+    for job, spec in (doc if gitlab else _mapping(doc.get("jobs"), "jobs")).items():
+        if gitlab and not isinstance(spec, dict):
+            continue                                                             # `stages`, `include`, ...: no job
+        at = f"{path}#{job}" if gitlab else f"{path}#jobs.{job}"
+        try:
+            if gitlab:
+                out.append((f"{at}.script", "\n".join(_lines(spec.get("script"))), "."))      # one shell runs them all
+            else:
+                out += _github_job(at, _mapping(spec, "the job"), skipped, problems)
+        except _SHAPE as e:
+            problems.append(f"{at}: {type(e).__name__}: {str(e)[:200]}")
     return out
+
+
+def _github_job(at: str, spec: Mapping[str, Any], skipped: list[dict[str, str]], problems: list[str]) -> list[tuple[str, str, str]]:
+    strategy = spec.get("strategy")
+    computed = isinstance(strategy, str) and "${{" in strategy                  # the whole matrix is an answer of another job
+    matrix = strategy if computed else _mapping(strategy, "strategy").get("matrix")
+    if computed:
+        problems.append(f"{at}: its strategy is computed when the workflow runs ({strategy[:80]}): the job's variants are not known")
+    on = f"{spec.get('runs-on')} {json.dumps(matrix, default=str) if '${{' in str(spec.get('runs-on')) else ''}"
+    if _OTHER_OS.search(on) and not re.search("ubuntu|linux", on, re.I):
+        skipped.append({"source": at, "reason": f"runs on {str(spec.get('runs-on'))[:60]}, not Linux"})
+        return []
+    base = _mapping(_mapping(spec.get("defaults"), "defaults").get("run"), "defaults.run").get("working-directory") or "."
+    steps = spec.get("steps") or []
+    if not isinstance(steps, list):
+        raise TypeError(f"steps is a {type(steps).__name__}, not a list")
+    return [(f"{at}.steps[{i}]", step["run"], str(step.get("working-directory") or base)) for i, step in enumerate(steps)
+            if isinstance(_mapping(step, f"steps[{i}]").get("run"), str)]
 
 
 def _cmake_options(files: set[str], text: Any) -> tuple[list[str], str]:
@@ -306,15 +349,21 @@ def _cmake_options(files: set[str], text: Any) -> tuple[list[str], str]:
             continue
         try:
             scripts = _ci_scripts(p, text(p), [])
-        except (yaml.YAMLError, AttributeError, TypeError):
-            continue
+        except _SHAPE:
+            continue                                                             # named by the file's own entry
         for where, script, _cwd in scripts:
             for line in re.split(r"\n|&&|;", re.sub(r"\\\\?\n", " ", script)):
                 if re.match(r"\s*cmake\s", line) and "--build" not in line and "--install" not in line and "-D" in line:
                     lines.append((where, set(re.findall(r"-D\s*([A-Za-z_]\w*(?::\w+)?=[\w./+-]+)(?=\s|$)", line))))
+
+    def cmake(p: str) -> str:
+        try:
+            return text(p)
+        except OSError:
+            return ""                                                            # a link that leads nowhere
     # the sandbox has no network: a project's own option for downloads is OFF, so configuring uses what the tree carries or fails
     offline = sorted({f"{o}=OFF" for p in files if p.endswith((".cmake", "CMakeLists.txt")) for o in
-                      re.findall(r"\boption\s*\(\s*(\w*ALLOW_DOWNLOADS?\w*)", text(p))})
+                      re.findall(r"\boption\s*\(\s*(\w*ALLOW_DOWNLOADS?\w*)", cmake(p))})
     share = sorted({o for _w, os in lines for o in os if not o.startswith("CMAKE_")
                     and 2 * sum(o in x for _w2, x in lines) > len(lines)})
     share = [o for o in share if o.split("=")[0].split(":")[0] not in {x[:-4] for x in offline}]
@@ -325,7 +374,7 @@ def _ci_commands(out: list[Command], script: str, source: str, cwd: str, files: 
                  skipped: list[dict[str, str]]) -> None:
     try:
         root = tomllib.loads(text("pyproject.toml")) if "pyproject.toml" in files else {}
-    except tomllib.TOMLDecodeError:
+    except (OSError, ValueError, RecursionError):
         root = {}                           # named by the manifest's own entry
     for line in re.sub(r"\\\n", " ", script).splitlines():
         line = line.strip()

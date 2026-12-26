@@ -353,7 +353,10 @@ def symbols(files: Mapping[str, str]) -> list[dict[str, Any]]:
     for path in sorted(files):
         lang = EXTENSIONS.get("." + path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else "")
         if lang in LANGUAGES and "/node_modules/" not in f"/{path}":
-            out += file_symbols(path, files[path], lang)
+            try:
+                out += file_symbols(path, files[path], lang)
+            except RecursionError:                    # a generated table nested deeper than this reader follows: no row, so nothing is implemented there
+                continue
     return out
 
 

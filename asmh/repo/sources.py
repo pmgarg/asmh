@@ -65,6 +65,12 @@ _SENTENCES = re.compile(r"[A-Z(][^{}\[\]<>=;$`\\|&@#%^~*_+\"]*[.:!?]")
 _SHEBANG = re.compile(r"#!\s*(\S+)(?:\s+(?:-\S+\s+)*(\S+))?")
 
 
+def git_text(raw: bytes) -> str:
+    """What git printed, as text that can be stored. Git prints a file's lines and names in the bytes they have: a byte that is no UTF-8 reads
+    as its escape (``caf\\xe9.py``), the same one in a listing and in a diff. A file with such a name is not found by it."""
+    return raw.decode("utf-8", "backslashreplace")
+
+
 def tree_file(root: str | os.PathLike, path: str) -> Path:
     """The file a tracked path stands for, through its links. OSError when it leads to nothing, in a circle or out of the repository: what lies
     there is the machine's, not the product's, and is never read for it."""
@@ -124,4 +130,4 @@ def language(path: str, text: str) -> str | None:
     return None if not ext and _prose(text) else UNKNOWN
 
 
-__all__ = ["UNKNOWN", "language", "tree_file"]
+__all__ = ["UNKNOWN", "git_text", "language", "tree_file"]
