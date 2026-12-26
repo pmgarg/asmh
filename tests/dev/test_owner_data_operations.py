@@ -1,13 +1,12 @@
 """SEC-04 (NFR-PR-03, NFR-PR-04): legal holds and project key operations are ordered by the owner, with one signed file.
 
-Trusts: the owner-provisioned signer register the deployment composes (re-read at every use), the sealed records of the
+Trusts: the reviewer register (governance) the deployment composes (re-read at every use), the sealed records of the
 operations project in the hash-chained log. Untrusted: the files, the caller, the protected store's own hold table.
 Probes: ABSENT (no verifier, no register, no authorization), EMPTY (reason, target), OLDER COPY (a used authorization, a
 key status that moved on), ALTERED WITH ITS OWN METADATA (a forged release record without the plane's cipher), ALTERNATE
 PATH (the store's own place/release, another project's directory, another plane's authorization)."""
 from __future__ import annotations
 
-import argparse
 import json
 
 import pytest
@@ -15,7 +14,7 @@ import pytest
 from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, new_id
 from asmh.sched.api import OwnerOperations
 from tests.dev.conftest import *  # noqa: F401,F403
-from tests.dev.test_approvals import owner_key, owner_trust
+from tests.dev.owner_signing import owner_key, owner_register
 from tests.dev.test_cp23_fix2_data import _attacker_put
 from tests.dev.test_cp23_fix_data import hold, key_authorization, w  # noqa: F401
 from tests.dev.test_cp23_project_encryption import world  # noqa: F401
@@ -102,7 +101,7 @@ def test_a_forged_release_in_the_store_file_frees_nothing(w):  # noqa: F811
 @pytest.fixture
 def channel(w):  # noqa: F811
     from asmh.policy.api import data_protection_authorizer
-    w.trust = owner_trust()
+    w.trust = owner_register()
     w.dp.owner_authorizer = data_protection_authorizer(lambda: w.trust)
     w.p.cp.owner_operations = OwnerOperations(w.p.cp, w.tmp / "owner", trust_of=lambda: w.trust)
     w.dir = w.tmp / "owner" / w.ops
@@ -111,15 +110,14 @@ def channel(w):  # noqa: F811
 
 def _sign(c, capability, operation, project, *target, name="op.json"):
     """What the owner does on their own machine: the plane's status file and their key."""
-    import tools.owner_operation as T
-    k = owner_key()
-    T.sign(argparse.Namespace(project=project, capability=capability, operation=operation, target=list(target),
-                              status=str(c.dir / "status.txt"), principal="olivia-owner", decision_ref="case 7",
-                              key=str(k.private_key), pub=None, hours=1, yes=True, out=str(c.dir / name)),
-           prompt=lambda _p: k.password())
+    import tools.reviewer_cli as T
+    args = ["owner-operation", "--project", project, "--capability", capability, "--operation", operation, "--status",
+            str(c.dir / "status.txt"), "--ref", "case 7", "--credential-file", str(owner_key()[2]), "--hours", "1",
+            "--out", str(c.dir / name)]
+    return T.main(args + [x for t in target for x in ("--target", t)], confirm=lambda s: s.split("Type exactly: ")[1])
 
 
-def test_the_owner_orders_holds_and_key_operations_with_files(channel):
+def test_the_owner_orders_holds_and_key_operations_with_files(channel, capsys):
     c, cp = channel, channel.p.cp
     job = cp.maintenance(c.ops).jobs["owner_operations"].fn
     assert job() == []
@@ -139,8 +137,7 @@ def test_the_owner_orders_holds_and_key_operations_with_files(channel):
     _sign(c, "PROJECT_KEY_CONTROL", "shred", c.a, "reason=erasure")
     assert "applied" in job()[0] and c.dp.kms.project_status(c.a) == "SHREDDED"
     assert c.dp.kms.project_status(c.b) == "ACTIVE"
-    with pytest.raises(ValidationError, match="names no project"):
-        _sign(c, "PROJECT_KEY_CONTROL", "revoke", new_id("prj"), "reason=x")
+    assert _sign(c, "PROJECT_KEY_CONTROL", "revoke", new_id("prj"), "reason=x") != 0 and "names no project" in capsys.readouterr().err
 
 
 def test_a_file_in_the_wrong_place_or_time_changes_nothing(channel):
@@ -159,8 +156,8 @@ def test_a_file_in_the_wrong_place_or_time_changes_nothing(channel):
     assert "waits" in ops.step(c.ops)[0] and (c.dir / "op.json").exists()
     with pytest.raises(Unavailable):
         c.dp.owner_authorizer({}, {"capability": "LEGAL_HOLD"})
-    c.trust = owner_trust(roles=("security_approver",))                               # no longer an owner's key
-    assert "no human owner key" in ops.step(c.ops)[0] and c.dp.kms.project_status(c.a) == "REVOKED"
+    c.trust = owner_register({**owner_key()[0], "status": "REVOKED"})                 # no longer the owner's key
+    assert "revoked" in ops.step(c.ops)[0] and c.dp.kms.project_status(c.a) == "REVOKED"
 
 
 def test_a_crash_before_the_file_is_moved_applies_the_operation_once(channel, monkeypatch):

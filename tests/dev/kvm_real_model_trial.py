@@ -1132,21 +1132,21 @@ def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy
 
 
 def owner_operations(cp, state: Path):
-    """SW4-02: where the owner's signed single operations (tools/owner_operation.py; a revocation of signed evidence)
-    are put for this trial: <state>/owner-operations/<project>/. Their signatures are checked against the policy
-    signers' register of the protected governance ref, fetched when a file is there."""
+    """SW4-02: where the owner's signed single operations (tools/reviewer_cli.py owner-operation; a revocation of signed evidence)
+    are put for this trial: <state>/owner-operations/<project>/. Their signatures are checked against the reviewer
+    register of the protected governance ref, fetched when a file is there."""
     from asmh.sched.api import OwnerOperations
     return OwnerOperations(cp, state / "owner-operations", trust_of=owner_trust)
 
 
 def owner_trust():
-    """The policy signers' register as it is now on the protected governance ref (PolicyTrust); Unavailable when the ref cannot be
-    read, so an operation of the owner waits instead of being refused."""
+    """The reviewer register as it is now on the protected governance ref (ReviewerTrust: the owner's OWNER_APPROVER key signs their
+    operations); Unavailable when the ref cannot be read, so an operation of the owner waits instead of being refused."""
     from asmh.core.api import Unavailable
-    from asmh.policy.api import PolicyTrust
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
     from tests.dev.owner_policy import OwnerPolicyRefused, protected_register
     try:
-        return PolicyTrust.from_records(json.loads(protected_register())["signers"])
+        return ReviewerTrust(ReviewerRegister(json.loads(protected_register(path="governance/reviewers/register.json"))["entries"]))
     except OwnerPolicyRefused as e:
         raise Unavailable(str(e)) from None
 

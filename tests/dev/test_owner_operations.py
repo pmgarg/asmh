@@ -1,12 +1,11 @@
 """SW4-02 (FR-VR-11, FR-TG-08): the owner revokes signed evidence of a running plane with one signed file.
 
-Trusts: the owner-provisioned signer register given to the channel (the owner's; the builder holds no key of it), the
+Trusts: the reviewer register given to the channel (governance; the builder holds no key of it), the
 plane's hash-chained log for single use. Untrusted: the files. Probes: ABSENT (no register), EMPTY (no nonce, no
 target), OLDER COPY (the same file again, an expired one), ALTERED WITH ITS OWN METADATA (payload changed; signed by a
 key that is not an owner's), ALTERNATE PATH (another project's directory, another project's evidence)."""
 from __future__ import annotations
 
-import argparse
 import base64
 import json
 from datetime import timedelta
@@ -16,7 +15,7 @@ import pytest
 from asmh.core.api import InMemoryStateStore, NotFound, new_id
 from asmh.sched.api import OwnerOperations
 from tests.dev import test_integration_flow as IF
-from tests.dev.test_approvals import owner_key, owner_trust
+from tests.dev.owner_signing import owner_key, owner_register, signed_operation
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_gates_composed import gate_evidence
 
@@ -26,7 +25,7 @@ class Ops:
         self.p = IF.Platform(InMemoryStateStore(), evidence=ev)
         IF.to_requirements(self.p)
         self.prj, self.ev, self.cp = self.p.prj, ev, self.p.cp
-        self.trust = owner_trust()
+        self.trust = owner_register()
         self.cp.evidence_store_of = ev.store
         self.cp.evidence_producers[self.prj] = ev.producer
         self.cp.owner_operations = OwnerOperations(self.cp, tmp / "ops", trust_of=lambda: self.trust)
@@ -38,17 +37,12 @@ class Ops:
         return self.ev.store(pid).append_evidence(self.ev.producer.produce(gate_evidence(pid, "SEC-1", "PASS")))
 
     def sign(self, eid, name="op.json", *, at=None, **override):
-        from asmh.core.api import canonical_json
-        from asmh.policy.waiver_authority import PREDICATE
-        from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, sign_envelope
         now = at or self.cp.clock.dt()
         pred = {"capability": "EVIDENCE_REVOCATION", "operation": "revoke", "projects": [self.prj],
-                "target": {"evidence_id": eid, "reason": "VERIFIER_DEFECT"}, "decided_by": "olivia-owner",
+                "target": {"evidence_id": eid, "reason": "VERIFIER_DEFECT"},
                 "decision_ref": "decision 1", "nonce": new_id("evt"), "granted_at": now.isoformat(),
                 "expires_at": (now + timedelta(hours=1)).isoformat(), **override}
-        env = sign_envelope(canonical_json({"_type": "https://in-toto.io/Statement/v1", "subject": [],
-                                            "predicateType": PREDICATE, "predicate": pred}),
-                            IN_TOTO_PAYLOAD_TYPE, [owner_key()])
+        env = signed_operation(pred)
         (self.dir / name).write_text(json.dumps(env))
         return env
 
@@ -108,16 +102,26 @@ def test_a_used_expired_altered_or_foreign_file_revokes_nothing(ops, tmp_path):
     refused("different decider", decided_by="prateek")
     refused("reason must be", target={"evidence_id": eid, "reason": "BORED"})
     env = ops.sign(eid)                                                                     # ALTERED payload
-    st = json.loads(base64.b64decode(env["payload"]))
-    st["predicate"]["target"]["reason"] = "OTHER"
-    env["payload"] = base64.b64encode(json.dumps(st).encode()).decode()
+    env["body"]["target"]["reason"] = "OTHER"
     (ops.dir / "op.json").write_text(json.dumps(env))
     assert "refused" in ops.step()[0]
     (ops.dir / "op.json").write_text("{")
     assert "not JSON" in ops.step()[0]
-    ops.trust = owner_trust(roles=("policy_author",))                                        # not an owner's key
-    refused("no human owner key")
-    ops.trust = owner_trust()
+    entry, cred, _ = owner_key()
+    verifier_key = owner_key("vera", "INDEPENDENT_VERIFIER")
+    for trust, why, kw in (
+            (owner_register(verifier_key[0]), "not registered as OWNER_APPROVER", {}),
+            (owner_register({**entry, "status": "REVOKED"}), "revoked", {}),
+            (owner_register(owner_key("olivia-owner", algorithm="HMAC-SHA256")[0]), "not registered", {}),
+            (owner_register(entry), "other fields", {"extra": 1})):
+        ops.trust = trust
+        refused(why, **kw)
+    (ops.dir / "op.json").write_text(json.dumps(signed_operation({"capability": "X", "operation": "revoke"}, key=verifier_key)))
+    assert "refused" in ops.step()[0]
+    from tests.dev.test_approvals import owner_trust as cosign_trust
+    ops.trust = cosign_trust()                                      # the register decides which form counts, not the file
+    refused("not an in-toto")
+    ops.trust = owner_register()
     refused("", target={"evidence_id": new_id("evd"), "reason": "OTHER"})                    # no such evidence
     assert ops.revoked() == {first}
 
@@ -127,7 +131,7 @@ def test_an_operation_waits_while_the_register_or_the_store_cannot_be_read(ops):
     ops.sign(eid)
     ops.trust = None                                                                         # ABSENT
     assert "waits" in ops.step()[0] and (ops.dir / "op.json").exists()
-    ops.trust = owner_trust()
+    ops.trust = owner_register()
     ops.cp.evidence_producers.clear()
     assert "waits" in ops.step()[0] and ops.revoked() == set()
 
@@ -161,22 +165,50 @@ def test_a_revocation_derives_the_capability_register_again(ops, monkeypatch):
     assert calls == [ops.prj]
 
 
-def test_the_owners_tool_signs_what_the_plane_applies(ops, tmp_path, monkeypatch):
-    import tools.owner_operation as T
-    eid, k = ops.evidence(), owner_key()
-    monkeypatch.setattr(ops.cp.clock.__class__, "dt", lambda self: __import__("datetime").datetime.now(
-        __import__("datetime").timezone.utc))
-    args = argparse.Namespace(project=ops.prj, capability="EVIDENCE_REVOCATION", operation="revoke",
-                              target=[f"evidence_id={eid}", "reason=SUITE_DEFECT"], principal="olivia-owner",
-                              decision_ref="d", key=str(k.private_key), pub=None, hours=1, yes=False,
-                              out=str(ops.dir / "op.json"))
-    with pytest.raises(Exception, match="not signed"):
-        T.sign(args, prompt=lambda _p: k.password(), ask=lambda _p: "no")
-    T.sign(args, prompt=lambda _p: k.password(), ask=lambda _p: "yes")
+def test_a_retry_after_a_crash_moves_the_gate_too(ops, monkeypatch):
+    """V-IB-01: ended after the revocation was stored and before the gate was told: the next round tells it."""
+    eid, store, seen = ops.evidence(), ops.ev.store(ops.prj), []
+
+    def gate(evidence_id):
+        if not seen:
+            seen.append("ended")
+            raise KeyboardInterrupt
+        seen.append(evidence_id)
+    store.on_revocation(gate)
+    ops.sign(eid)
+    with pytest.raises(KeyboardInterrupt):
+        ops.step()
+    assert ops.revoked() == {eid} and "applied" in ops.step()[0] and seen == ["ended", eid]
+    with pytest.raises(NotFound):
+        store.notify_revoked(ops.evidence())
+
+
+def test_the_owners_tool_signs_what_the_plane_applies(ops, tmp_path, monkeypatch, capsys):
+    import datetime as D
+
+    import tools.reviewer_cli as T
+    eid, (_, _, key_file) = ops.evidence(), owner_key()
+    monkeypatch.setattr(ops.cp.clock.__class__, "dt", lambda self: D.datetime.now(D.timezone.utc))
+    args = ["owner-operation", "--project", ops.prj, "--capability", "EVIDENCE_REVOCATION", "--operation", "revoke", "--target",
+            f"evidence_id={eid}", "--target", "reason=SUITE_DEFECT", "--ref", "d", "--credential-file", str(key_file), "--hours", "1",
+            "--out", str(ops.dir / "op.json")]
+    assert T.main(args, confirm=lambda s: "yes") != 0 and not (ops.dir / "op.json").exists()
+    assert T.main(args, confirm=lambda s: s.split("Type exactly: ")[1]) == 0
     assert "applied" in ops.step()[0] and ops.revoked() == {eid}
-    args.capability = "WAIVERS"
-    with pytest.raises(Exception, match="no operation"):
-        T.sign(args)
+    assert T.main([a.replace("EVIDENCE_REVOCATION", "WAIVERS") for a in args], confirm=lambda s: "") != 0
+    verifier_file = owner_key("vera", "INDEPENDENT_VERIFIER")[2]
+    assert T.main([a.replace(str(key_file), str(verifier_file)) for a in args], confirm=lambda s: "") != 0
+    assert "OWNER_APPROVER" in capsys.readouterr().err
+
+
+def test_the_committed_register_holds_a_key_that_can_sign_operations():
+    """SW4-02 left 1: the channel is usable with the register the owner already keeps: no key ceremony is owed."""
+    from pathlib import Path
+
+    from asmh.evals.reviewers import ReviewerRegister
+    reg = ReviewerRegister.load(Path(__file__).resolve().parents[2] / "governance/reviewers/register.json")
+    assert [e["identity"] for e in reg.entries
+            if (e["role"], e["algorithm"], e["status"]) == ("OWNER_APPROVER", "SSH-ED25519", "ACTIVE")]
 
 
 def test_evidence_of_another_project_is_not_found(ops):

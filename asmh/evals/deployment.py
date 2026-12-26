@@ -187,7 +187,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
                             retention_days: Mapping[tuple[str, str], int] | None = None,
                             owner_trust_of: Callable[[], Any] | None = None) -> DataProtectionStatus:
     """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
-    lifecycle manager's signing service (deletion proofs); `owner_trust_of`: the owner-provisioned signer register (PolicyTrust) read
+    lifecycle manager's signing service (deletion proofs); `owner_trust_of`: the owner's reviewer register (ReviewerTrust) read
     from the protected governance ref at every use: the verifier of the owner's key operations and legal holds is built
     on it (SEC-04; `owner_authorizer` replaces it in tests); without either, a qualified deployment is refused;
     `encryption_status`: the composed encryption check port (default: the kernel mount table,
@@ -201,7 +201,7 @@ def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, s
         from asmh.policy.api import data_protection_authorizer
         owner_authorizer = data_protection_authorizer(owner_trust_of, clock=cp.clock.dt)
     if owner_authorizer is None:
-        problems.append("no signer register of the owner is composed (owner_trust_of): a legal hold and a project key "
+        problems.append("no register of the owner's keys is composed (owner_trust_of): a legal hold and a project key "
                         "revocation or crypto-shred could not be ordered (NFR-PR-03/04)")
     if not problems:
         key, master = key_bytes(doc)

@@ -72,9 +72,9 @@ from asmh.policy.waiver_authority import (EVIDENCE_REVOCATION, LOG_ANCHOR_RECOVE
                                          LEGAL_HOLD, PLANE_OPERATIONS, PROJECT_KEY_CONTROL,
                                          data_protection_authorizer, owner_operation_authorizer,
                                          log_anchor_recovery_authorizer, project_key_authorizer,
-                                         verify_owner_authorization)
+                                         verify_owner_authorization, operation_claims, sign_owner_operation)
 __all__ += ["LEGAL_HOLD", "PLANE_OPERATIONS", "data_protection_authorizer", "EVIDENCE_REVOCATION", "OWNER_OPERATIONS", "owner_operation_authorizer", "LOG_ANCHOR_RECOVERY", "PROJECT_KEY_CONTROL", "log_anchor_recovery_authorizer", "project_key_authorizer",
-            "verify_owner_authorization"]
+            "verify_owner_authorization", "operation_claims", "sign_owner_operation"]
 # checkpoint 30 (checkpoint 29 review R2b): the shared semantic resolver of the decision log (raw records -> settled)
 from asmh.policy.settled import SettledDecision  # noqa: F401,E402
 from asmh.policy.settled import authority_refusal as settled_authority_refusal  # noqa: F401,E402

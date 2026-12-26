@@ -1,12 +1,13 @@
 """The owner's channel for single operations on a running plane (review finding SW4-02).
 
 Some operations are the owner's alone and are asked for by nobody: revoking signed evidence whose verifier turned out to
-be wrong (FR-VR-11). The owner signs one on their own machine (``tools/owner_operation.py sign``) as an owner
-authorization (``asmh.policy.waiver_authority``: a DSSE envelope by a human ``owner`` key of the signer register, at
-most 24 h long, for exactly one project, operation and target, with a nonce) and puts the file in
+be wrong (FR-VR-11). The owner signs one on their own machine (``tools/reviewer_cli.py owner-operation``) with the
+OWNER_APPROVER key that signs their other records (``asmh.policy.waiver_authority``: an ``asmh-owner-operation/1`` record by an
+ACTIVE key of governance/reviewers/register.json, at most 24 h long, for exactly one project, operation and target, with a
+nonce) and puts the file in
 ``<directory>/<project>/``. The project's ``owner_operations`` maintenance job applies it:
 
-* verified against the signer register at every use, then applied once: its nonce and digest are recorded in the
+* verified against that register at every use, then applied once: its nonce and digest are recorded in the
   hash-chained log (``record:owner_operation``) and a second file with either is refused;
 * applied: moved aside as ``applied``; refused: moved aside with the reason in ``<name>.reason.txt`` and
   ``refused.txt``; an operation that fails for another reason (a store or signer that does not answer) stays and is
@@ -23,12 +24,11 @@ revoked or shredded could not record its own operation). ``<operations project>/
 to bind: the plane, and per project the key status, its record (``prior``) and the holds. A file whose operation is
 already in the log (a crash before it was moved aside) counts as applied and changes nothing.
 
-What it trusts: the signer register it was composed with (a copy of the protected governance ref's, never the
+What it trusts: the reviewer register it was composed with (a copy of the protected governance ref's, never the
 project's), the hash-chained log for single use, and the plane's evidence store and producer. The files are untrusted.
 """
 from __future__ import annotations
 
-import base64
 import json
 import logging
 from pathlib import Path
@@ -46,7 +46,8 @@ log = logging.getLogger("asmh.owner_operations")
 def _claims(envelope: Any) -> dict[str, Any]:
     """The operation the envelope names, not yet verified: only used to build the request it is then checked against."""
     try:
-        p = json.loads(base64.b64decode(envelope["payload"], validate=True))["predicate"]
+        from asmh.policy.api import operation_claims
+        p = operation_claims(envelope)
         return {"capability": p["capability"], "operation": p["operation"], "target": dict(p["target"]),
                 "projects": list(p["projects"])}
     except (KeyError, TypeError, ValueError) as e:
@@ -55,7 +56,7 @@ def _claims(envelope: Any) -> dict[str, Any]:
 
 class OwnerOperations:
     def __init__(self, cp: Any, directory: Any, *, trust_of: Callable[[], Any]):
-        """`trust_of()`: the owner-provisioned signer register (PolicyTrust), read again at every use."""
+        """`trust_of()`: the owner's reviewer register (ReviewerTrust), read again at every use."""
         self.cp, self.dir, self.trust_of = cp, Path(directory), trust_of
         self.handlers: dict[tuple[str, str], Callable[[str, dict, dict], dict]] = {
             ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence}
@@ -111,7 +112,7 @@ class OwnerOperations:
             raise ValidationError(f"no owner operation {claim['capability']} {claim['operation']}")
         trust = self.trust_of()
         if trust is None:
-            raise Unavailable("the owner's signer register cannot be read")
+            raise Unavailable("the register of the owner's keys cannot be read")
         grant = owner_operation_authorizer(trust, clock=self.cp.clock.dt)(
             envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
         with self.cp.store.read() as u:
@@ -173,6 +174,8 @@ class OwnerOperations:
             store.append_revocation(producer.revoke(eid, str(target["reason"]),
                                                     {"id": grant["decided_by"], "kind": "human"},
                                                     created_at=cp.clock.iso()))
+        else:       # V-IB-01: the store tells its listeners only of a new row: a crash in between left a gate recorded PASS
+            store.notify_revoked(eid)
         cp.evidence_revoked(project_id, eid)
         return {"revoked": eid, "already_revoked": done}
 
