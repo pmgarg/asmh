@@ -83,3 +83,6 @@ __all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataP
             "check_data_packet", "sign_data_statement", "data_statement_of", "data_statement_summary",
             "verify_data_statement", "DATA_ADMISSION_SIGNER_ROLES", "phase_profile_digest", "request_ref_digest"]
 __all__ += ["workdirs", "SharedConnection"]
+from asmh.core.http_framing import content_length  # noqa: F401,E402  (SEC-12)
+
+__all__ += ["content_length"]

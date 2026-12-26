@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Callable, Iterable
 
 from asmh.core.api import ValidationError
 
@@ -227,3 +228,23 @@ def is_metadata_host(host: str) -> bool:
         return False
     cands = [ip] + (_all_embedded_v4(ip) if isinstance(ip, ipaddress.IPv6Address) else [])
     return any(a in n for a in cands for n in _METADATA_NETS if a.version == n.version)
+
+
+def connect_first(connect: Callable[[str, int], Any], addresses: Iterable[str], port: int) -> tuple[Any, str]:
+    """SEC-12: (the connection, the address used), trying each checked address in turn (a host with an IPv6 address was unreachable from a
+    host without IPv6). The last failure is raised when none answers."""
+    failure: OSError = OSError("no address to connect to")
+    for a in addresses:
+        try:
+            return connect(a, port), a
+        except OSError as e:
+            failure = e
+    raise failure
+
+
+def resolve_all(host: str, port: int) -> list[str]:
+    """Every address of the name, once, in the resolver's order (RFC 6724: what this host can reach first); [] when it does not resolve."""
+    try:
+        return list(dict.fromkeys(ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+    except socket.gaierror:
+        return []

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from asmh.adapters.pi.channel import _UnixConn, _UnixHTTPServer
+from asmh.core.api import content_length
 
 Handler = Callable[[str, Mapping[str, str], bytes], "tuple[int, str, bytes]"]   # path, headers, body -> status, ctype, body
 MAX_BODY = 8_000_000
@@ -33,10 +34,10 @@ def _read_chunked(rfile) -> bytes:
             while rfile.readline() not in (b"\r\n", b"\n", b""):
                 pass
             return bytes(out)
+        if size < 0 or len(out) + size > MAX_BODY:
+            raise ValueError("request body too large" if size > 0 else "not a chunk size")
         out += rfile.read(size)
         rfile.readline()
-        if len(out) > MAX_BODY:
-            raise ValueError("request body too large")
 
 
 # Run 42: the gateway returns a call's response only once the upstream stream is complete, so a streaming call that
@@ -97,7 +98,7 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                     body = _read_chunked(self.rfile)
                 else:
-                    n = int(self.headers.get("Content-Length") or 0)
+                    n = content_length(self.headers)
                     if n > MAX_BODY:
                         raise ValueError("request body too large")
                     body = self.rfile.read(n) if n else b""

@@ -361,7 +361,8 @@ class Kms:
                     "dek": [[r, p, w.hex()] for r, p, w in
                             self._c.execute("SELECT record, project, wrapped FROM dek ORDER BY record")],
                     "project_key": [list(r) for r in self._c.execute(
-                        "SELECT project, status, at, reason, content_kid FROM project_key ORDER BY project")]}
+                        "SELECT project, status, at, reason, content_kid FROM project_key ORDER BY project")],
+                    "dek_destroyed": [list(r) for r in self._c.execute("SELECT record, at FROM dek_destroyed ORDER BY record")]}
 
     def import_state(self, state: Mapping[str, Any]) -> None:
         with self._lock:
@@ -372,6 +373,7 @@ class Kms:
                                 [(r, p, bytes.fromhex(w)) for r, p, w in state["dek"]])
             self._c.executemany("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)",
                                 [tuple(r) for r in state.get("project_key", [])])
+            self._c.executemany("INSERT INTO dek_destroyed VALUES (?, ?)", [tuple(r) for r in state.get("dek_destroyed", [])])
 
     def backups_containing(self, record: str) -> int:
         return sum(1 for (snap,) in self._c.execute("SELECT snapshot FROM backups")
@@ -458,7 +460,13 @@ class KmsCustody:
         if Path(dest).exists():
             raise ValidationError("a KMS is restored into a new file only")
         kms = Kms(dest, clock=self.clock)
-        kms.import_state(self._open(name))
+        body, destroyed = self._open(name), {}
+        for other in self.backups():                          # SEC-09: a key destroyed after this backup was taken stays destroyed
+            try:
+                destroyed.update({r: at for r, at in self._open(other).get("dek_destroyed", [])})
+            except (PolicyDenied, OSError, ValueError):
+                continue                                      # reported by unreadable()
+        kms.import_state({**body, "dek": [d for d in body["dek"] if d[0] not in destroyed], "dek_destroyed": sorted(destroyed.items())})
         return kms
 
     def rotate(self, window_s: float) -> int:
@@ -861,7 +869,8 @@ def restored_sample_problems(kms: "Kms", data_file: str | os.PathLike, *, live: 
             continue
         if dek is None:
             try:
-                still = live is None or live.get(rid).status == "ACTIVE"
+                # without a live store (a restore after its loss): what the custodian's authenticated key backups record as destroyed
+                still = live.get(rid).status == "ACTIVE" if live is not None else not kms.was_destroyed(rid)
             except NotFound:
                 still = True
             if still:

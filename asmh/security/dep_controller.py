@@ -495,7 +495,13 @@ FOREIGN_MANIFESTS = frozenset({
     "pnpm-lock.yaml", "bun.lockb", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
     "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "packages.config", "mix.exs",
     "pubspec.yaml", "Podfile", "vcpkg.json", "conanfile.txt", "conanfile.py", "deno.json", "deno.lock"})
-_FOREIGN_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
+_FOREIGN_NAMES = frozenset(n.lower() for n in FOREIGN_MANIFESTS)
+_FOREIGN_RE = re.compile(r"(^|[-_.])(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$", re.IGNORECASE)
+
+
+def is_foreign_manifest(name: str) -> bool:
+    """By file name, whatever its case (SEC-12: `Requirements.txt` and `dev-requirements.txt` declare the same thing)."""
+    return name.lower() in _FOREIGN_NAMES or bool(_FOREIGN_RE.search(name))
 
 
 def _pyproject_problems(path: Path) -> list[str]:
@@ -523,7 +529,7 @@ def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subjec
         rel = p.relative_to(tree)
         if ".git" in rel.parts or not p.is_file():
             continue
-        if p.name in FOREIGN_MANIFESTS or _FOREIGN_RE.search(p.name):
+        if is_foreign_manifest(p.name):
             problems.append(f"{rel}: a dependency manifest the controller does not mediate (unsupported ecosystem "
                             f"or installer): refused")
         elif p.name == "pyproject.toml":

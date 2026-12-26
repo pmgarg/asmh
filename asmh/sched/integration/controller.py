@@ -47,12 +47,13 @@ DEPENDENCY_MANIFESTS = (DEPS_FILE, "requirements", "pyproject.toml", "setup.py",
                         "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts",
                         "packages.config", "mix.exs", "pubspec.yaml", "Podfile", "vcpkg.json", "conanfile.txt",
                         "conanfile.py", "deno.json", "deno.lock")
-_MANIFEST_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
+_MANIFEST_NAMES = frozenset(n.lower() for n in DEPENDENCY_MANIFESTS)
+_MANIFEST_RE = re.compile(r"(^|[-_.])(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$", re.IGNORECASE)
 
 
 def is_dependency_manifest(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
-    return name in DEPENDENCY_MANIFESTS or bool(_MANIFEST_RE.search(name))
+    return name.lower() in _MANIFEST_NAMES or bool(_MANIFEST_RE.search(name))
 
 
 @dataclass

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.security.egress import EgressPolicy, canonical_host
+from asmh.security.egress import EgressPolicy, canonical_host, connect_first, resolve_all
 
 REDIRECTS = (301, 302, 303, 307, 308)
 PROVENANCE_KINDS = ("pep740", "none")
@@ -86,13 +86,6 @@ class RegistrySource:
                 "artefact_hosts": sorted(self.artefact_hosts), "provenance": self.provenance}
 
 
-def _default_resolve(host: str, port: int) -> list[str]:
-    try:
-        return sorted({ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
-    except socket.gaierror:
-        return []
-
-
 def _default_tls(sock: socket.socket, host: str) -> socket.socket:
     return ssl.create_default_context().wrap_socket(sock, server_hostname=host)
 
@@ -102,7 +95,7 @@ class GuardedFetcher:
     """See the module docstring. `resolve`, `connect` and `tls` are the transport (defaults: DNS, TCP, TLS with
     certificate verification); the destination checks are not injectable."""
     source: RegistrySource
-    resolve: Callable[[str, int], list[str]] = _default_resolve
+    resolve: Callable[[str, int], list[str]] = resolve_all
     connect: Callable[[str, int], socket.socket] = lambda a, p: socket.create_connection((a, p), 30)
     tls: Callable[[socket.socket, str], socket.socket] = _default_tls
     timeout_s: float = 60
@@ -110,7 +103,7 @@ class GuardedFetcher:
     max_bytes: int = 512 * 1024 * 1024
     trail: list[dict[str, Any]] = field(default_factory=list)
 
-    def _check(self, url: str, *, api: bool) -> tuple[str, int, str, str]:
+    def _check(self, url: str, *, api: bool) -> tuple[str, int, list[str], str]:
         u = urllib.parse.urlsplit(url)
         if u.scheme != "https":
             raise PolicyDenied(f"{url}: dependency sources are reached over HTTPS only")
@@ -133,7 +126,7 @@ class GuardedFetcher:
         if not d.allowed:
             raise PolicyDenied(f"{url}: {d.reason}")
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
-        return d.host, port, addrs[0], path
+        return d.host, port, addrs, path
 
     def get(self, url: str, *, api: bool, accept: str = "*/*") -> tuple[int, bytes, str]:
         """(status, body, final URL). 404 and other statuses are returned; destinations that are not approved raise
@@ -141,12 +134,12 @@ class GuardedFetcher:
         for _hop in range(self.max_redirects + 1):
             entry: dict[str, Any] = {"url": url, "api": api}
             try:
-                host, port, addr, path = self._check(url, api=api)
+                host, port, addrs, path = self._check(url, api=api)
             except PolicyDenied as e:
                 self.trail.append({**entry, "decision": "REFUSED", "reason": str(e)[:300]})
                 raise
-            entry.update(host=host, port=port, address=addr, decision="ALLOWED")
-            sock = self.connect(addr, port)
+            entry.update(host=host, port=port, address=addrs[0], decision="ALLOWED")
+            sock, entry["address"] = connect_first(self.connect, addrs, port)
             try:
                 sock.settimeout(self.timeout_s)
                 s = self.tls(sock, host)
