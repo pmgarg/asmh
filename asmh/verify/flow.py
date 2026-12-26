@@ -41,6 +41,7 @@ from asmh.verify.attempts import (attempt_mutation, attempt_regression, attempt_
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
+from asmh.verify.native_verify import own_tests_skipped
 from asmh.verify.service import LEVEL4_PENDING, ExecutorUnavailable, own_test_failures
 from asmh.thread.api import obligation_set_problem
 
@@ -344,6 +345,8 @@ class VerificationController:
                                        if r.level == 4 and r.failure_class == LEVEL4_PENDING and r.facts],
                    # level 1 checks the candidate failed (rebuild, its own tests): repaired like a failing obligation
                    "own_test_failures": own_test_failures(run.results),
+                   # and a native suite that is undecided because the candidate's own tests skipped themselves: told to the builder
+                   **({"own_tests_skipped": skipped} if (skipped := own_tests_skipped(run.results)) else {}),
                    # the levels this run completed (a VERIFICATION checkpoint records them: FR-CP-04, S1.3.1)
                    "levels": sorted(int(x) for x in run.levels)}
             p = self._task(task_id)
