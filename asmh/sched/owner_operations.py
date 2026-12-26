@@ -23,7 +23,8 @@ refusal names the record and digest to sign). The usage record itself is never c
 
 CONSULTATION / ``answer``, target ``{consultation, digest, choice}`` (review finding RUN-05, FR-RQ-06): the owner's answer to a
 question an agent asked (one of its options). It grants the question's ASK and records the choice; a task suspended for the
-question then resumes, and its next run reads the answer.
+question then resumes, and its next run reads the answer. ``<directory>/<project>/questions.json`` lists the questions still open, with what an
+answer names; the owner's signing round (tools/owner_round.py) shows them from there.
 
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
@@ -48,6 +49,7 @@ RECORD = "owner_operation"
 CONTROLLER = {"id": "asmh-control-plane", "kind": "service"}
 REFUSAL_FILE = "refused.txt"
 STATUS_FILE = "status.txt"
+QUESTIONS_FILE = "questions.json"            # not an operation: read by the signing round
 log = logging.getLogger("asmh.owner_operations")
 
 
@@ -66,9 +68,10 @@ def _claims(envelope: Any) -> dict[str, Any]:
 
 
 class OwnerOperations:
-    def __init__(self, cp: Any, directory: Any, *, trust_of: Callable[[], Any]):
-        """`trust_of()`: the owner's reviewer register (ReviewerTrust), read again at every use."""
-        self.cp, self.dir, self.trust_of = cp, Path(directory), trust_of
+    def __init__(self, cp: Any, directory: Any, *, trust_of: Callable[[], Any], clock: Callable[[], Any] | None = None):
+        """`trust_of()`: the owner's reviewer register (ReviewerTrust), read again at every use. ``clock``: the time a signature's
+        hours are compared with; the plane's own unless given (a trial's plane keeps its own time, the signer's machine does not)."""
+        self.cp, self.dir, self.trust_of, self.clock = cp, Path(directory), trust_of, clock or (lambda: cp.clock.dt())
         self.handlers: dict[tuple[str, str], Callable[[str, dict, dict], dict]] = {
             ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence,
             ("USAGE_RESOLUTION", "accept"): self._accept_usage,
@@ -85,6 +88,8 @@ class OwnerOperations:
         if plane:
             self._show_status(d)
         for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+            if f.name == QUESTIONS_FILE:
+                continue
             if f.is_symlink() or not f.is_file():
                 out.append(f"{f.name}: ignored: not a file")
                 continue
@@ -105,7 +110,18 @@ class OwnerOperations:
                 out.append(f"{f.name}: applied ({rid})")
         if plane and out:
             self._show_status(d)
+        self._show_questions(project_id, d)
         return out
+
+    def _show_questions(self, project_id: str, d: Path) -> None:
+        """The agents' open questions of the project, for the owner's signing round. No question and no file: nothing to write."""
+        from asmh.evals.api import write_text_atomic
+        port = getattr(self.cp, "requirements", None)
+        rows = port.open_questions(project_id) if port is not None else []
+        f, text = d / QUESTIONS_FILE, json.dumps({"project": project_id, "questions": rows}, indent=1, sort_keys=True) + "\n"
+        if rows and not f.is_file() or f.is_file() and f.read_text(encoding="utf-8") != text:
+            d.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(f, text)
 
     def _show_status(self, d: Path) -> None:
         """The owner's view of the plane (module doc). A plane whose records are refused shows why instead."""
@@ -132,7 +148,7 @@ class OwnerOperations:
         trust = self.trust_of()
         if trust is None:
             raise Unavailable("the register of the owner's keys cannot be read")
-        grant = owner_operation_authorizer(trust, clock=self.cp.clock.dt)(
+        grant = owner_operation_authorizer(trust, clock=self.clock)(
             envelope, {k: claim[k] for k in ("capability", "operation", "target")} | {"project": project_id})
         with self.cp.store.read() as u:
             for p in u.projections.list(f"record:{RECORD}"):

@@ -47,11 +47,11 @@ from asmh.security.data_protection import (MACHINE_CLASSES, RECORD_CLASSES, SENS
 from asmh.security.retention_scan import RetentionIncomplete, overdue  # noqa: F401,E402
 from asmh.security.event_shipping import logged_projects, shipped_events, shipped_path  # noqa: F401,E402
 from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_backup, restore_drill  # noqa: F401,E402
-from asmh.security.privacy import KeyUnavailable  # noqa: F401,E402
+from asmh.security.privacy import LIFECYCLE, KeyUnavailable  # noqa: F401,E402
 from asmh.security.project_crypto import (ProjectCipher, SealedLog, SealRefused, is_sealed,  # noqa: F401,E402
                                           is_sealed_bytes, unsealed_files)
 
-__all__ += ["KeyUnavailable", "ProjectCipher", "SealedLog", "SealRefused", "is_sealed", "is_sealed_bytes",
+__all__ += ["LIFECYCLE", "KeyUnavailable", "ProjectCipher", "SealedLog", "SealRefused", "is_sealed", "is_sealed_bytes",
             "unsealed_files"]
 __all__ += ["DEFAULT_RETENTION_DAYS", "logged_projects", "Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
             "BackupSchedule", "DrillFailed", "RetentionIncomplete", "overdue", "restore_backup", "shipped_events", "shipped_path", "restored_sample_problems", "KmsCustody", "MACHINE_CLASSES",

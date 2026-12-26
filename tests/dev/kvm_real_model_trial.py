@@ -1224,8 +1224,9 @@ def owner_operations(cp, state: Path):
     """SW4-02: where the owner's signed single operations (tools/reviewer_cli.py owner-operation; a revocation of signed evidence)
     are put for this trial: <state>/owner-operations/<project>/. Their signatures are checked against the reviewer
     register of the protected governance ref, fetched when a file is there."""
+    from datetime import datetime, timezone
     from asmh.sched.api import OwnerOperations
-    return OwnerOperations(cp, state / "owner-operations", trust_of=owner_trust)
+    return OwnerOperations(cp, state / "owner-operations", trust_of=owner_trust, clock=lambda: datetime.now(timezone.utc))
 
 
 def owner_trust():

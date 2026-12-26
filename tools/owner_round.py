@@ -39,6 +39,7 @@ BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
 OWNER_KINDS = ("stakeholder-map", "requirement-review")
 QA_KINDS = ("qa-manifest", "qa-verdict")
 SETTLE_S = 10.0
+QUESTION = "owner-question"             # an agent's blocking question (RUN-05): answered with one signed owner operation
 
 
 def _read(p: Path | str) -> dict:
@@ -97,8 +98,23 @@ def _qa(state: Path) -> dict[str, dict]:
     return out
 
 
+def _questions(state: Path) -> dict[str, dict]:
+    """The questions agents asked the owner that wait for an answer (asmh.sched.owner_operations writes the list). An answer lies
+    beside the list until the run has read it; a refused one is asked again."""
+    out = {}
+    for f in sorted((state / "owner-operations").glob("prj_*/questions.json")):
+        doc = _read(f)
+        for q in doc["questions"]:
+            answer = f.with_name(f"answer-{hashlib.sha256(q['consultation'].encode()).hexdigest()[:12]}.json")
+            if not answer.exists():
+                out[f"{QUESTION}/{doc['project']}/{q['consultation']}"] = {
+                    "kind": QUESTION, "dir": f.parent, "answer": answer, "question": {**q, "project": doc["project"]}}
+    return out
+
+
 def pending(state: Path, reviews: Path) -> dict[str, dict]:
     out = {k: {"kind": s["step"], "step": s} for k, s in _steps(state).items()}
+    out.update(_questions(state))
     out.update(_qa(state))
     out.update(_research(state))
     for d in sorted((reviews / "approvals").glob("*")) if reviews.is_dir() else ():
@@ -146,7 +162,7 @@ def collect(state: Path, reviews: Path, runner: str, out: Path, *, wait_s: float
         if p["kind"] in OWNER_KINDS:
             item.update(_export(p["kind"], p["step"]["packet"], runner))
         else:
-            item["packet"] = _read(p.get("packet") or p["dir"] / "packet.json")
+            item["packet"] = p.get("question") or _read(p.get("packet") or p["dir"] / "packet.json")
             if p["kind"] == "source-review":
                 item["source_tar"] = base64.b64encode((p["dir"] / "source.tar").read_bytes()).decode()
             if p.get("job"):
@@ -232,6 +248,18 @@ def _claim_answer(packet: dict, job: str, ask) -> tuple[str, str]:
         note = _not_taken(a, ("PASS", "FAIL"))
 
 
+def _question_argv(q: dict, ask) -> list[str]:
+    """The owner operation that answers one question: the owner picks one of the options the agent offered."""
+    options = [str(o) for o in q["options"]]
+    text = f"\nAn agent of the run asks you:\n  {q['question']}\n" + "".join(f"  {n}. {o}\n" for n, o in enumerate(options, 1))
+    note = ""
+    while not ((a := ask(f"{note}{text}Type the number of your answer ").strip()).isascii() and a.isdigit() and 1 <= int(a) <= len(options)):
+        note = f"\n>>> Not taken: type a number from 1 to {len(options)}.\n" if a else ""
+    return ["owner-operation", "--capability", "CONSULTATION", "--operation", "answer", "--project", q["project"],
+            "--target", f"consultation={q['consultation']}", "--target", f"digest={q['digest']}", "--target", f"choice={options[int(a) - 1]}",
+            "--ref", f"the owner's signing round, question of task {q['task']}"]
+
+
 def _statement(packet: dict, ask) -> tuple[str, dict]:
     """The person's verdict and what they state with it, for a question that no APPROVE or DENY answers (CORE2-12)."""
     can, content = verdicts_of(packet), packet["content"]
@@ -286,7 +314,9 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
         print(f"Your earlier answer was refused: {item['refused_before']}", file=sys.stderr)
     if kind in QA_KINDS:
         return _sign_qa(item, qa or {}, ask)
-    if kind in OWNER_KINDS:
+    if kind == QUESTION:
+        argv = _question_argv(item["packet"], ask)
+    elif kind in OWNER_KINDS:
         (work / "request.json").write_text(json.dumps(item["request"]), encoding="utf-8")
         argv = ["sign-offline", "--request", str(work / "request.json"), "--expect-digest", item["request_digest"]]
         if kind == "requirement-review":
