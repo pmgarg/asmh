@@ -51,8 +51,10 @@ class GitHost:
 
     def _git(self, *args: str, ok=(0,), env: Mapping[str, str] | None = None, stdin: str | None = None):
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent", **(env or {})}
+        # SW2-07: Git prints file names as the bytes the candidate chose. A name that is not UTF-8 is read with its bytes
+        # escaped (\xe9): readable in a record, never an exception, and still recognised by its directory and suffix
         r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=120, env=e,
-                           input=stdin)
+                           input=stdin, encoding="utf-8", errors="backslashreplace")
         if r.returncode not in ok:
             raise ValidationError(f"git {args[0]} failed: {r.stderr[:300]}")
         return r
@@ -110,7 +112,7 @@ class GitHost:
         safe = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
         e = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"}
         has = subprocess.run(["git", *safe, "-C", str(src.resolve()), "cat-file", "-e", f"{sha}^{{commit}}"],
-                             capture_output=True, text=True, timeout=60, env=e)
+                             capture_output=True, text=True, timeout=60, env=e, errors="backslashreplace")
         if has.returncode != 0:                 # checked on the source itself: an object the host already holds never counts
             raise ValidationError(f"the candidate source does not provide commit {sha[:12]}")
         upload = "git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c uploadpack.allowAnySHA1InWant=false upload-pack"
