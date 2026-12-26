@@ -207,7 +207,7 @@ def test_a_swapped_key_file_is_refused_by_key_id(world):
     from asmh.security.api import Kms, ProjectCipher
     w = world
     other = ProjectCipher(Kms(w.tmp / "other-kms.sqlite"))
-    other.seal_json(w.a, {"x": 1}, {"y": 2})                    # the swapped file has its own key for A
+    other.seal_json(w.a, {"x": 1}, {"y": 2}, scope="PROJECT_MEMORY/state-1")       # the swapped file has its own key for A
     w.p.store.content_cipher = other
     with pytest.raises(PolicyDenied, match="key file swapped or rolled back"):
         _note(w, w.a)
@@ -267,8 +267,8 @@ def test_a_missing_key_is_refused_and_recovered_only_from_the_custodian(world):
     w = world
     kms = w.dp.kms
     with kms._lock:
-        kms._c.execute("DELETE FROM dek WHERE record=?", ("pck:" + w.a,))
-    with pytest.raises(PolicyDenied, match="content key is missing"):
+        kms._c.execute("DELETE FROM dek WHERE record=?", ("scope:" + w.a + ":PROJECT_MEMORY/state-1",))
+    with pytest.raises(PolicyDenied, match="is lost: recover the KMS from its custodian copy"):
         _note(w, w.a)                                            # no custodian backup yet: refused
     assert _note(w, w.b).data["text"].startswith("REQ-TEXT")     # another project is unaffected
     w.p.eng.put_record("note", new_id("art"), {"project_id": w.a, "text": "new"}, project_id=w.a, actor=_svc(),
@@ -279,7 +279,7 @@ def test_a_missing_key_is_refused_and_recovered_only_from_the_custodian(world):
         _note(w, w.a)                                            # the lost key's content stays refused
     w.dp.backups.backup()                                        # custodian copy holds B's keys
     with kms._lock:
-        kms._c.execute("DELETE FROM dek WHERE record=?", ("pck:" + w.b,))
+        kms._c.execute("DELETE FROM dek WHERE record=?", ("scope:" + w.b + ":PROJECT_MEMORY/state-1",))
         kms._c.execute("DELETE FROM kek WHERE project=?", (w.b,))
     assert _note(w, w.b).data["text"].startswith("REQ-TEXT")     # recovered from the custodian backup
     assert [r[0] for r in kms.key_recoveries()] == [w.b]
@@ -365,7 +365,7 @@ def test_the_drill_fails_when_restored_state_content_does_not_open(world):
     rec = w.dp.backups.backup()
     name = rec["kms_custody"]
     body = w.dp.custody._open(name)
-    body["dek"] = [e for e in body["dek"] if e[0] != "pck:" + w.b]
+    body["dek"] = [e for e in body["dek"] if e[0] != f"scope:{w.b}:PROJECT_MEMORY/state-1"]
     w.dp.custody.root.joinpath(name).unlink()
     import json as _json
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM

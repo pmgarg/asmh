@@ -41,6 +41,11 @@ def _odd_tree(b, tmp_path, kind):
     failing(b, tmp_path)
     if kind == "link":
         (b.repo / "data").symlink_to("/etc/passwd")
+    elif kind == "mark":
+        (b.repo / "pay.py").write_text("CARD = '4539 1488 0343 6467'\n")
+        TVS.git(b.repo, "add", "-A")
+        TVS.git(b.repo, "commit", "-qm", "a value")
+        (b.repo / "pay.py").write_text("CARD = '[REDACTED_CARD]'\n")
     else:
         (b.repo / os.fsdecode(b"caf\xe9.txt")).write_text("a")
         (b.repo / "caf\\xe9.txt").write_text("b")
@@ -51,7 +56,8 @@ def _odd_tree(b, tmp_path, kind):
 
 
 @needs_grader
-@pytest.mark.parametrize("kind,says", [("link", "keep every link inside the repository"), ("names", "are both named")])
+@pytest.mark.parametrize("kind,says", [("link", "keep every link inside the repository"), ("names", "are both named"),
+                                       ("mark", "a value that is only hidden from you")])
 def test_v_rd_04_a_candidate_whose_tree_is_refused_is_repaired_and_its_builder_is_told_why(b, tmp_path, kind, says):
     """Before: a ValidationError of the verifier, so the task waited for good and nobody told the builder."""
     b.design()

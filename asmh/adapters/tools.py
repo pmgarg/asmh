@@ -173,7 +173,23 @@ def lint(path: str, text: str, lang: str | None = None) -> list[tuple[str, str]]
     return sorted(out)
 
 
+# what the model gateway and the runtime show in place of a secret or personal value (asmh/security/telemetry.py MARK; this file runs
+# alone in the sandbox). The model saw the mark, the file holds the value: written back, the mark would destroy it (owner decision 27)
+_MARK = re.compile(r"\[REDACTED_[A-Z]{3,8}\]|\[asmh: redacted secret material\]")
+
+
+def _marks(old: str | None, new: str) -> list[tuple[str, str]]:
+    """The marks that `new` holds more often than `old`."""
+    return [("REDACTION_MARK", f"{m} stands for a value that you were not shown. Keep the line that holds the value as it is and edit "
+             "only lines without the mark. If the product itself needs this exact text, write it with the shell tool")
+            for m in sorted(set(_MARK.findall(new))) if new.count(m) > (old or "").count(m)]
+
+
 def _introduced(path: str, old: str | None, new: str) -> list[tuple[str, str]]:
+    return _marks(old, new) or _new_findings(path, old, new)
+
+
+def _new_findings(path: str, old: str | None, new: str) -> list[tuple[str, str]]:
     lang = language(path, old if old is not None else new)
     if old is None:                                   # a new file: every finding is new
         ln = lint(path, new, lang)

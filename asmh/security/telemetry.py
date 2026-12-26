@@ -225,6 +225,11 @@ class Redactor:
 DEFAULT = Redactor()
 
 
+# the marks written in place of a value, here and by the runtime over a tool's output (asmh/adapters/pi/runtime.py REDACTED). A mark
+# stands in a copy only; where one appears in a source, the source lost what stood there (owner decision 27, SEC-06)
+MARK = re.compile(r"\[REDACTED_[A-Z]{3,8}\]|\[asmh: redacted secret material\]")
+
+
 def redact(value: Any) -> Any:
     return DEFAULT(value)
 
