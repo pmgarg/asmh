@@ -1,0 +1,132 @@
+"""CR-0080: a person may allow one named test of a library's own suite to skip itself (level 1 of a native product, P2C-09).
+
+``native.allowed_skips`` of the trusted product configuration lists signed records (:data:`FORMAT`). One record is about one test and binds
+
+* the **version**: the path and digest of the file that defines the test. A candidate that changed the file has no allowance;
+* the **scope**: the digest of the product configuration it was given for (:func:`scope_of`: how it is built, installed and tested);
+* the **reason**, why **no mandatory requirement** rests on the test, and the two dates, at most :data:`MAX_DAYS` apart.
+
+It is signed on the approver's own machine (``tools/reviewer_cli.py allow-skip``) with an ACTIVE key of the reviewer register in one of
+:data:`SIGNER_ROLES`; the register refuses a builder's identity. The plane checks the signature against its own register each time the suite
+runs (``NativeToolchain.skip_trust``): with no register, no allowance counts. An allowed skip is a named exclusion in the signed evidence and
+never a pass, and it changes level 1 only: protected tests, mutants, journeys and gates know nothing of it. A test that an approved MANDATORY
+requirement names is not eligible, whatever was signed.
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, bytes_digest, record_digest
+
+FORMAT = "asmh-allowed-skip/1"
+MAX_DAYS = 90
+SIGNER_ROLES = ("OWNER_APPROVER", "INDEPENDENT_VERIFIER")
+FIELDS = ("format", "test", "file", "file_digest", "scope", "reason", "why_not_mandatory", "approved", "expires", "reviewer")
+
+
+def scope_of(product: Mapping[str, Any]) -> str:
+    """What of the product configuration an allowance is for: everything that says which suite runs, on what."""
+    return record_digest({"build_command": list(product.get("build_command") or ()),
+                          "native": {k: v for k, v in dict(product.get("native") or {}).items() if k != "allowed_skips"}})
+
+
+def _problem(body: Any) -> str | None:
+    if not isinstance(body, Mapping) or set(body) != set(FIELDS) or body["format"] != FORMAT:
+        return f"an allowance is an {FORMAT} record with exactly {list(FIELDS)}"
+    if not all(isinstance(body[k], str) and body[k].strip() for k in FIELDS if k != "reviewer"):
+        return "every field of an allowance is a text that says something"
+    if body["file"].startswith("/") or ".." in Path(body["file"]).parts or not re.fullmatch(r"sha256:[0-9a-f]{64}", body["file_digest"]):
+        return "an allowance names the test's file in the repository and its sha256 digest"
+    try:
+        ok = timedelta(0) <= date.fromisoformat(body["expires"]) - date.fromisoformat(body["approved"]) <= timedelta(days=MAX_DAYS)
+    except ValueError:
+        ok = False
+    return None if ok else f"an allowance has two dates at most {MAX_DAYS} days apart"
+
+
+def allowance(product: Mapping[str, Any], *, test: str, file: str, content: bytes, reason: str, why_not_mandatory: str, days: int,
+              credential: Any, today: date | None = None) -> dict:
+    """The body the approver signs; ``content``: the test's file as they read it."""
+    if credential.role not in SIGNER_ROLES:
+        raise PolicyDenied(f"a skip is allowed with a key in one of {list(SIGNER_ROLES)}, not {credential.role}")
+    day = today or datetime.now(timezone.utc).date()
+    body = {"format": FORMAT, "test": test, "file": file, "file_digest": bytes_digest(content), "scope": scope_of(product), "reason": reason,
+            "why_not_mandatory": why_not_mandatory, "approved": str(day), "expires": str(day + timedelta(days=days)),
+            "reviewer": {"identity": credential.identity, "role": credential.role, "key_id": credential.key_id}}
+    if why := _problem(body):
+        raise ValidationError(why)
+    return body
+
+
+def phrase_of(body: Mapping[str, Any]) -> str:
+    return "ALLOW SKIP " + record_digest(dict(body)).split(":", 1)[1][:16]
+
+
+def sign(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
+    phrase = phrase_of(body)
+    typed = confirm(json.dumps(body, indent=1, sort_keys=True) + "\nThis test will not run and will not count as passed.\n\nType exactly: " + phrase + "\n")
+    if not isinstance(typed, str) or typed.strip() != phrase:
+        raise PolicyDenied("the approver did not confirm this exact allowance; nothing signed")
+    return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"}, "signature": credential.sign(dict(body))}
+
+
+def records(entries: Any, test_command: Any) -> list[dict]:
+    """The configuration's list, by its form; who signed is judged when the suite runs (:func:`refusal`)."""
+    if entries is None:
+        return []
+    if not isinstance(entries, (list, tuple)) or not test_command or not all(isinstance(e, Mapping) for e in entries):
+        raise ValidationError("native allowed_skips is a list of signed allowances (CR-0080) for the tests of the test_command")
+    for e in entries:
+        if why := _problem(e.get("body")):
+            raise ValidationError(f"native allowed_skips: {why}")
+    if len({e["body"]["test"] for e in entries}) != len(entries):
+        raise ValidationError("native allowed_skips names each test once")
+    return [json.loads(json.dumps(dict(e))) for e in entries]
+
+
+def mandatory_texts(view: ReadView, project_id: str) -> dict[str, str]:
+    """{requirement: everything it says} of the project's approved MANDATORY requirements."""
+    return {p.entity_id: json.dumps([p.data.get(k) for k in ("title", "statement", "target")] + [
+        {k: c.get(k) for k in ("given", "when", "then")} for c in p.data.get("acceptance_criteria") or ()], default=str)
+        for p in view.projections("requirement")
+        if p.data.get("project_id") == project_id and p.state == "APPROVED" and p.data.get("priority") == "MANDATORY"}
+
+
+def _named(body: Mapping[str, Any], texts: Mapping[str, str]) -> list[str]:
+    last = re.split(r"::|\.|/", body["test"])[-1]
+    names = {body["test"], body["file"], Path(body["file"]).name} | ({last} if re.search(r"[_\d]|[a-z][A-Z]", last) else set())
+    return sorted(r for r, t in texts.items() if any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", t) for n in names))
+
+
+def refusal(record: Mapping[str, Any], *, trust: Any, scope: str, files: Iterable[str], root: Path, mandatory: Mapping[str, str],
+            today: date | None = None) -> str | None:
+    """Why this allowance does not count for the candidate at ``root`` (None: it does)."""
+    b, day = record["body"], today or datetime.now(timezone.utc).date()
+    r = b["reviewer"] if isinstance(b["reviewer"], Mapping) else {}
+    if trust is None:
+        return "no reviewer register is composed, so nobody's signature can be checked"
+    if r.get("role") not in SIGNER_ROLES:
+        return f"it is signed in the role {r.get('role')}, not in one of {list(SIGNER_ROLES)}"
+    if (record.get("confirmation") or {}).get("phrase") != phrase_of(b):
+        return "it has no confirmation of its exact content"
+    try:
+        trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), b, record.get("signature"), "allowed skip")
+    except (PolicyDenied, ValidationError) as e:
+        return f"its signature does not count: {e}"
+    if b["scope"] != scope:
+        return "it was given for another product configuration"
+    if not date.fromisoformat(b["approved"]) <= day <= date.fromisoformat(b["expires"]):
+        return f"it is in force from {b['approved']} to {b['expires']} only"
+    f = root / b["file"]
+    if b["file"] not in set(files) or f.is_symlink() or bytes_digest(f.read_bytes()) != b["file_digest"]:
+        return f"{b['file']} is not the version of the test it was given for"
+    if ids := _named(b, mandatory):
+        return f"the mandatory requirement {', '.join(ids)} names the test, so it cannot be left out"
+    return None
+
+
+__all__ = ["FORMAT", "MAX_DAYS", "SIGNER_ROLES", "allowance", "mandatory_texts", "phrase_of", "records", "refusal", "scope_of", "sign"]

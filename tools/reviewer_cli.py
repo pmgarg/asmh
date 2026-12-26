@@ -126,6 +126,10 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
         once. The runner verifies it against the governance ref's reviewer register
 
+  reviewer_cli.py allow-skip --product PRODUCT.json --test SUITE::NAME --file PATH [--repo DIR] --reason TEXT --why-not-mandatory TEXT --days N
+                             --credential-file PATH --out FILE
+        CR-0080: OWNER_APPROVER or INDEPENDENT_VERIFIER. Allow one named, nonmandatory test of a library's own suite to skip itself, for this version
+        of its file and this product configuration, at most 90 days (asmh.verify.allowed_skips). The skip never counts as passed.
   reviewer_cli.py heldout-approve --request REQUEST.json --days N --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-revoke --approval APPROVAL.json --reason TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py heldout-result --aggregate AGGREGATE.json --approval APPROVAL.json --credential-file PATH --out FILE
@@ -1002,6 +1006,12 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--request", "--reason", "--ref", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--days", type=int, required=True)
+    p = sub.add_parser("allow-skip")
+    p.add_argument("--credential-file")
+    for a in ("--product", "--test", "--file", "--reason", "--why-not-mandatory", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--repo", default=".", help="your checkout of the library, where you read --file")
+    p.add_argument("--days", type=int, required=True)
     p = sub.add_parser("heldout-revoke")
     p.add_argument("--credential-file")
     for a in ("--approval", "--reason", "--ref", "--out"):
@@ -1244,6 +1254,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out, signed)
             print(f"signed archive chain checkpoint written to {args.out}: add it to the \"checkpoints\" list of "
                   "governance/archive-chain-checkpoints.json on governance/phase1-controls")
+        elif args.cmd == "allow-skip":
+            from asmh.verify import allowed_skips as SK
+            cred = load_credential(_cred_path(args))
+            body = SK.allowance(json.loads(Path(args.product).read_text(encoding="utf-8")), test=args.test, file=args.file,
+                                content=(Path(args.repo) / args.file).read_bytes(), reason=args.reason, why_not_mandatory=args.why_not_mandatory,
+                                days=args.days, credential=cred)
+            _write_new(args.out, SK.sign(body, cred, confirm))
+            print(f"signed allowance written to {args.out}: add it to native.allowed_skips of the product configuration")
         elif args.cmd in ("heldout-approve", "heldout-revoke", "heldout-result"):
             from asmh.evals import heldout_approval as HA
             cred = load_credential(_cred_path(args))

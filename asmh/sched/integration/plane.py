@@ -188,7 +188,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # a product session runs where the verifier does: with the microVM executor in a microVM of its own, and never elsewhere
     runs_on = PlaneEngine(executor, lambda: [
         *PRODUCT_SESSION_IMAGES, *sorted({s.image for s in (services_of(project_id) or {}).values()})])
-    native = NativeToolchain(place_archive=place, runs_on=runs_on) if phase >= NATIVE_PHASE else None
+    native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=lambda: getattr(cp, "reviewer_trust", None)) if phase >= NATIVE_PHASE else None
     calibrations = None
 
     def qualified() -> bool:
@@ -198,7 +198,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if native is not None and qa_signers is not None:           # owner decision 9: no signer register, no calibrated performance
         calibrations = PerformanceCalibrations(cp.engine, project_id, qa_signers, lambda: NativeToolchain().identity()["native_image_id"],
                                                cp.clock.dt, qualified_of=qualified)
-        native = NativeToolchain(place_archive=place, runs_on=runs_on, calibrations=calibrations)
+        native = NativeToolchain(place_archive=place, runs_on=runs_on, skip_trust=lambda: getattr(cp, "reviewer_trust", None), calibrations=calibrations)
         calibrations.http = HttpTimingCalibrations(cp.engine, project_id, qa_signers, lambda: executor_digest(executor), cp.clock.dt,
                                                    qualified_of=qualified)
         cp.calibration_ports[project_id] = calibrations

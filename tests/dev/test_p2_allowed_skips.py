@@ -1,23 +1,30 @@
-"""CR-0080 (P2C-09): the owner may allow named tests of a library's own suite to skip themselves, until a date."""
+"""CR-0080 (P2C-09): a registered person, never the builder, may allow one named, nonmandatory test of a library's own suite to skip itself: for one
+version of the test, one product configuration and a limited time. The skip is never a pass and changes nothing but level 1."""
 from __future__ import annotations
 
+import json
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import ValidationError
+from asmh.core.api import PolicyDenied, ValidationError
+from asmh.evals.reviewers import (HELDOUT_TASK_AUTHOR, INDEPENDENT_VERIFIER, OWNER_APPROVER, ReviewerRegister, ReviewerTrust, _provision_ssh,
+                                  load_credential)
+from asmh.verify import allowed_skips as SK
 from asmh.verify.native_verify import NativeSession, native_plan, own_tests_skipped
 
-DAY = lambda n: str((datetime.now(timezone.utc) + timedelta(days=n)).date())  # noqa: E731
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import reviewer_cli as CLI  # noqa: E402
+
+TODAY = datetime.now(timezone.utc).date()
 CASE = '<testcase classname="{0}" name="{1}">{2}</testcase>'
 SKIP, FAIL = "<skipped/>", "<failure/>"
-
-
-def allow(test="gpu::render", approved=-1, expires=30, **kw):
-    day = lambda v: v if isinstance(v, str) else DAY(v)  # noqa: E731
-    return {"test": test, "reason": "needs a graphics card", "approved": day(approved), "expires": day(expires)} | kw
+FILE, SOURCE = "tests/gpu.cpp", b"TEST(gpu, render) { GTEST_SKIP(); }\n"
+RAN = ("math", "add", "")
 
 
 def product(*skips, **kw):
@@ -25,11 +32,37 @@ def product(*skips, **kw):
                                                        "allowed_skips": list(skips)} | kw}
 
 
-def suite(tmp_path, cases, *skips):
-    """The verdict on a suite that reports ``cases``."""
+@pytest.fixture(scope="module")
+def people(tmp_path_factory):
+    d = tmp_path_factory.mktemp("keys")
+    d.chmod(0o700)
+    entries, creds = [], {}
+    for who, role in (("prateek-owner", OWNER_APPROVER), ("ivy", INDEPENDENT_VERIFIER), ("tom", HELDOUT_TASK_AUTHOR), ("stranger", OWNER_APPROVER)):
+        e = _provision_ssh(d / f"{who}.json", who, role, now=None, passphrase="")
+        creds[who] = load_credential(d / f"{who}.json")
+        entries += [e] if who != "stranger" else []
+    return SimpleNamespace(trust=ReviewerTrust(ReviewerRegister(entries)), creds=creds, dir=d)
+
+
+def typed(text):
+    return text.rsplit("Type exactly: ", 1)[1].strip()
+
+
+def allow(people, who="prateek-owner", test="gpu::render", ago=1, days=30, of=None, content=SOURCE, **kw):
+    c = people.creds[who]
+    body = SK.allowance(of or product(), test=test, file=FILE, content=content, reason="needs a graphics card", days=days, credential=c,
+                        why_not_mandatory="no requirement speaks of rendering", today=TODAY - timedelta(days=ago))
+    return SK.sign({**body, **kw}, c, typed)
+
+
+def suite(tmp_path, people, cases, *skips, trust=True, mandatory=None, source=SOURCE):
+    """The verdict of the real level 1 rule on a suite that reports ``cases``."""
+    (tmp_path / "tests").mkdir(exist_ok=True)
+    (tmp_path / FILE).write_bytes(source)
     rep = tmp_path / "junit.xml"
     s = NativeSession.__new__(NativeSession)
-    s.native, s.timeout_s, s._check = native_plan(product(*skips), 2), 9, lambda: None
+    s.native, s.timeout_s, s._check = native_plan(product(*skips), 2, mandatory), 9, lambda: None
+    s.fc, s.tool = SimpleNamespace(root=tmp_path, files=[FILE]), SimpleNamespace(skip_trust=lambda: people.trust if trust else None)
 
     def run(_cmd, **_k):
         rep.write_text("<testsuite>" + "".join(CASE.format(*c) for c in cases) + "</testsuite>")
@@ -38,38 +71,85 @@ def suite(tmp_path, cases, *skips):
     return s.own_tests()
 
 
-RAN = ("math", "add", "")
+GPU = ("gpu", "render", SKIP)
 
 
-@pytest.mark.parametrize("cases, skips, outcome, says", [
-    ([RAN, ("gpu", "render", SKIP)], [allow()], "PASS", "1 passed, 1 not run as the owner allowed"),
-    ([RAN, ("gpu", "render", SKIP)], [], "UNVERIFIABLE", "were skipped: render"),
-    ([RAN, ("gpu", "render", SKIP), ("gpu", "blur", SKIP)], [allow()], "UNVERIFIABLE", "gpu::blur"),
-    ([RAN, ("gpu", "render", SKIP)], [allow(approved=-40, expires=-1)], "UNVERIFIABLE", "gpu::render"),
-    ([RAN], [allow()], "UNVERIFIABLE", "does not have: ['gpu::render']"),
-    ([RAN, ("gpu", "render", "")], [allow()], "PASS", "2 passed"),
-    ([RAN, ("gpu", "render", FAIL)], [allow()], "FAIL", "render"),
-    ([("gpu", "render", SKIP)], [allow()], "UNVERIFIABLE", "no test ran"),
-    ([RAN, ("gpu", "render", ""), ("gpu", "render", SKIP), ("gpu", "x", SKIP)], [allow()], "UNVERIFIABLE", "gpu::x")])
-def test_only_a_named_skip_in_its_time_is_an_exclusion(tmp_path, cases, skips, outcome, says):
-    got, cls, why, facts = suite(tmp_path, cases, *skips)
+@pytest.mark.parametrize("cases, listed, outcome, says", [
+    ([RAN, GPU], True, "PASS", "1 passed, 1 not run"),
+    ([RAN, GPU], False, "UNVERIFIABLE", "were skipped: render"),
+    ([RAN, GPU, ("gpu", "blur", SKIP)], True, "UNVERIFIABLE", "gpu::blur"),
+    ([RAN], True, "UNVERIFIABLE", "does not have: ['gpu::render']"),
+    ([RAN, ("gpu", "render", "")], True, "PASS", "2 passed"),
+    ([RAN, ("gpu", "render", FAIL)], True, "FAIL", "render"),
+    ([GPU], True, "UNVERIFIABLE", "no test ran"),
+    ([RAN, ("gpu", "render", ""), GPU, ("gpu", "x", SKIP)], True, "UNVERIFIABLE", "gpu::x")])
+def test_only_a_named_skip_is_an_exclusion_and_never_a_pass(tmp_path, people, cases, listed, outcome, says):
+    got, cls, why, facts = suite(tmp_path, people, cases, *([allow(people)] if listed else []))
     assert got == outcome and says in why, (got, why)
-    assert [e["test"] for e in facts.get("excluded", [])] == (["gpu::render"] if skips and skips[0]["expires"] >= DAY(0) and any(
-        c[1:] == ("render", SKIP) for c in cases) else [])
+    out = facts.get("excluded", [])
+    assert [e["test"] for e in out] == (["gpu::render"] if listed and GPU in cases else [])
+    assert facts["passed"] == sum(1 for c in cases if c[2] == "")                   # the skip is in no count of what passed
+    if out:                                                                         # the signed evidence names all it was bound to
+        assert out[0]["file_digest"] == SK.bytes_digest(SOURCE) and out[0]["reviewer"]["identity"] == "prateek-owner" and out[0]["expires"] and \
+            out[0]["scope"] == SK.scope_of(product()) and out[0]["reason"] and out[0]["allowance"].startswith("sha256:")
     told = own_tests_skipped([SimpleNamespace(level=1, check="own-tests", outcome=got, failure_class=cls, detail=why, facts=facts)])
-    assert bool(told) == ("skipped:" in why)                     # the builder is told of a skip, never of the owner's own list
+    assert bool(told) == ("skipped:" in why)
 
 
-@pytest.mark.parametrize("bad", [allow(expires=90), allow(expires=-2), allow(reason=" "), allow(expires="soon"), {"test": "gpu::render"}, "gpu::render",
-                                 allow(by="me")])
-def test_an_allowance_needs_a_test_a_reason_and_at_most_90_days(bad):
+def test_who_signed_what_version_scope_and_time_decide(tmp_path, people):
+    other = product(test_command=["sh", "less.sh"])
+    altered = allow(people)
+    altered["body"]["reason"] = "because"
+    for skip, kw, says in (
+            (allow(people, who="ivy"), {}, None),
+            (allow(people), {"trust": False}, "no reviewer register"),
+            (allow(people, who="stranger"), {}, "signature does not count"),
+            (altered, {}, "no confirmation"),
+            (allow(people, ago=40, days=39), {}, "in force from"),
+            (allow(people, ago=-2), {}, "in force from"),
+            (allow(people, of=other), {}, "another product configuration"),
+            (allow(people), {"source": SOURCE + b"// changed by the builder\n"}, "not the version of the test"),
+            (allow(people), {"mandatory": {"REQ-3": "The library draws; shown by gpu::render."}}, "mandatory requirement REQ-3"),
+            (allow(people), {"mandatory": {"REQ-3": "The library can render a page."}}, None)):
+        got, _cls, why, facts = suite(tmp_path, people, [RAN, GPU], skip, **kw)
+        if says is None:
+            assert got == "PASS", why
+        else:
+            assert got == "UNVERIFIABLE" and "excluded" not in facts and says in why and says in facts["allowance_refused"]["gpu::render"], why
+
+
+def test_no_other_key_and_no_builder_allows_a_skip(people):
+    with pytest.raises(PolicyDenied, match="signed|allowed with a key"):
+        allow(people, who="tom")
+    with pytest.raises(PolicyDenied, match="builder"):
+        _provision_ssh(people.dir / "b.json", "claude", OWNER_APPROVER, now=None, passphrase="")
+    c = people.creds["prateek-owner"]
+    with pytest.raises(PolicyDenied, match="did not confirm"):
+        SK.sign(allow(people)["body"], c, lambda _t: "yes")
+
+
+@pytest.mark.parametrize("bad", [{"expires": str(TODAY + timedelta(days=90))}, {"expires": "soon"}, {"reason": " "}, {"file": "../x.cpp"}, {"by": "me"},
+                                 {"why_not_mandatory": ""}])
+def test_a_configuration_with_a_record_that_lacks_something_is_refused(people, bad):
+    good = allow(people)
     with pytest.raises(ValidationError, match="allowed_skips"):
-        native_plan(product(bad), 2)
+        native_plan(product({**good, "body": {**good["body"], **bad}}), 2)
 
 
-def test_an_allowance_is_distinct_and_of_a_suite():
-    for p in (product(allow(), allow()), product(allow(), test_command=None)):
+def test_the_list_holds_signed_records_each_for_one_test(people):
+    for p in (product(allow(people), allow(people)), product(allow(people), test_command=None), product("gpu::render"),
+              product({"test": "gpu::render", "reason": "x", "approved": str(TODAY), "expires": str(TODAY)})):       # the form of the first proposal
         with pytest.raises(ValidationError, match="allowed_skips"):
             native_plan(p, 2)
     assert "allowed_skips" not in native_plan(product(), 2)
-    assert native_plan(product(allow(approved=0, expires=90)), 2)["allowed_skips"][0]["test"] == "gpu::render"
+
+
+def test_the_approver_signs_on_their_own_machine(tmp_path, people, monkeypatch):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / FILE).write_bytes(SOURCE)
+    (tmp_path / "product.json").write_text(json.dumps(product()))
+    out = tmp_path / "allow.json"
+    assert CLI.main(["allow-skip", "--product", str(tmp_path / "product.json"), "--repo", str(tmp_path), "--file", FILE, "--test", "gpu::render", "--reason",
+                     "needs a graphics card", "--why-not-mandatory", "no requirement speaks of it", "--days", "30", "--credential-file",
+                     str(people.dir / "prateek-owner.json"), "--out", str(out)], confirm=typed) == 0
+    assert suite(tmp_path, people, [RAN, GPU], json.loads(out.read_text()))[0] == "PASS"
