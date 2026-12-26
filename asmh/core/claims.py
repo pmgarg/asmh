@@ -162,6 +162,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/policy/risk.py::acceptance_grant_problem": (
         "AUTHORITY", "EV2-04: a risk is ACCEPTED only by a GRANTED, unexpired RISK_ACCEPTANCE of its owner whose binds "
         "digest is the digest of exactly this assessment, recomputed from the register's entry"),
+    "asmh/policy/risk.py::accept_signed": (
+        "NON_AUTHORITY", "decision 6: an acceptance of exactly this assessment that is GRANTED already is used again when the same signed "
+        "operation is applied twice; RiskRegister.accept judges the grant itself (acceptance_grant_problem)"),
     "asmh/policy/pep.py::known_ask_outcome": (
         "AUTHORITY", "checkpoint 28 CR-0033 / CP27-03: the known outcome of an ASK's exact scope; GRANTED only from "
         "approvals.find_grant, which requires the grant's binds digest to equal the ASK's current binds digest"),
