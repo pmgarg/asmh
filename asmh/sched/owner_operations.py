@@ -64,7 +64,7 @@ class OwnerOperations:
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
         """Apply every operation file of the project. Returns one line per file handled."""
-        from asmh.evals.review_files import move_aside, refuse_aside
+        from asmh.evals.api import move_aside, refuse_aside
         out: list[str] = []
         d = self.dir / project_id
         dp = getattr(self.cp, "data_protection", None)
@@ -90,7 +90,7 @@ class OwnerOperations:
 
     def _show_status(self, d: Path) -> None:
         """The owner's view of the plane (module doc). A plane whose records are refused shows why instead."""
-        from asmh.evals.review_files import write_text_atomic
+        from asmh.evals.api import write_text_atomic
         try:
             text = json.dumps(self.cp.data_protection_status(), indent=1, sort_keys=True) + "\n"
         except PolicyDenied as e:
@@ -134,7 +134,7 @@ class OwnerOperations:
 
     def _plane_operation(self, project_id: str, claim: dict, envelope: Mapping[str, Any]) -> str:
         """The control plane's own method verifies the envelope (its composed owner verifier), binds and records it."""
-        from asmh.policy.waiver_authority import envelope_digest
+        from asmh.policy.api import envelope_digest
         cp = self.cp
         dp = getattr(cp, "data_protection", None)
         if dp is None or project_id != dp.project:

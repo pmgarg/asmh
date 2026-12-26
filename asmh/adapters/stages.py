@@ -25,7 +25,7 @@ from importlib import resources
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import thaw
-from asmh.core.authority import violations
+from asmh.core.api import authority_violations as violations
 
 ACK_RECORD = "proposal_ack"          # = runflow.ACK_RECORD (C's sink writes one per proposal)
 COMPLETION_GATE = "completion_gate"

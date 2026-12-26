@@ -138,7 +138,7 @@ def data_protection_config_problems(config_path: str | os.PathLike | None, *,
 def _retention(doc: Any) -> tuple[dict[tuple[str, str], int], list[str]]:
     """The file's optional `retention_days` (NFR-PR-02 "configured per data class and project"; SEC-01):
     {"*" or a project id: {data class: whole days}} as ((project, class) -> days, problems)."""
-    from asmh.security.privacy import DEFAULT_RETENTION_DAYS
+    from asmh.security.api import DEFAULT_RETENTION_DAYS
     if doc is None:
         return {}, []
     want = f"{RETENTION} is {{\"*\" or a project id: {{data class: whole days, at least 1}}}}"

@@ -84,3 +84,6 @@ __all__ += ["ADMISSION_RECORD", "PUBLIC_PROVENANCE", "SYNTHETIC_FIXTURE", "DataP
 from asmh.core.store import EVENT_COLUMNS, OUTBOX_COLUMNS, state_store_ddl  # noqa: F401,E402
 
 __all__ += ["workdirs", "SharedConnection", "body_length", "EVENT_COLUMNS", "OUTBOX_COLUMNS", "state_store_ddl"]
+from asmh.core.authority import check_proposal, violations as authority_violations  # noqa: F401,E402
+
+__all__ += ["authority_violations", "check_proposal"]

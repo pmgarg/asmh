@@ -30,7 +30,7 @@ from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, ValidationError, record_digest, thaw
-from asmh.core.authority import check_proposal
+from asmh.core.api import check_proposal
 from asmh.schemas import k5
 from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
 from asmh.sched.leases import lease_of

@@ -40,7 +40,7 @@ __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceL
 from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
 
 __all__ += ["deploy_harness", "verify_harness_build"]
-from asmh.security.privacy import (Kms, KmsCustody, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
+from asmh.security.privacy import (DEFAULT_RETENTION_DAYS, Kms, KmsCustody, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
                                    restored_sample_problems, tls13_server_context)
 from asmh.security.data_protection import (MACHINE_CLASSES, RECORD_CLASSES, SENSITIVE_CLASSES,  # noqa: F401,E402
                                            classify_write, encryption_status, require_data_class, unencrypted_paths)
@@ -53,7 +53,7 @@ from asmh.security.project_crypto import (ProjectCipher, SealedLog, SealRefused,
 
 __all__ += ["KeyUnavailable", "ProjectCipher", "SealedLog", "SealRefused", "is_sealed", "is_sealed_bytes",
             "unsealed_files"]
-__all__ += ["Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
+__all__ += ["DEFAULT_RETENTION_DAYS", "Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
             "BackupSchedule", "DrillFailed", "RetentionIncomplete", "overdue", "restore_backup", "shipped_events", "shipped_path", "restored_sample_problems", "KmsCustody", "MACHINE_CLASSES",
             "RECORD_CLASSES", "SENSITIVE_CLASSES", "classify_write", "encryption_status", "require_data_class",
             "unencrypted_paths"]
