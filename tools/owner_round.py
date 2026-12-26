@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import reviewer_cli as CLI  # noqa: E402
 from asmh.core.api import AsmhError, PolicyDenied, ValidationError  # noqa: E402
-from asmh.evals.approval_review import nobody_signs, verdicts_of  # noqa: E402
+from asmh.evals.approval_review import nobody_signs, signer_roles, verdicts_of  # noqa: E402
 from asmh.evals.review_files import write_json_atomic  # noqa: E402
 
 BUNDLE, ANSWERS = "asmh-owner-round/1", "asmh-owner-round-answers/1"
@@ -377,6 +377,10 @@ def _sign_one(item: dict, cred: str, work: Path, ask, confirm, qa: dict | None =
             for v in _requirement_verdicts(item["request"]["packet"], ask):
                 argv += ["--verdict", v]
     else:
+        if kind == "approval-review" and (mine := _read(Path(cred)).get("role")) not in signer_roles(item["packet"]):
+            print(f"This one is signed by a person with a key {' or '.join(signer_roles(item['packet']))}, not {mine} (CR-0079). They sign the "
+                  "same file with their own key; their answers file is delivered the same way", file=sys.stderr)
+            return None
         packet = work / "packet.json"
         packet.write_text(json.dumps(item["packet"]), encoding="utf-8")
         argv = [kind, "--packet", str(packet)]

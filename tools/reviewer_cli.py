@@ -59,7 +59,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         your decision of one approval a real-model trial waits for (asmh.evals.approval_review): the packet's approval and
         the content under review are printed, then the verdict and the confirmation phrase are asked for. Run it on your
         own machine on a copy of packet.json, then copy only DECISION.json back beside the packet on the runner. An
-        approval of the role owner needs your OWNER_APPROVER key, one of the role reviewer also takes INDEPENDENT_VERIFIER.
+        approval of the role owner needs your OWNER_APPROVER key, one of the role reviewer also takes INDEPENDENT_VERIFIER;
+        one of the role security_approver (a dependency that needs a decision, CR-0079) needs a SECURITY_APPROVER key.
         Some packets take a statement: a regression scenario --verdict ACCEPT with --statement '{"reason": "...", "criterion":
         "...", "obligation_id": "..."}' (one of the packet's bindings), or REJECT, SPEC_GAP or NOT_A_DEFECT with a reason; the environments
         STATE with '{"environments": [...]}'; an escalation you denied REOPEN with a reason

@@ -36,14 +36,15 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, PreconditionFailed, ValidationError, record_digest, thaw
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic
-from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
+from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER, LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import RunnerSourceReviewer, SourceReviewPort
 from asmh.security.api import VIEW_RECORD
 
 PACKET_FORMAT, DECISION_FORMAT = "asmh-approval-review-packet/1", "asmh-approval-review/1"
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "decision.json", "refused.txt"
 VERDICTS = ("APPROVE", "DENY")
-SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,)}     # required role -> key roles
+SIGNERS = {"reviewer": (INDEPENDENT_VERIFIER, OWNER_APPROVER), "owner": (OWNER_APPROVER,), "security_approver": (SECURITY_APPROVER,)}
+# required role -> key roles. CR-0079: the security approver's key answers an ASK, never a change of the policy
 SHOWN = ("id", "kind", "project_id", "subject", "scope", "binds", "binds_digest", "required_role", "created_by", "authors",
          "expires_at", "required_acknowledgements")
 ELSEWHERE = {("REVIEW", "judged_review"), ("REVIEW", "requirement_review")}      # carried by their own signed channels
@@ -85,7 +86,10 @@ def confirmation_phrase(body: Mapping[str, Any]) -> str:
 
 
 def signer_roles(packet: Mapping[str, Any]) -> tuple[str, ...]:
-    return SIGNERS.get(str((packet.get("approval") or {}).get("required_role")), ())
+    a = packet.get("approval") or {}
+    if a.get("required_role") == "security_approver" and a.get("kind") != "ASK":
+        return ()
+    return SIGNERS.get(str(a.get("required_role")), ())
 
 
 def verdicts_of(packet: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
@@ -95,11 +99,13 @@ def verdicts_of(packet: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
 
 def nobody_signs(packet: Mapping[str, Any]) -> str:
     """Who is needed when no key role may sign this approval ('' = somebody can). Said at once: waiting for a file would never end."""
-    if signer_roles(packet):
+    held = packet.get("registered_roles")                       # the key roles somebody holds in the run's reviewer register
+    if any(held is None or r in held for r in signer_roles(packet)):
         return ""
     a = packet.get("approval") or {}
     return (f"nobody can sign {a.get('kind')} {packet.get('approval_id')} here: it asks for the role {a.get('required_role')}, and no key of the "
-            f"reviewer register acts in it. Needed: a person with that role, or the owner's decision which key acts for it (P2C-05)")
+            f"reviewer register acts in it. Needed: a person with that role and an ACTIVE key {list(signer_roles(packet)) or 'for it'} in the "
+            "register (CR-0079)")
 
 
 def _problem(packet: Mapping[str, Any], body: Mapping[str, Any]) -> str | None:
@@ -215,7 +221,8 @@ def content_of(store: Any, protected_store_of: Callable[[str], Any] | None, appr
 
 class ApprovalReviewPort(SourceReviewPort):
     """The runner's human ports of a trial: the person's source review, then every approval the operator leaves open.
-    An OWNER_APPROVER key acts as owner and reviewer, an INDEPENDENT_VERIFIER key as reviewer (the trusted register)."""
+    An OWNER_APPROVER key acts as owner and reviewer, an INDEPENDENT_VERIFIER key as reviewer, a SECURITY_APPROVER key as security approver
+    (the trusted register)."""
 
     decides_approvals = True
 
@@ -224,6 +231,10 @@ class ApprovalReviewPort(SourceReviewPort):
         for e in trust.register.entries:
             if e["role"] == OWNER_APPROVER and e["status"] == "ACTIVE":
                 self.principals[str(e["identity"])] = {"kind": "human", "roles": ["owner", "reviewer"]}
+        for e in trust.register.entries:                        # CR-0079: a person who may also hold an INDEPENDENT_VERIFIER key, never the owner's
+            if e["role"] == SECURITY_APPROVER and e["status"] == "ACTIVE":
+                have = self.principals.setdefault(str(e["identity"]), {"kind": "human", "roles": []})
+                have["roles"] = sorted({*have["roles"], "security_approver"})
 
     def __call__(self, p: Any, op: Any) -> RunnerSourceReviewer:
         inner = RunnerApprovalReviewer(p, op, self.review_dir / "approvals", self.trust, log=self.log)
@@ -257,7 +268,7 @@ class RunnerApprovalReviewer:
         st = self._statements()
         live |= {q["id"] for pid in {k["project_id"] for k in self._packets.values()} for q in (st.questions(pid) if st is not None else ())}
         return [{"approval": i, "kind": k["approval"].get("kind"), "subject": k["approval"].get("subject"),
-                 "required_role": k["approval"].get("required_role"), "signer_roles": list(signer_roles(k)),
+                 "required_role": k["approval"].get("required_role"), "signer_roles": [] if nobody_signs(k) else list(signer_roles(k)),
                  "packet": str(self.dir / i / PACKET_FILE), "sign": nobody_signs(k) or self._command(self.dir / i)}
                 for i, k in sorted(self._packets.items()) if i in live]
 
@@ -407,7 +418,8 @@ class RunnerApprovalReviewer:
         packet = {"format": PACKET_FORMAT, "effect": effect or EFFECTS.get((a.get("kind"), (a.get("subject") or {}).get("type")), ""),
                   "project_id": str(a.get("project_id")), "approval_id": a["id"],
                   "binds_digest": str(a.get("binds_digest")), "approval": {k: a.get(k) for k in SHOWN},
-                  "content": content, "related": related}
+                  "content": content, "related": related,
+                  "registered_roles": sorted({e["role"] for e in self.trust.register.entries if e["status"] == "ACTIVE"})}
         packet = json.loads(json.dumps(packet, default=str))
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json_atomic(d / PACKET_FILE, packet)

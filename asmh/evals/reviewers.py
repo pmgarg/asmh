@@ -60,8 +60,9 @@ HELDOUT_TASK_AUTHOR = "HELDOUT_TASK_AUTHOR"
 EVALUATION_SERVICE = "EVALUATION_SERVICE"           # review 05 IR20: signs evaluation evidence for SR-23
 INDEPENDENT_VERIFIER = "INDEPENDENT_VERIFIER"       # review 05 IR21: signs phase exit-obligation evidence
 OWNER_APPROVER = "OWNER_APPROVER"                   # checkpoint 12 E04/E07: signs the owner's benchmark decisions
+SECURITY_APPROVER = "SECURITY_APPROVER"             # CR-0079: answers the ASK approvals of the role security_approver (dependencies)
 #   (protocol digest approvals, resolutions of material audit disagreements); a human, never the evaluation service
-ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER)
+ROLES = (RELEVANCE_REVIEWER, HELDOUT_TASK_AUTHOR, EVALUATION_SERVICE, INDEPENDENT_VERIFIER, OWNER_APPROVER, SECURITY_APPROVER)
 HMAC, SSH_ED25519 = "HMAC-SHA256", "SSH-ED25519"
 ALGORITHMS = (HMAC, SSH_ED25519)
 SSH_NAMESPACE = "asmh-review"                       # SSHSIG namespace: a signature for anything else never verifies
@@ -174,8 +175,8 @@ def _check_identity(identity: str, role: str) -> None:
         raise ValidationError("identity must be a non-empty string of at most 128 characters")
     if identity.lower() in BUILDER_IDENTITIES:
         raise PolicyDenied("a builder identity cannot hold a reviewer or author credential")
-    if role == OWNER_APPROVER and identity.lower() in ("asmh-eval-operator", "asmh-evaluation-service"):
-        raise PolicyDenied("the owner approver is a human, never the evaluation operator or service")
+    if role in (OWNER_APPROVER, SECURITY_APPROVER) and identity.lower() in ("asmh-eval-operator", "asmh-evaluation-service"):
+        raise PolicyDenied(f"the {role.lower().replace('_', ' ')} is a human, never the evaluation operator or service")
     if role not in ROLES:
         raise ValidationError(f"role must be one of {ROLES}")
 
@@ -349,11 +350,13 @@ class ReviewerRegister:
             return {e["identity"] for e in self.entries if e["role"] == role and e["status"] == "ACTIVE"}
         both = (holders(RELEVANCE_REVIEWER) & holders(HELDOUT_TASK_AUTHOR)) | \
             (holders(INDEPENDENT_VERIFIER) & (holders(HELDOUT_TASK_AUTHOR) | holders(EVALUATION_SERVICE))) | \
-            (holders(OWNER_APPROVER) & holders(EVALUATION_SERVICE))
+            (holders(OWNER_APPROVER) & holders(EVALUATION_SERVICE)) | \
+            (holders(SECURITY_APPROVER) & (holders(OWNER_APPROVER) | holders(EVALUATION_SERVICE)))
         if both:
             raise ValidationError(f"the same identity holds conflicting roles {sorted(both)}: the held-out task author "
                                   "and the relevance reviewer, and the independent verifier and the author or the "
-                                  "evaluation service, and the owner approver and the evaluation service, must be separate signers")
+                                  "evaluation service, and the owner approver and the evaluation service, and the "
+                                  "security approver and the owner approver or the evaluation service, must be separate signers")
 
     @classmethod
     def load(cls, path: Path) -> "ReviewerRegister":

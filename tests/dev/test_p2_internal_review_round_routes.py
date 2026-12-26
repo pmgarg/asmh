@@ -41,8 +41,6 @@ NEEDS = {"STAKEHOLDER_MAP": "stakeholder-map", "RESEARCH_SOURCES": "research-cat
 SIGNED_AS = {"owner-question": "owner-operation", "defect-ticket": "owner-operation"}          # the command of the CLI that signs it, where its name differs
 # approvals that have a channel of their own
 OWN_CHANNEL = {("REVIEW", "judged_review"): "source-review", ("REVIEW", "requirement_review"): "requirement-review"}
-# who may be asked by an approval: a role with a key, or one nobody holds a key for (named at once: P2C-05)
-NO_KEY = {"security_approver"}
 # persistent waits, by the file that raises them: does an APPROVE or DENY of the packet answer it, or a statement (Statements.questions)?
 WAITS = {"asmh/req/service.py": 3, "asmh/verify/env_currency.py": 1, "asmh/sched/composition.py": 7, "asmh/sched/convergence.py": 1, "asmh/sched/design_stage.py": 3,
          "asmh/sched/integration/worker.py": 1, "asmh/sched/phase2_adaptation.py": 1, "asmh/sched/phase2_architecture.py": 1,
@@ -80,7 +78,7 @@ def test_every_kind_of_question_has_an_answer_route_or_a_stated_end():
     assert kinds == set(NEEDS)
     assert {k for k, way in NEEDS.items() if way == "ENDS"} == set(AR.SCOPE_CHANGES)
     assert {k for k, way in NEEDS.items() if way == "API"} == set(AR.STATED_BY_API)
-    assert roles - set(AR.SIGNERS) <= NO_KEY, roles
+    assert roles <= set(AR.SIGNERS), roles                                  # every role that may be asked has a key role (P2C-05, CR-0079)
     assert waits == WAITS
     assert set(OWN_CHANNEL) == AR.ELSEWHERE
     source, cli = (ROOT / "tools/owner_round.py").read_text(), (ROOT / "tools/reviewer_cli.py").read_text()
