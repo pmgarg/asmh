@@ -25,8 +25,9 @@ class Port:
             while not self.q: self.c.wait()
             return self.q.pop(0), (A.HOST_CID, 1)
 A.listener = Port
+os.umask(0)        # the VM's folder is its user's alone; this root is another user than theirs, who must still reach the socket
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind("/vm/v.sock"); s.listen(64)
 def door():
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind("/vm/v.sock"); s.listen(64)
     while True:
         c, _ = s.accept(); line = b""
         while not line.endswith(b"\n"): line += c.recv(1)

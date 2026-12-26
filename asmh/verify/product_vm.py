@@ -159,20 +159,28 @@ class _Vm:
 
     def lost(self, why: str) -> ExecutorUnavailable:
         try:
-            tail = (self.dir / "console.log").read_text(errors="replace")[-600:]
+            with open(self.dir / "console.log", "rb") as f:
+                f.seek(max(0, f.seek(0, os.SEEK_END) - 1500))
+                tail = f.read().decode(errors="replace").strip()
         except OSError:
             tail = ""
-        return ExecutorUnavailable(f"product microVM: {why} (process {'running' if self.proc.poll() is None else 'ended'}): {tail}")
+        state = "running" if self.proc.poll() is None else f"ended with {self.proc.returncode}"
+        return ExecutorUnavailable(f"product microVM: {why} (process {state}); its console: {tail or 'nothing'}")
 
     def hold(self, deadline: float) -> None:
-        """Open the one agent connection; the VM ends when it does."""
+        """Open the one agent connection; the VM ends when it does. Waiting ends at ``deadline``, and before it when the VM ended or its
+        socket refuses this user, which no waiting changes."""
+        t0, last = time.monotonic(), "not tried"
         while True:
             if self.proc.poll() is not None or time.monotonic() > deadline:
-                raise self.lost("its agent never answered")
+                raise self.lost(f"its agent never answered in {time.monotonic() - t0:.0f} s; the last attempt: {last}")
             try:
                 self._sock = self.connect(GA.FILE_PORT)
                 break
-            except OSError:
+            except PermissionError as e:
+                raise self.lost(f"its agent never answered: this user may not connect to it: {e}") from None
+            except OSError as e:
+                last = f"{type(e).__name__}: {e}"
                 time.sleep(0.1)
         self._files = self._sock.makefile("rwb")
 

@@ -377,6 +377,7 @@ def main() -> None:
     agent = Agent(sys.argv[1])
     os.umask(0o022)
     ports = [listener(DOCKER_PORT), listener(FILE_PORT)]
+    print(f"asmh: the {agent.mode} agent listens", flush=True)          # the console says how far a VM came that the host cannot reach
     threading.Thread(target=agent.start, daemon=True).start()
     threading.Thread(target=accept_loop, args=(ports[0], agent.serve_docker), daemon=True).start()
     accept_loop(ports[1], agent.serve_files)
