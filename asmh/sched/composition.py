@@ -748,6 +748,7 @@ def _restored_tree_problems(clean: Any, cipher: Any, *, sample: int = 8) -> list
     import sqlite3
     from asmh.core.api import SqliteStateStore
     from asmh.thread.api import ArtifactStore, EvidenceStore
+    from asmh.security.api import KeyUnavailable
     out: list[str] = []
     held: dict[str, set[str]] = {}
     for f in sorted((clean / "trees" / "evidence").glob("*.sqlite")):
@@ -776,13 +777,15 @@ def _restored_tree_problems(clean: Any, cipher: Any, *, sample: int = 8) -> list
         if missing and cipher.readable(pid):
             out.append(f"the restored state of {pid} names {len(missing)} evidence records that the backup does not hold: "
                        f"{', '.join(missing[:3])}")
-    objects = [f for f in (clean / "trees" / "artifacts").glob("prj_*/??/*") if f.suffix != ".class"]
+    objects = [f for f in (clean / "trees" / "artifacts").glob("prj_*/??/*") if f.suffix not in (".class", ".expired")]
     for f in sorted(objects, key=lambda p: p.stat().st_mtime_ns, reverse=True)[:sample]:
         root = f.parent.parent
         if cipher.readable(root.name):
             try:
                 ArtifactStore(root, project_id=root.name, cipher=cipher).get("sha256:" + f.name)
             except (PolicyDenied, NotFound, Conflict, ValidationError, OSError) as e:
+                if isinstance(e, KeyUnavailable) and e.key_status == "EXPIRED":
+                    continue                       # SEC-01: deleted since the backup, at the end of its retention period
                 out.append(f"restored artifact {root.name}/{f.name[:12]} does not open: {e}"[:300])
     return out
 
@@ -1290,6 +1293,8 @@ class ControlPlane:
         from types import SimpleNamespace
         from asmh.security.api import (BackupSchedule, Kms, KmsCustody, LifecycleJob, ProjectCipher, ProtectedStore,
                                        SealedLog, classify_write, logged_projects, restored_sample_problems)
+        from asmh.sched.content_expiry import ContentExpiry
+        expiry = ContentExpiry(self)
         if self._data_protection is not None:
             raise Conflict("data protection is already composed on this control plane")
         root = Path(data_root)
@@ -1318,6 +1323,7 @@ class ControlPlane:
         # one content key per project in this KMS; the state store seals every new event payload and projection data
         # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
         cipher = ProjectCipher(kms)
+        cipher.days = lambda project, tag: store._days(project, tag)
         sealed_log = SealedLog(logs_dir, cipher) if logs_dir is not None else None
 
         def lifecycle_log(e: Mapping[str, Any]) -> None:
@@ -1345,20 +1351,37 @@ class ControlPlane:
             return restored_kms[key]
 
         def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
-            return ProjectCipher(kms_of_backup(clean, m))
+            opener = ProjectCipher(kms_of_backup(clean, m))
+            for project, scope in cipher.expired_scopes():     # SEC-01: what this plane's log records as deleted opens no more
+                opener.expire(project, scope)
+            return opener
+
+        def deleted_since(tree: str, file: Any) -> bool:
+            """SEC-01: whether a file of an earlier backup was deleted at the end of its retention period: every value in it names a
+            scope that this plane's log records as deleted. The word of the older backup, never a mark in the live store."""
+            from asmh.verify.api import stored_content
+            if tree == "protected_tests" and file.name.endswith(".protected-tests.sqlite"):
+                values = [v for _handle, v in stored_content(file)]
+            elif tree == "artifacts" and file.suffix not in (".class", ".expired"):
+                values = [file.read_bytes()]
+            else:
+                return False
+            project = file.name.split(".", 1)[0] if tree == "protected_tests" else file.parents[1].name
+            return bool(values) and all(cipher.expired(project, cipher.scope_of(v)) for v in values)
 
         in_custody: set[str] = set()
 
         def keep_keys(projects: Iterable[str]) -> None:
-            """SEC-07: a project's key is at the custodian before its events are shipped (and only once per project)."""
-            if custody is None or set(projects) <= in_custody:
+            """SEC-07: a project's keys are at the custodian before its events are shipped (and each only once)."""
+            keys = set() if custody is None else kms.content_keys(projects)
+            if keys <= in_custody:
                 return
             best = custody.holding(projects)                  # V-SA-03: not the newest name; clocks differ
             if best is not None:
-                in_custody.update(custody.projects(best))
-            if not set(projects) <= in_custody:
+                in_custody.update(custody.content_keys(best))
+            if not keys <= in_custody:
                 custody.export(kms)
-                in_custody.update(projects)
+                in_custody.update(keys)
 
         def newest_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
             return restored_cipher(clean, m if custody is None else {
@@ -1378,10 +1401,10 @@ class ControlPlane:
                 self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
                 backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
                 clock=self.clock.ts, verify_restored=verify_restored, trees={k: v for k, v in trees.items() if v is not None},
-                # cp23 B1: the operations project's content key (which seals the backup record itself) exists before
-                # the custodian copy is taken, so a KMS lost after it is recovered with every key the backup needs
-                kms_custody=(lambda: (kms.project_content_key(operations_project, create=True),
-                                      custody.export(kms))[1]) if custody is not None else None,
+                # cp23 B1: the key that seals the backup record itself exists before the custodian copy is taken, so a KMS
+                # lost after it is recovered with every key the backup needs
+                kms_custody=(lambda: (cipher.ensure_key(operations_project, cipher.state_scope(operations_project, "EVIDENCE_AUDIT")),
+                                      custody.export(kms))[1]) if custody is not None else None, deleted=deleted_since,
                 restored_cipher=restored_cipher, keep_keys=keep_keys, newest_cipher=newest_cipher,
                 notes={"kms": "not in data backups: the KMS's keys are backed up only at the separate custodian "
                               "target under the custodian's key (KmsCustody) and in its own snapshots (Kms.backup), "
@@ -1451,14 +1474,15 @@ class ControlPlane:
                                                 custody=custody, boundary=boundary, cipher=cipher, log=sealed_log,
                                                 roots=roots, other_stores=dict(other_stores or {}),
                                                 artifact_store=artifact_store, evidence_store=evidence_store,
-                                                owner_authorizer=owner_authorizer,
-                                                encryption_status=encryption_status)
+                                                owner_authorizer=owner_authorizer, expiry=expiry,
+                                                hold_lock=threading.RLock(), encryption_status=encryption_status)
+        expiry.pin()                                       # SEC-01: before anything of the projects is read
         for status in self._key_status_records():          # a revocation or shred the log recorded stays pinned
             if status["status"] in ("REVOKED", "SHREDDED", "SHRED_PENDING"):
                 cipher.block(status["subject_project"], "REVOKED" if status["status"] == "REVOKED" else "SHREDDED")
-        for project, kids in self._sealed_kids().items():  # Fpolicy-05: the key ids the sealed content names
+        for (project, scope), kids in self._sealed_kids().items():  # Fpolicy-05: the key ids the sealed content names
             if kids:
-                cipher.note_kid(project, kids[-1])
+                cipher.note_kid(project, kids[-1], scope)
         return self._data_protection
 
     # ---------------------------------------------- cp23 B1: project key revocation and crypto-shredding
@@ -1592,24 +1616,34 @@ class ControlPlane:
         if operation == "release" and not held:
             raise NotFound(f"project {project_id} has no legal hold on {scope}")
         if operation == "place" and scope != "project" and scope not in {f"class:{c}" for c in DATA_CLASSES} \
-                and dp.store.get(scope).project_id != project_id:       # NotFound for no record at all
+                and not self._holdable(project_id, scope):
             raise NotFound(f"no record {scope} in this project")
         rid = new_id("art")
-        self.engine.put_record(
-            "legal_hold", rid,
-            {"project_id": dp.project, "subject_project": project_id, "operation": operation, "scope": scope,
-             "reason": reason, "at": self.clock.ts(),
-             "by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
-                    "decision_ref": str(grant.get("decision_ref"))},
-             "authorization": grant["authorization"], "nonce": grant["nonce"], "envelope": thaw(dict(authorization))},
-            project_id=dp.project, actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=rid)
+        with dp.hold_lock:                          # SEC-01: never between the last look at the holds and a key's destruction
+            self.engine.put_record(
+                "legal_hold", rid,
+                {"project_id": dp.project, "subject_project": project_id, "operation": operation, "scope": scope,
+                 "reason": reason, "at": self.clock.ts(),
+                 "by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
+                        "decision_ref": str(grant.get("decision_ref"))},
+                 "authorization": grant["authorization"], "nonce": grant["nonce"], "envelope": thaw(dict(authorization))},
+                project_id=dp.project, actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=rid)
         if operation == "release":
             dp.store.drop_hold_row(project_id, scope)              # a hold kept from before the log recorded them
         return rid
 
+    def _holdable(self, project_id: str, item: str) -> bool:
+        """Whether the project has a record of that id: in the protected store, or in what its other stores hold (SEC-01)."""
+        dp = self._require_dp()
+        try:
+            return dp.store.get(item).project_id == project_id
+        except NotFound:
+            return bool(dp.expiry.scopes_of(project_id, item))
+
     def place_legal_hold(self, project_id: str, scope: str, *, reason: str, authorization: Any) -> str:
-        """Hold the project's data (NFR-PR-03) on the owner's signed authorization: `scope` is a record id,
-        `class:<DATA_CLASS>` or `project`. Held data outlive their retention period and refuse the project's
+        """Hold the project's data (NFR-PR-03) on the owner's signed authorization: `scope` is `project`, `class:<DATA_CLASS>` or
+        the id of a record: of the protected store, an event, an entity, an evidence record, a protected test, or an artifact's
+        digest. A hold on one of the latter keeps everything under the same key (its class and its day or project state). Held data outlive their retention period and refuse the project's
         crypto-shred until the owner releases the same scope. Returns the id of its record in the log."""
         return self._legal_hold("place", project_id, scope, reason, authorization)
 
@@ -1818,39 +1852,42 @@ class ControlPlane:
         completed (a refused intent is escalated to the owner, never a job error), and the retention / deletion run
         (NFR-PR-03) ALWAYS runs for every project, whatever happened to the shreds. An unexpected shred failure (KMS
         or signer down) is re-raised AFTER the retention run, so the job is recorded FAILED and retried. SEC-01: so is
-        a record past its period in a store that cannot delete it (RetentionIncomplete): never a silent success."""
+        a record past its period in a store that cannot delete it (RetentionIncomplete): never a silent success. The content of
+        the plane's stores is deleted scope by scope (asmh.sched.content_expiry)."""
         dp = self._require_dp()
-        shreds: list[dict[str, Any]] = []
-        failure: BaseException | None = None
-        try:
-            shreds = self.complete_project_shreds(escalate=True)
-        except Exception as e:  # noqa: BLE001 - retention must not depend on it; re-raised below
-            failure = e
-        retention = dp.lifecycle.run()
-        if failure is not None:
-            raise failure
+        out: dict[str, Any] = {}
+        failures: list[Exception] = []
+        for name, step in (("shreds", lambda: self.complete_project_shreds(escalate=True)), ("content", dp.expiry.run),
+                           ("retention", dp.lifecycle.run)):
+            try:
+                out[name] = step()
+            except Exception as e:  # noqa: BLE001 - no step depends on another one; re-raised below
+                failures.append(e)
+        if failures:
+            for e in failures[1:]:
+                logging.getLogger("asmh.lifecycle").error("data lifecycle, also: %s: %s", type(e).__name__, e)
+            raise failures[0]
         late = self.overdue_records()
         if late:
             from asmh.security.api import RetentionIncomplete
             raise RetentionIncomplete("kept past the retention period, and only the whole project can be deleted: " + "; ".join(
                 f"{r['records']} {r['data_class']} in {r['store']} of {r['project_id']} ({r['days']} days)" for r in late[:10]))
-        return {"shreds": shreds, "retention": retention}
+        return out
 
     def overdue_records(self) -> list[dict[str, Any]]:
         """SEC-01 (NFR-PR-02): what the plane's other stores keep past its retention period (asmh.security.retention_scan)."""
         from asmh.security.api import overdue
         dp = self._require_dp()
         shredded = {r["subject_project"] for r in self._key_status_records() if r["status"] == "SHREDDED"}
-        holds: dict[str, set[str]] = {}
+        known: dict[tuple[str, str, str | None], bool] = {}
 
-        def held(project: str, data_class: str) -> bool:
-            if project not in holds:
-                holds[project] = {h["scope"] for h in dp.store.holds(project)}
-            return bool(holds[project] & {"project", f"class:{data_class}"})
-        return overdue({"state": getattr(self.store, "path", None), "evidence": dp.roots["evidence"],
-                        "artifacts": dp.roots["artifacts"], "protected tests": self.protected_root, "logs": dp.roots["logs"],
-                        "run archive": dp.roots["run archive"]}, operations_project=dp.project,
-                       days=dp.store._days, now=self.clock.ts(), gone=lambda p: p in shredded or not self._of_this_log(p), held=held)
+        def kept(project: str, data_class: str, scope: str | None) -> bool:
+            key = (project, data_class, scope)
+            if key not in known:
+                known[key] = (project in shredded or dp.cipher.expired(project, scope)
+                              or dp.expiry.held(project, scope, data_class) is not None)
+            return known[key]
+        return overdue(dp.expiry.items(), days=dp.store._days, now=self.clock.ts(), last=dp.expiry.last(), kept=kept)
 
     def _recorded_shred_status(self, project_id: str) -> str | None:
         """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log
@@ -1861,12 +1898,12 @@ class ControlPlane:
             return None
         return rows[-1].get("status") if rows else None
 
-    def _sealed_kids(self) -> dict[str, list[str]]:
-        """Checkpoint 23 fix Fpolicy-05: project -> the content key ids its sealed events name, in log order (read
-        from the sealed headers in the state store, never from the KMS)."""
+    def _sealed_kids(self) -> dict[tuple[str, str | None], list[str]]:
+        """Checkpoint 23 fix Fpolicy-05: (project, retention scope or None) -> the content key ids its sealed events name, in log
+        order (read from the sealed headers in the state store, never from the KMS)."""
         import base64
         from asmh.security.api import ProjectCipher
-        out: dict[str, list[str]] = {}
+        out: dict[tuple[str, str | None], list[str]] = {}
         path = getattr(self.store, "path", None)
         if path is None:
             return out
@@ -1880,10 +1917,11 @@ class ControlPlane:
                 sealed = json.loads(payload).get("sealed")
                 if not (isinstance(sealed, dict) and sealed.get("asmh_sealed") == "v1"):
                     continue
-                kid = ProjectCipher.header(base64.b64decode(sealed["blob"]))["kid"]
+                head = ProjectCipher.header(base64.b64decode(sealed["blob"][:1024]))
+                kid = head["kid"]
             except Exception:  # noqa: BLE001 - an unreadable header is the chain's/opener's concern, not a kid
                 continue
-            kids = out.setdefault(sealed.get("project") or project, [])
+            kids = out.setdefault((sealed.get("project") or project, head.get("scope")), [])
             if not kids or kids[-1] != kid:
                 if kid in kids:
                     kids.remove(kid)
@@ -2043,11 +2081,12 @@ class ControlPlane:
                 out.append(f"KMS: project {project} is SHREDDED in the KMS file but no crypto-shred of it is recorded "
                            f"in the log (no owner decision, no deletion proof): a forged or swapped KMS status or a "
                            f"key loss; recover the KMS from its custodian backup")
-        for project, kids in sorted(self._sealed_kids().items()):
-            if project in shredded:
+        out += dp.expiry.problems()
+        for (project, scope), kids in sorted(self._sealed_kids().items(), key=str):
+            if project in shredded or dp.cipher.expired(project, scope):
                 continue
             for kid in kids:
-                if not dp.kms.has_content_key(project, kid):
+                if not dp.kms.has_content_key(project, kid, scope):
                     out.append(f"KMS: content of project {project} is sealed under key {kid} that the KMS cannot "
                                f"produce (key file rolled back, swapped or lost; recover it from the custodian "
                                f"backup; Fpolicy-05)")
@@ -4465,6 +4504,11 @@ class ControlPlane:
                     operator_allowed=operator, sandbox_roots=self.sandbox_roots,
                     seal_key=self.protected_seal_key, cipher=cipher), operator=operator)
             return self._persistent_stores[project_id]
+
+    def forget_protected_store(self, project_id: str) -> None:
+        """Load the project's protected tests from their file again at the next use."""
+        with getattr(self, "_persistent_lock", None) or nullcontext():             # none: this plane serves no protected tests
+            getattr(self, "_persistent_stores", {}).pop(project_id, None)
 
     def checkpoint_live_runs(self, project_id: str) -> list[dict]:
         """FR-CP-04 (LLD C02.4; CP19-07 S1.3.1): RUN checkpoints during RUNNING, through the plane's run-checkpoint

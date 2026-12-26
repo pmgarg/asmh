@@ -1,0 +1,294 @@
+"""SEC-09 (owner decision 10, 27 December 2026): the wrapping keys lie away from the protected data, the owner has a recovery copy, and
+its use was shown before a deployment counts as protected. Synthetic keys and content only.
+
+Probes: ABSENT (no demonstration, no attestation, no key), EMPTY, OLDER COPY (keys changed since), ALTERED (header, digest, signature),
+ALTERNATE PATH (a key or the copy on the data volume, a copy of another deployment)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from asmh.core.api import PolicyDenied, ValidationError, new_id
+from asmh.evals import deployment as D
+from asmh.evals import key_recovery as KR
+from asmh.evals import standing_maintenance as SM
+from tests.dev.key_recovery_fixture import attest, new_key, sign
+from tests.dev.test_at_production_root import ROOT, SVC, Deployment, _project, compose, lifecycle_signer  # noqa: F401
+
+PASS = "synthetic pass phrase 42"
+LATER = datetime(2026, 12, 11, tzinfo=timezone.utc)             # the planes' clock starts on 12 December 2026
+
+
+def _plane(dep, signer, qualified=True):
+    cp = dep.plane()
+    st = compose(cp, dep.config, signer=signer, qualified=qualified, checkout=ROOT, encryption_status=dep.status)
+    return cp, st
+
+
+@pytest.fixture
+def dep(tmp_path, lifecycle_signer):  # noqa: F811
+    """A deployment that worked for a while: content of one project and a backup."""
+    dep = Deployment(tmp_path)
+    cp, _st = _plane(dep, lifecycle_signer)
+    _project(cp, dep.ops)
+    dep.trial = new_id("prj")
+    _project(cp, dep.trial)
+    dep.note = new_id("art")
+    cp.engine.put_record("spec_note", dep.note, {"project_id": dep.trial, "text": "SYNTHETIC-NOTE", "data_class": "SPEC"}, project_id=dep.trial, actor=SVC,
+                         idempotency_key="note")
+    cp.data_protection.backups.backup()
+    cp.data_protection.custody.export(cp.data_protection.kms)
+    cp.store.close()
+    dep.copy = dep.etc / "recovery.json"
+    for f in (KR.DEMONSTRATION_FILE, KR.ATTESTATION_FILE):
+        (dep.etc / f).unlink()
+    return dep
+
+
+def _copy(dep, **kw):
+    return KR.make_copy(dep.config, dep.copy, PASS, checkout=ROOT, encryption_status=dep.status, **kw)
+
+
+def _demo(dep):
+    return KR.demonstrate(dep.config, dep.copy, PASS, checkout=ROOT, now=lambda: LATER)
+
+
+def _attest(dep, kept="safe at home", **kw):
+    ops, target = KR.attestation_target(dep.etc / KR.DEMONSTRATION_FILE, kept)
+    return sign(dep.config, ops, target, **{"at": LATER + timedelta(hours=1), **kw})
+
+
+def _problems(dep, trust_of=None):
+    from tests.dev.test_approvals import owner_trust
+    return KR.problems(dep.config, dep.doc, trust_of=trust_of or owner_trust, now=LATER + timedelta(days=30),
+                       encryption_status=dep.status)
+
+
+def test_a_deployment_is_protected_only_after_a_tried_and_attested_recovery(dep, lifecycle_signer):  # noqa: F811
+    with pytest.raises(PolicyDenied, match="no demonstrated recovery of the keys"):
+        _plane(dep, lifecycle_signer)
+    _cp, st = _plane(dep, lifecycle_signer, qualified=False)                    # a trial without spend runs, and says it
+    assert st.composed and not st.as_report()["holds"] and "no demonstrated recovery" in " ".join(st.problems)
+    _cp.store.close()
+    _copy(dep)
+    raw = dep.copy.read_bytes()
+    assert oct(dep.copy.stat().st_mode & 0o777) == "0o600"
+    for key in (dep.key.read_bytes(), dep.wrapping_key.read_bytes()):
+        assert key not in raw and key.hex().encode() not in raw
+    demo = _demo(dep)
+    assert demo["events"] >= 3 and list((dep.enc / "drills").glob("key-recovery-*")) == []            # nothing restored is left
+    with pytest.raises(PolicyDenied, match="no attestation of the key recovery"):
+        _plane(dep, lifecycle_signer)
+    _attest(dep)
+    cp, st = _plane(dep, lifecycle_signer)
+    assert st.as_report()["holds"] and _problems(dep) == []
+    cp.store.close()
+
+
+def test_the_demonstration_uses_the_keys_of_the_copy_and_not_the_files(dep, monkeypatch):
+    _copy(dep)
+    used = []
+    real = SM.restore
+
+    def restore(*a, keys=None, **kw):
+        used.append(keys)
+        return real(*a, keys=keys, **kw)
+    monkeypatch.setattr(SM, "restore", restore)
+    monkeypatch.setattr(SM, "key_bytes", lambda doc: pytest.fail("the deployment's key files were used"))
+    _demo(dep)
+    assert used == [(dep.key.read_bytes(), dep.wrapping_key.read_bytes())]
+
+
+@pytest.mark.parametrize("what", ["other demonstration", "no place", "earlier", "future", "other project", "other key", "other capability",
+                                  "empty", "altered", "register without the key"])
+def test_an_attestation_that_does_not_fit_does_not_count(dep, what):
+    from asmh.security.api import generate_key_pair
+    from tests.dev.test_approvals import owner_trust
+    _copy(dep), _demo(dep)
+    _attest(dep)
+    assert _problems(dep) == []
+    f, trust = dep.etc / KR.ATTESTATION_FILE, owner_trust
+    ops, target = KR.attestation_target(dep.etc / KR.DEMONSTRATION_FILE, "safe")
+    at = {"at": LATER + timedelta(hours=1)}
+    if what == "other demonstration":
+        sign(dep.config, ops, {**target, "demonstration": "sha256:" + "0" * 64}, **at)
+    elif what == "no place":
+        sign(dep.config, ops, {**target, "kept": " "}, **at)
+    elif what == "earlier":
+        sign(dep.config, ops, target, at=LATER - timedelta(hours=2))
+    elif what == "future":
+        sign(dep.config, ops, target, at=LATER + timedelta(days=60))
+    elif what == "other project":
+        sign(dep.config, new_id("prj"), target, **at)
+    elif what == "other key":
+        sign(dep.config, ops, target, key=generate_key_pair(dep.etc / "other", "pw-other"), **at)
+    elif what == "other capability":
+        sign(dep.config, ops, target, capability="LEGAL_HOLD", **at)
+    elif what == "empty":
+        f.write_text("")
+    elif what == "altered":
+        demo = json.loads((dep.etc / KR.DEMONSTRATION_FILE).read_text())
+        (dep.etc / KR.DEMONSTRATION_FILE).write_text(json.dumps({**demo, "events": 10 ** 6}))
+    else:
+        def trust():
+            return owner_trust(roles=("author",))
+    (said,) = _problems(dep, trust)
+    assert "attestation of the key recovery" in said, said
+
+
+def test_a_changed_key_ends_the_recovery_and_an_older_copy_is_refused(dep):
+    _copy(dep), _demo(dep), _attest(dep)
+    dep.wrapping_key.unlink()
+    new_key(dep.wrapping_key)
+    (said,) = _problems(dep)
+    assert "other keys than the ones in use" in said
+    with pytest.raises(PolicyDenied, match="an older copy"):
+        _demo(dep)
+
+
+def test_a_copy_that_opens_the_keys_but_not_the_backup_is_no_demonstration(dep):
+    """The two key files were replaced together, and the copy was made of the new ones."""
+    for k in (dep.wrapping_key, dep.key):
+        k.unlink()
+        new_key(k)
+    _copy(dep)
+    with pytest.raises(PolicyDenied):
+        _demo(dep)
+    assert not (dep.etc / KR.DEMONSTRATION_FILE).exists() and list((dep.enc / "drills").glob("key-recovery-*")) == []
+
+
+def test_no_demonstration_without_a_backup(tmp_path):
+    dep = Deployment(tmp_path)
+    dep.copy = dep.etc / "recovery.json"
+    _copy(dep)
+    with pytest.raises(PolicyDenied, match="no backup to restore yet"):
+        _demo(dep)
+
+
+def test_the_copy_opens_with_its_passphrase_only_and_not_when_altered(dep):
+    _copy(dep)
+    raw = dep.copy.read_bytes()
+    doc = json.loads(raw)
+    from asmh.security.api import open_recovery_copy, seal_recovery_copy
+    assert set(open_recovery_copy(raw, PASS)) == set(KR.KEY_FILES)
+    for bad, why in ((raw, "wrong"), (json.dumps({**doc, "made_at": "2030-01-01T00:00:00Z"}).encode(), "altered")):
+        with pytest.raises(PolicyDenied, match=why):
+            open_recovery_copy(bad, PASS if why == "altered" else PASS + "x")
+    for bad in (b"", b"[]", json.dumps({**doc, "scrypt": {"n": 2, "r": 8, "p": 1}}).encode(), json.dumps({**doc, "x": 1}).encode()):
+        with pytest.raises(ValidationError, match="not a asmh-key-recovery-copy"):
+            open_recovery_copy(bad, PASS)
+    for weak in ("", "short", "a" * 40):
+        with pytest.raises(ValidationError, match="passphrase"):
+            seal_recovery_copy({"k": os.urandom(32)}, weak, made_at="now")
+    with pytest.raises(ValidationError, match="exists: nothing was written"):
+        _copy(dep)
+    assert dep.copy.read_bytes() == raw
+
+
+@pytest.mark.parametrize("name", KR.KEY_FILES)
+def test_a_key_on_the_data_volume_or_on_no_encrypted_volume_is_no_custody(tmp_path, lifecycle_signer, name):  # noqa: F811
+    dep = Deployment(tmp_path)
+    for where, why in ((dep.enc / "keys", "is on the volume of artifacts_root, backups_root, data_root"), (dep.etc, "not verified")):
+        where.mkdir(exist_ok=True)
+        moved = where / "moved.key"
+        shutil.copy2(dep.doc[name], moved)
+        doc = {**dep.doc, name: str(moved)}
+        cfg = dep.write(doc)
+        attest(cfg, doc)
+        with pytest.raises(PolicyDenied, match=why):
+            _plane(dep, lifecycle_signer)
+        report = SM.maintain(dep.enc / "state", cfg, signer=None, owner_trust_of=None, checkout=ROOT, encryption_status=dep.status)
+        assert why in report[SM.DEPLOYMENT]["refused"]                         # the standing job neither
+
+
+@pytest.mark.parametrize("where", ["enc", "custody"])
+def test_the_copy_is_not_written_beside_what_it_is_for(dep, where):
+    dep.copy = getattr(dep, where) / "recovery.json"
+    with pytest.raises(PolicyDenied, match="would be lost with what it is for"):
+        _copy(dep)
+    assert not dep.copy.exists()
+
+
+def test_after_the_loss_of_the_custody_volume_the_copy_brings_the_content_back_but_no_shredded_project(dep, lifecycle_signer):  # noqa: F811
+    _copy(dep), _demo(dep), _attest(dep)
+    cp, _st = _plane(dep, lifecycle_signer)
+    gone = new_id("prj")
+    _project(cp, gone)
+    cp.data_protection.kms.shred_project(gone, reason="synthetic")
+    cp.store.close()
+    shutil.rmtree(dep.custody)
+    dep.custody.mkdir()
+    assert KR.recover_keys(dep.config, dep.copy, PASS, checkout=ROOT, encryption_status=dep.status) == dict.fromkeys(KR.KEY_FILES, "written")
+    assert KR.recover_keys(dep.config, dep.copy, PASS, checkout=ROOT, encryption_status=dep.status) == dict.fromkeys(KR.KEY_FILES, "kept")
+    cp, _st = _plane(dep, lifecycle_signer, qualified=False)
+    with cp.store.read() as u:
+        assert u.projections.get("record:spec_note", dep.note).data["text"] == "SYNTHETIC-NOTE"
+    assert cp.data_protection.kms.project_status(gone) != "ACTIVE"
+    assert cp.maintenance(dep.ops).run_due()["kms_backup"] == "RAN" and cp.data_protection.custody.backups()     # copies again
+    cp.store.close()
+
+
+def test_recover_keys_replaces_no_key_and_writes_to_no_closed_volume(dep):
+    _copy(dep)
+    before = dep.wrapping_key.read_bytes()
+    dep.key.unlink()
+    new_key(dep.key)
+    with pytest.raises(PolicyDenied, match="is another key"):
+        KR.recover_keys(dep.config, dep.copy, PASS, checkout=ROOT, encryption_status=dep.status)
+    dep.key.unlink()
+    with pytest.raises(PolicyDenied, match="nothing was written"):             # the volume is closed: its mount point is a plain folder
+        KR.recover_keys(dep.config, dep.copy, PASS, checkout=ROOT, encryption_status=lambda p: {"encrypted": False, "reason": "closed"})
+    assert not dep.key.exists() and dep.wrapping_key.read_bytes() == before
+
+
+def test_a_paid_trial_is_refused_before_anything_is_opened(dep, monkeypatch):
+    import functools
+    from asmh.security import api as security
+    from tests.dev import kvm_real_model_trial as T
+    from tests.dev.test_approvals import owner_trust
+    monkeypatch.setenv(D.DATA_PROTECTION_ENV, str(dep.config))
+    monkeypatch.setenv("TMPDIR", str(dep.enc / "tmp"))
+    monkeypatch.setattr(T.tempfile, "gettempdir", lambda: str(dep.enc / "tmp"))
+    monkeypatch.setattr(T, "run_state", lambda _r: dep.enc / "state" / "x")
+    monkeypatch.setattr(T, "owner_trust", owner_trust)
+    monkeypatch.setattr(T, "real_time", lambda: LATER + timedelta(days=1))
+    monkeypatch.setattr(security, "encryption_status", dep.status)
+    monkeypatch.setattr(security, "unencrypted_paths", functools.partial(security.unencrypted_paths, status=dep.status))
+    with pytest.raises(PolicyDenied, match="nothing was opened or spent.*no demonstrated recovery of the keys"):
+        T.require_protected_runner()
+    _copy(dep), _demo(dep), _attest(dep)
+    T.require_protected_runner()
+
+
+@pytest.mark.parametrize("cmd", [["recovery-copy", "--to", "x"], ["recovery-demo", "--copy", "x"], ["recover-keys", "--copy", "x"]])
+def test_the_passphrase_is_never_read_from_a_pipe(tmp_path, cmd):
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "data_protection_job.py"), *cmd, "--config", str(tmp_path / "none")],
+                       input=PASS + "\n" + PASS + "\n", capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert r.returncode == 1 and "typed on a terminal" in r.stderr and os.listdir(tmp_path) == []
+
+
+def test_the_owner_signs_what_the_demonstration_says(dep, tmp_path):
+    """Through the owner's own command and a register key (OWNER_APPROVER), as on the deployment."""
+    from tests.dev.owner_signing import new_credential, owner_register
+    from tools import reviewer_cli
+    _copy(dep), _demo(dep)
+    owner = new_credential(tmp_path / "credential", "synthetic-owner")
+    demo, out = dep.etc / KR.DEMONSTRATION_FILE, dep.etc / KR.ATTESTATION_FILE
+
+    def cli(*extra, project=dep.ops):
+        return reviewer_cli.main(["owner-operation", "--project", project, "--capability", "KEY_RECOVERY", "--operation", "attest", "--ref",
+                                  "test", "--credential-file", str(tmp_path / "credential"), "--out", str(out), *extra],
+                                 confirm=lambda s: s.split("Type exactly: ")[1])
+    for bad in (["--target", "kept=x"], ["--status", str(demo), "--target", "place=x"], ["--status", str(demo), "--target", "kept= "]):
+        assert cli(*bad) != 0 and not out.exists()
+    assert cli("--status", str(demo), "--target", "kept=x", project=new_id("prj")) != 0 and not out.exists()
+    assert cli("--status", str(demo), "--target", "kept=USB stick in a safe") == 0
+    said = KR.problems(dep.config, dep.doc, trust_of=lambda: owner_register(owner), encryption_status=dep.status,
+                       now=datetime.now(timezone.utc) + timedelta(seconds=5))
+    assert said == [], said

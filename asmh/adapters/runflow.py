@@ -768,11 +768,13 @@ def stored_trajectory_event(event: Mapping[str, Any]) -> dict[str, Any]:
     its command text, paths and written content pass B's shared telemetry redaction pipeline (asmh.security
     telemetry: secret shapes, registered secret values, personal data) BEFORE storage. Pre-fix the raw tool
     parameters were stored, so a canary key in a shell command or PII in a written file reached record:run_trajectory.
+    The event says how many values were replaced (`redactions`), so a reader never takes the stored copy for the original.
     The monitor's shortcut patterns (URLs, git commands, paths, skip markers, test names, grader hints) do not depend
     on secret or personal-data text."""
     from asmh.security.api import TELEMETRY_REDACTOR
-    return {**dict(event), "value": TELEMETRY_REDACTOR.text(str(event.get("value", "")))[0],
-            "content": TELEMETRY_REDACTOR.text(str(event.get("content", "")))[0]}
+    value, n = TELEMETRY_REDACTOR.text(str(event.get("value", "")))
+    content, k = TELEMETRY_REDACTOR.text(str(event.get("content", "")))
+    return {**dict(event), "value": value, "content": content, **({"redactions": n + k} if n + k else {})}
 
 
 class TrajectoryRecorder:

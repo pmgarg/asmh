@@ -860,20 +860,31 @@ def _jsonable(value: Any) -> Any:
 
 # ------------------------------------------------------------------------------------------- rebuild, recovery
 
+def _latest_after_states(store: StateStore, events: Any) -> dict[tuple[str, str], tuple[int, Mapping[str, Any]]]:
+    """(entity type, id) -> (seq, after-state) of the last event of each entity whose content is readable. Withheld content (a
+    revoked or shredded project's, cp23 B1; expired, SEC-01) is skipped, and so is an entity whose last version is withheld: an
+    older version of it that is still readable is not its state."""
+    latest: dict[tuple[str, str], tuple[int, Mapping[str, Any]]] = {}
+    for ev in events:
+        if not store.event_readable(ev):
+            subject = ev.envelope["subject"]
+            latest.pop((subject["type"], subject["id"]), None)
+            continue
+        after = ev.payload.get("projection")
+        if after is not None:
+            latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)
+    return latest
+
+
 def rebuild(store: StateStore) -> str:
-    """LLD C02.3: truncate projections and replay every event carrying an after-state, in seq order. Returns the
-    projections digest."""
-    events = list(store.iter_events())
+    """LLD C02.3: truncate projections and replay every event carrying an after-state, in seq order (an entity's last after-state is
+    all of its state). Returns the projections digest."""
+    latest = _latest_after_states(store, store.iter_events())
     with store.transaction() as u:
         u.projections.clear()
-        for ev in events:
-            if not store.content_readable(ev.project_id):
-                continue                            # cp23 B1: a revoked or shredded project's content is withheld
-            after = ev.payload.get("projection")
-            if after is None:
-                continue
+        for seq, after in sorted(latest.values(), key=lambda x: x[0]):
             u.projections.put(projection(after["entity_type"], after["entity_id"], after["state"], after["version"],
-                                         thaw(after["data"]), ev.seq))
+                                         thaw(after["data"]), seq))
         return u.projections.digest()
 
 
@@ -902,18 +913,11 @@ class ProjectionDivergence:
 
 
 def projection_divergence(store: StateStore) -> ProjectionDivergence:
-    latest: dict[tuple[str, str], tuple[int, Mapping[str, Any]]] = {}
     with store.read() as u:
         events = u.events.since(0)
         live = {(p.entity_type, p.entity_id): p for p in u.projections.list()}
-    head = 0
-    for ev in events:
-        head = max(head, ev.seq)
-        if not store.content_readable(ev.project_id):
-            continue                                # cp23 B1: withheld content (its projections are not listed)
-        after = ev.payload.get("projection")
-        if after is not None:
-            latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)
+    head = max((ev.seq for ev in events), default=0)
+    latest = _latest_after_states(store, events)
     behind = 0
     ahead: list[str] = []
     for k, (seq, after) in latest.items():
