@@ -11,7 +11,8 @@ A product is native when the trusted product configuration (``product_of``, neve
   ``$ASMH_BUILD_OUT/junit.xml`` (``ctest --output-junit``). The report is the candidate's word, as at level 1 for Python. Anything
   but a complete, all-passed report is no pass: a failed case FAILS, a skipped case, an empty or unreadable report, a report left
   by the build, or a passing report of a failing command is UNVERIFIABLE. A product without a test command is UNVERIFIABLE. A skipped
-  case is the candidate's own, so its names go back to the builder (:func:`own_tests_skipped`, the failure route; P2C-09);
+  case is the candidate's own, so its names go back to the builder (:func:`own_tests_skipped`, the failure route; P2C-09), unless
+  the owner's configuration allows that one skip until a date (``allowed_skips``, CR-0080): then it is a named exclusion, no pass;
 * level 2: the protected test host tests (:mod:`asmh.verify.testhost_tests`) against the installed library;
 * level 3: the same tests against C++ mutants, each rebuilt and installed. A mutant that does not build tells nothing about the
   suite and is not counted; when none could be evaluated the level is UNVERIFIABLE.
@@ -25,6 +26,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -39,6 +41,7 @@ from asmh.verify.testhost_runtime import TestHostSandbox
 
 NATIVE_IMAGE = os.environ.get("ASMH_CXX_VERIFIER_IMAGE", "asmh-cxx-verifier:dev")   # asmh/verify/images/cxx-verifier/build.sh
 REPORT = "junit.xml"
+SKIP_DAYS = 90                          # CR-0080: how long the owner's allowance of a skip can last
 SKIPPED = "OWN_TEST_SKIPPED"            # the failure class the route diagnoses (asmh.verify.recovery)
 _ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -58,7 +61,25 @@ def native_plan(product: Mapping, phase: int) -> dict | None:
             or (arch and not test):
         raise ValidationError("native test_archives is a list of distinct source archive admissions, used by a test_command")
     return {"build_command": list(product["build_command"]), "artifact": n["artifact"], "install_script": n["install_script"],
-            "test_command": list(test) if test else None, **({"test_archives": list(arch)} if arch else {})}
+            "test_command": list(test) if test else None, **({"test_archives": list(arch)} if arch else {}),
+            **({"allowed_skips": skips} if (skips := _allowed_skips(n.get("allowed_skips"), test)) else {})}
+
+
+def _allowed_skips(entries: Any, test: Any) -> list[dict]:
+    """CR-0080: the tests of the repository's own suite that the owner lets skip themselves, each until a date."""
+    if entries is None:
+        return []
+    keys, ok = {"test", "reason", "approved", "expires"}, isinstance(entries, (list, tuple)) and bool(test)
+    try:
+        for e in entries if ok else ():
+            ok = ok and isinstance(e, Mapping) and set(e) == keys and all(isinstance(e[k], str) and e[k].strip() for k in keys) \
+                and timedelta(0) <= date.fromisoformat(e["expires"]) - date.fromisoformat(e["approved"]) <= timedelta(days=SKIP_DAYS)
+    except ValueError:
+        ok = False
+    if not ok or len({e["test"] for e in entries}) != len(entries):
+        raise ValidationError(f"native allowed_skips lists distinct tests of the test_command as {{test, reason, approved, expires}}: the test's full "
+                              f"name, and two dates at most {SKIP_DAYS} days apart")
+    return [dict(e) for e in entries]
 
 
 def skipped_reason(skipped: list, cases: int) -> str:
@@ -199,9 +220,23 @@ class NativeSession:
             return "UNVERIFIABLE", "RESULT_MISMATCH", f"the test command ended with {r.returncode} but reports no failure: {tail}", facts
         if not cases:
             return "UNVERIFIABLE", "NOT_RUN", f"{REPORT} holds no test: nothing ran", facts
+        allowed = {e["test"]: e for e in self.native.get("allowed_skips") or ()}
+        if allowed:                                          # CR-0080
+            names, today = [f"{c[0]}::{c[1]}" for c in cases], datetime.now(timezone.utc).date()      # the owner's dates are the calendar's
+            skips = {n for n, c in zip(names, cases) if c[2] == "SKIPPED"}
+            out = [e for t, e in sorted(allowed.items()) if t in skips and date.fromisoformat(e["expires"]) >= today]
+            facts["skipped"] = sorted(skips - {e["test"] for e in out})
+        else:
+            names, out = [], []
+        if out:
+            facts["excluded"] = out                          # named in the signed evidence, never counted as passed
         if facts["skipped"]:
             return "UNVERIFIABLE", "NOT_RUN", skipped_reason(facts["skipped"], len(cases)), facts
-        return "PASS", None, f"{len(cases)} passed", facts
+        if gone := sorted(t for t in allowed if t not in names):
+            return "UNVERIFIABLE", "NOT_RUN", f"allowed_skips names tests the suite does not have: {gone[:10]}"[:500], facts
+        if not by["PASS"]:
+            return "UNVERIFIABLE", "NOT_RUN", "no test ran: every test is an allowed skip", facts
+        return "PASS", None, f"{len(by['PASS'])} passed" + (f", {len(out)} not run as the owner allowed" if out else ""), facts
 
     def _test_archives(self) -> str | None:
         """The folder of the session that holds the admitted source archives (None: the product names none)."""
