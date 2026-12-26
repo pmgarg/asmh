@@ -59,6 +59,7 @@ DESIGN = "design_compilation"
 COVERAGE = "design_coverage_report"
 CATALOGUE = "design_catalogue"
 EXTRACTION = DS.SOURCE_EXTRACTION
+GAP_ATTEMPT = "verifier_gap_attempt"       # CR-0081: a criterion no route observes, given back to its author once
 CONFIRMATION = "source_extraction_confirmation"
 IMPLEMENTATION = "design_implementation_state"
 BASIS = "architecture_basis"
@@ -459,6 +460,17 @@ def avoidable_gaps(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: An
     return out
 
 
+def unobservable(comp: Mapping[str, Any], texts: Mapping[str, Any], timing: Any = None) -> dict[str, list[str]]:
+    """{criterion: why} of the obligations no verifier route can observe (:func:`asmh.sched.design_stage.capability_gaps`)."""
+    from asmh.verify.api import design_defect, design_routes
+    routes, out = design_routes(comp, criteria_texts=texts, phase=2, timing=timing), {}
+    for o in comp.get("test_obligations") or ():
+        route, why = routes[o["id"]]
+        for c in o["criteria"] if route is None and why and not design_defect(why) else ():
+            out.setdefault(c, []).append(str(why))
+    return out
+
+
 def unstated_behaviour(comp: Mapping[str, Any]) -> list[str]:
     """Every criterion a STATE_MACHINE interface realises, or a data flow of the design carries, for which no obligation states a
     path or a flow the verifier can check: its trace link could never be VALIDATED (FR-DT-07), so its author is told before
@@ -656,11 +668,13 @@ class DesignCompiler:
                 # a design no verifier route can observe is the owner's question whatever its obligations state (CR-0022)
                 if submission:
                     errs += avoidable_gaps(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
+                    blind = {} if errs else unobservable(res.compilation, DS.approved_criterion_texts(view, pid), self.timing_of(pid))
                 if submission and not DS.capability_gaps(res.compilation, criteria_texts=DS.approved_criterion_texts(view, pid),
                                                          phase=2, timing=self.timing_of(pid)):
                     errs += unstated_behaviour(res.compilation)
                 if submission and adaptation is not None:
                     errs += adaptation_problems(adaptation["old"], res.compilation, adaptation["decisions"])
+            versions = {p.entity_id: int(p.data.get("version", p.version)) for p in view.projections("requirement") if p.data.get("project_id") == pid}
             risk, project = self._risk(view, pid), view.projection("project", pid)
             settled = project is not None and project.state in AD.SETTLED
             if settled:
@@ -669,6 +683,8 @@ class DesignCompiler:
                 settled = (force is None or cur is None or (force["id"], force["version"]) == (cur.entity_id, cur.version)) and not (
                     submission and self.architecture is not None
                     and self.architecture.asked_for(view, pid, proposal["produced_by"].get("task_id")))
+        if submission and not errs and (told := self._first_gap(pid, blind, versions, submission_digest)):
+            errs = told
         if errs:
             raise ValidationError("; ".join(errs))
         cat_ref = self._put_catalogue(pid, cat)
@@ -688,6 +704,25 @@ class DesignCompiler:
                                       actor=CONTROLLER, idempotency_key=idempotency_key,
                                       expected_version=cur.version if cur is not None else 0,
                                       **({"then": then} if settled else {}))
+
+    def _first_gap(self, pid: str, blind: Mapping[str, Sequence[str]], versions: Mapping[str, int], submission_digest: str) -> list[str]:
+        """CR-0081: a criterion no verifier route can observe goes back to the author once per version of its requirement, recorded before
+        the author is told; the next design that still has it is taken and the owner is asked (CR-0022 condition 12). The criterion itself
+        is approved text: no design can change it or leave it out (P07's coverage)."""
+        out = []
+        for c, why in sorted(blind.items()):
+            v = versions.get(c.split(".")[0])
+            rid = _stable(GAP_ATTEMPT, pid, c, str(v))
+            with self.engine.store.read() as u:
+                known = u.projections.get(f"record:{GAP_ATTEMPT}", rid)
+            if known is None:
+                self._put(GAP_ATTEMPT, rid, {"criterion": c, "requirement_version": v, "why": [w[:500] for w in why[:5]],
+                                             "submission_digest": submission_digest}, pid, CONTROLLER)
+                out.append(f"{c}: no verifier route can observe it: {why[0][:400]}. Try once to show the SAME criterion, with every word and value of "
+                           "it, through an interface a route reaches (an HTTP operation, a command, a protocol message, a library call). Never leave "
+                           "the criterion out or show less than it says. If the product has no such interface, submit this design again as it is: the "
+                           "owner is then asked")
+        return out
 
     def _put_catalogue(self, pid: str, cat: Mapping[str, Any]) -> dict[str, Any]:
         dig = record_digest(dict(cat))
