@@ -43,6 +43,7 @@ from asmh.schemas.registry import k5
 
 RESEARCH_PLAN = "research_plan"
 CONTROL = "research_control"
+DEPTH = "research_depth"                  # the controller's selected depth of a task (asmh.sched.phase2_research writes it)
 CLAIM_LEDGER = "claim_ledger"
 CLAIM_CHECK = "claim_check"
 SPIKE = "spike_report"
@@ -743,14 +744,20 @@ class ResearchController:
 
     def _observed(self, project_id: str, task_id: str, c: Mapping) -> tuple[bool, bool]:
         """(budget_exhausted, source_unavailable) from committed records: the controller's flags; the task's own
-        BUDGET_EXHAUSTED suspension or failure (C02.5); a broker log with unavailable fetches and not one FETCHED."""
+        BUDGET_EXHAUSTED suspension or failure (C02.5); a source a DECISIVE claim needs that cannot be read (C09.10): the
+        claim's own status, or level 1 research whose every fetch failed and which has no claim at all. A page that could
+        not be fetched and that no claim needs decides nothing: the evidence there is does."""
         t = self._task(task_id)
         d = t.data if t is not None else {}
         spent = bool(c["flags"].get("budget_exhausted")) or "BUDGET_EXHAUSTED" in (
             (d.get("suspension_reason") if t is not None and t.state == "SUSPENDED" else None),
             (d.get("last_failure_class") if t is not None and t.state == "FAILED_TERMINAL" else None))
         log = [str(r.data.get("outcome")) for r in self._list(FETCH_RECORD, project_id) if r.data.get("task_id") == task_id]
-        gone = "FETCHED" not in log and any(o.startswith("UNAVAILABLE") for o in log)
+        led, _ = self.ledger(c["ledger_id"])
+        claims = (led or {}).get("claims") or ()
+        gone = any(x.get("materiality") == "DECISIVE" and x.get("status") == "SOURCE_UNAVAILABLE" for x in claims) or (
+            not claims and self.plan(task_id) is None and (self.level(project_id, task_id) or 0) < 2
+            and "FETCHED" not in log and any(o.startswith("UNAVAILABLE") for o in log))
         return spent, bool(c["flags"].get("source_unavailable")) or gone
 
     def outcome(self, project_id: str, task_id: str) -> str:
@@ -777,10 +784,11 @@ class ResearchController:
 
     def resolution_subject(self, project_id: str, task_id: str):
         """The record an approval about this research binds: its plan (level 2 or 3), its ResearchEvidence (level 1),
-        or, when it produced neither, the controller's own research record of the task."""
+        when it produced neither, the controller's own research record of the task, and when it submitted nothing at
+        all, the controller's record of its selected depth."""
         c = self.control(project_id, task_id)
         return self._get(RESEARCH_PLAN, c["plan_id"]) or self._get(EVIDENCE, evidence_id(task_id)) \
-            or self._get(CONTROL, control_id(task_id))
+            or self._get(CONTROL, control_id(task_id)) or self._get(DEPTH, S.derived_id("art", f"{DEPTH}:{task_id}"))
 
     def resolution(self, project_id: str, task_id: str) -> tuple[bool, str]:
         """FR-RS-11 / P05: the research resolves on SUFFICIENT with a PASSing audit, or with the approval its outcome

@@ -56,9 +56,10 @@ def _of_project(view, machine: str, project_id: str):
 
 
 def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason: list | None = None,
-                       dedupe: bool = False) -> str | None:
+                       dedupe: bool = False, like: Mapping[str, Any] | None = None) -> str | None:
     """Create a control-plane task of `kind` for project `pid` in the effect's transaction (C03.planner_queue).
-    With `dedupe`, an existing unstarted control-plane task of the kind is reused (its id is returned)."""
+    With `dedupe`, an existing unstarted control-plane task of the kind is reused (its id is returned).
+    `like`: the data of an ended task of the kind this one repeats (`repeats`: its id): it asks the same question about the same areas."""
     kinds = task_kinds()
     if kind not in kinds["pre_specification"] + kinds["specification_bound"]:
         raise PolicyDenied(f"planning_task.create: unknown task kind {kind!r}")
@@ -82,6 +83,7 @@ def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason
         data["risk_class"] = pdata["risk_class"]            # none: the task is not a K5 task and is refused
     if reason:
         data["reason"] = thaw(reason)
+    data.update({k: thaw(like[k]) for k in ("objective", "component_refs", "interface_refs", "repeats") if (like or {}).get(k)})
     budget = pdata.get("planning_budget") or pdata.get("budget")
     # K5 task.budget is required: a project that grants no budget gives its control-plane task a zero budget (nothing
     # granted), which budget_reserved refuses at every lease (fail closed, as a task without a budget always was)

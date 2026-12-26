@@ -16,7 +16,8 @@ plane has none of this and behaves as before. The plane composes:
      evidence get ONE experiment task, which runs under the `research_experiment` profile with its own experiment budget; a
      spike report it submits is replayed;
   4. the approval an unresolved outcome needs (level 1: RISK_ACCEPTANCE or REVIEW; plans get their REVIEW from the
-     design-stage controller);
+     design-stage controller); a source that cannot be read is an ASK to the owner (C09.10), and once they have supplied it a new
+     task asks the same question;
   5. the experiment budgets of ended runs are booked;
 * the guards: T01 `capability_available` (no RESEARCH task starts before its depth is selected; level 2 or 3 keeps the
   EXPERT_REVIEW_ROUTE until phase 5) and `deps_succeeded` (a dependant of research also needs it RESOLVED);
@@ -44,6 +45,7 @@ from asmh.verify.api import CLAIM_CHECK_ORDER, ClaimCheckJobService
 
 DEPTH = "research_depth"
 DEPTH_REQUEST = "research_depth_request"
+REPEAT = "research_repeat"          # one per research task whose question another task asks again (its `repeats`)
 WITHHELD = "(withheld: it looks like it holds a secret)"
 EXPERIMENT_BUDGET = "experiment_budget"
 SPIKE_REPLAY = "spike_replay"
@@ -143,12 +145,17 @@ class ResearchDependencyGuards(SchedulerGuards):
         super().__init__(design_waits=design_waits, discovery_waits=discovery_waits)
         self.resolved = resolved
 
+    def dependencies(self, ctx: GuardContext) -> list[str]:
+        """A research task asked again (`repeats`) is stood for by the one that asks it now."""
+        d = self._data(ctx)
+        return [R.repeated_by(ctx.view, d.get("project_id", ""), x) for x in d.get("depends_on", [])]
+
     def deps_succeeded(self, ctx: GuardContext):
         ok, why = super().deps_succeeded(ctx)
         if not ok:
             return ok, why
         d = self._data(ctx)
-        for dep in d.get("depends_on", []):
+        for dep in self.dependencies(ctx):
             p = ctx.view.projection("task", dep)
             if p.data.get("kind") == "RESEARCH":
                 ok, why = self.resolved(ctx.view, d.get("project_id", ""), dep)
@@ -320,8 +327,10 @@ class ResearchPlane:
 
     def _research_tasks(self, project_id: str) -> list[Any]:
         with self.cp.store.read() as u:
+            view = ReadView(u)
             return sorted((t for t in u.projections.list("task") if t.data.get("project_id") == project_id
-                           and t.data.get("kind") == "RESEARCH" and t.state not in ("CANCELLED", "INVALIDATED")),
+                           and t.data.get("kind") == "RESEARCH" and t.state not in ("CANCELLED", "INVALIDATED")
+                           and R.repeated_by(view, project_id, t.entity_id) == t.entity_id),
                           key=lambda t: t.entity_id)
 
     # ------------------------------------------------------------------ 1. depth (C09.1)
@@ -424,6 +433,14 @@ class ResearchPlane:
                         f"projects/{project_id}/research-sources" if packet is None else
                         "write the sources you accept to catalog.yaml (packet.json proposes some under catalog.proposed); "
                         + cli("research-catalog --catalog catalog.yaml", "catalog.json")})
+        for t in self._research_tasks(project_id):
+            if t.data.get(R.RESEARCH_OF) or t.state not in TERMINAL_TASK or self.ctl.outcome(project_id, t.entity_id) != "SOURCE_UNAVAILABLE":
+                continue
+            rec = self.ctl.resolution_subject(project_id, t.entity_id)
+            if rec is not None and self._asked("ASK", rec.entity_id, content_digest(rec.data)) == "DENIED":
+                out.append({"kind": "RESEARCH_SOURCE_DENIED", "task_id": t.entity_id, "pages": self.pages_missed(project_id, t.entity_id), "action":
+                            "the source this research needs was not supplied: change the project's scope (requirement change path), nothing "
+                            "resolves this research (C09.10)"})
         for p in sorted(rows, key=lambda p: p.entity_id):
             job = (p.data.get("checker") or {}).get("job_id")
             out.append({"kind": "CLAIM_CHECK", "job_id": job, "check_id": p.entity_id, "packet": packet, "action":
@@ -783,17 +800,34 @@ class ResearchPlane:
         """Level 1 research that did not end SUFFICIENT: ask the person once per content for what its outcome needs. A
         plan's REVIEW is the design-stage controller's; from phase 5 a plan's RISK_ACCEPTANCE is asked here too."""
         out = self.ctl.outcome(project_id, task.entity_id)
-        kind = {"INCONCLUSIVE": "RISK_ACCEPTANCE", "BUDGET_EXHAUSTED": "RISK_ACCEPTANCE", "EXPERT_REVIEW_REQUIRED": "REVIEW"}.get(out)
+        kind = {"INCONCLUSIVE": "RISK_ACCEPTANCE", "BUDGET_EXHAUSTED": "RISK_ACCEPTANCE", "EXPERT_REVIEW_REQUIRED": "REVIEW",
+                "SOURCE_UNAVAILABLE": "ASK"}.get(out)
         rec = self.ctl.resolution_subject(project_id, task.entity_id)
         if kind is None or rec is None or (kind == "REVIEW" and self.ctl.plan(task.entity_id) is not None) \
                 or task.state not in TERMINAL_TASK:
             return []
         dg = content_digest(rec.data)
-        if self._asked(kind, rec.entity_id, dg) is not None:
+        asked = self._asked(kind, rec.entity_id, dg)
+        if kind == "ASK" and asked == "GRANTED":
+            return self._repeat(project_id, task, rec.entity_id)
+        if asked is not None:
             return []
         self._request(project_id, kind, rec.entity_id, dg,
                       sorted(f"research:{r}" for r in self.ctl.control(project_id, task.entity_id)["run_ids"]))
         return [f"{kind} requested {rec.entity_id} ({out})"]
+
+    def _repeat(self, project_id: str, task: Any, asked_on: str) -> list[str]:
+        """The owner says the source can be read now: another task asks the same question, and stands for the old one everywhere."""
+        from asmh.sched.project import open_planning_task
+        old, new = task.entity_id, []
+
+        def then(ctx) -> None:
+            new.append(open_planning_task(ctx, project_id, "RESEARCH", like={**task.data, R.REPEATS: old},
+                                          reason=[{"type": "SOURCE_SUPPLIED", "id": old, "record": asked_on}]))
+        self.cp.engine.put_record(REPEAT, R.derived_id("art", f"{REPEAT}:{old}"), {"task_id": old, "asked_on": asked_on},
+                                  project_id=project_id, actor=CONTROL_PLANE, idempotency_key=f"{REPEAT}:{old}",
+                                  expected_version=0, then=then)
+        return [f"research {old} asked again by {new[0] if new else '?'}: its source is supplied"]
 
     def review_content(self, project_id: str, approval: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
         """(what else the person must see to decide this approval, what a grant does); empty for one that is not about research.
@@ -806,16 +840,33 @@ class ResearchPlane:
                         f"{q.data['requested_level']}, and to no other level; DENY keeps it")
         for t in self._research_tasks(project_id):
             rec = None if t.data.get(R.RESEARCH_OF) else self.ctl.resolution_subject(project_id, t.entity_id)
-            led, _ = self.ctl.ledger(self.ctl.control(project_id, t.entity_id)["ledger_id"]) if rec is not None and rec.entity_id == sid \
-                else (None, None)
-            if led is None:
+            if rec is None or rec.entity_id != sid:
                 continue
+            led, _ = self.ctl.ledger(self.ctl.control(project_id, t.entity_id)["ledger_id"])
+            missed = self.pages_missed(project_id, t.entity_id)
+            if approval.get("kind") == "ASK":
+                return {f"research/{t.entity_id}": {"question": t.data.get("objective"), "pages_not_read": missed}}, (
+                    "APPROVE says the source can be read now (you supplied it, or it is reachable again): the question is researched again; "
+                    "DENY leaves it unanswered, and then the scope has to change")
+            if led is None and not missed:
+                continue
+            led = led or {}
             return {f"research/{t.entity_id}": {"question": t.data.get("objective"), "outcome": self.ctl.outcome(project_id, t.entity_id),
                                                 "claims": _claim_rows(led, led.get("claims") or ()),
-                                                "experiments": self.experiments_of(project_id, t.entity_id)}}, \
+                                                "experiments": self.experiments_of(project_id, t.entity_id),
+                                                **({"pages_not_read": missed} if missed else {})}}, \
                 ("APPROVE lets the work that depends on this research start although it is not settled: disputed claims stay marked as "
                  "disputed; DENY keeps that work blocked")
         return {}, ""
+
+    def pages_missed(self, project_id: str, task_id: str) -> list[dict[str, str]]:
+        """The pages the broker could not fetch for this research, with its reason."""
+        with self.cp.store.read() as u:
+            rows = [p for p in u.projections.list(f"record:{R.FETCH_RECORD}") if p.data.get("project_id") == project_id
+                    and p.data.get("task_id") == task_id]
+        got = {p.data.get("url") for p in rows if p.data.get("outcome") == "FETCHED"}
+        return list({p.data["url"]: {"page": str(p.data["url"]), "why": str(p.data["outcome"])} for p in sorted(rows, key=lambda p: p.last_seq)
+                     if str(p.data.get("outcome")).startswith("UNAVAILABLE") and p.data.get("url") not in got}.values())
 
     def _asked(self, kind: str, subject: str, digest: str) -> str | None:
         """The state of the last REQUESTED, GRANTED or DENIED approval of `kind` for exactly this content, or None."""

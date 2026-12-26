@@ -124,9 +124,12 @@ class SchedulerGuards:
     def _project(self, ctx: GuardContext):
         return ctx.view.projection("project", self._data(ctx).get("project_id", ""))
 
+    def dependencies(self, ctx: GuardContext) -> list[str]:
+        return list(self._data(ctx).get("depends_on", []))
+
     def deps_succeeded(self, ctx: GuardContext):
         bad = []
-        for dep in self._data(ctx).get("depends_on", []):
+        for dep in self.dependencies(ctx):
             p = ctx.view.projection("task", dep)
             if p is None or p.state != "SUCCEEDED":
                 bad.append(f"{dep}={p.state if p else 'missing'}")

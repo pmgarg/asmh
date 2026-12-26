@@ -107,10 +107,26 @@ def proposal_committers(controller: ResearchController, *,
 
 
 # ---------------------------------------------------------------------------------------------- guards
+REPEATS = "repeats"          # task data the controller writes: the ended research task whose question this one asks again
+
+
+def repeated_by(view: Any, project_id: str, task_id: str) -> str:
+    """The task that now stands for this research question: itself, or the last one that repeats it."""
+    by = {t.data[REPEATS]: t.entity_id for t in view.projections("task") if t.data.get("project_id") == project_id
+          and t.data.get("kind") == "RESEARCH" and t.data.get(REPEATS) and t.state not in INACTIVE_TASK_STATES
+          and (t.data.get("created_by") or {}).get("kind") == "service"}
+    seen = {task_id}
+    while (n := by.get(task_id)) is not None and n not in seen:
+        task_id = n
+        seen.add(n)
+    return task_id
+
+
 def research_task_ids(view: Any, project_id: str) -> list[str]:
     return sorted(p.entity_id for p in view.projections("task")
                   if p.data.get("project_id") == project_id and p.data.get("kind") == "RESEARCH"
-                  and p.state not in INACTIVE_TASK_STATES and not p.data.get(RESEARCH_OF))
+                  and p.state not in INACTIVE_TASK_STATES and not p.data.get(RESEARCH_OF)
+                  and repeated_by(view, project_id, p.entity_id) == p.entity_id)
 
 
 def research_resolved(controller: ResearchController, approvals_on_view: Callable[[Any], Any]) -> Callable:
@@ -125,9 +141,10 @@ def research_resolved(controller: ResearchController, approvals_on_view: Callabl
 def research_dependency(controller: ResearchController, approvals_on_view: Callable[[Any], Any]) -> Callable:
     """(view, project_id, research_task_id) -> (ok, reason) for a dependant of a RESEARCH task (FR-RS-11)."""
     def check(view: Any, project_id: str, research_task_id: str):
-        return controller.on_view(view, approvals_on_view(view)).dependency_ok(project_id, research_task_id)
+        return controller.on_view(view, approvals_on_view(view)).dependency_ok(
+            project_id, repeated_by(view, project_id, research_task_id))
     return check
 
 
 __all__ = ["KINDS", "PROPOSAL_RECORD", "proposal_committers", "research_dependency", "research_resolved",
-           "research_task_ids", "run_actor"]
+           "research_task_ids", "run_actor", "REPEATS", "repeated_by"]

@@ -19,7 +19,7 @@ from asmh.research.semantics import (ELIGIBLE_QUALITY, OUTCOMES, QUALITY_PRIMARY
                                      sr12_claims, sr13_report, sr16_spike, subtask_spec_digest)
 from asmh.research.semantics import AUTOMATED_LEVEL2_FROM_PHASE  # noqa: F401
 from asmh.research.depth import DepthDecision, DepthSignals, apply_override, select_depth  # noqa: F401
-from asmh.research.broker import (CatalogEntry, FetchedSource, ResearchBroker, SourceCatalog,  # noqa: F401
+from asmh.research.broker import (FETCH_RECORD, CatalogEntry, FetchedSource, ResearchBroker, SourceCatalog,  # noqa: F401
                                   as_model_input, derive_source, fetch_log, snapshot_text)
 from asmh.research.shared_hosts import shared_domain, shared_provider  # noqa: F401
 from asmh.research.checker import ClaimChecker, Judge, quote_in_snapshot  # noqa: F401
@@ -29,7 +29,7 @@ from asmh.research.depth import NUMERIC_PROFILES, signals_digest  # noqa: F401
 from asmh.research.semantics import derived_id, url_host  # noqa: F401
 from asmh.research.semantics import AUTOMATED_LEVEL1_FROM_PHASE, worst_applicability  # noqa: F401
 from asmh.research.proposals import (KINDS as PROPOSAL_KINDS, proposal_committers,  # noqa: F401
-                                     research_dependency, research_resolved, research_task_ids)
+                                     research_dependency, research_resolved, research_task_ids, REPEATS, repeated_by)
 from asmh.research.experiment import (ExperimentPlan, check_experiment_plan, needs_experiment_profile,  # noqa: F401
                                       experiment_dependency_scope_ok, iso_problems, required_profile)
 
