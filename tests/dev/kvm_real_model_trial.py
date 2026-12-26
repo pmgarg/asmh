@@ -870,7 +870,8 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     DEVELOPMENT stand-ins of a $0 drill). Data protection that is not composed or does not hold refuses the generation
     before anything is spent (phase 1 review of 5438de11, P1) when the agent side reaches the provider (`paid`) or the
     driver asks for it (`data_protection_required`: the protected free run); a paid generation's tiny first call
-    (`protocol_probe`) comes only after that check passed.
+    (`protocol_probe`) comes only after that check, the plane's durable recovery against its signed anchor, the policy activation
+    and the reservation check passed (`pre_call_checks`, independent review CP33-IR02).
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
@@ -931,7 +932,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                                         "recovery": res.recovery, "charged_usd_before": res.charged_usd,
                                         "store_charged_usd": res.store_charged_usd,
                                         "unaccounted_usd": res.unaccounted_usd, "reconciled": list(res.reconciled)},
-                          source_review_dir=meta["carried"]["source_review_dir"])
+                          source_review_dir=(meta.get("carried") or {}).get("source_review_dir"))
         work = state                                     # short: every AF_UNIX socket path stays <= 107 bytes
         (state / "evidence").mkdir(mode=0o700, exist_ok=True)
         if store is None:
@@ -952,17 +953,21 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         agent_side = plane(allowance, trial_budget, gateways)
 
         def protect(new_plane):
-            """The composed plane's data protection, and only then the generation's first provider call."""
-            st = _data_protection(report, new_plane, producer,
-                                  required=paid(agent_side) or data_protection_required)
+            """The composed plane's data protection, before its first write; a paid generation is refused without it."""
+            return _data_protection(report, new_plane, producer, required=paid(agent_side) or data_protection_required)
+
+        def before_first_call(new_plane):
+            """Independent review CP33-IR02: the generation's first provider call comes only after everything that can refuse it."""
+            report["pre_call_checks"] = pre_call_checks(new_plane, report, agent_side,
+                                                        required=paid(agent_side) or data_protection_required,
+                                                        policy_digest=(report.get("policy_activation") or {}).get("digest"))
             if paid(agent_side):
                 report["protocol_probe"] = protocol_probe(agent_side["real_model"], gateways)
                 print(f"PROTOCOL PROBE: {report['protocol_probe']}", flush=True)
-            return st
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
                                      policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
-                                     data_protection=protect,
+                                     data_protection=protect, before_first_call=before_first_call,
                                      log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
                                      **agent_side)
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
@@ -1002,6 +1007,41 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                         pass
             report_path.parent.mkdir(parents=True, exist_ok=True)
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+
+
+def pre_call_checks(p, report: dict, agent_side: dict, *, required: bool, policy_digest: str | None = None) -> dict:
+    """What must hold on the composed plane before a generation's first provider call (independent review CP33-IR02), in this
+    order: data protection holds; the durable recovery ran in this process and accepted the store against its signed log anchor
+    and separate witness (FR-CP-05; a resume's owner-checkpointed witness, CR-0070, was verified before the store was opened);
+    the policy in force is the activated, signed bundle (FR-POL-03/04; the owner's digest when the driver names one); the
+    ledger's reservation admits this generation's allowance under the TRIAL purpose. Returns what held, for the report.
+    ``required`` (a paid generation, or the protected free run): any problem refuses the generation, with no provider call."""
+    from asmh.core.api import PolicyDenied
+    problems: list[str] = []
+    dp = report.get("data_protection") or {}
+    if not dp.get("holds"):
+        problems.append("data protection does not hold")
+    problems += p.cp.recovery_problems()
+    active = p.policy_registry.active() if p.policy_registry is not None else None
+    digest = active[0].digest if active else None
+    if active is None:
+        problems.append("no signed policy bundle is active on this plane")
+    elif policy_digest is not None and digest != policy_digest:
+        problems.append(f"the active policy {digest} is not the owner-signed one ({policy_digest})")
+    out = {"recovery": "RECOVERED" if p.cp.recovery_problems() == [] else "REFUSED", "policy": digest}
+    if paid(agent_side):
+        from asmh.security.reservation_rules import evaluate
+        rm = agent_side["real_model"]
+        v = evaluate(json.loads(Path(rm["ledger_path"]).read_text()), rm["ledger_run"], report["budget_usd"],
+                     rm["reservation_purpose"])
+        out["reservation"] = {"run": rm["ledger_run"], "usd": report["budget_usd"], "admitted": bool(v.ok)}
+        if not v.ok:
+            problems.append(f"the reservation does not admit this generation: {v.reason}")
+    out["problems"] = problems
+    if required and problems:
+        raise PolicyDenied("a paid generation needs its recovery, policy and reservation in order; no provider call was made: "
+                           + "; ".join(problems), issues=problems)
+    return out
 
 
 def _data_protection(report: dict, plane, producer, *, required: bool = False):
