@@ -201,6 +201,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                            runs_on=runs_on)
     system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
     plane.product = pv
+    if isinstance(getattr(cp, "products", None), dict):
+        cp.products[project_id] = pv                                     # VER-04: the owner's decisions about its defect tickets
     # the product-validation suite is in force only in its own environment (B's suite_environments): P12 and the merge
     # checks read the CLI records with it
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,

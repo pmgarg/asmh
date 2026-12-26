@@ -868,6 +868,7 @@ class ControlPlane:
     # project -> the producer that signs a K3 revocation record as the verification controller (the project's
     # verification plane registers its own)
     owner_operations: Any = None
+    products: dict[str, Any] = field(default_factory=dict)       # project -> its verification plane's ProductValidation
     evidence_producers: dict[str, Any] = field(default_factory=dict)
     # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
     # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)

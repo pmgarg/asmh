@@ -160,7 +160,30 @@ def test_a_second_delivery_after_registration_changes_nothing(w):
     w.ch.step(w.pv, w.prj)
     a = w.signed()
     w.deliver(a)
-    assert w.deliver(a) == [] and len(w.p.listing("record:runtime_manifest")) == 1
+    assert "refused" in w.deliver(a)[0] and "registered already" in w.refusal()
+    assert len(w.p.listing("record:runtime_manifest")) == 1 and w.pv.manifest_ready(w.prj) == (True, "")
+
+
+def test_a_qa_corrects_their_registered_manifest_with_a_listed_replacement(w, monkeypatch):
+    """VER-04: no signed manifest could replace an obligation (the registration knew no deciding person), and a decision beside a
+    registered manifest was never read. An earlier signature never comes back over the newer one."""
+    times = iter(["2026-12-26T10:00:00Z", "2026-12-26T09:00:00Z", "2026-12-26T11:00:00Z", "2026-12-26T12:00:00Z"])
+    monkeypatch.setattr(Q, "_now", lambda: next(times))
+    w.ch.step(w.pv, w.prj)
+    packet = w.packet()
+    w.deliver(w.signed(packet))                                                      # checks 1 and 2 show the criterion
+    corrected = lambda *r: Q.answer(packet, w.loaded, ask=typed("", "2"), **signer(), replacements=r)  # noqa: E731
+    r = [{"obligation": f"a-1.{f}", "by": ["a-2.code"], "reason": "check 1 does not show it"} for f in ("code", "body.result")]
+    earlier, unlisted, right = corrected(*r), corrected(), corrected(*r)
+    w.deliver(earlier)
+    assert "newer manifest" in w.refusal()
+    w.deliver(unlisted)
+    assert "without a listed replacement" in w.refusal()
+    assert "registered, signed by quinn" in w.deliver(right)[0]
+    m = max((x.data["record"] for x in w.p.listing("record:runtime_manifest")), key=lambda x: x["manifest_version"])["manifest"]
+    assert m["replacement_decision"] == {"by": {"kind": "human", "id": "quinn"}, "replaced": ("a-1.body.result", "a-1.code"),
+                                         "reason": "check 1 does not show it; check 1 does not show it"}
+    assert w.pv.manifest_ready(w.prj) == (True, "") and w.ch.needs(w.pv, w.prj) == []
 
 
 def edit(a, f):

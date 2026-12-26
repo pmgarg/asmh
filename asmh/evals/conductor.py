@@ -754,6 +754,9 @@ class Conductor:
         ds = getattr(self.cp, "design_stage", None)
         if callable(getattr(ds, "human_needs", None)):
             out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        pv = (getattr(self.cp, "products", None) or {}).get(self.project_id)
+        if callable(getattr(pv, "human_needs", None)):
+            out["defect ticket to close"] = pv.human_needs                  # VER-04
         stops = getattr(self.cp, "lapsed_questions", None)
         if callable(getattr(stops, "refused_stops", None)):
             out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation

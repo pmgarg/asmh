@@ -178,6 +178,7 @@ NOT_DECISIONS = {
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
     "verify.test_jobs:ProtectedTestJobs._unexercised": "returns the criteria that still lack a usable test (what to order); the "
                                                        "readiness decision is verify.test_jobs:suite_status over the store",
+    "verify.product_validation:ProductValidationService._not_recurred": "selects committed PASS sessions; close_ticket still needs a person's decision",
     "verify.oracles:_expected_output": "per-type evaluator reached only through verify.oracles:evaluate (registered)",
     "verify.oracles:_numerical": "as above",
     "verify.oracles:_property": "as above",

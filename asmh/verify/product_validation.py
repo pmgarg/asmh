@@ -382,14 +382,30 @@ class ProductValidationService:
         s = self.current(subject, stage, req, environment)
         return bool(s and s.verdict == "PASS" and not self.open_mandatory_defects(subject))
 
+    def open_defect_obligations(self) -> set[str]:
+        """The journeys and checks an OPEN mandatory defect ticket is about."""
+        return {t.record["where"] for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
+                and t.record.get("class") in ("JOURNEY_FAILED", "CHECK_FAILED") and isinstance(t.record.get("where"), str)}
+
+    def _not_recurred(self, t: Ticket) -> list[Session]:
+        """The later PASS sessions of the ticket's stage and subject in which the defect did not recur."""
+        r = t.record
+        born = max(s.order for s in self.sessions if s.id in {r["session"], *(o.get("session") for o in r.get("occurrences") or ())})
+        return [s for s in self.sessions if s.record["stage"] == r["stage"] and s.record["binding"]["artifact"] == r["subject"]
+                and s.verdict == "PASS" and s.order > born and (s.record.get("regressions") or {}).get(r["regression_test"]) == "NOT_RECURRED"]
+
+    def closable_tickets(self) -> list[tuple[Ticket, Session]]:
+        """The OPEN mandatory tickets only a person's decision still keeps open, each with the PASS session that decision is about
+        (FR-VR-38: the same artifact passed after its manifest was corrected; nothing else ever closes such a ticket)."""
+        return [(t, later[-1]) for t in self.tickets.values() if t.status == "OPEN" and t.record.get("mandatory", True)
+                for later in [self._not_recurred(t)] if later]
+
     def close_ticket(self, ticket_id: str, principal: Mapping, reason: str) -> Ticket:
         t = self.tickets.get(ticket_id)
         if t is None or t.status != "OPEN":
             raise ValidationError("not an OPEN defect ticket")
         r = t.record
-        born = next(s.order for s in self.sessions if s.id == r["session"])
-        later = [s for s in self.sessions if s.record["stage"] == r["stage"] and s.record["binding"]["artifact"] == r["subject"]
-                 and s.verdict == "PASS" and s.order > born and (s.record.get("regressions") or {}).get(r["regression_test"]) == "NOT_RECURRED"]
+        later = self._not_recurred(t)
         if not later:
             raise ValidationError("FR-VR-38: a defect ticket closes only on a later PASS session of the same stage and subject in which "
                                   "the defect did not recur")

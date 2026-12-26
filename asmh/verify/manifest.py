@@ -409,9 +409,13 @@ class RuntimeManifestRegistry:
     # ------------------------------------------------------------------ registration
     def problems(self, manifest, req: RequirementsView, *, decided_by: Mapping | None = None, reason: str = "",
                  open_defect_obligations: Iterable[str] = (),
-                 attested: Callable[[Mapping], bool] | None = None) -> tuple[list[str], dict | None]:
+                 attested: Callable[[Mapping], bool] | None = None,
+                 decided_roles: Iterable[str] | None = None) -> tuple[list[str], dict | None]:
         """All rule violations of registering ``manifest`` now (empty list -> registrable) and the normalised manifest.
-        ``attested``: which obligations count as QA-attested (default: this project's human attestations)."""
+        ``attested``: which obligations count as QA-attested (default: this project's human attestations).
+        ``open_defect_obligations``: the journeys and checks an open defect ticket is about; one of them never leaves the manifest
+        without a listed replacement, also when no mandatory criterion needs it any more (its ticket could never be replayed).
+        ``decided_roles``: the roles ``decided_by`` proved with a signature (default: the directory's)."""
         is_attested = attested or self.attested
         if not isinstance(manifest, Mapping):
             return ["FR-VR-36: the runtime manifest must be an object"], None
@@ -482,10 +486,11 @@ class RuntimeManifestRegistry:
         ids = [j.get("id") for _, j in obl]
         if len(ids) != len(set(ids)):
             E.append("FR-VR-36: obligation ids must be unique across journeys and checks")
-        E += self._version_problems(m, obl, req, decided_by, reason, set(open_defect_obligations))
+        E += self._version_problems(m, obl, req, decided_by, reason, set(open_defect_obligations),
+                                    self._roles(decided_by) if decided_roles is None else set(decided_roles))
         return list(dict.fromkeys(E)), m
 
-    def _version_problems(self, m, obl, req, decided_by, reason, open_o) -> list[str]:
+    def _version_problems(self, m, obl, req, decided_by, reason, open_o, roles) -> list[str]:
         E: list[str] = []
         mand = set(req.mandatory_criteria)
         newo = {j.get("id"): j for _, j in obl}
@@ -522,7 +527,7 @@ class RuntimeManifestRegistry:
                 if get(pm) - get(m):
                     E.append(f"FR-VR-36: manifest drops declared {what}(s) {sorted(get(pm) - get(m))}")
         if used:
-            if not REPLACEMENT_ROLES & self._roles(decided_by) or not str(reason or "").strip():
+            if not REPLACEMENT_ROLES & roles or not str(reason or "").strip():
                 E.append(f"FR-VR-36 (K08): replacing obligations {sorted(used)} needs a decision by a human with the QA or owner role, "
                          "with a reason")
             else:
@@ -576,7 +581,8 @@ class RuntimeManifestRegistry:
     def register_preattested(self, template: Mapping, preattested: Mapping, req: RequirementsView, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str, scope: str | None,
                              signers: QaSignerRegister | None, operator_allowed: Callable[[str], bool],
-                             criteria_texts: Mapping[str, Mapping], require_use: str | None = None) -> RegisteredManifest:
+                             criteria_texts: Mapping[str, Mapping], require_use: str | None = None,
+                             open_defect_obligations: Iterable[str] = ()) -> RegisteredManifest:
         """The evaluation operator REGISTERS a slice's manifest template that a human QA pre-attested (never attests).
 
         ``req`` is this project's CURRENT requirements view (the caller reads it from committed state). Refused unless: the
@@ -627,7 +633,7 @@ class RuntimeManifestRegistry:
         if any(not m["requirement"].get("id") or m["requirement"].get("version") is None for m in mappings):
             raise PolicyDenied("CR-0012 A3 item 3: a mapped criterion has no requirement id and version")
         att = set(dict(body["obligations"]).values())
-        E, m = self.problems(template, mapped, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
+        E, m = self.problems(template, mapped, open_defect_obligations=open_defect_obligations, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
                              and obligation_digest(dict(o)) in att)
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
@@ -641,14 +647,15 @@ class RuntimeManifestRegistry:
 
     # ------------------------------------------------------------------ CP33-IR04: signed live for this project
     def register_signed(self, manifest: Mapping, signed: Mapping, packet: Mapping, req: RequirementsView, *,
-                        registrar: Mapping, signers: QaSignerRegister | None, require_use: str | None = None
-                        ) -> RegisteredManifest:
+                        registrar: Mapping, signers: QaSignerRegister | None, require_use: str | None = None,
+                        open_defect_obligations: Iterable[str] = ()) -> RegisteredManifest:
         """Register the runtime manifest a human QA wrote and SIGNED for exactly this project, its requirements and its
         design in force now (``packet``: ProductValidation.qa_packet recomputed by the caller from committed state, never
         the caller's copy). The registrar is the verification controller, which attests nothing: the obligations count
         as QA-attested only because their digests are in the body a registered, ACTIVE QA key signed. Every ordinary
         registration rule applies (coverage of every mandatory criterion, CLI-only journeys, prohibitions, durable
-        state). Each criterion maps to itself, so ``current_problems`` re-verifies the key and signature at every merge."""
+        state). The replacements the signed manifest lists, with their reasons, are the decision of the QA who signed it (VER-04:
+        without this no signed manifest could ever replace an obligation). Each criterion maps to itself, so ``current_problems`` re-verifies the key and signature at every merge."""
         from asmh.verify.service import CONTROLLER
         if dict(registrar or {}) != CONTROLLER:
             raise PolicyDenied("K07: only the verification controller registers a signed QA manifest")
@@ -661,6 +668,7 @@ class RuntimeManifestRegistry:
             why.append("it was signed for another project")
         if body.get("requirements_digest") != req.digest or packet.get("requirements_digest") != req.digest:
             why.append("it was signed for other requirements than the ones in force (stale)")
+        why += self._older_than_registered(body)
         if body.get("packet_digest") != record_digest(thaw(dict(packet))):
             why.append("it answers another QA packet: the criteria, prohibitions or design in force are not the ones reviewed")
         if body.get("manifest_digest") != template_digest(manifest):
@@ -672,7 +680,10 @@ class RuntimeManifestRegistry:
             raise PolicyDenied("signed QA manifest refused: " + "; ".join(why), problems=why)
         att = set(obl.values())
         E, m = self.problems(manifest, req, attested=lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"
-                             and obligation_digest(dict(o)) in att)
+                             and obligation_digest(dict(o)) in att, open_defect_obligations=open_defect_obligations,
+                             decided_by={"kind": "human", "id": str(body["qa"]["identity"])}, decided_roles=("qa",),
+                             reason="; ".join(str(r.get("reason") or "").strip() for r in manifest.get("replacements") or []
+                                              if isinstance(r, Mapping)))
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
         attestation = {"qa": {"kind": "human", "id": str(body["qa"]["identity"])}, "key_id": body["qa"]["key_id"],
@@ -684,6 +695,18 @@ class RuntimeManifestRegistry:
                            extra={"attestation": attestation, "registrar": dict(registrar),
                                   "mappings": [{"criterion": c, "reference_criterion": c} for c in named],
                                   "attestation_use": body["use"], "attestation_key": body["qa"]["key_id"]})
+
+    def _older_than_registered(self, body: Mapping) -> list[str]:
+        """An answer QA signed before the newest signed manifest of this project never comes back over it."""
+        if self.engine is None:
+            return []
+        with self.engine.store.read() as u:
+            rows = [thaw(p.data.get("attestation") or {}) for p in u.projections.list("record:runtime_manifest")
+                    if p.data.get("project_id") == self.project_id or p.data.get("id") in {v.id for v in self._versions}]
+        if any(a.get("body_digest") == record_digest(body) for a in rows):
+            return ["it was registered already"]
+        newest = max((str(a.get("attested_at") or "") for a in rows if a.get("packet_digest")), default="")
+        return ["QA signed a newer manifest, which is registered"] if str(body.get("attested_at") or "") < newest else []
 
     # ------------------------------------------------------------------ queries
     def versions(self) -> tuple[RegisteredManifest, ...]:

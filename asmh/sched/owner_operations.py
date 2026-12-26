@@ -25,6 +25,9 @@ CONSULTATION / ``answer``, target ``{consultation, digest, choice}`` (review fin
 question an agent asked (one of its options). It grants the question's ASK and records the choice; a task suspended for the
 question then resumes, and its next run reads the answer.
 
+DEFECT_TICKET / ``close``, target ``{ticket, session, reason}`` (review finding VER-04, FR-VR-38): a defect ticket whose own tree
+passes in a later product session (its manifest was corrected) is closed by the owner's decision about exactly that session.
+
 PROJECT_KEY_CONTROL (``revoke``, ``reinstate``, ``shred``; target ``{reason}``) and LEGAL_HOLD (``place``, ``release``;
 target ``{plane, scope, reason}``) are operations of the whole plane (review finding SEC-04): their files go into the
 OPERATIONS project's directory, and the control plane's own methods verify, bind and record them (a project whose key is
@@ -77,7 +80,8 @@ class OwnerOperations:
         self.handlers: dict[tuple[str, str], Callable[[str, dict, dict], dict]] = {
             ("EVIDENCE_REVOCATION", "revoke"): self._revoke_evidence,
             ("USAGE_RESOLUTION", "accept"): self._accept_usage,
-            ("CONSULTATION", "answer"): self._answer_question}
+            ("CONSULTATION", "answer"): self._answer_question,
+            ("DEFECT_TICKET", "close"): self._close_ticket}
 
     # ------------------------------------------------------------------------------------------------ the files
     def step(self, project_id: str) -> list[str]:
@@ -186,6 +190,12 @@ class OwnerOperations:
     def _answer_question(self, project_id: str, target: dict, grant: dict) -> dict:
         rec = self.cp.requirements.answer_question(project_id, target, {"id": grant["decided_by"], "kind": "human"})
         return {"consultation": rec["id"], "task": rec["task"], "answer": rec["answer"]}
+
+    def _close_ticket(self, project_id: str, target: dict, grant: dict) -> dict:
+        pv = self.cp.products.get(project_id)
+        if pv is None:
+            raise Unavailable("the project's product validation is not composed on this plane")
+        return pv.close_ticket(project_id, target, {"id": grant["decided_by"], "kind": "human"})
 
     def _accept_usage(self, project_id: str, target: dict, grant: dict) -> dict:
         from asmh.api.api import resolution_problem

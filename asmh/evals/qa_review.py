@@ -193,12 +193,13 @@ class QaManifestChannel:
 
     def step(self, pv: Any, project_id: str) -> list[str]:
         packet = pv.qa_packet(project_id)
-        if packet is None or pv.manifest_ready(project_id)[0]:
-            return []
         d, out = self.folder(project_id), []
-        d.mkdir(parents=True, exist_ok=True)
         pf, f = d / PACKET_FILE, d / DECISION_FILE
-        if not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet:
+        ready = packet is not None and pv.manifest_ready(project_id)[0]
+        if packet is None or (ready and not f.is_file()):    # VER-04: a QA who finds their manifest wrong signs a corrected one
+            return []
+        d.mkdir(parents=True, exist_ok=True)
+        if not ready and (not pf.exists() or json.loads(pf.read_text(encoding="utf-8")) != packet):
             write_json_atomic(pf, packet)
             self.log(f"QA MANIFEST NEEDED: {pf} (asmh.evals.qa_review answer, on the QA person's own machine)")
             out.append(f"QA packet written for {len(packet['criteria'])} criteria")
@@ -222,7 +223,8 @@ class QaManifestChannel:
             refuse_aside(f, raw, f"{type(exc).__name__}: {exc}"[:2000], d / REFUSAL_FILE)
             return out + ["the signed QA manifest was refused; the reason is beside the packet on the runner"]
         move_aside(f, raw, "ingested")
-        move_aside(pf, pf.read_bytes(), "answered")          # nothing is asked any more; a changed design asks again
+        if pf.exists():
+            move_aside(pf, pf.read_bytes(), "answered")          # nothing is asked any more; a changed design asks again
         return out + [f"QA manifest {r.id} registered, signed by {a['signed']['body']['qa']['identity']} for this packet"]
 
     def needs(self, pv: Any, project_id: str) -> list[dict]:
@@ -319,8 +321,9 @@ def _confirm(body: Mapping, ask: Callable[[str], str], what: str) -> None:
 
 
 def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: str, sign: Callable[[Mapping], Mapping],
-           ask: Callable[[str], str] = _tty) -> dict:
-    """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest."""
+           ask: Callable[[str], str] = _tty, replacements: Iterable[Mapping] = ()) -> dict:
+    """The QA person's mapping, asked criterion by criterion, and their signature over the whole manifest. ``replacements``: what a
+    corrected manifest puts in the place of an earlier one's journeys or checks ({obligation, by: [ids], reason}, FR-VR-36)."""
     checks = suite["suite"]["checks"]
     listing = "\nThe independent checks:\n" + "".join(f"  {n}. {c.get('behaviour') or c['id']}\n" for n, c in enumerate(checks, 1))
     cli, mapping, by_source = set(packet["cli_only_criteria"]), {}, []
@@ -347,12 +350,16 @@ def answer(packet: Mapping, suite: Mapping, *, identity: str, key_id: str, use: 
                 break
             note = "\n>>> Not taken.\n"
     manifest = build_manifest(packet, suite["suite"], mapping, by_source)
+    if replacements:
+        manifest["replacements"] = [{k: r[k] for k in ("obligation", "by", "reason")} for r in replacements]
     body = project_attestation_body(manifest, packet, qa_identity=identity, key_id=key_id, attested_at=_now(), use=use,
                                     acceptance={"format": SUITE_FORMAT, "digest": suite["digest"],
                                                 "checks": [c["id"] for c in checks]})
     _confirm(body, ask, f"You sign: {len(checks)} independent checks, {len(todo)} criteria mapped ({len(by_source)} left to the "
                         f"source review), {len(cli)} packaging criteria by the build and install journey, "
-                        f"{len(packet['prohibitions'])} prohibitions by the source review.")
+                        f"{len(packet['prohibitions'])} prohibitions by the source review."
+                        + "".join(f"\nReplaced: {r['obligation']} by {', '.join(r['by'])} ({r['reason']})"
+                                  for r in manifest.get("replacements") or []))
     return {"format": ANSWER_FORMAT, "manifest": manifest, "signed": dict(sign(body))}
 
 
@@ -397,6 +404,8 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         for x in ("--packet", "--identity", "--key", "--use", "--out", *(("--suite",) if name == "answer" else ())):
             p.add_argument(x, required=True)
+        if name == "answer":
+            p.add_argument("--replacements", help='for a corrected manifest: a JSON file [{"obligation": ID, "by": [ID], "reason": TEXT}]')
     p = sub.add_parser("check-verdict")
     for x in ("--packet", "--verdict", "--register"):
         p.add_argument(x, required=True)
@@ -410,7 +419,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if why else 0
         key = Path(a.key).expanduser()
         who = {"identity": a.identity, "key_id": key_id_of(key), "use": a.use, "sign": lambda body: signed_with(body, key)}
-        got = answer(packet, load_suite(a.suite), **who) if a.cmd == "answer" else decide(packet, **who)
+        got = decide(packet, **who) if a.cmd == "verdict" else answer(
+            packet, load_suite(a.suite), **who, replacements=json.loads(Path(a.replacements).read_text(encoding="utf-8")) if a.replacements else ())
         write_json_atomic(Path(a.out), got)
         print(f"signed: {a.out}")
         return 0
