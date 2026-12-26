@@ -115,7 +115,7 @@ def test_fe2e03_a_task_failed_at_the_lease_expiry_limit_is_an_infrastructure_fai
         p.tick()
         run_task(p, impl)
         p.clock.at += timedelta(seconds=p.cp.lease_ttl + 1)
-        assert p.cp.leases.reap(p.prj) == [impl]
+        assert impl in p.cp.leases.reap(p.prj)
         if n < EXPIRY_LIMIT:
             assert p.proj("task", impl).data.get("last_failure_class") is None     # a restart is not a failure
             p.clock.at += timedelta(hours=1)

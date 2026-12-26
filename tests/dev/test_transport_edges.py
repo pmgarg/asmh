@@ -81,7 +81,15 @@ def test_every_checked_address_is_tried():
         if ":" in a:
             raise OSError("no IPv6 route")
         return "connection"
-    assert connect_any(["2606:4700::1", "8.8.8.8"], 443, connect) == ("8.8.8.8", "connection") and len(tried) == 2
+    assert connect_any(["2606:4700::1", "8.8.8.8"], 443, connect) == ("8.8.8.8", "connection")
+    assert tried == ["8.8.8.8"]                                     # P2C-04: no IPv6 timeout is paid when IPv4 answers
+
+    def only_v6(a, p):
+        tried.append(a)
+        if ":" not in a:
+            raise OSError("no IPv4 route")
+        return "connection"
+    assert connect_any(["8.8.8.8", "2606:4700::1", "2606:4700::2"], 443, only_v6)[0] == "2606:4700::1"
     with pytest.raises(OSError, match="no IPv6"):
         connect_any(["2606:4700::1"], 443, connect)
     with pytest.raises(OSError):
@@ -97,11 +105,11 @@ def test_the_dependency_fetcher_reaches_a_host_whose_first_address_is_unreachabl
     threading.Thread(target=server, daemon=True).start()
 
     def connect(addr, port):
-        if ":" in addr:
-            raise OSError("no IPv6 route")
+        if addr == "8.8.4.4":
+            raise OSError("unreachable")
         return a
     f = GuardedFetcher(RegistrySource("pypi", "pypi.org", "https://pypi.org", ("files.pythonhosted.org:443",), "pep740"),
-                       resolve=lambda h, p: ["2606:4700::1", "8.8.8.8"], connect=connect, tls=lambda s, h: s)
+                       resolve=lambda h, p: ["8.8.4.4", "8.8.8.8"], connect=connect, tls=lambda s, h: s)
     assert f.get("https://pypi.org/simple/x/", api=True)[:2] == (200, b"ok") and f.trail[-1]["address"] == "8.8.8.8"
     b.close()
 
@@ -128,15 +136,15 @@ def test_the_provider_transport_reaches_a_provider_whose_first_address_is_unreac
 
     def connect(address, timeout=None):
         tried.append(address[0])
-        if ":" in address[0]:
-            raise OSError("no IPv6 route")
+        if address[0] == "8.8.4.4":
+            raise OSError("unreachable")
         return a
     monkeypatch.setattr(gateway, "socket", SimpleNamespace(create_connection=connect))
     monkeypatch.setattr(gateway, "_CALL_TICKET", SimpleNamespace(get=lambda: "ticket"))
     t = PinnedHTTPS("api.anthropic.com", 443, EgressPolicy(["api.anthropic.com:443"]),
-                    resolve=lambda h, p: ["2606:4700::1", "8.8.8.8"],
+                    resolve=lambda h, p: ["8.8.4.4", "8.8.8.8"],
                     context=SimpleNamespace(wrap_socket=lambda s, server_hostname: s))
-    assert t("/v1/messages", {}, b"{}") == (200, "x", b"ok") and tried == ["2606:4700::1", "8.8.8.8"]
+    assert t("/v1/messages", {}, b"{}") == (200, "x", b"ok") and tried == ["8.8.4.4", "8.8.8.8"]
     b.close()
 
 

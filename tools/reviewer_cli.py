@@ -133,6 +133,16 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --target consultation=evd_... --target digest=sha256:... --target choice=OPTION --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability DEFECT_TICKET --operation close --project prj_...
         --target ticket=dt-... --target session=pvs-... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a defect ticket whose own tree passes now is closed (both values are in the run's list of pending items)
+  reviewer_cli.py owner-operation --capability WAIT_ESCALATION --operation reopen --project prj_...
+        --target wait=KEY --target escalation=apr_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a wait whose escalation you DENIED counts from zero again (both values are in the run's list of pending items)
+  reviewer_cli.py owner-operation --capability REQUIREMENT_REVIEW_CONTROL --operation reopen --project prj_...
+        --target review=art_... --target approval=apr_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a requirement review whose grant you revoked is asked again; you then sign a new review decision
+  reviewer_cli.py owner-operation --capability INCREMENT_EXCLUSION --operation exclude --project prj_...
+        --target task=tsk_... --target candidate=COMMIT --target reason=TEXT --ref REF --credential-file PATH --out FILE
+        a verified build whose merge is refused for good is left out of the product (values: the DONE check's message)
   reviewer_cli.py owner-operation --capability LEGAL_HOLD --operation place|release --project prj_... --status status.txt
         --target scope=project|class:SPEC|art_... --target reason=TEXT --ref REF --credential-file PATH --out FILE
   reviewer_cli.py owner-operation --capability PROJECT_KEY_CONTROL --operation revoke|reinstate|shred --project prj_...

@@ -113,6 +113,12 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                                    "compilation: the design was replaced after this job was ordered, so this job is "
                                    "superseded (the controller cancels it and orders jobs for the current obligations). "
                                    "Do not resubmit; end the run.")
+            order = t.get("test_order") or {}
+            if order.get("criteria") and test.get("criterion") not in order["criteria"]:
+                # E2E-04, V-PB-02: filed under another criterion it leaves the ordered one without a test
+                raise PolicyDenied(f"this job was ordered for {', '.join(map(str, order['criteria']))}, and the test is filed under "
+                                   f"{test.get('criterion')}: set test.criterion to the ordered criterion, write the test for it, and "
+                                   "submit again")
             digest = test["body"]["content_digest"]
             content = test_body_of(ctx, digest)
             if not isinstance(content, (bytes, bytearray)) or bytes_digest(bytes(content)) != digest:

@@ -70,6 +70,11 @@ def test_a_failed_report_or_one_failed_write_does_not_cost_the_resume(runner, fa
     assert entry_problems(runner / "st") == []
     g1 = drill(runner / "st", f"{BASE}-resume-1", "none")
     assert g1["error"] is None and g1["report"]["outcome"] == "AWAITING_HUMAN", g1
+    # SW4-07: the synthetic owner key exists only in the first process; before the fix the next one could verify no admission,
+    # and every model call of a resumed trial was refused
+    assert [g["report"]["data_admission"]["problems"] for g in (g0, g1)] == [[], []]
+    assert g1["report"]["data_admission"]["attested_by"] == g0["report"]["data_admission"]["attested_by"]
+    assert g1["report"]["data_admission"]["key"].startswith("SYNTHETIC")
 
 
 @needs_grader

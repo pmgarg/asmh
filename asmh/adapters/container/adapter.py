@@ -186,7 +186,9 @@ class ContainerAdapter(AdapterBase):
         if kind.returncode != 0 or kind.stdout.strip() != "commit":
             raise LaunchRefused(f"RESTART: checkpoint commit {commit[:12]} is not a commit of the run's work tree "
                                 "(fail closed: never a restart on unrestored work)")
-        for argv in (("read-tree", "--reset", "-u", commit), ("clean", "-f", "-d", "-q")):
+        # -ff: a nested repository too (CORE2-08: a scaffolder's `git init` in a folder refused every later restart). One the
+        # checkpoint itself names (a gitlink) and that moved since stays a refusal: the snapshot does not hold its files
+        for argv in (("read-tree", "--reset", "-u", commit), ("clean", "-ffdq")):
             r = git(*argv)
             if r.returncode != 0:
                 raise LaunchRefused(f"RESTART: checkpoint {commit[:12]} not restored ({r.stderr.strip()[:200]})")

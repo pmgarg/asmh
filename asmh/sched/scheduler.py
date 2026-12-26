@@ -425,7 +425,7 @@ class Scheduler:
                 # LLD C03.2, K2 T21 (SW3-03): negotiation rejected every registered runtime for this task, so no later
                 # tick can lease it: it ends with the owner's escalation instead of staying READY unasked
                 none_left = self._cmd(t, "T21", f"T21:{t.entity_id}:{t.version}")
-                if not self.engine.check(none_left):
+                if t.data.get("rejected_runtimes") and not self.engine.check(none_left):
                     self._fire(none_left, moved)
         return moved
 

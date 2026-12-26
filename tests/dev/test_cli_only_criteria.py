@@ -91,8 +91,9 @@ def test_a_relabelled_network_interface_still_gets_its_protected_test():
 def IS_design(pl, c):
     """The design-compilation record only (A's put_record): order_missing reads it and the protected store it is given;
     IF.manual_design would also admit a test per tier-2 obligation, which is what this test must show is not ordered."""
-    pl.p.eng.put_record("design_compilation", new_id("art"), {"project_id": pl.p.prj, "content": c}, project_id=pl.p.prj,
-                        actor=IF.DESIGNER, idempotency_key=new_id("evt"), expected_version=0)
+    IF.review_design(pl.p, pl.p.eng.put_record(
+        "design_compilation", new_id("art"), {"project_id": pl.p.prj, "content": c}, project_id=pl.p.prj,
+        actor=IF.DESIGNER, idempotency_key=new_id("evt"), expected_version=0))
 
 
 # ------------------------------------------------------------------ T12: a CLI-only criterion never decides a build task

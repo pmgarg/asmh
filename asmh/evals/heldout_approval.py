@@ -279,6 +279,13 @@ def qualification_status(result: Any, approvals: Mapping, executor: Any, trust: 
     seeded = sum(n for m in (approved.get("seeded_by_level") or {}).values() for n in m.values())
     if approved and (ran.get("known_good_candidates"), ran.get("seeded_defect_candidates")) != (approved.get("known_good"), seeded):
         out.append("the run did not cover every candidate of the approved suite")
+    want = {int(lv): sum(m.values()) for lv, m in (approved.get("seeded_by_level") or {}).items()}
+    try:
+        got = {r["level"]: r["detected"] + r["missed"] for r in body["report"]["per_level"] if r["detected"] + r["missed"]}
+    except (KeyError, TypeError):
+        got = None
+    if approved and got != {lv: n for lv, n in want.items() if n}:
+        out.append("the levels of the run do not count the approved suite's seeded candidates")
     return out + qualification_result_problems(body["report"], body, executor, [approved.get("digest")] if approved else [],
                                                required_isolation=REQUIRED_ISOLATION)
 

@@ -155,6 +155,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "checkpoint 30 CR-0042: decides only whether the recovery consultation's ASK must be asked "
         "again (LIVE while REQUESTED or GRANTED at the current binds); it grants nothing, T16's guard decides through "
         "recovery_consultation.unanswered"),
+    "asmh/req/service.py::answer_question": (
+        "NON_AUTHORITY", "RUN-05: an ASK already GRANTED is not granted again when the same signed answer is applied twice (a stop "
+        "between the grant and the recorded choice); one in any other state is refused. The answer resumes nothing: T11's guard "
+        "reads the ASK itself, at the task's current binds"),
     "asmh/policy/risk.py::acceptance_grant_problem": (
         "AUTHORITY", "EV2-04: a risk is ACCEPTED only by a GRANTED, unexpired RISK_ACCEPTANCE of its owner whose binds "
         "digest is the digest of exactly this assessment, recomputed from the register's entry"),
@@ -283,6 +287,23 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "A's CR-0016 rev 2 rework trigger: a live (REQUESTED or GRANTED) SPEC approval that covers "
         "the requirement's CURRENT binds only suppresses an ELICITATION rework task; authorises nothing (Q02 uses B's "
         "approval_current)"),
+    "asmh/req/service.py::settle_escalated_constraints": (
+        "AUTHORITY", "SW3-05: the owner's decision of an escalated constraint's own wait, read through "
+        "WaitBounds.owner_decision (an ESCALATION whose subject is the wait record and whose binds hold its digest); the "
+        "wait key holds the digest of the constraint record as it was asked about"),
+    "asmh/sched/composition.py::resolve_intent": (
+        "NON_AUTHORITY", "SW3-11: returns the intent's newest ESCALATION as the API's answer; I07 itself is decided by the "
+        "guard (mismatch_resolution_recorded with B's current approval)"),
+    "asmh/sched/composition.py::intent_needs": (
+        "NON_AUTHORITY", "SW3-11: lists a MISMATCH intent as the owner's pending item once its escalation was granted; "
+        "authorises nothing"),
+    "asmh/verify/env_currency.py::step": (
+        "AUTHORITY", "SW3-10: the owner's decision of exactly this environment change (WaitBounds.owner_decision: an "
+        "ESCALATION whose binds hold the wait's digest; the key names the pinned and the live digest); repin checks the "
+        "approver's owner role again"),
+    "asmh/verify/env_currency.py::_finish": (
+        "AUTHORITY", "SW3-10: the same decision, still unused, of the change the committed pin records as made (its history "
+        "digest to its digest): the recovery a crash cut short is completed"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),

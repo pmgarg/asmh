@@ -208,7 +208,9 @@ class ProjectLifecycle:
         if missing:
             why = {t: sorted(f"{m.entity_id}:{m.data.get('status')}" for m in requests if m.data.get("task") == t)
                    or ["no merge request"] for t in missing}
-            return False, f"SUCCEEDED build tasks not merged into the product (N2-16): {why}"
+            return False, (f"SUCCEEDED build tasks not merged into the product (N2-16): {why}; candidates "
+                           f"{ {t: built[t] for t in missing} } (the owner leaves one out for good with a signed "
+                           f"INCREMENT_EXCLUSION exclude: task, candidate, reason)")
         return (done and not bad), f"implementation tasks not SUCCEEDED: {bad}"
 
     @staticmethod

@@ -373,7 +373,8 @@ def call(method, path):
 
 
 def test_body(cases: list[Case]) -> bytes:
-    """One test function per criterion: every request of the criterion, its status and its whole JSON body."""
+    """One test function per criterion: every request of the criterion, its status and its whole JSON body. A criterion about
+    one status only also gets a request that is answered otherwise: no server with one answer for everything passes."""
     out = [_CALL]
     for n, c in enumerate(cases, 1):
         out.append(f"\n\ndef test_{n}():\n    # Given {c.given}, when {c.when}, then {c.then}\n")
@@ -382,6 +383,10 @@ def test_body(cases: list[Case]) -> bytes:
             out.append(f"    assert status == {status}\n")
             if body is not None:
                 out.append(f"    assert payload == {body!r}\n")
+        if all(status == 404 for _m, _p, status, _b in c.calls):
+            out.append("    assert call('GET', '/health')[0] == 200\n")
+        elif all(status == 200 and body is None for _m, _p, status, body in c.calls):
+            out.append("    assert call('GET', '/unknown')[0] == 404\n")
     return "".join(out).encode()
 
 
@@ -390,8 +395,9 @@ def protected_test(p, t) -> list:
     d = thaw(t.data)
     o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
     cases = approved_cases(p)
-    body = test_body([cases[c][1] for c in o["criteria"]])
-    c = o["criteria"][0]
+    ordered = list(d["test_order"]["criteria"])        # the obligation's, or the one no test exercises yet (E2E-04)
+    body = test_body([cases[c][1] for c in ordered])
+    c = ordered[0]
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     contract = o["contract"]
     name = {"IF-DURATION": "GET /duration", "IF-HEALTH": "GET /health"}[o["interfaces"][0]]

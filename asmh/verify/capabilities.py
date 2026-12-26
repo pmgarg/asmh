@@ -116,7 +116,8 @@ UNRESOLVED = "names no interface of the design"        # the reason TEXT of a de
 
 DESIGN_DEFECT, CAPABILITY_GAP = "DESIGN_DEFECT", "CAPABILITY_GAP"
 # E2E-05: a contract the design agent wrote in a form the obligation's route does not take, although the route can observe what
-# it is about: the wrong trigger kind for the route, a trigger ref that names none of the obligation's interfaces, no assertion.
+# it is about: the wrong trigger kind for the route, a trigger ref that names none of the obligation's interfaces, no assertion,
+# interfaces of two routes (a served one and a CLI command) in one obligation.
 # The design submit refuses it (design_stage.contract_slips), so the agent corrects it in the same run; it stays "no route"
 # at every other gate, and a design recorded with one is still escalated (capability_gaps reads everything but DESIGN_DEFECT)
 CONTRACT_SLIP = "CONTRACT_SLIP"
@@ -140,7 +141,7 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         # checkpoint 23 full review Fverify-01: a NON_FUNCTIONAL requirement (or any requirement with an ISO/IEC 25010
         # quality characteristic or a measurable target) needs a measurable-acceptance harness no phase 1 route has
         "NEED_NFR_ACCEPTANCE")},
-    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION")},
+    **{c: CONTRACT_SLIP for c in ("NEED_TRIGGER_KIND", "NEED_TRIGGER_REF", "NEED_ASSERTION", "NEED_SPLIT")},
 }
 
 
@@ -970,6 +971,11 @@ def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> s
         needs = sorted({MISSING_FOR_KIND.get(i.get("kind"), f"an observation route for {i.get('kind')} interfaces")
                         for i in unreached})
         named = [f"{i.get('id')} ({i.get('kind')})" for i in unreached]
+        if len(unreached) < len(ifs) and all(i.get("kind") == "CLI_COMMAND" for i in unreached):
+            return _r("NEED_SPLIT", f"{oid}: one obligation is verified by one route: the {route} route cannot exercise interface(s) "
+                                    f"{named}; list in it only the interface(s) it exercises, "
+                                    f"{[str(i.get('id')) for i in ifs if i not in unreached]}, and give each command an obligation of its "
+                                    "own, triggered by CLI, for the criteria that only commands realise")
         return _r("NEED_INTERFACE", f"{oid}: the {route} route cannot exercise or observe interface(s) {named} it "
                                     f"names; needs {needs}")
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
@@ -1373,9 +1379,13 @@ def _coverage(route: str, obligation: Mapping, compilation: Mapping,
     trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
     out.append(("trigger", _r("NEED_TRIGGER", f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}")
                 if trig in MISSING_FOR_TRIGGER else None))
-    out.append(("trigger", _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation "
-                              "journey only when every criterion it covers is realised only by CLI_COMMAND interfaces "
-                              "(CR-0018)") if trig == "CLI" and route == BLACK_BOX_TEST else None))
+    if trig == "CLI" and route == BLACK_BOX_TEST:
+        served = [str(i.get("id")) for i in _interfaces(obligation, compilation) if served_over_network(i)]
+        # E2E-05: the trigger of a served operation written as a command is the design author's slip, not a missing route
+        out.append(("trigger", _r("NEED_TRIGGER_KIND", f"{oid}: trigger CLI cannot be performed on {served}, which is served over the "
+                                  "network interface; write the trigger CALL with that interface as its ref") if served else
+                    _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation journey only when every "
+                       "criterion it covers is realised only by CLI_COMMAND interfaces (CR-0018)")))
     ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)} - {None}
     bad_ops = sorted(ops - cap["operators"])
     where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",

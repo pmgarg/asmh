@@ -69,3 +69,100 @@ def test_the_statement_check_of_the_review_reads_words_the_same_way():
             {"given": "a product in size large", "when": "it is read", "then": "the size is \"large\""}]}])["findings"]
     assert not any("vague" in x for x in found("A product has a size: small , medium or large ."))
     assert any("vague term" in x for x in found("The page is simple and shows the notes."))
+
+
+# RUN-07 (verifier, Dec 2026): a capital letter or quotation marks make no value of a judgement; a word that says which one does
+VAGUE_THEN = [
+    'the page loads fast',
+    'the page loads "fast"',
+    'the "simple" page is simple',
+    'the design is Modern',
+    'the page is Simple, Modern and Robust',
+    'the search is fast and the button "Search" is shown',
+    'the page has many options',
+    'the page has options that are easy',
+    'the level is adequate',
+    'the theme is modern',
+    'the theme looks modern and shows',
+    'the page offers modes simple to use',
+    'the mode is simple',
+    'the user has options many and easy',
+    'the page opens in a mode secure',
+    'the design works',
+    'the page looks great',
+    'the user likes the page',
+    'the page is good',
+    'the page is great',
+    'the page is beautiful',
+    'the user has a good experience',
+    'the page performs adequately',
+    'the performance is acceptable',
+    'the page is displayed nicely',
+    'the page is user-friendly',
+    'the system is reliable',
+    'the app behaves as it should',
+    'the app does the right thing',
+    'the request is processed',
+    'the feature functions',
+    'the data is handled',
+    'the page responds in reasonable time',
+    'the page responds in no time',
+    'the layout is clean',
+    'everything is good',
+    'all is well',
+    'the page is fine',
+    'the page is ok',
+    'the system does it',
+    'it does',
+    "the user's data is secure and it's fast",
+    "the user's page is simple, that's all",
+    'it is as fast as possible',
+    'it returns results in as few steps as possible',
+    'there are too many errors',
+    'the system handles too many users',
+    'the page is labelled easily',
+    'the app named simple is robust',
+    'v2 is fast',
+    'HTTP 200 and it is fast',
+]
+CLEAR_THEN = [
+    'the user sees "It works"',
+    'the answer has the header Cache-Control',
+    'the total is shown with the correct currency EUR',
+    'the box is checked',
+    'the list is empty',
+    'the button Save is disabled',
+    'nothing changes in the list',
+    'the file is readable by the owner only',
+    'the status is "done" and the item is well marked',
+    'the option Large is preselected',
+    'the small size is preselected',
+    'the large pizza is listed',
+    'the filter easy is active',
+    'the difficulty changes from easy to hard',
+    'the priority is one of low, normal, high',
+    'the cookie is marked Secure',
+    'the tag quick is listed',
+    'the recipe tagged easy is listed',
+    'the current temperature and the feels-like temperature are shown',
+    'the user proceeds to the checkout page',
+    'the correct answer is highlighted',
+    'the message says that the password is not correct',
+    'the wizard proceeds to step two',
+    'the server log has no entry',
+    'the modern art category is listed',
+    'the page of the course Modern History opens',
+    'the response is refused as Unauthorized',
+    "HTTP 429 with the message too many requests", "HTTP 429 and too many attempts is shown", "the large and the small size are listed",
+    "the plan Simple is selected", "the list shows \"Large\"", "the theme \"modern\" is active", "the status is \"slow\"",
+]
+
+
+@pytest.mark.parametrize("then", VAGUE_THEN)
+def test_a_vague_then_is_refused_however_it_is_written(then):
+    assert lint_criterion({"given": "a user", "when": "the page is opened", "then": then})
+
+
+@pytest.mark.parametrize("then", CLEAR_THEN)
+def test_a_clear_then_is_accepted(then):
+    assert lint_criterion({"given": "a user", "when": "the page is opened", "then": then}) == []

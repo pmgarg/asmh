@@ -370,7 +370,7 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 obs_j.append({"action": st.get("action"), "observation": o, "t_ms": o.get("t_ms"), "latency_ms": o.get("latency_ms"),
                               "unauthenticated": bool((st.get("action") or {}).get("unauthenticated"))})
             elif d == "check":
-                v, w = OR.evaluate(st.get("oracle"), obs_j)
+                v, w = OR.decide(st.get("oracle"), obs_j)
                 trace.append(("check", (st.get("oracle") or {}).get("type"), v))
                 if v != "PASS":
                     ok, why, unv = False, f"check {(st.get('oracle') or {}).get('type')}: {v} {w}", unv or v == "UNVERIFIABLE"
@@ -433,8 +433,11 @@ class Explorer:
         return o
 
     def _find(self, cls, where, repro, detail="", mandatory=True):
-        if any(f["class"] == cls and f["where"] == where for f in self.findings):
-            return
+        same = next((f for f in self.findings if f["class"] == cls and f["where"] == where), None)
+        if same is not None and (same["mandatory"] or not mandatory):
+            return                                              # one finding per class and place
+        if same is not None:
+            self.findings.remove(same)                          # a failure is never hidden behind a remark (V-PA-01)
         self.findings.append({"class": cls, "where": where, "reproduction": copy.deepcopy(repro), "mandatory": mandatory,
                               "detail": str(detail)[:300]})
 
@@ -484,7 +487,7 @@ class Explorer:
         apis = merged_operations(self.surfaces.get("api"), sm.get("api"))
         for name, why in redefined_operations(self.surfaces.get("api"), sm.get("api")):
             # reported, not a failure by itself: every check below holds the product to the approved definition
-            self._find("INTERFACE_MISMATCH", name, self.trajectory[-1:], why, mandatory=False)
+            self._find("INTERFACE_MISMATCH", f"sitemap:{name}", self.trajectory[-1:], why, mandatory=False)
         self.stateful = isinstance(self.surfaces.get("state"), ShadowModel)
         self.M = self.surfaces.get("state") if self.stateful else ShadowModel(list(apis.values()))
         self.M.ops.update(apis)
@@ -632,10 +635,16 @@ def validate(manifest: Mapping, act: Callable[[dict], dict], judge=None, lifecyc
         obs["persistence_check_declared"] = has_restart_check(manifest) or not needs_restart_check(manifest, sm, rep_deps)
         obs["unverified_writes"] = sorted((set(ex.write_ops) - set(ex.verified_writes) - journey_restart_ops(manifest)) | set(ex.unclassified))
         obs["unverified_views"] = sorted(f"{v}: {why}" for v, why in model.unverified) if model is not None else []
-        obs["exploration"] = {"completed": ex.complete or bool(ex.findings), "incomplete": not ex.complete, "budget": ex.budget,
+        obs["exploration"] = {"completed": ex.complete or bool(_failing(ex.findings)), "incomplete": not ex.complete, "budget": ex.budget,
                               "actions": ex.used, "trajectory": ex.trajectory, "findings": ex.findings}
     obs["logs"] = act({"op": "logs"}).get("lines", [])
     return obs
+
+
+def _failing(findings) -> list:
+    """The findings that fail the product by themselves. Only these excuse an exploration that did not get to its end: a remark
+    (a sitemap that contradicts the approved interface) is no reason to believe the rest (V-PA-01)."""
+    return [f for f in findings or [] if f.get("mandatory", True)]
 
 
 def derive_product_verdict(obs, manifest) -> dict:
@@ -671,7 +680,7 @@ def derive_product_verdict(obs, manifest) -> dict:
     ex = (obs or {}).get("exploration")
     if not isinstance(ex, dict) or not ex.get("completed"):
         reasons.append("exploration: MISSING")
-    elif ex.get("incomplete") and not ex.get("findings"):
+    elif ex.get("incomplete") and not _failing(ex.get("findings")):
         reasons.append("exploration: NOT_RUN to completion (action budget exhausted)")
     else:
         for f in ex.get("findings") or []:
@@ -725,8 +734,9 @@ def exercised(obs, ticket, comparisons=()) -> bool:
         return life and where in set(comparisons)
     target = where.replace(" (invalid input)", "")
     done = life and bool(ex.get("completed")) and not ex.get("incomplete")
-    if target == "restart":
-        return done and any(t["action"].get("op") == "restart" for t in ex.get("trajectory") or [])
+    if target == "restart" or target.startswith("sitemap:"):
+        op = target.partition(":")[0]
+        return done and any(t["action"].get("op") == op for t in ex.get("trajectory") or [])
     acted = any(target in (t["action"].get("control"), t["action"].get("page"), t["action"].get("name") if t["action"].get("op") == "api" else None)
                 for t in ex.get("trajectory") or [])
     return done and acted

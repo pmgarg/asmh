@@ -160,30 +160,45 @@ def test_a_second_delivery_after_registration_changes_nothing(w):
     w.ch.step(w.pv, w.prj)
     a = w.signed()
     w.deliver(a)
-    assert "refused" in w.deliver(a)[0] and "registered already" in w.refusal()
+    assert "refused" in w.deliver(a)[0] and "another QA packet" in w.refusal()
     assert len(w.p.listing("record:runtime_manifest")) == 1 and w.pv.manifest_ready(w.prj) == (True, "")
 
 
-def test_a_qa_corrects_their_registered_manifest_with_a_listed_replacement(w, monkeypatch):
-    """VER-04: no signed manifest could replace an obligation (the registration knew no deciding person), and a decision beside a
-    registered manifest was never read. An earlier signature never comes back over the newer one."""
-    times = iter(["2026-12-26T10:00:00Z", "2026-12-26T09:00:00Z", "2026-12-26T11:00:00Z", "2026-12-26T12:00:00Z"])
-    monkeypatch.setattr(Q, "_now", lambda: next(times))
+def test_a_qa_corrects_their_registered_manifest_with_their_own_replacements(w, monkeypatch):
+    """VER-04: a decision beside a registered manifest was never read, so nobody could correct one that fits the requirements. With
+    an open defect ticket the QA person gets the packet to correct from; an earlier signature never comes back."""
     w.ch.step(w.pv, w.prj)
-    packet = w.packet()
-    w.deliver(w.signed(packet))                                                      # checks 1 and 2 show the criterion
-    corrected = lambda *r: Q.answer(packet, w.loaded, ask=typed("", "2"), **signer(), replacements=r)  # noqa: E731
-    r = [{"obligation": f"a-1.{f}", "by": ["a-2.code"], "reason": "check 1 does not show it"} for f in ("code", "body.result")]
-    earlier, unlisted, right = corrected(*r), corrected(), corrected(*r)
-    w.deliver(earlier)
-    assert "newer manifest" in w.refusal()
-    w.deliver(unlisted)
-    assert "without a listed replacement" in w.refusal()
+    first = w.signed()                                                               # checks 1 and 2 show the criterion
+    w.deliver(first)
+    correction = w.ch.folder(w.prj) / Q.CORRECTION_FILE
+    assert w.ch.step(w.pv, w.prj) == [] and not correction.exists()
+    monkeypatch.setattr(w.pv, "_open_obligations", lambda pid: {"a-1.code"})
+    assert w.ch.step(w.pv, w.prj) == [] and w.ch.needs(w.pv, w.prj) == [] and w.pv.manifest_ready(w.prj) == (True, "")
+    packet = json.loads(correction.read_text())
+    assert packet["open_defects"] == ["a-1.code"] and not (w.ch.folder(w.prj) / Q.PACKET_FILE).exists()
+    why = [{"obligation": f"a-1.{f}", "by": ["a-2.code"], "reason": "check 1 does not show it"} for f in ("code", "body.result")]
+    shown = []
+    ask = typed("", "2")
+    right = Q.answer(packet, w.loaded, ask=lambda t: (shown.append(t), ask(t))[1], **signer(), replaced=why)
+    assert "a-1.code is replaced by a-2.code: check 1 does not show it" in shown[-1]
+    w.deliver(first)
+    assert "another QA packet" in w.refusal()
     assert "registered, signed by quinn" in w.deliver(right)[0]
     m = max((x.data["record"] for x in w.p.listing("record:runtime_manifest")), key=lambda x: x["manifest_version"])["manifest"]
     assert m["replacement_decision"] == {"by": {"kind": "human", "id": "quinn"}, "replaced": ("a-1.body.result", "a-1.code"),
-                                         "reason": "check 1 does not show it; check 1 does not show it"}
+                                         "reason": "check 1 does not show it"}
     assert w.pv.manifest_ready(w.prj) == (True, "") and w.ch.needs(w.pv, w.prj) == []
+
+
+def test_a_check_with_an_open_ticket_is_replaced_whatever_its_criteria_are():
+    packet = {"mandatory_criteria": ["C1"], "prohibitions": {}, "previous": [
+        {"version": 1, "kind": "check", "id": "old", "mandatory": True, "criteria": ["C2"], "content": "sha256:x", "only_prohibitions": []}]}
+    new = {"journeys": [], "checks": [{"id": "new", "criteria": ["C1"]}]}
+    assert Q.replacements(packet, new) == []
+    with pytest.raises(ValidationError, match="takes over old"):
+        Q.replacements({**packet, "open_defects": ["old"]}, new)
+    own = {"obligation": "old", "by": ["new"], "reason": "the criterion was withdrawn"}
+    assert Q.replacements({**packet, "open_defects": ["old"]}, new, [own]) == [own]
 
 
 def edit(a, f):

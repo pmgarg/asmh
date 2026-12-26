@@ -749,6 +749,7 @@ class Conductor:
         req = getattr(self.cp, "requirements", None)
         if callable(getattr(req, "review_needs", None)):
             out["requirement review"] = req.review_needs
+            out["refused constraint"] = req.constraint_needs                # SW3-05
         if callable(getattr(req, "open_questions", None)):
             out["question to the owner"] = req.open_questions               # RUN-05
         ds = getattr(self.cp, "design_stage", None)
@@ -760,11 +761,14 @@ class Conductor:
         stops = getattr(self.cp, "lapsed_questions", None)
         if callable(getattr(stops, "refused_stops", None)):
             out["owner-denied stop"] = stops.refused_stops                  # SW3-02: a denied task escalation
+        if callable(getattr(self.cp, "intent_needs", None)):
+            out["unresolved side effect"] = self.cp.intent_needs            # SW3-11
         waits = getattr(self.cp, "waits", None)
         if callable(getattr(waits, "denied", None)):
             out["owner-denied escalation"] = lambda pid: [
                 {"kind": "OWNER_DENIED_ESCALATION", **d,
-                 "action": "the owner re-opens it (ControlPlane.reopen_wait) or changes the subject"}
+                 "action": "the owner re-opens it (tools/reviewer_cli.py owner-operation, WAIT_ESCALATION reopen, targets "
+                           f"wait={d['key']}, escalation={d['escalation']}, reason) or changes the subject"}
                 for d in waits.denied(pid)]
         return out
 
@@ -934,7 +938,7 @@ class Conductor:
                     self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
                                             acknowledged_assumptions=d.acknowledged_assumptions)
                 else:
-                    self.cp.approvals.deny(a["id"], dict(d.principal))
+                    self.cp.approvals.deny(a["id"], dict(d.principal), notes=d.reason)
             except AsmhError as exc:
                 # the guards refused this decision: the approval is still open and the others are still asked. A port that
                 # takes a person's answer is asked again (it puts to the person what its operator could not decide); before,

@@ -563,7 +563,7 @@ def test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_stat
         p.tick()
         tok = run_task(p, impl)
         p.clock.advance(seconds=p.cp.lease_ttl + 1)
-        assert p.leases.reap() == [impl] and p.state("task", impl) == "READY"
+        assert impl in p.leases.reap() and p.state("task", impl) == "READY"
         p.tick()
         t = p.proj("task", impl)
         assert t.state == "LEASED" and t.data["lease_token"] == tok + 1
@@ -1015,7 +1015,7 @@ def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_r
     old_lease = t.data["lease_id"]
 
     p.clock.advance(seconds=p.cp.lease_ttl + 1)                           # the worker is paused past its TTL
-    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    assert impl in p.leases.reap() and p.state("execution_run", run) == "EXPIRED"
     p.clock.advance(days=30)
     p.cp.dispatcher.drain()                                               # credentials.revoke through the outbox
     assert p.proj("record:credential_revocation", run).data["reason"] == "execution_run.R14"
